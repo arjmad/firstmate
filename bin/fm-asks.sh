@@ -260,7 +260,13 @@ command_settle() {
   fi
   text="$(outcome_text "$id" "$title" "$how" "$pr" "$report" "$note" "$reason"). Settle $ref by its state (fleet-handoff references/status-and-gotchas.md), then report this one."
   if ! handoff to-nova "Settled: $title" --kind reply --reply-to "$ref" --item "$id" --domain sapna --ask "$text"; then
-    printf 'fm-asks: ask %s to Sapna closed, but the settlement to Nova failed, so Nova was not told about envelope %s: %s\n' "$id" "$ref" "$(printf '%s' "${HANDOFF_ERR:-$HANDOFF_OUT}" | tail -n 1)" >&2
+    case "$HANDOFF_ERR" in
+      'timed out after '*)
+        # The envelope may have landed before the bound: look before resending.
+        printf 'fm-asks: ask %s to Sapna closed, but the settlement to Nova %s, so it may or may not have landed; check fm-handoff.sh sent for a Settled reply to envelope %s before sending one by hand\n' "$id" "$HANDOFF_ERR" "$ref" >&2 ;;
+      *)
+        printf 'fm-asks: ask %s to Sapna closed, but the settlement to Nova failed, so Nova was not told about envelope %s: %s\n' "$id" "$ref" "$(printf '%s' "${HANDOFF_ERR:-$HANDOFF_OUT}" | tail -n 1)" >&2 ;;
+    esac
     return 1
   fi
   reply_id=$(printf '%s\n' "$HANDOFF_OUT" | sed -n 's/^handed //p' | head -n 1)

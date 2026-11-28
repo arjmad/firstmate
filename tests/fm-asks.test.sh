@@ -189,6 +189,16 @@ test_close_paths_and_their_limits() {
   FM_ASKS_HANDOFF="$home/hang.sh" FM_ASKS_HANDOFF_TIMEOUT_SECS=1 FM_HOME="$home" "$ROOT/bin/fm-tasks-axi.sh" "done" sap-hang \
     >/dev/null 2>"$home/err" || fail "a hung settlement changed the close's status"
   assert_contains "$(cat "$home/err")" "Nova was not told: timed out after 1s" "a hung handoff call was not bounded"
+  # A send that hangs past the bound may have landed, so the line says to look before resending.
+  tasks "$home" add sap-hang2 "Ask Sapna, send hung" --kind task --body "Asked: sapna 2026-11-20 1794000000-h2" >/dev/null
+  printf 'sent\n' > "$home/sent-state/1794000000-h2"
+  # shellcheck disable=SC2016 # the stub's own $1, expanded when it runs
+  printf '#!/usr/bin/env bash\n[ "$1" = to-nova ] && exec sleep 30\nexec "%s" "$@"\n' "$home/handoff.sh" > "$home/hang2.sh"; chmod +x "$home/hang2.sh"
+  FM_ASKS_HANDOFF="$home/hang2.sh" FM_ASKS_HANDOFF_TIMEOUT_SECS=1 FM_HOME="$home" "$ROOT/bin/fm-tasks-axi.sh" "done" sap-hang2 \
+    >/dev/null 2>"$home/err" || fail "a hung send changed the close's status"
+  assert_contains "$(cat "$home/err")" "timed out after 1s, so it may or may not have landed; check fm-handoff.sh sent" \
+    "a hung send did not say to check before resending"
+  [ ! -e "$home/state/asks/sap-hang2.settled" ] || fail "a hung send was recorded as settled"
   tasks "$home" add sap-warn "Ask Sapna, warned" --kind task --body "Asked: sapna 2026-11-20 1794000000-w" >/dev/null
   printf 'replied\n' > "$home/sent-state/1794000000-w"
   printf '#!/usr/bin/env bash\necho "fm-handoff: a warning" >&2\nexec "%s" "$@"\n' "$home/handoff.sh" > "$home/warn.sh"; chmod +x "$home/warn.sh"

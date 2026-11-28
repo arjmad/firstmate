@@ -1716,11 +1716,14 @@ close_answered() {  # <task-id> <release-0-or-1>
 # reconciliation's evidence) as the outcome. Its lines go to stderr, and a failure
 # only warns: the call is already answered.
 settle_answered_ask() {  # <task-id>
-  local words
+  local words note
   [ -x "$SCRIPT_DIR/fm-asks.sh" ] || return 0
   words=$(printf '%s\n' "$DECISION_TEXT" | sed -n '/[^[:space:]]/{p;q;}' | cut -c1-300)
+  note="closed as a captain call: ${words:-the decision is on the row}"
+  # The close's retained deliverable, when it rode on the done as a note.
+  [ "${RETAINED_CLOSE_ARGS[0]-}" != --note ] || note="$note; ${RETAINED_CLOSE_ARGS[1]-}"
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
-    "$SCRIPT_DIR/fm-asks.sh" settle "$1" "done" --note "closed as a captain call: ${words:-the decision is on the row}" >&2 \
+    "$SCRIPT_DIR/fm-asks.sh" settle "$1" "done" --note "$note" >&2 \
     || printf 'fm-captain-hold: %s is answered, but its ask was not settled; see the line above\n' "$1" >&2
   return 0
 }
