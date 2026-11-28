@@ -930,6 +930,17 @@ assert_equals "False" "$(printf '%s' "$json" | json_get announced)" "JSON should
 assert_equals "0" "$(count_wakes "$home")" "a strict no-action note should append no wake"
 pass "a no-action note is acknowledged with no wake and listed in the next drain's routine outcomes"
 
+home=$(primary_home no-action-overflow)
+long=$(printf 'finance pull: %0100d' 0)
+for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do
+  run_inbox "$home" note --no-action -- "$n $long" >/dev/null || fail "no-action note $n should succeed"
+done
+# shellcheck disable=SC2016 # $0 expands inside the fake harness's own shell.
+drained=$(FM_HOME="$home" "$FAKEBIN/claude" -c '"$0" 2>&1' "$ROOT/bin/fm-wake-drain.sh")
+printf '%s\n' "$drained" | grep -Eq '^\([0-9]+ earlier routine outcome\(s\) not shown, [0-9]+ of them inbox notes acknowledged without a turn; bin/fm-branch-outcome.sh list keeps them\)$' \
+  || fail "the drain's overflow count should name the folded inbox notes: $drained"
+pass "the drain's routine overflow count names how many inbox notes it folded"
+
 home=$(primary_home no-action-prose)
 out=$(run_inbox "$home" note "Mail digest: nothing to look at (no action)") || fail "plain note should succeed"
 assert_equals "1" "$(count_wakes "$home")" "routine-looking prose must still wake firstmate"

@@ -681,8 +681,9 @@ EOF
 #   - Visible routine outcomes are listed once, for awareness, the way the Pi
 #     branch's routine notes reach main's transcript without a turn; silent
 #     routine outcomes never appear. The newest visible rows that fit a byte
-#     cap are listed, and older visible rows collapse into a count, since
-#     bin/fm-branch-outcome.sh list keeps them all.
+#     cap are listed, and older visible rows collapse into a count, which
+#     names how many of them are inbox notes bin/fm-inbox.sh acknowledged
+#     without a turn, since bin/fm-branch-outcome.sh list keeps them all.
 # Once the section is printed, the store's read cursor advances through every
 # presented row, which is what lets mark-processed accept main's
 # acknowledgement and keeps a routine row from repeating; a drain stopped
@@ -695,7 +696,7 @@ EOF
 print_branch_outcomes_section() {
   local config rows through captain routine line seq task task_line target i
   local text='' used=0 shown=0 held=0 bytes item_bytes=600 captain_bytes=4000 routine_bytes=2000
-  local routine_lines='' routine_count=0 routine_shown=0
+  local routine_lines='' routine_count=0 routine_shown=0 folded_inbox=0
   local -a captain_tasks=() captain_lines=() captain_line_bytes=()
   [ "$ACTOR" = main ] || return 0
   config=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
@@ -786,8 +787,16 @@ ROWS
   if [ "$routine_count" -gt 0 ]; then
     text="${text}BRANCH OUTCOMES, ROUTINE (handled by the supervision session since your last drain; for your awareness, nothing to acknowledge):
 "
-    [ "$routine_shown" -eq "$routine_count" ] || text="${text}($((routine_count - routine_shown)) earlier routine outcome(s) not shown; bin/fm-branch-outcome.sh list keeps them)
+    if [ "$routine_shown" -ne "$routine_count" ]; then
+      # Folded rows of bin/fm-inbox.sh's no-action notes (task captain-inbox) are
+      # named, so a note acknowledged without a turn is never only a total.
+      folded_inbox=$(printf '%s\n' "$routine" | awk -v skip="$routine_shown" \
+        'NR > skip && /^\[seq [0-9]+\] captain-inbox: / { n++ } END { print n + 0 }')
+      text="${text}($((routine_count - routine_shown)) earlier routine outcome(s) not shown"
+      [ "$folded_inbox" -eq 0 ] || text="${text}, $folded_inbox of them inbox notes acknowledged without a turn"
+      text="${text}; bin/fm-branch-outcome.sh list keeps them)
 "
+    fi
     text="$text$routine_lines"
   fi
   if [ -n "$text" ]; then
