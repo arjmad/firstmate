@@ -1608,7 +1608,9 @@ cmd_drain() {
       if [ -f "$INBOX/$id.note" ]; then
         mv "$INBOX/$id.note" "$INBOX/handled/$id.note"
         ! valid_note_id "$id" || rm -f -- "$REWOKEN_DIR/$id"
-        ! valid_note_id "$id" || open_alert_for_note "$INBOX/handled/$id.note" "$id"
+        if [ "$locked" -eq 1 ] && valid_note_id "$id"; then
+          open_alert_for_note "$INBOX/handled/$id.note" "$id"
+        fi
         printf 'acked %s\n' "$id"
       else
         printf 'already-acked %s\n' "$id"
