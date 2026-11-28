@@ -3076,6 +3076,8 @@ EOF
     printf 'working [at=1]: OLDER-STATUS-LINE\n'
     printf 'gate-wait [at=2]: checks on PR https://github.com/o/r/pull/77\n'
     printf 'blocked [at=3]: waiting on https://github.com/o/other/pull/744 to land first\n'
+    printf 'ready [at=3]: PR https://github.com/o/r/pull/77; captain step: re-review PR https://github.com/o/other/pull/745\n'
+    printf 'done [at=3]: validation complete; follows PR https://github.com/o/other/pull/746\n'
     printf 'working [at=4]: newest status line\n'
   } > "$home/state/w1.status"
   printf 'done [at=4]: ORPHAN-TAIL-LINE\n' > "$home/state/gone-task.status"
@@ -3086,7 +3088,7 @@ EOF
   full=$(FM_FAKE_TASKS_AXI_HELD_ROWS="$rows" FM_FAKE_TASKS_AXI_READY=6 FM_FAKE_TASKS_AXI_READY_MIXED=1 \
     FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
   assert_contains "$full" "tasktmp=/tmp/META-DUMP-LINE" "a full start stopped printing the whole task record"
-  assert_contains "$full" "gate-wait [at=2]: checks on PR" "a full start stopped printing the status tail"
+  assert_contains "$full" "done [at=3]: validation complete" "a full start stopped printing the status tail"
   assert_contains "$full" "ORPHAN-TAIL-LINE" "a full start stopped printing orphan logs"
   assert_contains "$full" "PROJECTS-BODY-LINE" "a full start stopped printing data/projects.md"
   assert_contains "$full" "  near-future,queued" "a full start stopped listing a held row due soon"
@@ -3110,7 +3112,7 @@ EOF
   assert_contains "$reemit" "  last: working [at=4]: newest status line" "a re-emit dropped the worker's newest status line"
   # Cut to counts and pointers.
   assert_not_contains "$reemit" "META-DUMP-LINE" "a re-emit still printed the whole task record"
-  assert_not_contains "$reemit" "gate-wait [at=2]" "a re-emit still printed older status lines"
+  assert_not_contains "$reemit" "done [at=3]: validation complete" "a re-emit still printed older status lines"
   assert_not_contains "$reemit" "ORPHAN-TAIL-LINE" "a re-emit still printed an orphan log"
   assert_contains "$reemit" "1 orphan log(s), not reprinted on a re-emit" "a re-emit did not count its orphan logs"
   assert_contains "$reemit" "gone-task" "a re-emit did not name its orphan logs"

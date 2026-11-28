@@ -1378,12 +1378,15 @@ print_worker_brief() {
   mode=$(fm_meta_get "$meta" mode)
   pr=$(fm_meta_get "$meta" pr)
   status="$STATE/$id.status"
-  # A worker reports its own PR as a full URL on its ready, gate-wait and done
-  # lines before any record field carries it, so the newest one there stands
-  # in; a URL on any other line may name someone else's PR.
+  # A worker declares its own PR at a fixed place in its status lines before
+  # any record field carries it - `ready: PR <url>`, `done: PR <url>` and
+  # `gate-wait: checks on PR <url>` - so the newest declaration stands in; a
+  # URL anywhere else in a line may name someone else's PR.
   if [ -z "$pr" ] && [ -f "$status" ]; then
-    pr=$(grep -E '^(ready|gate-wait|done)( \[[^]]*\])*:' "$status" 2>/dev/null \
-      | grep -Eo 'https://[^ )]*/pull/[0-9]+' | tail -n 1)
+    pr=$(awk '
+        /^(ready|done)( \[[^]]*\])*: PR https:\/\// || /^gate-wait( \[[^]]*\])*: checks on PR https:\/\// {
+          u = $0; sub(/^[^:]*: (checks on )?PR /, "", u); sub(/[ );,].*$/, "", u); url = u
+        } END { print url }' "$status" 2>/dev/null)
   fi
   printf '%s: repo=%s kind=%s%s pr=%s %s\n' "$id" "${project:+$(basename "$project")}" "${kind:--}" \
     "${mode:+ mode=$mode}" "${pr:--}" "$(print_endpoint_line "$meta" "$id")"

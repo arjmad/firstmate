@@ -395,7 +395,7 @@ if [ -n "$POINTER_COPY" ] && write_pointer_copy; then
   printf '%s\n' "$RULE"
   render_state_lines 'the full instructions'
   if [ "$READ_ONLY" -eq 0 ]; then
-    printf '%s\n' '- Drain and acknowledge: handle every wake by running bin/fm-wake-drain.sh first; after handling every wake it presents and reconciling its OPEN DECISIONS and UNREAD STATUS entries, run the exact --ack-through command it printed as WAKE_ACK_REQUIRED (an empty queue prints --ack-through 0). Until then the queued work stays durable for re-handling.'
+    printf '%s\n' '- Drain and acknowledge: handle every wake by running bin/fm-wake-drain.sh first; after handling every wake it presents and reconciling its OPEN DECISIONS and UNREAD STATUS entries, run the exact --ack-through command it printed as WAKE_ACK_REQUIRED. Until then the queued work stays durable for re-handling.'
   fi
   printf '\nThe full operating instructions for this harness, rendered from %s,\n' "$sources"
   printf 'are saved at %s\n' "$POINTER_COPY"
