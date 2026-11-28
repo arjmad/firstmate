@@ -50,7 +50,8 @@
 #              dropped: <id>
 #              skipped: <id> (<why it no longer qualifies>)
 #              failed: <id>
-#            then `answered: <slot> <answer>` once the answer is recorded, plus
+#            with any ask a dropped row settles (bin/fm-asks.sh) relayed on
+#            stderr, then `answered: <slot> <answer>` once the answer is recorded, plus
 #            `snoozed-until: <date>` for keep. An answer to an earlier week's
 #            card (its offer is still kept) drops what it names but records
 #            nothing, so it never closes or snoozes the current week's card. Re-running an apply is safe: a
@@ -226,7 +227,7 @@ close_slot() {  # <offer-slot> <answer> <snoozed-until-or-empty>
 }
 
 command_apply() {
-  local key=${1-} answer=${2-} picked=${3-} offer slot list input verdicts note rc=0 id why fields week
+  local key=${1-} answer=${2-} picked=${3-} offer slot list input verdicts note rc=0 id why fields week closed_err
   local -a ids
   case "$answer" in
     drop-all|keep) [ "$#" -eq 2 ] || { usage >&2; exit 2; } ;;
@@ -274,8 +275,11 @@ command_apply() {
     [ -n "$id" ] || continue
     if [ -n "$why" ]; then
       printf 'skipped: %s (%s)\n' "$id" "$why"
-    elif FM_HANDOFF_CLOSE_REPLY=removed "$SCRIPT_DIR/fm-tasks-axi.sh" 'done' "$id" --note "$note" >/dev/null 2>&1; then
+    elif closed_err=$(FM_HANDOFF_CLOSE_REPLY=removed "$SCRIPT_DIR/fm-tasks-axi.sh" 'done' "$id" --note "$note" 2>&1 >/dev/null); then
       printf 'dropped: %s\n' "$id"
+      # A dropped row's ask settlement (bin/fm-asks.sh) is relayed on stderr,
+      # so a Sunita strike or a Sapna settlement that failed reaches a person.
+      printf '%s\n' "$closed_err" | grep -E '^(ask |fm-asks: |fm-tasks-axi: .* its ask was not settled)' >&2 || true
     else
       printf 'failed: %s\n' "$id"
       rc=1
