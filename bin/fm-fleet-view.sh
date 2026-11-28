@@ -16,8 +16,10 @@
 # and per secondmate child (the home summary's endpoints rows), one line per
 # live captain call, and counts for the rest. A captain call is live by the
 # snapshot's own classification - a local row's captain_actionable, and a
-# secondmate's backlog captain-hold whose hold_bucket is "live" - the same rows
-# Bearings shows as Captain's Call
+# secondmate's backlog captain-hold whose hold_bucket is "live" - the same
+# predicate Bearings uses for Captain's Call. It lists each live call on its own
+# line: it does not fold a Batch: group into one row, so a group's members that
+# are not live yet appear only in Bearings
 # (fork patch, docs/fork-decisions/2026-11-28-helm-quiet-output.md).
 set -u
 

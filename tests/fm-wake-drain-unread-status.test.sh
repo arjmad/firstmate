@@ -298,24 +298,37 @@ test_long_multibyte_status_line_is_cut_on_a_character() {
     pass "skip: no UTF-8 locale or iconv to check a multibyte cut"
     return 0
   fi
-  dir=$(make_case long-multibyte-cap)
-  state="$dir/state"
-  out="$dir/drain.out"
-  status="$state/task-mb.status"
-  LC_ALL=$utf8 prime_cursor "$state" "$status"
-  # One ASCII byte first, so a byte-wise cut at an even offset lands mid-character.
-  printf 'note: x%s\n' "$(printf '\303\251%.0s' $(seq 1 300))" >> "$status"
-  append_wake "$state" signal task-mb.status "signal: task-mb.status" \
-    || fail "queueing the multibyte status signal failed"
-  LC_ALL=$utf8 FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "drain failed on a multibyte status line"
-  line=$(grep -a -F 'task-mb.status: note: x' "$out") || fail "the annotation dropped the multibyte line: $(cat "$out")"
-  printf '%s' "$line" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 \
-    || fail "the annotation cut split a multibyte character"
-  assert_contains "$line" " [truncated] (full log: $status)" "the multibyte annotation was not cut with its log path"
-  line=$(grep -a -F 'task-mb note: x' "$out") || fail "UNREAD STATUS dropped the multibyte line: $(cat "$out")"
-  printf '%s' "$line" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 \
-    || fail "the UNREAD STATUS cut split a multibyte character"
-  pass "a long multibyte status line is cut on a character boundary in both surfaces"
+  # The locale comes from LC_ALL, or from LANG alone with LC_ALL unset.
+  local mode
+  for mode in lc-all lang; do
+    dir=$(make_case "long-multibyte-cap-$mode")
+    state="$dir/state"
+    out="$dir/drain.out"
+    status="$state/task-mb.status"
+    LC_ALL=$utf8 prime_cursor "$state" "$status"
+    # One ASCII byte first, so a byte-wise cut at an even offset lands mid-character.
+    printf 'note: x%s\n' "$(printf '\303\251%.0s' $(seq 1 300))" >> "$status"
+    append_wake "$state" signal task-mb.status "signal: task-mb.status" \
+      || fail "queueing the multibyte status signal failed"
+    if [ "$mode" = lc-all ]; then
+      LC_ALL=$utf8 FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" 2> "$dir/drain.err" \
+        || fail "drain failed on a multibyte status line ($mode)"
+    else
+      env -u LC_ALL -u LC_CTYPE LANG="$utf8" FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" 2> "$dir/drain.err" \
+        || fail "drain failed on a multibyte status line ($mode)"
+    fi
+    if grep -F setlocale "$dir/drain.err" >/dev/null; then
+      fail "the cut changed to a locale it could not load ($mode): $(cat "$dir/drain.err")"
+    fi
+    line=$(grep -a -F 'task-mb.status: note: x' "$out") || fail "the annotation dropped the multibyte line ($mode): $(cat "$out")"
+    printf '%s' "$line" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 \
+      || fail "the annotation cut split a multibyte character ($mode)"
+    assert_contains "$line" " [truncated] (full log: $status)" "the multibyte annotation was not cut with its log path ($mode)"
+    line=$(grep -a -F 'task-mb note: x' "$out") || fail "UNREAD STATUS dropped the multibyte line ($mode): $(cat "$out")"
+    printf '%s' "$line" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 \
+      || fail "the UNREAD STATUS cut split a multibyte character ($mode)"
+  done
+  pass "a long multibyte status line is cut on a character boundary in both surfaces, from LC_ALL or LANG"
 }
 
 test_snapshot_does_not_ack_a_later_append() {
