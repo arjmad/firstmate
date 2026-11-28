@@ -233,7 +233,19 @@ test_captain_answer_settles_the_ask() {
     FM_ASKS_HANDOFF="$home/handoff.sh" "$ROOT/bin/fm-captain-hold.sh" answer plain-call --decision-file "$home/quote.txt" \
     >/dev/null 2>"$home/err" || fail "the quoting answer was refused: $(cat "$home/err")"
   assert_equals 0 "$(calls "$home")" "an Asked: line quoted in his words settled an untagged call"
-  pass "a closing captain answer settles the call's ask with his first line, and his quoted words tag nothing"
+  # A board's reconcile note that quotes an Asked: line keeps the row's own ask.
+  captain() { FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-captain-hold.sh" "$@"; }
+  captain hold note-call --title "Ask Sapna or wait" --reason "ask or wait" >/dev/null || fail "could not hold note-call"
+  tasks "$home" asked note-call sapna 1794541457-real >/dev/null || fail "could not tag note-call"
+  captain bind board-src >/dev/null || fail "could not bind the board source"
+  printf 'note-call\n' | captain reconcile-requests --source-id board-src --source "captured board result" >/dev/null \
+    || fail "could not request the reconcile"
+  printf 'Still open.\nAsked: sapna 2026-11-20 1794541457-quoted\n' > "$home/note.txt"
+  captain reconcile note note-call --note-file "$home/note.txt" >/dev/null 2>"$home/err" \
+    || fail "the reconcile note was refused: $(cat "$home/err")"
+  assert_equals "sapna $TODAY 1794541457-real" "$(tasks "$home" asked note-call)" "a quoted Asked: line in a reconcile note became the row's ask"
+  pass "a closing captain answer settles the call's ask with his first line, and quoted words in it or a reconcile note tag nothing"
 }
 
 fm_test_run \
