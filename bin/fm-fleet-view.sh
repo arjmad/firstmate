@@ -92,7 +92,6 @@ if [ "$MODE" = compact ]; then
     | ([.backlog.records[]? | select(.structured and .hold_bucket != null and .hold_bucket != "live")] | length) as $deferred
     | ([.backlog.records[]? | select(.state == "done")] | length) as $done
     | ([$workers[] | (.hints.open_decisions // []) | length] | add // 0) as $worker_decisions
-    | ([$mates[] | (.decisions_open // [])[] | select(live_mate_call | not)] | length) as $mate_decisions
     | (waiting_unheld | length) as $unheld
     | "Fleet \(.generated) - \($workers | length) worker(s), \(($mates | length) + ($bare_mates | length)) secondmate(s) with \($children) child(ren), \(($calls | length) + ($mate_calls | length)) live captain call(s)"
       + (if $mate_decisions_omitted > 0 then " (\($mate_decisions_omitted) secondmate decision(s) past the summary bound unclassified)" else "" end),
@@ -103,6 +102,8 @@ if [ "$MODE" = compact ]; then
       (if (($mates | length) + ($bare_mates | length)) > 0 then "secondmates (id | state | ledger | queued; children: id | repo | state | PR | last status):" else empty end),
       ($mates[] as $m
        | "  \($m.id) | \($m.current.state // "unknown") | \($m.freshness.status // "unknown") | \($m.counts.queued // 0) queued"
+         + ([($m.decisions_open // [])[] | select(live_mate_call | not)] | length
+            | if . > 0 then " | \(.) open worker decision(s)" else "" end)
          + (if $m.current.reason != null then " | \($m.current.reason | short(100))" else "" end),
          (($m.endpoints // [])[]
           | "    \($m.id)/\(.id) | \(dash(.repo)) | \(.state // "unknown") | \(dash(.pr_url)) | \(age(child_age($m; .))) ago"),
@@ -112,7 +113,7 @@ if [ "$MODE" = compact ]; then
       (if (($calls | length) + ($mate_calls | length)) > 0 then "captain calls (id | title | question):" else empty end),
       ($calls[] | "  \(.id) | \(dash(.title) | short(70)) | \(dash(.hold_reason) | short(120))"),
       ($mate_calls[] | "  \(.owner)/\(.id) | \(dash(.summary) | short(70)) | \(dash(.reason) | short(120))"),
-      "counts for this home: \($queued) queued (\($unheld) unheld \($unheld_days)d+), \($deferred) captain hold(s) blocked, dated or aged, \($worker_decisions + $mate_decisions) open worker decision(s), \($done) done, \((.scout_reports // []) | length) scout report(s)",
+      "counts for this home: \($queued) queued (\($unheld) unheld \($unheld_days)d+), \($deferred) captain hold(s) blocked, dated or aged, \($worker_decisions) open worker decision(s), \($done) done, \((.scout_reports // []) | length) scout report(s)",
       "more: bin/fm-fleet-view.sh (full view), bin/fm-bearings-snapshot.sh (captain questions in full)"
   '
   exit $?

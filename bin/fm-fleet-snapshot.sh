@@ -1220,7 +1220,7 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
           repo:(([$backlog.records[]? | select(.id == $id) | .repo][0]
                  // ((.project // null) | if . == null then null else split("/") | last end))
                 | if . == null then null else trunc(120) end),
-          pr_url:((.pr.url // null) | if . == null then null else trunc(240) end),
+          pr_url:(.pr.url // null),
           status_age_seconds:(.paths.status_log.last_event.age_seconds // null),
           endpoint:(.endpoint + {target:((.endpoint.target // null) | if . == null then null else trunc(240) end)})}][:$child_n]),
         counts:{

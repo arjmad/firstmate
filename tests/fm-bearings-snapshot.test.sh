@@ -3873,7 +3873,10 @@ test_compact_fleet_view_matches_bearings_calls() {
   n_bearings=$(printf '%s' "$json" | jq '.decisions_open | length')
   [ "$n_view" = "$n_bearings" ] && [ "$n_view" -eq 2 ] \
     || fail "compact view shows $n_view captain call(s), Bearings $n_bearings: $view"
-  assert_contains "$view" "  mate | captain_decision | fresh | 1 queued" "compact view lacks the secondmate line with its queue count"
+  assert_contains "$view" "  mate | captain_decision | fresh | 1 queued | 1 open worker decision(s)" \
+    "compact view lacks the secondmate line with its queue and decision counts"
+  assert_contains "$view" "counts for this home: 4 queued (0 unheld 7d+), 1 captain hold(s) blocked, dated or aged, 0 open worker decision(s)," \
+    "compact counts for this home include another home's rows"
   pass "the compact fleet view lists workers, secondmate children and the same live captain calls as Bearings"
 }
 
