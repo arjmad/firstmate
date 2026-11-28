@@ -43,9 +43,10 @@
 # drops the ask the same turn. A sapna ask with no envelope id, an envelope
 # the script cannot find, or a failed send prints a line saying Nova was not
 # told, and the command exits 1. For sunita it sends nothing anywhere: it
-# prints the line naming the list item to strike. A settled ask is recorded
-# under state/asks/<row-id>.settled with its `Asked:` value, so a replayed
-# close never tells Nova twice, while a reopened row asked again (a new value)
+# prints the line naming the list item to strike, again on every replay,
+# since that line is its only signal. A settled Sapna ask is recorded under
+# state/asks/<row-id>.settled with its `Asked:` value, so a replayed close
+# never tells Nova twice, while a reopened row asked again (a new value)
 # settles again. FM_HANDOFF_CLOSE_REPLY=skip (a forced teardown) settles
 # nothing. bin/fm-captain-hold.sh runs it too when an answer closes a call.
 #
@@ -233,7 +234,6 @@ command_settle() {
     sunita)
       printf 'ask %s to Sunita (asked %s) closed; nothing is sent outside the fleet. Strike %s on data/sunita-list.md.\n' \
         "$id" "$date" "$([ -n "$ref" ] && printf 'item %s' "$ref" || printf 'its item')"
-      record_settled "$marker" "sunita list ${ref:--}; nothing sent"
       return 0
       ;;
     sapna) ;;
