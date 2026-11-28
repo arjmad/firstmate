@@ -9,6 +9,7 @@
 # parent measurements, pending a refresh from green CI.
 # This fork keeps the larger of that figure and the fork's own CI hint for every
 # script both measured, and the fork's hint for its fork-only scripts.
+# fm-lint.test (fork run 46165577287 attempt 1) and fm-pr-merge (fork run 46082294425) are fork CI samples.
 path	duration_ms
 tests/fm-afk-contract.test.sh	15688
 tests/fm-afk-inject-e2e.test.sh	42068
