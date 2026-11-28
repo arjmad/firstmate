@@ -470,7 +470,8 @@ print_unread_status_section() {
   while IFS=$(printf '\t') read -r task line; do
     [ -n "$task" ] || continue
     [ -n "$line" ] || continue
-    line="$task $line"
+    fm_cap_status_line_var "$line" "$STATE/$task.status"
+    line="$task $FM_LINE_CAP_LINE"
     if [ "$shown" -eq 0 ]; then
       printf 'UNREAD STATUS (new since last drain, not re-printed after this presentation):\n' || return 1
     fi

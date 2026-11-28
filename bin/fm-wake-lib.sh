@@ -3803,7 +3803,9 @@ EOF
       if [ "$mode" = historical ]; then
         prefix="$prefix; historical / not necessarily the triggering event"
       fi
-      line="$prefix: $status_key: $event_line"
+      # The caller sources bin/fm-line-cap-lib.sh, which owns the cut.
+      fm_cap_status_line_var "$event_line" "$path"
+      line="$prefix: $status_key: $FM_LINE_CAP_LINE"
       printf '%s\n' "$line" || return 1
     done <<EOF
 $FM_WAKE_UNREAD_LINES

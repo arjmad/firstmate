@@ -252,6 +252,42 @@ test_unread_output_over_cap_remains_recoverable() {
   pass "unread status over the former byte cap preserves every line"
 }
 
+# A long status line is cut to the shared status-line cap in both the queued
+# signal annotation and the UNREAD STATUS section, and each cut names the full
+# status log so the dropped tail stays one read away.
+test_long_status_line_is_capped_with_its_full_log_path() {
+  local dir state out status long tail_text line
+  dir=$(make_case long-line-cap)
+  state="$dir/state"
+  out="$dir/drain.out"
+  status="$state/task-long.status"
+  prime_cursor "$state" "$status"
+  tail_text='TAIL-ONLY-IN-THE-LOG'
+  long="note: $(printf 'word %.0s' $(seq 1 120))$tail_text"
+  printf '%s\n' "$long" >> "$status"
+  printf 'note: short line stays whole\n' >> "$status"
+  append_wake "$state" signal task-long.status "signal: task-long.status" \
+    || fail "queueing the long-line status signal failed"
+
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "drain failed on a long status line"
+
+  if grep -F "$tail_text" "$out" >/dev/null; then
+    fail "a long status line was printed whole: $(cat "$out")"
+  fi
+  line=$(grep -F 'unread wake-EVENT since last drain, not current state: task-long.status: note: word' "$out") \
+    || fail "the annotation dropped the long line: $(cat "$out")"
+  assert_contains "$line" " [truncated] (full log: $status)" "the cut annotation does not name the full log"
+  line=$(grep -F 'task-long note: word' "$out" | grep -v 'wake annotation') \
+    || fail "UNREAD STATUS dropped the long line: $(cat "$out")"
+  assert_contains "$line" " [truncated] (full log: $status)" "the cut UNREAD STATUS line does not name the full log"
+  [ "${#line}" -le $((220 + ${#status} + 40)) ] || fail "the UNREAD STATUS line is not capped: ${#line} characters"
+  grep -Fx 'task-long note: short line stays whole' "$out" >/dev/null \
+    || fail "a short UNREAD STATUS line was changed: $(cat "$out")"
+  grep -F 'task-long.status: note: short line stays whole' "$out" | grep -F 'full log' >/dev/null \
+    && fail "a short annotation line gained a full-log pointer: $(cat "$out")"
+  pass "a long status line is capped in the annotation and UNREAD STATUS, naming its full log"
+}
+
 test_snapshot_does_not_ack_a_later_append() {
   local dir state status first second
   dir=$(make_case snapshot-append)
@@ -456,6 +492,7 @@ test_signal_annotation_surfaces_every_unread_note_not_only_the_newest
 test_pending_reply_resolution_surfaces_once
 test_self_announced_pending_reply_close_still_surfaces
 test_unread_output_over_cap_remains_recoverable
+test_long_status_line_is_capped_with_its_full_log_path
 test_snapshot_does_not_ack_a_later_append
 test_retired_task_id_starts_new_status_unread
 test_weak_identity_still_presents_and_advances
