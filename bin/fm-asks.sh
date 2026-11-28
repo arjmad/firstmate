@@ -51,7 +51,10 @@
 #
 # The fleet-handoff script is FM_ASKS_HANDOFF, else
 # $HOME/code/skills/skills/fleet-handoff/scripts/fm-handoff.sh; it is given
-# FM_HANDOFF_FM_HOME=<this home>. FM_ASKS_TODAY (YYYY-MM-DD) overrides today's
+# FM_HANDOFF_FM_HOME=<this home>, and each call is bounded by
+# FM_ASKS_HANDOFF_TIMEOUT_SECS (default 60) through bin/fm-timeout-lib.sh, so
+# a hung call fails as "Nova was not told" instead of stalling a close that
+# holds a lock. FM_ASKS_TODAY (YYYY-MM-DD) overrides today's
 # date for tests.
 #
 # Exit status: 0 on success or nothing to do, 1 when a row could not be read
@@ -68,6 +71,8 @@ HANDOFF="${FM_ASKS_HANDOFF:-$HOME/code/skills/skills/fleet-handoff/scripts/fm-ha
 . "$SCRIPT_DIR/fm-backlog-owner-lib.sh"
 # shellcheck source=bin/fm-backlog-row-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-backlog-row-lib.sh"
+# shellcheck source=bin/fm-timeout-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-timeout-lib.sh"
 
 usage() {
   awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
@@ -183,7 +188,7 @@ outcome_text() {  # <id> <title> <how> <pr> <report> <note> <reason>
 
 command_settle() {
   local id=${1:-} how=${2:-} pr='' report='' note='' reason='' asked='' asked_given=0 title=''
-  local person date ref marker state out reply_id text
+  local person date ref marker state reply_id text
   [ -n "$id" ] && [ -n "$how" ] || die "usage: fm-asks.sh settle <row-id> done|removed [flags]"
   case "$how" in done|removed) ;; *) die "settle takes done or removed, not $how" ;; esac
   case "$id" in -*|*/*|.*) die "not a row id: $id" ;; esac
@@ -212,7 +217,7 @@ command_settle() {
   done
   [ "${FM_HANDOFF_CLOSE_REPLY:-}" != skip ] || return 0
   if [ "$asked_given" = 0 ]; then
-    read_row "$id" || { printf 'fm-asks: %s closed, but its row could not be read to settle an ask\n' "$id" >&2; return 1; }
+    read_row "$id" || { printf 'fm-asks: could not read %s after its close to check it for an ask to settle; check its Asked: line by hand\n' "$id" >&2; return 1; }
     asked=$(fm_backlog_row_field_of_body asked "$BODY")
     [ -n "$title" ] || title=$(row_title) || title=$id
   fi
@@ -242,25 +247,38 @@ command_settle() {
     printf 'fm-asks: ask %s to Sapna closed, but %s is missing, so Nova was not told about envelope %s; send the settlement by hand\n' "$id" "$HANDOFF" "$ref" >&2
     return 1
   fi
-  if ! out=$(FM_HANDOFF_FM_HOME="$FM_HOME" "$HANDOFF" sent "$ref" 2>&1); then
-    printf 'fm-asks: ask %s to Sapna closed, but envelope %s could not be read, so Nova was not told: %s\n' "$id" "$ref" "$(printf '%s' "$out" | head -n 1)" >&2
+  if ! handoff sent "$ref"; then
+    printf 'fm-asks: ask %s to Sapna closed, but envelope %s could not be read, so Nova was not told: %s\n' "$id" "$ref" "$(printf '%s' "${HANDOFF_ERR:-$HANDOFF_OUT}" | head -n 1)" >&2
     return 1
   fi
-  state=$(printf '%s\n' "$out" | head -n 1 | cut -f3)
+  state=$(printf '%s\n' "$HANDOFF_OUT" | head -n 1 | cut -f3)
   if [ "$state" = replied ]; then
     printf 'ask %s to Sapna closed; Nova already reported envelope %s, so nothing was sent\n' "$id" "$ref"
     record_settled "$marker" "nova already reported $ref"
     return 0
   fi
   text="$(outcome_text "$id" "$title" "$how" "$pr" "$report" "$note" "$reason"). Settle $ref by its state (fleet-handoff references/status-and-gotchas.md), then report this one."
-  if ! out=$(FM_HANDOFF_FM_HOME="$FM_HOME" "$HANDOFF" to-nova "Settled: $title" --kind reply --reply-to "$ref" \
-      --item "$id" --domain sapna --ask "$text" 2>&1); then
-    printf 'fm-asks: ask %s to Sapna closed, but the settlement to Nova failed, so Nova was not told about envelope %s: %s\n' "$id" "$ref" "$(printf '%s' "$out" | tail -n 1)" >&2
+  if ! handoff to-nova "Settled: $title" --kind reply --reply-to "$ref" --item "$id" --domain sapna --ask "$text"; then
+    printf 'fm-asks: ask %s to Sapna closed, but the settlement to Nova failed, so Nova was not told about envelope %s: %s\n' "$id" "$ref" "$(printf '%s' "${HANDOFF_ERR:-$HANDOFF_OUT}" | tail -n 1)" >&2
     return 1
   fi
-  reply_id=$(printf '%s\n' "$out" | sed -n 's/^handed //p' | head -n 1)
+  reply_id=$(printf '%s\n' "$HANDOFF_OUT" | sed -n 's/^handed //p' | head -n 1)
   printf 'ask %s to Sapna closed; told Nova on %s (reply to envelope %s)\n' "$id" "${reply_id:-a reply envelope}" "$ref"
   record_settled "$marker" "told nova on ${reply_id:-?} (reply to $ref)"
+}
+
+# One bounded fleet-handoff call: stdout to HANDOFF_OUT, stderr to HANDOFF_ERR.
+HANDOFF_OUT=
+HANDOFF_ERR=
+handoff() {  # <args...>
+  local secs=${FM_ASKS_HANDOFF_TIMEOUT_SECS:-60} err rc=0
+  case "$secs" in ''|*[!0-9]*) secs=60 ;; esac
+  err=$(mktemp "${TMPDIR:-/tmp}/fm-asks-err.XXXXXX") || return 1
+  HANDOFF_OUT=$(FM_HANDOFF_FM_HOME="$FM_HOME" fm_run_timed "$secs" "$HANDOFF" "$@" 2>"$err" </dev/null) || rc=$?
+  HANDOFF_ERR=$(cat "$err")
+  rm -f -- "$err"
+  [ "$rc" != 124 ] || HANDOFF_ERR="timed out after ${secs}s"
+  return "$rc"
 }
 
 record_settled() {  # <marker> <line>; the ask it settled is $asked

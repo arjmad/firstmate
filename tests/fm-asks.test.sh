@@ -181,11 +181,26 @@ test_close_paths_and_their_limits() {
   tasks "$home" add sap-noid "Ask Sapna, no envelope" --kind task --body "Asked: sapna 2026-11-20" >/dev/null
   tasks "$home" "done" sap-noid >/dev/null 2>"$home/err" || fail "done sap-noid failed"
   assert_contains "$(cat "$home/err")" "has no envelope id" "an ask with no envelope did not warn"
+  # A hung handoff call is bounded and reads as not told; a stderr line before
+  # the record never hides a reported envelope.
+  tasks "$home" add sap-hang "Ask Sapna, hung" --kind task --body "Asked: sapna 2026-11-20 1794000000-h" >/dev/null
+  printf 'sent\n' > "$home/sent-state/1794000000-h"
+  printf '#!/usr/bin/env bash\nexec sleep 30\n' > "$home/hang.sh"; chmod +x "$home/hang.sh"
+  FM_ASKS_HANDOFF="$home/hang.sh" FM_ASKS_HANDOFF_TIMEOUT_SECS=1 FM_HOME="$home" "$ROOT/bin/fm-tasks-axi.sh" "done" sap-hang \
+    >/dev/null 2>"$home/err" || fail "a hung settlement changed the close's status"
+  assert_contains "$(cat "$home/err")" "Nova was not told: timed out after 1s" "a hung handoff call was not bounded"
+  tasks "$home" add sap-warn "Ask Sapna, warned" --kind task --body "Asked: sapna 2026-11-20 1794000000-w" >/dev/null
+  printf 'replied\n' > "$home/sent-state/1794000000-w"
+  printf '#!/usr/bin/env bash\necho "fm-handoff: a warning" >&2\nexec "%s" "$@"\n' "$home/handoff.sh" > "$home/warn.sh"; chmod +x "$home/warn.sh"
+  FM_ASKS_HANDOFF="$home/warn.sh" FM_HOME="$home" "$ROOT/bin/fm-tasks-axi.sh" "done" sap-warn >/dev/null 2>"$home/err" \
+    || fail "done sap-warn failed"
+  assert_contains "$(cat "$home/err")" "Nova already reported envelope 1794000000-w" "a stderr line hid the reported state"
+  : > "$home/handoff.log"
   # A forced close settles nothing.
   tasks "$home" add sap-skip "Ask Sapna, forced" --kind task --body "Asked: sapna 2026-11-20 1794000000-s" >/dev/null
   printf 'sent\n' > "$home/sent-state/1794000000-s"
   FM_HANDOFF_CLOSE_REPLY=skip tasks "$home" "done" sap-skip >/dev/null 2>&1 || fail "done sap-skip failed"
-  assert_equals 2 "$(calls "$home")" "a skipped close settled the ask"
+  assert_equals 0 "$(calls "$home")" "a skipped close settled the ask"
   # The prune's drop settles as removed, with its note as the reason.
   tasks "$home" add sap-prune "Ask Sapna, pruned" --kind task --body "Asked: sapna 2026-11-20 1794000000-p" >/dev/null
   printf 'sent\n' > "$home/sent-state/1794000000-p"
