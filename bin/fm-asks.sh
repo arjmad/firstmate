@@ -48,7 +48,10 @@
 # since that line is its only signal. A settled Sapna ask is recorded under
 # state/asks/<row-id>.settled with its `Asked:` value, so a replayed close
 # never tells Nova twice, while a reopened row asked again (a new value)
-# settles again. FM_HANDOFF_CLOSE_REPLY=skip (a forced teardown) settles
+# settles again. The record is claimed ("<date> sending") before the send, so
+# a second close at the same time sends nothing, and a send that timed out
+# keeps its claim: a replay then sends nothing and says to check
+# `fm-handoff.sh sent` by hand. FM_HANDOFF_CLOSE_REPLY=skip (a forced teardown) settles
 # nothing. bin/fm-captain-hold.sh runs it too when an answer closes a call.
 #
 # The fleet-handoff script is FM_ASKS_HANDOFF, else
@@ -227,7 +230,8 @@ command_settle() {
   [ -n "$title" ] || title=$id
   read -r person date ref <<<"$asked"
   marker="$STATE/asks/$id.settled"
-  if [ -f "$marker" ] && [ "$(sed -n 2p "$marker")" = "asked=$asked" ]; then
+  if [ -f "$marker" ] && [ "$(sed -n 2p "$marker")" = "asked=$asked" ] \
+    && [ "$(head -n 1 "$marker" | cut -d' ' -f2)" != sending ]; then
     printf 'ask %s already settled: %s\n' "$id" "$(head -n 1 "$marker")"
     return 0
   fi
@@ -248,7 +252,26 @@ command_settle() {
     printf 'fm-asks: ask %s to Sapna closed, but %s is missing, so Nova was not told about envelope %s; send the settlement by hand\n' "$id" "$HANDOFF" "$ref" >&2
     return 1
   fi
+  # Claim the ask before any send, so two closes at once, or a replay after a
+  # send that timed out and may have landed, never tell Nova twice.
+  if [ -f "$marker" ]; then
+    if [ "$(sed -n 2p "$marker")" = "asked=$asked" ]; then
+      printf 'fm-asks: a settlement of ask %s to Nova started on %s and did not finish, so nothing was sent; check fm-handoff.sh sent for a Settled reply to envelope %s before sending one by hand, then remove %s\n' \
+        "$id" "$(head -n 1 "$marker" | cut -d' ' -f1)" "$ref" "$marker" >&2
+      return 1
+    fi
+    rm -f -- "$marker"  # an earlier ask's record: this re-ask settles again
+  fi
+  mkdir -p "${marker%/*}" 2>/dev/null || true
+  if ! (set -o noclobber; printf '%s sending\nasked=%s\n' "$(today)" "$asked" > "$marker") 2>/dev/null; then
+    if [ -e "$marker" ]; then
+      printf 'ask %s to Sapna is being settled by another close at the same time; nothing was sent from this one\n' "$id"
+      return 0
+    fi
+    printf 'fm-asks: could not record %s; a replayed close may settle it again\n' "$marker" >&2
+  fi
   if ! handoff sent "$ref"; then
+    rm -f -- "$marker"
     printf 'fm-asks: ask %s to Sapna closed, but envelope %s could not be read, so Nova was not told: %s\n' "$id" "$ref" "$(printf '%s' "${HANDOFF_ERR:-$HANDOFF_OUT}" | head -n 1)" >&2
     return 1
   fi
@@ -262,9 +285,11 @@ command_settle() {
   if ! handoff to-nova "Settled: $title" --kind reply --reply-to "$ref" --item "$id" --domain sapna --ask "$text"; then
     case "$HANDOFF_ERR" in
       'timed out after '*)
-        # The envelope may have landed before the bound: look before resending.
+        # The envelope may have landed before the bound: the claim stays, so
+        # a replay sends nothing, and a person looks before resending.
         printf 'fm-asks: ask %s to Sapna closed, but the settlement to Nova %s, so it may or may not have landed; check fm-handoff.sh sent for a Settled reply to envelope %s before sending one by hand\n' "$id" "$HANDOFF_ERR" "$ref" >&2 ;;
       *)
+        rm -f -- "$marker"
         printf 'fm-asks: ask %s to Sapna closed, but the settlement to Nova failed, so Nova was not told about envelope %s: %s\n' "$id" "$ref" "$(printf '%s' "${HANDOFF_ERR:-$HANDOFF_OUT}" | tail -n 1)" >&2 ;;
     esac
     return 1

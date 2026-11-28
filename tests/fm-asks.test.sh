@@ -198,7 +198,12 @@ test_close_paths_and_their_limits() {
     >/dev/null 2>"$home/err" || fail "a hung send changed the close's status"
   assert_contains "$(cat "$home/err")" "timed out after 1s, so it may or may not have landed; check fm-handoff.sh sent" \
     "a hung send did not say to check before resending"
-  [ ! -e "$home/state/asks/sap-hang2.settled" ] || fail "a hung send was recorded as settled"
+  # Its claim stays, so a replay with a working handoff sends nothing and says to look first.
+  : > "$home/handoff.log"
+  FM_HOME="$home" "$ROOT/bin/fm-tasks-axi.sh" "done" sap-hang2 >/dev/null 2>"$home/err" || fail "a replay after a hung send failed"
+  assert_equals 0 "$(calls "$home")" "a replay after a send that timed out told Nova again"
+  assert_contains "$(cat "$home/err")" "did not finish, so nothing was sent; check fm-handoff.sh sent" "the replay did not say to check by hand"
+  [ ! -e "$home/state/asks/sap-hang.settled" ] || fail "a hung read of the envelope kept a claim, so a retry could not send"
   tasks "$home" add sap-warn "Ask Sapna, warned" --kind task --body "Asked: sapna 2026-11-20 1794000000-w" >/dev/null
   printf 'replied\n' > "$home/sent-state/1794000000-w"
   printf '#!/usr/bin/env bash\necho "fm-handoff: a warning" >&2\nexec "%s" "$@"\n' "$home/handoff.sh" > "$home/warn.sh"; chmod +x "$home/warn.sh"
