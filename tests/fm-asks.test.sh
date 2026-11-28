@@ -245,6 +245,15 @@ test_captain_answer_settles_the_ask() {
   captain reconcile note note-call --note-file "$home/note.txt" >/dev/null 2>"$home/err" \
     || fail "the reconcile note was refused: $(cat "$home/err")"
   assert_equals "sapna $TODAY 1794541457-real" "$(tasks "$home" asked note-call)" "a quoted Asked: line in a reconcile note became the row's ask"
+  # A plain note adds no copy of the row's ask.
+  printf 'note-call\n' | captain reconcile-requests --source-id board-src --source "captured board result" >/dev/null \
+    || fail "could not request the second reconcile"
+  printf 'Still open, nothing new.\n' > "$home/note2.txt"
+  captain reconcile note note-call --note-file "$home/note2.txt" >/dev/null 2>"$home/err" \
+    || fail "the plain reconcile note was refused: $(cat "$home/err")"
+  assert_equals 1 "$(grep -c "^  Asked: sapna $TODAY 1794541457-real\$" "$home/data/backlog.md")" \
+    "the row's ask is not one line after two reconcile notes"
+  assert_equals "sapna $TODAY 1794541457-real" "$(tasks "$home" asked note-call)" "a plain reconcile note changed the row's ask"
   pass "a closing captain answer settles the call's ask with his first line, and quoted words in it or a reconcile note tag nothing"
 }
 

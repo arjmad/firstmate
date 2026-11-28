@@ -2953,12 +2953,17 @@ reconcile_note() {
   stamp=${FM_CAPTAIN_HOLD_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
   tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-note.XXXXXX") \
     || fail "cannot stage the reconcile note"
-  new_body=$(printf '%s\n\nCaptain hold reconciled: %s\n%s\n%s\n' "$body" "$stamp" "$marker" "$note")
   # The note lands below the row's fields, so a quoted `Asked:` line in it
-  # would read as the row's ask and settle the wrong envelope at close: keep
-  # the row's own value (or `-`) after it, the one field whose misread sends.
-  asked=$(fm_backlog_row_field_of_body asked "$body")
-  if [ -n "$asked" ] || printf '%s\n' "$note" | grep -Eq "$(fm_backlog_row_field_pattern asked)"; then
+  # would read as the row's ask and settle the wrong envelope at close: then
+  # move the row's own value (or `-`) after it, the one field whose misread
+  # sends.
+  asked=
+  if printf '%s\n' "$note" | grep -Eq "$(fm_backlog_row_field_pattern asked)"; then
+    asked=$(fm_backlog_row_field_of_body asked "$body")
+    body=$(fm_backlog_row_field_body_without asked "$body")
+  fi
+  new_body=$(printf '%s\n\nCaptain hold reconciled: %s\n%s\n%s\n' "$body" "$stamp" "$marker" "$note")
+  if printf '%s\n' "$note" | grep -Eq "$(fm_backlog_row_field_pattern asked)"; then
     new_body=$(fm_backlog_row_field_body_append asked "$new_body" "${asked:--}")
   fi
   if ! printf '%s\n' "$new_body" > "$tmp"; then
