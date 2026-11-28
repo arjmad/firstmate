@@ -236,7 +236,7 @@ cmd_check() {
     fi
   fi
   unread=$(still_unread)
-  if [ -n "$COPY" ]; then
+  if [ -n "$COPY" ] && [ -n "$(unread_ranges "$PENDING" "$(line_count "$COPY")" range)" ]; then
     reason="[digest-read] this session's start digest was cut to a preview, so its captain rulings, learnings, and fleet state are not in context yet (AGENTS.md section 3)."
   else
     reason="[digest-read] this session's start digest printed only the short form of its supervision operating instructions, so the full rules are not in context yet."

@@ -1300,8 +1300,8 @@ data/backlog.md or state/*.status.
 
 It shortens these; read one only when this turn needs it:
   - a worker's full record or status log: state/<id>.meta, state/<id>.status,
-  - held rows that are not live captain calls: $HELD_LIST_COMMAND,
-  - ready rows: bin/fm-tasks-axi.sh ready; a task body: bin/fm-tasks-axi.sh show <id> --full,
+  - held rows that are not live captain calls, ready rows, and task bodies: the
+    commands the backlog listing below names, where it counted them,
   - orphan status logs (named below) and data/projects.md, data/secondmates.md.
 Also go to a source when this digest flagged it ABSENT or corrupt, when NETWORK
 CHECKS are still IN PROGRESS (bin/fm-startup-network.sh report), or when a

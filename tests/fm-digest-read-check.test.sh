@@ -352,6 +352,8 @@ test_supervision_copy_is_required_whatever_the_digest_size() {
   run_record "$(payload "$SID" Read "$COPY")"
   [ -f "$PENDING" ] || fail "reading the digest alone disarmed the supervision copy's read"
   expect_deny_doc "Bash with only the digest read" "$(payload "$SID" Bash)"
+  jq -e --arg copy "$COPY" '.systemMessage | (contains("cut to a preview") or contains($copy)) | not' "$ERR" >/dev/null 2>&1 \
+    || fail "the deny message still asks for a digest already read in full: $(cat "$ERR")"
   run_record "$(payload "$SID" Read "$DOC")"
   [ ! -e "$PENDING" ] || fail "reading both copies did not disarm"
 
