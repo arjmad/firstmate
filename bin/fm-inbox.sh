@@ -541,6 +541,9 @@ silent_ack_presented() {
   # The drain holds outcomes back while an away record exists.
   [ "$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$FM_ROOT/bin/fm-afk-contract.sh" mode 2>/dev/null)" != away ] \
     || return 1
+  # The drain's own read of the store must succeed, or it would skip the row.
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$FM_ROOT/bin/fm-branch-outcome.sh" present >/dev/null 2>&1 \
+    || return 1
   pid=$(sed -n '1p' "$STATE/.lock" 2>/dev/null) || return 1
   case "$pid" in ''|*[!0-9]*) return 1 ;; esac
   kill -0 "$pid" 2>/dev/null || return 1
@@ -587,6 +590,9 @@ silent_ack_note() {  # <id> <summary>
 finish_note_result() {  # <outcome> <id> <request-id> <json> <strict-exit> <summary>
   local outcome=$1 id=$2 request_id=$3 json=$4 strict=$5 summary=$6
   local announced=0 acknowledged=0 path="$INBOX/$id.note" rc=0 silent=0 saved
+  # A clear closed its key before it was published (queue_note), so no repeat
+  # slips in between; this second, idempotent pass reports a clear that could
+  # not be recorded, which is then announced.
   local cleared=1
   saved=$(note_path "$id") && { close_alert_for_note "$saved" "$id" || cleared=0; }
   # A plain note that is an opted-in green capture note is landed instead of
@@ -656,6 +662,7 @@ publish_from_reservation() {  # <request-id> <source> <body> <extra>
   if [ ! -f "$INBOX/$id.note" ] && [ ! -f "$INBOX/handled/$id.note" ]; then
     tmp=$(mktemp "$INBOX/.staging-XXXXXX")
     write_note_file "$tmp" "$id" "$source" "$body" "$extra" "$request_id"
+    close_alert_for_note "$tmp" "$id" || :
     mv "$tmp" "$NOTE_DEST/$id.note"
   fi
   printf '%s\n' "$id"
@@ -693,6 +700,7 @@ queue_note() {
       finish_note_result replay "$id" "$request_id" "$json" "$strict" "$summary"
       return $?
     fi
+    close_alert_for_note "$tmp" "$id" || :
     mv "$tmp" "$NOTE_DEST/$id.note"
     summary=$(note_summary_from_body "$body")
     finish_note_result created "$id" "$request_id" "$json" "$strict" "$summary"
@@ -703,6 +711,7 @@ queue_note() {
   staging_name=$(basename "$tmp")
   id="$(date +%s)-${staging_name#.staging-}"
   write_note_file "$tmp" "$id" "$source" "$body" "$extra" ""
+  close_alert_for_note "$tmp" "$id" || :
   mv "$tmp" "$NOTE_DEST/$id.note"
   summary=$(note_summary_from_body "$body")
   finish_note_result created "$id" "" "$json" "$strict" "$summary"

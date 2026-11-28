@@ -971,6 +971,10 @@ printf 'not json\n' >"$home/state/branch-outcomes.jsonl"
 out=$(run_inbox "$home" note --no-action -- "digest") || fail "a store-fault no-action note should succeed"
 assert_equals "1" "$(count_wakes "$home")" "a failed outcome append must wake firstmate"
 assert_equals "1" "$(count_notes "$home")" "a failed outcome append leaves the note pending"
+home=$(primary_home no-action-bad-marker)
+printf 'x\n' >"$home/state/.branch-outcomes-processed"
+out=$(run_inbox "$home" note --no-action -- "digest") || fail "a bad-marker no-action note should succeed"
+assert_equals "1" "$(count_wakes "$home")" "a store the drain cannot present must wake firstmate"
 pass "a no-action note whose outcome cannot be recorded wakes firstmate"
 
 home=$(primary_home alert-sequence)
