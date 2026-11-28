@@ -998,6 +998,20 @@ fresh=$(note_id_of "$(run_inbox "$home" note --alert-key "$key" -- "canary: walm
 assert_equals "1" "$(wakes_for "$home" "$fresh")" "a silent clear still closes the key"
 pass "a repeat alert is silent only while its key is acknowledged, open, and less than a day old"
 
+home=$(primary_home alert-clear-order)
+key=canary:order
+old=$(note_id_of "$(run_inbox "$home" note --alert-key "$key" -- "canary: order check failing")")
+clear=$(note_id_of "$(run_inbox "$home" note --request-id clear-1 --alert-key "$key" --alert-clear -- "recovered")")
+run_inbox "$home" drain --ack "$old" "$clear" >/dev/null
+sleep 1.1  # the next alert is raised in a later second than the clear
+new=$(note_id_of "$(run_inbox "$home" note --alert-key "$key" -- "canary: order check failing")")
+assert_equals "1" "$(wakes_for "$home" "$new")" "acknowledging an alert older than its clear must not open the key"
+run_inbox "$home" drain --ack "$new" >/dev/null
+run_inbox "$home" note --request-id clear-1 --alert-key "$key" --alert-clear -- "recovered" >/dev/null
+repeat=$(note_id_of "$(run_inbox "$home" note --alert-key "$key" -- "canary: order check failing")")
+assert_equals "0" "$(wakes_for "$home" "$repeat")" "replaying an earlier clear must not close a key a later alert opened"
+pass "a clear closes only alerts raised before it, and replaying it changes nothing"
+
 home=$(primary_home alert-usage)
 if out=$(run_inbox "$home" note --alert-clear -- "recovered" 2>&1); then
   fail "--alert-clear without a key should be refused"
