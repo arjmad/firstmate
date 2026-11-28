@@ -17,35 +17,47 @@
 # .claude/settings.json invokes it with --claude, and only the tracked Claude
 # settings register the check and record hooks. Other harnesses keep the cue.
 #
+# A full session start also saves the supervision operating instructions
+# beside the digest and prints only their short form, so that copy must be
+# read in full too, whatever the digest's size (fork patch,
+# docs/fork-decisions/2026-11-28-short-reemit-and-supervision-pointer.md).
+#
 # Usage:
-#   fm-digest-read-check.sh arm <session-id> <digest-copy>
+#   fm-digest-read-check.sh arm <session-id> <digest-copy> [<supervision-copy>]
 #       Called by fm-sessionstart-run.sh after it saved the digest it printed.
 #       Arms the session when the copy is larger than the spill threshold
 #       (FM_DIGEST_SPILL_BYTES, default 10000 characters, Claude Code's hook
 #       output cap), replacing any earlier arm of the same session, so a
-#       post-compaction re-emit must be read again. Also prunes other sessions'
-#       records older than two days. Prints nothing; always exits 0.
+#       post-compaction re-emit must be read again. A supervision copy, when
+#       given and present, is required on its own, so it arms the session even
+#       when the digest fits inline. Also prunes other sessions' records older
+#       than two days. Prints nothing; always exits 0.
 #   <PreToolUse JSON on stdin> | fm-digest-read-check.sh check --claude
 #       ALLOW (exit 0, no output) when the session is not armed, when the tool
-#       is Read on the digest copy or on this session's saved hook output that
-#       holds exactly this digest, when FM_ALLOW_UNREAD_DIGEST=1, outside a
-#       genuine primary home, and on malformed transport or missing jq.
+#       is Read on the digest copy, on this session's saved hook output that
+#       holds exactly this digest, or on the required supervision copy, when
+#       FM_ALLOW_UNREAD_DIGEST=1, outside a genuine primary home, and on
+#       malformed transport or missing jq.
 #       DENY (exit 2, Claude deny object on stderr, stdout empty) otherwise,
-#       naming the copy and the lines still unread.
+#       naming each required copy and the lines still unread in it.
 #   <PostToolUse JSON on stdin> | fm-digest-read-check.sh record
 #       After a successful Read of an accepted path, records the lines it
 #       covered (offset, default 1; limit, default 2000) and disarms the
-#       session once every line of the copy is covered. Prints nothing.
+#       session once every line of every required copy is covered. Prints
+#       nothing.
 #   fm-digest-read-check.sh limits
 #       Prints `spill_threshold_bytes=<n>` (the arm threshold above) and
 #       `read_chunk_lines=<n>` (the offset/limit chunk the deny message asks
 #       for), one per line, so bin/fm-startup-memory-budget.sh measures a saved
 #       digest against the same numbers this check enforces.
 #
-# State: $STATE/.digest-read/<session-id>.txt is the saved digest and
-# $STATE/.digest-read/<session-id>.pending the arm record (one `range S E` line
-# per covered read). A missing copy disarms (fail open), so a cleaned state
-# directory can never lock a session out of its tools.
+# State: $STATE/.digest-read/<session-id>.txt is the saved digest,
+# <session-id>.supervision.md the saved supervision instructions, and
+# <session-id>.pending the arm record: a `copy <path>` line when the digest
+# spilled, a `doc <path>` line when the supervision copy is required, and one
+# `range S E` (digest) or `docrange S E` (supervision copy) line per covered
+# read. A missing copy is dropped from the requirement (fail open), so a
+# cleaned state directory can never lock a session out of its tools.
 set -u
 
 usage() {
@@ -79,19 +91,26 @@ spill_threshold() {
 }
 
 cmd_arm() {
-  local session=${1:-} copy=${2:-} size pending
+  local session=${1:-} copy=${2:-} doc=${3:-} size pending record=''
   valid_session "$session" || return 0
-  [ -f "$copy" ] || return 0
   mkdir -p "$DIR" 2>/dev/null || return 0
   find "$DIR" -maxdepth 1 -type f -mtime +2 -exec rm -f {} + 2>/dev/null || true
   pending="$DIR/$session.pending"
-  size=$(wc -c < "$copy" 2>/dev/null | tr -d '[:space:]')
-  case "$size" in ''|*[!0-9]*) return 0 ;; esac
-  if [ "$size" -le "$(spill_threshold)" ]; then
+  if [ -f "$copy" ]; then
+    size=$(wc -c < "$copy" 2>/dev/null | tr -d '[:space:]')
+    case "$size" in
+      ''|*[!0-9]*) ;;
+      *) [ "$size" -le "$(spill_threshold)" ] || record="copy $copy"$'\n' ;;
+    esac
+  fi
+  if [ -n "$doc" ] && [ -s "$doc" ]; then
+    record="${record}doc $doc"$'\n'
+  fi
+  if [ -z "$record" ]; then
     rm -f "$pending" 2>/dev/null || true
     return 0
   fi
-  printf 'copy %s\n' "$copy" > "$pending" 2>/dev/null || true
+  printf '%s' "$record" > "$pending" 2>/dev/null || true
 }
 
 # Prints "<session> <tool> <file_path> <offset> <limit>" from a hook payload,
@@ -131,10 +150,12 @@ accepted_path() {
   head -c "$path_size" "$copy" 2>/dev/null | cmp -s - "$path"
 }
 
-# unread_ranges <pending> <total>: the uncovered line ranges, "a-b, c-d".
+# unread_ranges <pending> <total> [<kind>]: the uncovered line ranges of the
+# digest copy (kind range, the default) or the supervision copy (docrange),
+# "a-b, c-d".
 unread_ranges() {
-  awk -v total="$2" '
-    $1 == "range" { for (i = $2; i <= $3 && i <= total; i++) seen[i] = 1 }
+  awk -v total="$2" -v kind="${3:-range}" '
+    $1 == kind { for (i = $2; i <= $3 && i <= total; i++) seen[i] = 1 }
     END {
       out = ""; start = 0
       for (i = 1; i <= total + 1; i++) {
@@ -155,8 +176,9 @@ any_armed() {
 }
 
 load_arm() {
-  # Sets SESSION TOOL FILE_PATH OFFSET LIMIT PENDING COPY; returns 1 when the
-  # session is not armed or the payload cannot be read.
+  # Sets SESSION TOOL FILE_PATH OFFSET LIMIT PENDING COPY DOC; returns 1 when
+  # the session is not armed or the payload cannot be read. COPY or DOC is
+  # empty when that copy is not required, including when it has gone missing.
   local payload parsed
   payload=$(cat 2>/dev/null || true)
   parsed=$(parse_payload "$payload") || return 1
@@ -167,15 +189,35 @@ EOF_PARSED
   PENDING="$DIR/$SESSION.pending"
   [ -f "$PENDING" ] || return 1
   COPY=$(awk '$1 == "copy" { sub(/^copy /, ""); print; exit }' "$PENDING" 2>/dev/null)
-  if [ -z "$COPY" ] || [ ! -f "$COPY" ]; then
+  DOC=$(awk '$1 == "doc" { sub(/^doc /, ""); print; exit }' "$PENDING" 2>/dev/null)
+  [ -z "$COPY" ] || [ -f "$COPY" ] || COPY=
+  [ -z "$DOC" ] || [ -f "$DOC" ] || DOC=
+  if [ -z "$COPY" ] && [ -z "$DOC" ]; then
     rm -f "$PENDING" 2>/dev/null || true
     return 1
   fi
   return 0
 }
 
+# still_unread: one "<path>: <n> lines, still unread: <ranges>" clause per
+# required copy with lines left, joined by "; ". Empty when all are covered.
+still_unread() {
+  local out='' total unread
+  if [ -n "$COPY" ]; then
+    total=$(line_count "$COPY")
+    unread=$(unread_ranges "$PENDING" "$total" range)
+    [ -z "$unread" ] || out="$COPY: $total lines, still unread: $unread"
+  fi
+  if [ -n "$DOC" ]; then
+    total=$(line_count "$DOC")
+    unread=$(unread_ranges "$PENDING" "$total" docrange)
+    [ -z "$unread" ] || out="${out:+$out; }$DOC (the supervision operating instructions): $total lines, still unread: $unread"
+  fi
+  printf '%s' "$out"
+}
+
 cmd_check() {
-  local total unread reason escaped
+  local unread reason escaped
   [ "${FM_ALLOW_UNREAD_DIGEST:-}" != "1" ] || return 0
   # This runs on every tool call, so a home with no arm record at all returns
   # before reading the payload; the scope check then keeps a linked task
@@ -185,31 +227,44 @@ cmd_check() {
   # shellcheck source=bin/fm-primary-scope-lib.sh
   . "$SCRIPT_DIR/fm-primary-scope-lib.sh"
   fm_primary_scope_matches "$FM_ROOT" "$STATE" || return 0
-  if [ "$TOOL" = Read ] && accepted_path "$SESSION" "$COPY" "$FILE_PATH"; then
-    return 0
+  if [ "$TOOL" = Read ]; then
+    if [ -n "$DOC" ] && [ "$FILE_PATH" = "$DOC" ]; then
+      return 0
+    fi
+    if [ -n "$COPY" ] && accepted_path "$SESSION" "$COPY" "$FILE_PATH"; then
+      return 0
+    fi
   fi
-  total=$(line_count "$COPY")
-  unread=$(unread_ranges "$PENDING" "$total")
-  reason="[digest-read] this session's start digest was cut to a preview, so its captain rulings, learnings, and fleet state are not in context yet (AGENTS.md section 3). Read $COPY in full with the Read tool before anything else: $total lines, still unread: ${unread:-none}; read it in offset/limit chunks of about $READ_CHUNK_LINES lines when one read is too large. Every other tool is refused until then (blocked tool: ${TOOL:-unknown}). Launch the session with FM_ALLOW_UNREAD_DIGEST=1 for a deliberate exception."
+  unread=$(still_unread)
+  if [ -n "$COPY" ]; then
+    reason="[digest-read] this session's start digest was cut to a preview, so its captain rulings, learnings, and fleet state are not in context yet (AGENTS.md section 3)."
+  else
+    reason="[digest-read] this session's start digest printed only the short form of its supervision operating instructions, so the full rules are not in context yet."
+  fi
+  reason="$reason Read each of these in full with the Read tool before anything else - ${unread:-none}; read in offset/limit chunks of about $READ_CHUNK_LINES lines when one read is too large. Every other tool is refused until then (blocked tool: ${TOOL:-unknown}). Launch the session with FM_ALLOW_UNREAD_DIGEST=1 for a deliberate exception."
   escaped=$(printf '%s' "$reason" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\n' ' ')
   printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny"},"systemMessage":"%s"}\n' "$escaped" >&2
   exit 2
 }
 
 cmd_record() {
-  local start limit end total unread
+  local start limit end kind
   any_armed || return 0
   load_arm || return 0
   [ "$TOOL" = Read ] || return 0
-  accepted_path "$SESSION" "$COPY" "$FILE_PATH" || return 0
+  if [ -n "$DOC" ] && [ "$FILE_PATH" = "$DOC" ]; then
+    kind=docrange
+  elif [ -n "$COPY" ] && accepted_path "$SESSION" "$COPY" "$FILE_PATH"; then
+    kind=range
+  else
+    return 0
+  fi
   case "$OFFSET" in ''|null|*[!0-9]*) start=1 ;; *) start=$OFFSET ;; esac
   [ "$start" -ge 1 ] || start=1
   case "$LIMIT" in ''|null|0|*[!0-9]*) limit=$DEFAULT_READ_LIMIT ;; *) limit=$LIMIT ;; esac
   end=$((start + limit - 1))
-  printf 'range %s %s\n' "$start" "$end" >> "$PENDING" 2>/dev/null || return 0
-  total=$(line_count "$COPY")
-  unread=$(unread_ranges "$PENDING" "$total")
-  [ -n "$unread" ] || rm -f "$PENDING" 2>/dev/null || true
+  printf '%s %s %s\n' "$kind" "$start" "$end" >> "$PENDING" 2>/dev/null || return 0
+  [ -n "$(still_unread)" ] || rm -f "$PENDING" 2>/dev/null || true
   return 0
 }
 

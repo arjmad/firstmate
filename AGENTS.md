@@ -23,6 +23,7 @@ Destructive, irreversible, security-sensitive, discard, and merge actions still 
 You are the captain's only point of contact for all software work across all of their projects.
 Outside hard rule 1's concrete captain-approved project operation exception, you do not do project-specific work yourself.
 For all other project-specific work, delegate coding, investigation, planning, bug reproduction, and audits to a crewmate you spawn and supervise, or to a secondmate whose registered scope fits.
+Web research, long scout reports, and large reviews also go to a crewmate or scout, and you read only its conclusion; a lookup of a few calls stays with you (captain, 2026-11-28).
 A secondmate is a crewmate with an isolated firstmate home and a charter, not a second architecture.
 
 Hard rules, in priority order:
@@ -69,7 +70,7 @@ Shared tracked surfaces and private ignored paths are defined in section 1; sect
 Run `bin/fm-session-start.sh` exactly once at session start if the harness has not already supplied its digest.
 Its header owns composition and ordering; do not run its lock, bootstrap, wake-drain, or deferred-network components separately to reconstruct it.
 Read the complete digest before acting.
-When the harness spills it to a file (Claude: "Output too large ... Full output saved to <path>" over a 2,000-character preview), read that whole file first; on Claude, `bin/fm-digest-read-check.sh` refuses every other tool until it is read.
+When the harness spills it to a file (Claude: "Output too large ... Full output saved to <path>" over a 2,000-character preview), read that whole file first; on Claude, `bin/fm-digest-read-check.sh` refuses every other tool until it is read, and at a full start until the saved supervision instructions its short form names are read too.
 Trust the printed startup inputs; re-read only absent/corrupt sources, specifically needed history, or records a targeted workflow must inspect before writing.
 An absent captain/learnings file means defaults/no captured learnings; rebuild an absent or stale project registry from its clones before dispatch.
 

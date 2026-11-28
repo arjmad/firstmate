@@ -62,7 +62,7 @@ The run wrapper learns the source in one of two ways:
 - It takes `--source <name>` when the adapter knows the source natively.
 - Otherwise it reads the `source` field from a Claude/Codex-shaped JSON hook payload on stdin.
 
-A re-emit (`--reemit`) reprints the digest for a process that already has the helm and lost only its context.
+A re-emit (`--reemit`) reprints a shortened digest for a process that already has the helm and lost only its context.
 
 | Source | Action | Why |
 | --- | --- | --- |
@@ -117,6 +117,7 @@ The requested session start remains idempotent.
 `bin/fm-session-start.sh --reemit` owns these re-emit details:
 
 - Which work a re-emit skips.
+- Which sections a re-emit shortens to counts and pointers.
 - Its true-start AGENTS.md baseline.
 - Its supported stale-instruction refresh pairs.
 
@@ -250,6 +251,9 @@ Claude caps one hook output string at 10,000 characters.
 Above the cap the model receives a preview of the first 2,000 characters plus the path of a saved file, and is not asked to read that file.
 Every digest therefore prints a short read cue first (`READ CUE` at startup, `RE-EMIT CUE` on a re-emit), which tells the model to read the saved file.
 The cue alone was not enough, so the Claude entry passes `--claude`: the wrapper saves the digest to `state/.digest-read/<session>.txt` before printing it, and `bin/fm-digest-read-check.sh` (registered as a `PreToolUse` and a `PostToolUse` hook) refuses every tool but a Read of that digest until each of its lines has been read, whenever it is over the cap.
+The wrapper also saves the supervision operating instructions as `state/.digest-read/<session>.supervision.md`, and the digest then prints only their short form: the current-state lines, the drain and `WAKE_ACK_REQUIRED` rule, and the copy's path.
+At a full start the check requires that copy to be read in full too, whatever the digest's size; a re-emit points at it without forcing it.
+Any other harness, a manual rerun, and a read-only session print the full block inline.
 That script's header owns the arm, check, and record mechanics.
 
 ### Codex exec
@@ -406,6 +410,8 @@ So a compacted Cursor session keeps whatever context survived rather than receiv
 
 `tests/fm-digest-read-check.test.sh` is a portable suite.
 It proves that only a digest over the cap arms, that an armed session may only Read its digest, that chunked reads disarm only once every line is covered, that a re-emit re-arms, that every fail-open path stays open, and that the wrapper saves and arms only for Claude.
+It also proves that a full start's supervision copy is required on its own whatever the digest's size, and that a re-emit saves the copy without forcing it.
+`tests/fm-session-start.test.sh` proves the short form prints only where its copy is saved and that the copy is the full block, and that a re-emit keeps calls, rows, workers and memory files while it cuts records, orphan logs, project lists and row breakdowns.
 
 ### Wrapper and Pi extension suite
 
