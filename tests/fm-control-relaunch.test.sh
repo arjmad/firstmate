@@ -3659,6 +3659,44 @@ test_herdr_rebind_from_the_helm_gets_its_own_workspace() {
   pass "reclaim: a herdr rebind run from the helm gets its own projected workspace, never the helm's"
 }
 
+# Upstream #7430 releases the session presentation lock right after the
+# projected layout mutation, not before Enter; a projected rebind must too, or
+# it holds the lock through launch and every later step of the relaunch.
+test_herdr_projected_rebind_releases_the_presentation_lock_before_launch() {
+  local dir out rc=0
+  herdr_helm_case helm-rebind-lock rl79 || {
+    echo "skip - herdr rebind needs jq (the herdr adapter parses JSON with it)"
+    return 0
+  }
+  dir=$HERDR_CASE_DIR
+  mv "$dir/fakebin/herdr" "$dir/fakebin/herdr-inner"
+  cat > "$dir/fakebin/herdr" <<SH
+#!/usr/bin/env bash
+case " \$* " in
+  *" pane send-keys "*)
+    lock=\$(. "$ROOT/bin/backends/herdr.sh" &&
+      fm_backend_herdr_presentation_session_lock_path fmlab 2>>"\$FM_FAKE_DIR/lock-path-err") || lock=
+    if [ -z "\$lock" ]; then echo unknown
+    elif [ -e "\$lock" ] || [ -L "\$lock" ]; then echo held
+    else echo free; fi >> "\$FM_FAKE_DIR/lock-at-send-keys" ;;
+esac
+exec "$dir/fakebin/herdr-inner" "\$@"
+SH
+  chmod +x "$dir/fakebin/herdr"
+
+  out=$(run_spawn_from_helm "$dir" rl79 --relaunch --harness claude) || rc=$?
+  expect_code 0 "$rc" "a projected herdr rebind from the helm should launch"$'\n'"$out"
+  [ "$(sed -n 's/^version=//p' "$dir/home/state/rl79.herdr-presentation")" = 2 ] \
+    || fail "the rebind did not take the projected path this case checks"$'\n'"$out"
+  [ -s "$dir/fake/lock-at-send-keys" ] \
+    || fail "the rebind sent no key through herdr, so the lock was never observed"$'\n'"$(cat "$dir/fake/herdr-log")"
+  assert_not_contains "$(cat "$dir/fake/lock-at-send-keys")" held \
+    "the projected rebind still held the herdr presentation lock when it sent keys to the agent"
+  assert_not_contains "$(cat "$dir/fake/lock-at-send-keys")" unknown \
+    "the case could not resolve the herdr presentation lock path: $(cat "$dir/fake/lock-path-err" 2>/dev/null)"
+  pass "reclaim: a projected herdr rebind releases the presentation lock before it launches the agent"
+}
+
 # write_stale_projection_journal <case-dir> <id> <workspace>: a version 2
 # binding left by an earlier projected spawn whose workspace <workspace> held
 # the task's old pane.
@@ -3993,6 +4031,7 @@ test_herdr_reclaim_keeps_the_task_whole
 test_herdr_reclaim_of_a_secondmate_names_its_own_owner
 test_herdr_rebind_failure_from_a_plain_shell_names_the_real_cause
 test_herdr_rebind_from_the_helm_gets_its_own_workspace
+test_herdr_projected_rebind_releases_the_presentation_lock_before_launch
 test_herdr_rebind_retires_a_journal_whose_workspace_is_gone
 test_herdr_rebind_keeps_a_journal_whose_workspace_survives
 test_herdr_projected_rebind_keeps_the_endpoint_its_published_record_names
