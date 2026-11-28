@@ -3146,6 +3146,8 @@ EOF
   out=$(FM_SESSION_START_SUPERVISION_COPY="$copy" FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
   assert_contains "$out" "SUPERVISION OPERATING INSTRUCTIONS (short form) - primary harness: claude" "the short form did not print"
   assert_contains "$out" "are saved at $copy" "the short form does not name its saved copy"
+  assert_contains "$out" "bin/fm-supervision-instructions.sh --harness claude --afk 0 --afk-mode away --x-mode 0 for the same block" \
+    "the short form does not say how to render the block again when its copy is gone"
   assert_contains "$out" "every other tool is refused until it is read" "a full start's short form does not say its copy is forced"
   assert_contains "$out" "WAKE_ACK_REQUIRED" "the short form lost the acknowledgement rule"
   assert_contains "$out" "- Lock: held by this session" "the short form lost the current-state lines"

@@ -139,7 +139,7 @@ Before intake, dispatch, validation, landing, teardown, or scout promotion, read
 That reference owns the procedure; scripts own exact commands and data mechanics.
 Resolve each task's project, placement, merge authority, and ship-branch prefix from the current request and registry; every ship delivers by direct PR unless its project is registered `local-only`, so pass that mode, the `yolo` posture, and any non-default prefix explicitly to the brief, spawn, and promotion.
 A diagnostic report or recommendation alone does not authorize implementation.
-Keep authorized implementation moving; use a separate scout only for a requested knowledge deliverable or uncertainty that could change what to build.
+Keep authorized implementation moving; use a separate scout only for a requested knowledge deliverable, uncertainty that could change what to build, or section 1's heavy reading.
 Serialize only for concrete semantic or shared-state conflicts, not file overlap alone.
 Spawn isolated worktrees through `bin/fm-spawn.sh`; steer through `bin/fm-send.sh` and use `bin/fm-control.sh` for lifecycle actions.
 

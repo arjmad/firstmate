@@ -399,6 +399,10 @@ if [ -n "$POINTER_COPY" ] && write_pointer_copy; then
   fi
   printf '\nThe full operating instructions for this harness, rendered from %s,\n' "$sources"
   printf 'are saved at %s\n' "$POINTER_COPY"
+  # The saved copy is pruned with the session's other digest records, so the
+  # short form also names the command that renders the same block again.
+  printf 'If that file is gone, run %s/bin/fm-supervision-instructions.sh --harness %s --afk %s --afk-mode %s --x-mode %s for the same block.\n' \
+    "$FM_ROOT" "$HARNESS" "$AFK" "$AFK_MODE" "$X_MODE"
   if [ "$POINTER_REQUIRED" -eq 1 ]; then
     printf 'Read that file in full now, before acting on anything else: every other tool is refused until it is read.\n'
   else
