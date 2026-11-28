@@ -288,6 +288,36 @@ test_long_status_line_is_capped_with_its_full_log_path() {
   pass "a long status line is capped in the annotation and UNREAD STATUS, naming its full log"
 }
 
+# The cap counts characters in a UTF-8 locale, so a cut never splits a
+# multibyte character, in the annotation (whose reads run under LC_ALL=C) and
+# in UNREAD STATUS alike.
+test_long_multibyte_status_line_is_cut_on_a_character() {
+  local dir state out status utf8 line
+  utf8=$(locale -a 2>/dev/null | grep -i -E '^(C|en_US)\.utf-?8$' | head -1)
+  if [ -z "$utf8" ] || ! command -v iconv >/dev/null 2>&1; then
+    pass "skip: no UTF-8 locale or iconv to check a multibyte cut"
+    return 0
+  fi
+  dir=$(make_case long-multibyte-cap)
+  state="$dir/state"
+  out="$dir/drain.out"
+  status="$state/task-mb.status"
+  LC_ALL=$utf8 prime_cursor "$state" "$status"
+  # One ASCII byte first, so a byte-wise cut at an even offset lands mid-character.
+  printf 'note: x%s\n' "$(printf '\303\251%.0s' $(seq 1 300))" >> "$status"
+  append_wake "$state" signal task-mb.status "signal: task-mb.status" \
+    || fail "queueing the multibyte status signal failed"
+  LC_ALL=$utf8 FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "drain failed on a multibyte status line"
+  line=$(grep -a -F 'task-mb.status: note: x' "$out") || fail "the annotation dropped the multibyte line: $(cat "$out")"
+  printf '%s' "$line" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 \
+    || fail "the annotation cut split a multibyte character"
+  assert_contains "$line" " [truncated] (full log: $status)" "the multibyte annotation was not cut with its log path"
+  line=$(grep -a -F 'task-mb note: x' "$out") || fail "UNREAD STATUS dropped the multibyte line: $(cat "$out")"
+  printf '%s' "$line" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 \
+    || fail "the UNREAD STATUS cut split a multibyte character"
+  pass "a long multibyte status line is cut on a character boundary in both surfaces"
+}
+
 test_snapshot_does_not_ack_a_later_append() {
   local dir state status first second
   dir=$(make_case snapshot-append)
@@ -493,6 +523,7 @@ test_pending_reply_resolution_surfaces_once
 test_self_announced_pending_reply_close_still_surfaces
 test_unread_output_over_cap_remains_recoverable
 test_long_status_line_is_capped_with_its_full_log_path
+test_long_multibyte_status_line_is_cut_on_a_character
 test_snapshot_does_not_ack_a_later_append
 test_retired_task_id_starts_new_status_unread
 test_weak_identity_still_presents_and_advances

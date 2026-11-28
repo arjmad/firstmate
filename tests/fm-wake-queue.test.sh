@@ -1495,23 +1495,25 @@ test_enrichment_preserves_all_unread_lines_and_status_file_failures() {
   raw_count=$(awk -F '\t' 'NF == 5 { count++ } END { print count + 0 }' "$out")
   [ "$raw_count" -eq 13 ] || fail "missing, unreadable, malformed, empty, or oversized status input hid a raw row"
 
-  expected="wake annotation: latest wake-EVENT observed at drain, not current state: huge.status: $(cat "$state/huge.status")"
+  # Each oversized line is cut to the shared status-line cap (220 characters,
+  # bin/fm-line-cap-lib.sh) and names the log that still holds it whole.
+  expected="wake annotation: latest wake-EVENT observed at drain, not current state: huge.status: $(head -c 208 "$state/huge.status") [truncated] (full log: $state/huge.status)"
   grep -Fx "$expected" "$out" >/dev/null \
-    || fail "the oversized unread status line was truncated or omitted"
+    || fail "the oversized unread status line was omitted or not cut to the cap with its log path"
   i=1
   while [ "$i" -le 8 ]; do
-    expected="wake annotation: latest wake-EVENT observed at drain, not current state: many-$i.status: $(cat "$state/many-$i.status")"
+    expected="wake annotation: latest wake-EVENT observed at drain, not current state: many-$i.status: $(head -c 208 "$state/many-$i.status") [truncated] (full log: $state/many-$i.status)"
     grep -Fx "$expected" "$out" >/dev/null \
-      || fail "readable status many-$i was truncated or omitted"
+      || fail "readable status many-$i was omitted or not cut to the cap with its log path"
     i=$((i + 1))
   done
-  if grep -E '^wake annotation:.*(truncated|omitted)' "$out" >/dev/null; then
-    fail "complete unread annotation output still reported dropped content"
+  if grep -E '^wake annotation:.*omitted' "$out" >/dev/null; then
+    fail "unread annotation output reported dropped lines"
   fi
   if grep -E ': (empty|missing|malformed|unreadable)\.status:' "$out" >/dev/null; then
     fail "missing, unreadable, malformed, or empty status file produced an annotation"
   fi
-  pass "every readable unread status line is annotated in full while invalid status files preserve their raw wakes"
+  pass "every readable unread status line is annotated, cut to the cap with its log path, while invalid status files preserve their raw wakes"
 }
 
 wait_for_file_text() {  # <file> <fixed-text>

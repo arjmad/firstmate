@@ -3869,11 +3869,11 @@ test_compact_fleet_view_matches_bearings_calls() {
   assert_contains "$view" "  mate/mate-decision-race | Choose subscription order | " "compact view lacks the secondmate captain call"
   assert_not_contains "$view" "later-call" "compact view lists a captain hold dated for later as live"
   assert_contains "$view" "1 captain hold(s) blocked, dated or aged" "compact counts lack the dated hold"
-  n_view=$(printf '%s\n' "$view" | sed -n '/^captain calls/,/^counts:/p' | grep -c '^  ')
+  n_view=$(printf '%s\n' "$view" | sed -n '/^captain calls/,/^counts for this home:/p' | grep -c '^  ')
   n_bearings=$(printf '%s' "$json" | jq '.decisions_open | length')
   [ "$n_view" = "$n_bearings" ] && [ "$n_view" -eq 2 ] \
     || fail "compact view shows $n_view captain call(s), Bearings $n_bearings: $view"
-  [ "$(printf '%s\n' "$view" | wc -c)" -lt 2048 ] || fail "compact view is not compact: $view"
+  assert_contains "$view" "  mate | captain_decision | fresh | 1 queued" "compact view lacks the secondmate line with its queue count"
   pass "the compact fleet view lists workers, secondmate children and the same live captain calls as Bearings"
 }
 

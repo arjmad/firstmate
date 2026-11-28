@@ -86,7 +86,7 @@ if [ "$MODE" = compact ]; then
     | ([.tasks[] | select(.kind == "secondmate" and (.id as $id | $mate_ids | index($id) | not))]) as $bare_mates
     | ([.backlog.records[]? | select(.structured and .captain_actionable == true)]) as $calls
     | ([$mates[] as $m | ($m.decisions_open // [])[] | select(live_mate_call) | . + {owner:$m.id}]) as $mate_calls
-    | ([$mates[] | ([(.omitted // [])[] | select(.surface == "decisions_open") | .count] | add // 0)] | add // 0) as $mate_calls_omitted
+    | ([$mates[] | ([(.omitted // [])[] | select(.surface == "decisions_open") | .count] | add // 0)] | add // 0) as $mate_decisions_omitted
     | ([$mates[] | (.endpoints // []) | length] | add // 0) as $children
     | ([.backlog.records[]? | select(.structured and .state == "queued")] | length) as $queued
     | ([.backlog.records[]? | select(.structured and .hold_bucket != null and .hold_bucket != "live")] | length) as $deferred
@@ -94,25 +94,25 @@ if [ "$MODE" = compact ]; then
     | ([$workers[] | (.hints.open_decisions // []) | length] | add // 0) as $worker_decisions
     | ([$mates[] | (.decisions_open // [])[] | select(live_mate_call | not)] | length) as $mate_decisions
     | (waiting_unheld | length) as $unheld
-    | "Fleet \(.generated) - \($workers | length) worker(s), \(($mates | length) + ($bare_mates | length)) secondmate(s) with \($children) child(ren), \(($calls | length) + ($mate_calls | length) + $mate_calls_omitted) live captain call(s)",
+    | "Fleet \(.generated) - \($workers | length) worker(s), \(($mates | length) + ($bare_mates | length)) secondmate(s) with \($children) child(ren), \(($calls | length) + ($mate_calls | length)) live captain call(s)"
+      + (if $mate_decisions_omitted > 0 then " (\($mate_decisions_omitted) secondmate decision(s) past the summary bound unclassified)" else "" end),
       (if ($workers | length) > 0 then "workers (id | repo | state | PR | last status):" else empty end),
       ($workers[]
        | "  \(.id) | \(repo_of(.)) | \(.current_state.state // "unknown") | \(dash(.pr.url)) | \(age(.paths.status_log.last_event.age_seconds)) ago"
          + (if ((.hints.captain_waits // []) | length) > 0 then " | waits on captain" else "" end)),
-      (if (($mates | length) + ($bare_mates | length)) > 0 then "secondmates (id | state | ledger; children: id | repo | state | PR | last status):" else empty end),
+      (if (($mates | length) + ($bare_mates | length)) > 0 then "secondmates (id | state | ledger | queued; children: id | repo | state | PR | last status):" else empty end),
       ($mates[] as $m
-       | "  \($m.id) | \($m.current.state // "unknown") | \($m.freshness.status // "unknown")"
+       | "  \($m.id) | \($m.current.state // "unknown") | \($m.freshness.status // "unknown") | \($m.counts.queued // 0) queued"
          + (if $m.current.reason != null then " | \($m.current.reason | short(100))" else "" end),
          (($m.endpoints // [])[]
           | "    \($m.id)/\(.id) | \(dash(.repo)) | \(.state // "unknown") | \(dash(.pr_url)) | \(age(child_age($m; .))) ago"),
          ([($m.omitted // [])[] | select(.surface == "endpoints") | .count] | add // 0
           | if . > 0 then "    \(.) more child(ren) past the summary bound" else empty end)),
       ($bare_mates[] | "  \(.id) | \(.current_state.state // "unknown") | no registered ledger"),
-      (if (($calls | length) + ($mate_calls | length) + $mate_calls_omitted) > 0 then "captain calls (id | title | question):" else empty end),
+      (if (($calls | length) + ($mate_calls | length)) > 0 then "captain calls (id | title | question):" else empty end),
       ($calls[] | "  \(.id) | \(dash(.title) | short(70)) | \(dash(.hold_reason) | short(120))"),
       ($mate_calls[] | "  \(.owner)/\(.id) | \(dash(.summary) | short(70)) | \(dash(.reason) | short(120))"),
-      (if $mate_calls_omitted > 0 then "  \($mate_calls_omitted) more secondmate call(s) past the summary bound" else empty end),
-      "counts: \($queued) queued (\($unheld) unheld \($unheld_days)d+), \($deferred) captain hold(s) blocked, dated or aged, \($worker_decisions + $mate_decisions) open worker decision(s), \($done) done, \((.scout_reports // []) | length) scout report(s)",
+      "counts for this home: \($queued) queued (\($unheld) unheld \($unheld_days)d+), \($deferred) captain hold(s) blocked, dated or aged, \($worker_decisions + $mate_decisions) open worker decision(s), \($done) done, \((.scout_reports // []) | length) scout report(s)",
       "more: bin/fm-fleet-view.sh (full view), bin/fm-bearings-snapshot.sh (captain questions in full)"
   '
   exit $?

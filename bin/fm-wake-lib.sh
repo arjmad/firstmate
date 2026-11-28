@@ -3726,11 +3726,19 @@ fm_wake_latest_event() {  # <validated-status-path> <tail-byte-cap>
   fm_wake_unread_events "$1" "$2" 0
 }
 
+_fm_wake_cap_event() {  # <locale> <status-line> <full-log-path>
+  local LC_ALL=$1
+  fm_cap_status_line_var "$2" "$3"
+}
+
 # Print supplemental drain-time context only after the caller has committed the
 # raw queue consumption and released the append lock.
 fm_wake_print_annotations() {  # <deduped-raw-rows> [<presentation-snapshot>]
   local rows=$1 snapshot=${2:-} manifest status_key mode path prefix line task endpoint
   local snapshot_task snapshot_endpoint _snapshot_ident offset last_event event_line
+  # The line cap counts characters, so it runs in the caller's locale, not the
+  # byte-wise C locale the reads below need.
+  local cap_locale=${LC_ALL:-${LC_CTYPE:-${LANG:-}}}
   local LC_ALL=C
 
   manifest=$(fm_wake_annotation_manifest "$rows" | awk -F '\t' '
@@ -3804,7 +3812,7 @@ EOF
         prefix="$prefix; historical / not necessarily the triggering event"
       fi
       # The caller sources bin/fm-line-cap-lib.sh, which owns the cut.
-      fm_cap_status_line_var "$event_line" "$path"
+      _fm_wake_cap_event "$cap_locale" "$event_line" "$path"
       line="$prefix: $status_key: $FM_LINE_CAP_LINE"
       printf '%s\n' "$line" || return 1
     done <<EOF
