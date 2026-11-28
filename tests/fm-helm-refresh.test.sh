@@ -167,8 +167,9 @@ test_granted_request_gives_up_without_typing() {
   grep -q $'\tgave-up\t.*did not end within 2s; nothing was typed' "$CASE_STATE/.helm-refresh.log" \
     || fail "an unprovable pane did not end in a clean give-up: $(cat "$CASE_STATE/.helm-refresh.log")"
   ! grep -q $'\tcleared\t' "$CASE_STATE/.helm-refresh.log" || fail "an unprovable pane was cleared"
-  [ ! -e "$CASE_STATE/.helm-refresh-pending" ] || fail "the give-up left its pending record"
-  [ ! -e "$CASE_STATE/.helm-refresh-owner" ] || fail "the give-up left its owner record"
+  # finish() logs its line first, then removes the records, so wait for them.
+  wait_until 10 test ! -e "$CASE_STATE/.helm-refresh-pending" || fail "the give-up left its pending record"
+  wait_until 10 test ! -e "$CASE_STATE/.helm-refresh-owner" || fail "the give-up left its owner record"
   pass "a granted request starts a detached owner that gives up untouched when the pane never proves idle"
 }
 
