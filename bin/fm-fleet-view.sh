@@ -51,7 +51,9 @@ UNHELD_DAYS=${FM_FLEET_VIEW_UNHELD_DAYS:-7}
 case "$UNHELD_DAYS" in ''|*[!0-9]*) UNHELD_DAYS=7 ;; esac
 
 # Definitions both renderers share, so the compact counts and the full view's
-# sections never disagree about which rows they mean.
+# sections never disagree about which rows they mean. The text is jq, so its
+# $names are jq variables, not shell ones.
+# shellcheck disable=SC2016
 VIEW_DEFS='
   def dash($v): if $v == null or $v == "" then "-" else $v end;
   def waiting_unheld:
