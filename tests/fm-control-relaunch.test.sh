@@ -1230,7 +1230,7 @@ test_account_list_relaunch_refusals_happen_before_stop() {
         needle="account '$dir/retired' is not declared in config/claude-accounts" ;;
       wrong-harness)
         flag=(--harness codex --account "$dir/second")
-        needle="applies to Claude workers only, not codex" ;;
+        needle="needs config/codex-accounts, which this home does not declare" ;;
     esac
     add_listed_task "$dir" "$id" "$recorded"
     cp "$dir/home/state/$id.meta" "$dir/meta-before"
@@ -1242,6 +1242,47 @@ test_account_list_relaunch_refusals_happen_before_stop() {
     cmp -s "$dir/meta-before" "$dir/home/state/$id.meta" || fail "the $case_name refusal must leave the task record untouched"
   done
   pass "fm-control relaunch: undeclared, newline-split, signed-out, unrecorded, retired, and wrong-runner accounts refuse before the old agent stops"
+}
+
+make_codex_auth_stub() {  # <case-dir>
+  cat > "$1/fakebin/codex" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" = login ] && [ "${2:-}" = status ] || exit 0
+[ -f "${CODEX_HOME:-$HOME/.codex}/auth.json" ]
+SH
+  chmod +x "$1/fakebin/codex"
+}
+
+test_codex_account_list_relaunch_keeps_or_moves_the_recorded_account() {
+  local dir out rc id=rl-codex-list
+  dir=$(new_case codex-list "$id")
+  add_ship_task "$dir" "$id" codex
+  printf 'codex' > "$dir/fake/command"
+  printf 'codex' > "$dir/fake/becomes"
+  make_codex_auth_stub "$dir"
+  mkdir -p "$dir/home/config" "$dir/first" "$dir/second" "$dir/signed-out"
+  : > "$dir/first/auth.json"
+  : > "$dir/second/auth.json"
+  printf '%s\n' "$dir/first" "$dir/second" "$dir/signed-out" > "$dir/home/config/codex-accounts"
+  echo "account=$dir/first" >> "$dir/home/state/$id.meta"
+  out=$(run_control "$dir" "$id" relaunch --note "same account"); rc=$?
+  expect_code 0 "$rc" "a Codex relaunch under a list should reuse the recorded account"$'\n'"$out"
+  [ "$(meta_field "$dir" "$id" account)" = "$dir/first" ] || fail "the relaunched record should keep the recorded Codex account"
+  assert_contains "$(cat "$dir/fake/literal")" "CODEX_HOME='$dir/first'" \
+    "the replacement should launch under the recorded Codex home"
+  : > "$dir/fake/literal"
+  cp "$dir/home/state/$id.meta" "$dir/meta-before"
+  out=$(run_control "$dir" "$id" relaunch --account "$dir/signed-out" --note "refuse"); rc=$?
+  expect_code 1 "$rc" "a signed-out Codex account must refuse"$'\n'"$out"
+  assert_contains "$out" "config/codex-accounts pins Codex workers to $dir/signed-out, which is not signed in" "the refusal should say why"
+  [ "$(cat "$dir/fake/command")" = codex ] || fail "the refusal must happen before the running agent stops"
+  cmp -s "$dir/meta-before" "$dir/home/state/$id.meta" || fail "the refusal must leave the task record untouched"
+  out=$(run_control "$dir" "$id" relaunch --account "$dir/second" --note "first is exhausted"); rc=$?
+  expect_code 0 "$rc" "an explicit --account relaunch should move the Codex task"$'\n'"$out"
+  [ "$(meta_field "$dir" "$id" account)" = "$dir/second" ] || fail "the relaunched record should name the new Codex account"
+  assert_contains "$(cat "$dir/fake/literal")" "CODEX_HOME='$dir/second'" \
+    "the replacement should launch under the explicitly chosen Codex home"
+  pass "fm-control relaunch: a Codex task keeps its recorded account, refuses a signed-out one before stopping, and moves only on --account"
 }
 
 test_secondmate_account_pin_follows_relaunch_and_refuses_before_stop() {
@@ -3618,6 +3659,44 @@ test_herdr_rebind_from_the_helm_gets_its_own_workspace() {
   pass "reclaim: a herdr rebind run from the helm gets its own projected workspace, never the helm's"
 }
 
+# Upstream #7430 releases the session presentation lock right after the
+# projected layout mutation, not before Enter; a projected rebind must too, or
+# it holds the lock through launch and every later step of the relaunch.
+test_herdr_projected_rebind_releases_the_presentation_lock_before_launch() {
+  local dir out rc=0
+  herdr_helm_case helm-rebind-lock rl79 || {
+    echo "skip - herdr rebind needs jq (the herdr adapter parses JSON with it)"
+    return 0
+  }
+  dir=$HERDR_CASE_DIR
+  mv "$dir/fakebin/herdr" "$dir/fakebin/herdr-inner"
+  cat > "$dir/fakebin/herdr" <<SH
+#!/usr/bin/env bash
+case " \$* " in
+  *" pane send-keys "*)
+    lock=\$(. "$ROOT/bin/backends/herdr.sh" &&
+      fm_backend_herdr_presentation_session_lock_path fmlab 2>>"\$FM_FAKE_DIR/lock-path-err") || lock=
+    if [ -z "\$lock" ]; then echo unknown
+    elif [ -e "\$lock" ] || [ -L "\$lock" ]; then echo held
+    else echo free; fi >> "\$FM_FAKE_DIR/lock-at-send-keys" ;;
+esac
+exec "$dir/fakebin/herdr-inner" "\$@"
+SH
+  chmod +x "$dir/fakebin/herdr"
+
+  out=$(run_spawn_from_helm "$dir" rl79 --relaunch --harness claude) || rc=$?
+  expect_code 0 "$rc" "a projected herdr rebind from the helm should launch"$'\n'"$out"
+  [ "$(sed -n 's/^version=//p' "$dir/home/state/rl79.herdr-presentation")" = 2 ] \
+    || fail "the rebind did not take the projected path this case checks"$'\n'"$out"
+  [ -s "$dir/fake/lock-at-send-keys" ] \
+    || fail "the rebind sent no key through herdr, so the lock was never observed"$'\n'"$(cat "$dir/fake/herdr-log")"
+  assert_not_contains "$(cat "$dir/fake/lock-at-send-keys")" held \
+    "the projected rebind still held the herdr presentation lock when it sent keys to the agent"
+  assert_not_contains "$(cat "$dir/fake/lock-at-send-keys")" unknown \
+    "the case could not resolve the herdr presentation lock path: $(cat "$dir/fake/lock-path-err" 2>/dev/null)"
+  pass "reclaim: a projected herdr rebind releases the presentation lock before it launches the agent"
+}
+
 # write_stale_projection_journal <case-dir> <id> <workspace>: a version 2
 # binding left by an earlier projected spawn whose workspace <workspace> held
 # the task's old pane.
@@ -3878,6 +3957,7 @@ test_worker_account_pin_follows_the_relaunch
 test_account_list_relaunch_reuses_the_recorded_account
 test_account_list_relaunch_moves_only_on_explicit_account
 test_account_list_relaunch_refusals_happen_before_stop
+test_codex_account_list_relaunch_keeps_or_moves_the_recorded_account
 test_secondmate_account_pin_follows_relaunch_and_refuses_before_stop
 test_pi_exclude_tools_follow_the_relaunch
 test_claude_exclude_tools_follow_the_relaunch
@@ -3951,6 +4031,7 @@ test_herdr_reclaim_keeps_the_task_whole
 test_herdr_reclaim_of_a_secondmate_names_its_own_owner
 test_herdr_rebind_failure_from_a_plain_shell_names_the_real_cause
 test_herdr_rebind_from_the_helm_gets_its_own_workspace
+test_herdr_projected_rebind_releases_the_presentation_lock_before_launch
 test_herdr_rebind_retires_a_journal_whose_workspace_is_gone
 test_herdr_rebind_keeps_a_journal_whose_workspace_survives
 test_herdr_projected_rebind_keeps_the_endpoint_its_published_record_names
