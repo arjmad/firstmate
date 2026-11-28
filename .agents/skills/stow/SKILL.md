@@ -79,6 +79,7 @@ Decay advances only when a pass runs, so a home stowed less often than a clock e
 The wall-clock horizons above are this skill's default contract, and a home gets exactly them unless it asks for more.
 A home may opt in to a second, per-pass horizon by creating the local, gitignored `config/stow-pass-horizon` presence flag.
 While that file is absent nothing else in this section applies: no counter is written, no counter already in a file is read, and every entry decays on its date alone.
+Removing the flag returns the home to the default contract on its next pass: any `/N` already written is then neither read nor advanced, and is left in place rather than rewritten.
 Read [references/pass-horizon.md](references/pass-horizon.md) before step 4 of a full pass while the flag is present: it owns why a home opts in and the per-pass horizons.
 
 ## Required startup-memory pass
@@ -181,7 +182,7 @@ A local skill exists only in this home, so offloading an entry out of `data/capt
    - File each undone next step as a queued backlog item with a genuine `blocked-by` dependency when applicable.
 4. **Use inspect-then-update.**
    For every retained fact, ask which current statement it supersedes, whether it can be a one-sentence rewrite, and whether a stale entry should be refreshed, archived, or routed to an existing stronger owner.
-   The only graduation moves are promotion to tracked shared material through a PR, folding a learning into the captain-preference destination selected by AGENTS.md, archiving a stale entry to `data/memory-archive.md`, autonomous offload of an eligible non-pinned conditional entry to an already-existing allowed owner through the reduce flow above, captain-approved offload of a pinned durable conditional entry to a JIT-loaded owner executed through the migration step above, or deletion of an entry that is a duplicate or already preserved through a stronger existing owner.
+   The only graduation moves are promotion to tracked shared material through a PR, folding a learning into the captain-preference destination selected by AGENTS.md, archiving a stale entry to `data/memory-archive.md`, autonomous offload of an eligible non-pinned conditional entry to an already-existing allowed owner through the reduce flow in [references/offload.md](references/offload.md), captain-approved offload of a pinned durable conditional entry to a JIT-loaded owner executed through the migration step there, or deletion of an entry that is a duplicate or already preserved through a stronger existing owner.
    A stale unique fact is never deleted, only archived.
    Do not invent another graduation path.
    A captain ruling this session saw change is superseded everywhere, not only in memory: retire its older copies this pass under `captain-hold-lifecycle`'s superseded-ruling rule, and record any captain answer still held only in conversation on its origin row through `bin/fm-captain-hold.sh answer`, never in a new decisions or answers file.
@@ -200,7 +201,7 @@ Where the right correction is a judgment you cannot make, leave the record alone
 ## One-time migration of unmarked entries
 
 Legacy entries carry no markers; an unmarked entry is its file's default tier with unknown age, and unknown age is not guilt.
-Read [references/migration.md](references/migration.md) before a full pass stamps, marks, or archives an unmarked entry or one carrying `<!--g-->`: it owns the one-time revalidation sweep and the grace cycle.
+Read [references/migration.md](references/migration.md) whenever a full pass meets an unmarked entry in a file whose default tier carries a clock, or an entry carrying `<!--g-->`: it owns the one-time revalidation sweep and the grace cycle.
 
 ## Completion receipt
 

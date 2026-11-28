@@ -13,4 +13,3 @@ While the flag is present:
 - A `perishable` entry is stale at whichever it reaches first: 3 unreinforced passes, or 7 days.
 - Reinforcement refreshes the date and clears the counter, and nothing else clears it, so the evidence hard rule in step 4 stays the only way an entry renews its lease.
 - An existing dated marker with no `/N` reads as counter zero, so a home that opts in migrates nothing.
-- Removing the flag returns the home to the default contract on its next pass: any `/N` already written is then neither read nor advanced, and is left in place rather than rewritten.
