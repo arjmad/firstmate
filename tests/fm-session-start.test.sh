@@ -3075,7 +3075,8 @@ EOF
   {
     printf 'working [at=1]: OLDER-STATUS-LINE\n'
     printf 'gate-wait [at=2]: checks on PR https://github.com/o/r/pull/77\n'
-    printf 'working [at=3]: newest status line\n'
+    printf 'blocked [at=3]: waiting on https://github.com/o/other/pull/744 to land first\n'
+    printf 'working [at=4]: newest status line\n'
   } > "$home/state/w1.status"
   printf 'done [at=4]: ORPHAN-TAIL-LINE\n' > "$home/state/gone-task.status"
   printf -- '- firstmate - PROJECTS-BODY-LINE\n' > "$home/data/projects.md"
@@ -3085,7 +3086,7 @@ EOF
   full=$(FM_FAKE_TASKS_AXI_HELD_ROWS="$rows" FM_FAKE_TASKS_AXI_READY=6 FM_FAKE_TASKS_AXI_READY_MIXED=1 \
     FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
   assert_contains "$full" "tasktmp=/tmp/META-DUMP-LINE" "a full start stopped printing the whole task record"
-  assert_contains "$full" "OLDER-STATUS-LINE" "a full start stopped printing the status tail"
+  assert_contains "$full" "gate-wait [at=2]: checks on PR" "a full start stopped printing the status tail"
   assert_contains "$full" "ORPHAN-TAIL-LINE" "a full start stopped printing orphan logs"
   assert_contains "$full" "PROJECTS-BODY-LINE" "a full start stopped printing data/projects.md"
   assert_contains "$full" "  near-future,queued" "a full start stopped listing a held row due soon"
@@ -3106,10 +3107,10 @@ EOF
   assert_contains "$reemit" "w1: repo=firstmate kind=ship mode=direct-PR pr=https://github.com/o/r/pull/77 endpoint: " \
     "a re-emit did not name the worker with its repo, PR and endpoint on one line"
   assert_contains "$reemit" "window=fm-w1" "a re-emit dropped the worker's window"
-  assert_contains "$reemit" "  last: working [at=3]: newest status line" "a re-emit dropped the worker's newest status line"
+  assert_contains "$reemit" "  last: working [at=4]: newest status line" "a re-emit dropped the worker's newest status line"
   # Cut to counts and pointers.
   assert_not_contains "$reemit" "META-DUMP-LINE" "a re-emit still printed the whole task record"
-  assert_not_contains "$reemit" "OLDER-STATUS-LINE" "a re-emit still printed older status lines"
+  assert_not_contains "$reemit" "gate-wait [at=2]" "a re-emit still printed older status lines"
   assert_not_contains "$reemit" "ORPHAN-TAIL-LINE" "a re-emit still printed an orphan log"
   assert_contains "$reemit" "1 orphan log(s), not reprinted on a re-emit" "a re-emit did not count its orphan logs"
   assert_contains "$reemit" "gone-task" "a re-emit did not name its orphan logs"
@@ -3157,7 +3158,9 @@ EOF
     PATH="$fakebin:$BASE_PATH" env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
     "$SESSION_START" --reemit)
   assert_contains "$reemit" "SUPERVISION OPERATING INSTRUCTIONS (short form)" "a re-emit did not print the short form"
-  assert_contains "$reemit" "unless its rules are still in this session's context" "a re-emit's short form claims a forced read"
+  assert_contains "$reemit" "Read that file before you handle anything this short form does not cover" \
+    "a re-emit's short form does not say when its copy must be read"
+  assert_not_contains "$reemit" "every other tool is refused" "a re-emit's short form claims a forced read"
 
   out=$(FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
   assert_contains "$out" "SUPERVISION OPERATING INSTRUCTIONS - primary harness: claude" "a start with no saved copy lost the full block"

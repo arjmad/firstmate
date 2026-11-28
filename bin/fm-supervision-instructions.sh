@@ -402,7 +402,9 @@ if [ -n "$POINTER_COPY" ] && write_pointer_copy; then
   if [ "$POINTER_REQUIRED" -eq 1 ]; then
     printf 'Read that file in full now, before acting on anything else: every other tool is refused until it is read.\n'
   else
-    printf 'Read that file now unless its rules are still in this session'"'"'s context; this short form does not replace it.\n'
+    # A re-emit does not force the read, so it names the wakes the short form
+    # does not cover; a compaction leaves none of the full rules in context.
+    printf 'Read that file before you handle anything this short form does not cover: a supervision-host: line, a watcher auto-arm failure notice, an away or quiet posture, a captain question, a lease refusal (exit 6), or a BRANCH OUTCOMES entry.\n'
   fi
   printf '\n'
   exit 0

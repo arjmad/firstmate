@@ -1378,10 +1378,12 @@ print_worker_brief() {
   mode=$(fm_meta_get "$meta" mode)
   pr=$(fm_meta_get "$meta" pr)
   status="$STATE/$id.status"
-  # A worker reports its PR as a full URL in its status log before any record
-  # field carries it, so the newest one there stands in.
+  # A worker reports its own PR as a full URL on its ready, gate-wait and done
+  # lines before any record field carries it, so the newest one there stands
+  # in; a URL on any other line may name someone else's PR.
   if [ -z "$pr" ] && [ -f "$status" ]; then
-    pr=$(grep -Eo 'https://[^ )]*/pull/[0-9]+' "$status" 2>/dev/null | tail -n 1)
+    pr=$(grep -E '^(ready|gate-wait|done)( \[[^]]*\])*:' "$status" 2>/dev/null \
+      | grep -Eo 'https://[^ )]*/pull/[0-9]+' | tail -n 1)
   fi
   printf '%s: repo=%s kind=%s%s pr=%s %s\n' "$id" "${project:+$(basename "$project")}" "${kind:--}" \
     "${mode:+ mode=$mode}" "${pr:--}" "$(print_endpoint_line "$meta" "$id")"
