@@ -191,7 +191,7 @@ tests/fm-lavish-link.test.sh	431
 tests/fm-lavish-patch.test.sh	3902
 tests/fm-lavish-url.test.sh	30000
 tests/fm-lint-workflows.test.sh	1889
-tests/fm-lint.test.sh	446567
+tests/fm-lint.test.sh	663733
 tests/fm-live-gate.test.sh	16481
 tests/fm-live-lab-isolation.test.sh	6459
 tests/fm-live-lab-up-mate.test.sh	18011
@@ -230,7 +230,7 @@ tests/fm-polytoken-harness.test.sh	27464
 tests/fm-polytoken-signals-live-e2e.test.sh	172
 tests/fm-pr-check-security.test.sh	679162
 tests/fm-pr-health.test.sh	73121
-tests/fm-pr-merge.test.sh	772695
+tests/fm-pr-merge.test.sh	942156
 tests/fm-pr-reviewers.test.sh	411
 tests/fm-pr-state-live-e2e.test.sh	184
 tests/fm-pr-state.test.sh	1130
