@@ -293,14 +293,25 @@ read_watcher_identity() {
   FM_STATE_OVERRIDE="$dir/state" bash -c '. "$1"; fm_pid_identity "$2"' _ "$dir/bin/fm-wake-lib.sh" "$pid"
 }
 
+# command_line <pid>: the process's command line, from /proc where it exists
+# (some hosts' ps rejects -o), else from ps.
+command_line() {
+  if [ -r "/proc/$1/cmdline" ]; then
+    tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null
+  else
+    ps -o args= -p "$1" 2>/dev/null
+  fi
+}
+
 watcher_identity() {
   local dir=$1 pid=$2 tries=0 early identity
   # A just-forked `sleep 60 &` carries this shell's command line until it execs,
   # and the identity includes the command line, so an identity read before the
-  # exec never matches the guard's later read. Wait, bounded, for the exec, and
-  # say so when the wait changed the identity.
+  # exec never matches the guard's later read. Wait, bounded, for the exec, fail
+  # the fixture when it never comes, and say so when the wait changed the identity.
   early=$(read_watcher_identity "$dir" "$pid" 2>/dev/null || true)
-  while [ "$tries" -lt 50 ] && [ "$(ps -o args= -p "$pid" 2>/dev/null)" = "$(ps -o args= -p $$ 2>/dev/null)" ]; do
+  while [ "$(command_line "$pid")" = "$(command_line $$)" ]; do
+    [ "$tries" -lt 50 ] || { printf '# pid %s never left this shell'"'"'s command line\n' "$pid" >&2; return 1; }
     sleep 0.1
     tries=$((tries + 1))
   done
