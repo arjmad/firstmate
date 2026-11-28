@@ -945,6 +945,11 @@ home=$(primary_home no-action-gate-off)
 out=$(run_inbox "$home" note --no-action -- "digest") || fail "a gated-off no-action note should succeed"
 assert_equals "1" "$(count_wakes "$home")" "a home without the supervision host must wake firstmate"
 assert_equals "1" "$(count_notes "$home")" "a gated-off no-action note stays pending"
+home=$(primary_home no-action-away)
+FM_HOME="$home" "$ROOT/bin/fm-afk-contract.sh" enter --words 'back tonight' >/dev/null 2>&1 \
+  || fail "fixture: could not record the away posture"
+out=$(run_inbox "$home" note --no-action -- "digest") || fail "an away no-action note should succeed"
+assert_equals "1" "$(count_wakes "$home")" "an away home holds routine outcomes back, so the note must wake"
 home=$(make_home no-action-no-session)
 out=$(run_inbox "$home" note --no-action -- "digest") || fail "a sessionless no-action note should succeed"
 assert_equals "1" "$(count_wakes "$home")" "a home with no live session lock must wake firstmate"

@@ -71,10 +71,13 @@
 #     A silent acknowledgement never opens or extends a key, so a still-firing
 #     alert reaches firstmate again at least once a day, and a repeat that
 #     arrives before firstmate acknowledged the first note wakes as usual.
-# and the routine outcome it records reaches main's next drain: the session
-# lock's holder is alive, its process ancestry names a non-Pi harness, and
-# this home runs the supervision host for it (fm_supervision_host_enabled),
-# which is where bin/fm-wake-drain.sh prints BRANCH OUTCOMES, ROUTINE. The
+# and the routine outcome it records reaches main's next drain: no away record
+# exists, jq is installed, the session lock's holder is alive, its process
+# ancestry names a non-Pi harness, and this home runs the supervision host for
+# it (fm_supervision_host_enabled), which is where bin/fm-wake-drain.sh prints
+# BRANCH OUTCOMES, ROUTINE. Clears, drain --ack's opening, and a repeat's final
+# check run under the wake-queue lock, and a clear that cannot be recorded is
+# announced. The
 # silent acknowledgement first appends one visible routine row (task
 # captain-inbox) to bin/fm-branch-outcome.sh's store, then moves the note to
 # handled/. Any failed step, an unprovable gate, or an older firstmate that
@@ -503,21 +506,30 @@ open_alert_for_note() {  # <path> <id>
 
 # Saving a clear note closes its key, whether or not the note itself wakes. It
 # records the clear's own epoch, so a replay of the same clear changes nothing
-# and never closes a key a later alert opened.
+# and never closes a key a later alert opened. It runs under the wake-queue
+# lock, as drain --ack's opening and a repeat's final check do. Returns 1 when
+# the clear could not be recorded, so the clear itself is announced.
 close_alert_for_note() {  # <path> <id>
-  local key cleared at first raised
+  local key cleared at first raised rc=0
   [ "$(note_header_value "$1" alert_clear)" = 1 ] || return 0
   key=$(note_header_value "$1" alert_key)
   valid_alert_key "$key" && cleared=$(note_epoch "$2") || return 0
-  [ "$cleared" -gt "$(alert_cleared_epoch "$key")" ] || return 0
-  mkdir -p "$ALERTS_DIR/.cleared" && printf '%s\n' "$cleared" >"$ALERTS_DIR/.cleared/$key" \
-    || printf 'fm-inbox: could not record the clear of alert %s\n' "$key" >&2
-  [ -f "$ALERTS_DIR/$key" ] || return 0
-  read -r at first <"$ALERTS_DIR/$key" || true
-  if ! raised=$(note_epoch "${first:-}") || [ "$raised" -le "$cleared" ]; then
-    rm -f -- "$ALERTS_DIR/$key" 2>/dev/null \
-      || printf 'fm-inbox: could not close alert %s\n' "$key" >&2
+  load_wake_lib && fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+  if [ "$cleared" -gt "$(alert_cleared_epoch "$key")" ]; then
+    if ! { mkdir -p "$ALERTS_DIR/.cleared" && printf '%s\n' "$cleared" >"$ALERTS_DIR/.cleared/$key"; } 2>/dev/null; then
+      printf 'fm-inbox: could not record the clear of alert %s\n' "$key" >&2
+      rc=1
+    fi
+    if [ -f "$ALERTS_DIR/$key" ]; then
+      read -r at first <"$ALERTS_DIR/$key" || true
+      if ! raised=$(note_epoch "${first:-}") || [ "$raised" -le "$cleared" ]; then
+        rm -f -- "$ALERTS_DIR/$key" 2>/dev/null \
+          || printf 'fm-inbox: could not close alert %s\n' "$key" >&2
+      fi
+    fi
   fi
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  return "$rc"
 }
 
 # 0 when a routine row appended to the outcome store reaches main's next drain.
@@ -525,7 +537,10 @@ close_alert_for_note() {  # <path> <id>
 # from the session lock's holder, never from this process.
 silent_ack_presented() {
   local pid primary lib="$FM_ROOT/bin/fm-supervision-engine-lib.sh"
-  [ -r "$lib" ] || return 1
+  [ -r "$lib" ] && command -v jq >/dev/null 2>&1 || return 1
+  # The drain holds outcomes back while an away record exists.
+  [ "$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$FM_ROOT/bin/fm-afk-contract.sh" mode 2>/dev/null)" != away ] \
+    || return 1
   pid=$(sed -n '1p' "$STATE/.lock" 2>/dev/null) || return 1
   case "$pid" in ''|*[!0-9]*) return 1 ;; esac
   kill -0 "$pid" 2>/dev/null || return 1
@@ -539,7 +554,7 @@ silent_ack_presented() {
 # Acknowledge an eligible pending note without a wake. Returns 0 when the note
 # is acknowledged, 1 when it must be announced as usual.
 silent_ack_note() {  # <id> <summary>
-  local id=$1 summary=$2 path="$INBOX/$1.note" key first why rc=1
+  local id=$1 summary=$2 path="$INBOX/$1.note" key='' first='' why rc=1
   [ -f "$path" ] && ! note_announced "$id" || return 1
   if [ "$(note_header_value "$path" no_action)" = 1 ]; then
     why="no-action note"
@@ -557,6 +572,7 @@ silent_ack_note() {  # <id> <summary>
   if [ -f "$INBOX/handled/$id.note" ]; then
     rc=0
   elif [ -f "$path" ] && ! note_announced "$id" \
+    && { [ -z "$first" ] || [ "$(alert_open_note "$key")" = "$first" ]; } \
     && FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$FM_ROOT/bin/fm-branch-outcome.sh" append \
       --task captain-inbox --verdict routine --silent false \
       --wake "check: captain inbox note $id" \
@@ -571,7 +587,8 @@ silent_ack_note() {  # <id> <summary>
 finish_note_result() {  # <outcome> <id> <request-id> <json> <strict-exit> <summary>
   local outcome=$1 id=$2 request_id=$3 json=$4 strict=$5 summary=$6
   local announced=0 acknowledged=0 path="$INBOX/$id.note" rc=0 silent=0 saved
-  saved=$(note_path "$id") && close_alert_for_note "$saved" "$id"
+  local cleared=1
+  saved=$(note_path "$id") && { close_alert_for_note "$saved" "$id" || cleared=0; }
   # A plain note that is an opted-in green capture note is landed instead of
   # announced; the lander announces it itself on any failure
   # (bin/fm-capture-autoland.sh). --request-id and --json callers keep the
@@ -581,7 +598,7 @@ finish_note_result() {  # <outcome> <id> <request-id> <json> <strict-exit> <summ
     printf 'queued %s\n  %s\n  landing automatically; firstmate hears only if it fails.\n' "$id" "$summary"
     return 0
   fi
-  if silent_ack_note "$id" "$summary"; then
+  if [ "$cleared" -eq 1 ] && silent_ack_note "$id" "$summary"; then
     acknowledged=1 silent=1
   else
     announce_note "$id" "$summary" || rc=$?
