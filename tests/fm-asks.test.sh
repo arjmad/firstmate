@@ -157,7 +157,7 @@ test_close_tells_nova_once_and_sends_nothing_for_sunita() {
 
   tasks "$home" add sun-one "Ask Sunita for the price list" --kind task --body "Asked: sunita 2026-11-20 29" >/dev/null
   tasks "$home" rm sun-one --reason "Arjun asked her in person" >/dev/null 2>"$home/err" || fail "rm sun-one failed"
-  assert_contains "$(cat "$home/err")" "nothing is sent outside the fleet. Strike item 29 on data/sunita-list.md." \
+  assert_contains "$(cat "$home/err")" 'nothing is sent outside the fleet. Strike item 29 ("Ask Sunita for the price list") on data/sunita-list.md.' \
     "the Sunita close did not name the list item"
   assert_equals 4 "$(calls "$home")" "a Sunita close called the fleet-handoff script"
   pass "a close tells Nova once with the skill's reply envelope, a re-ask settles again, and Sunita's sends nothing"
