@@ -7,7 +7,7 @@ A full start forces that copy's read through `bin/fm-digest-read-check.sh`, what
 Every other harness, a manual rerun, a read-only session, and a copy that cannot be written keep the full block inline, because only the Claude transport can force the read.
 Decision: web research, long scout reports and large reviews go to a crewmate or scout, and the helm reads only the conclusion; a lookup of a few calls stays at the helm (AGENTS.md section 1, in force from 2026-11-28).
 Why: a helm compacted 34 times in 32 hours, each re-emit spilled and was read in full, and two errors that day came from detail lost in compaction; the memory files stay in full because nothing else reloads them.
-On this home's state the re-emit fell from 34,678 to 23,698 bytes; a full start prints about 7,900 bytes less but reads the 9,156-byte copy, so its total is unchanged.
+On this home's state the re-emit fell from 34,678 to 23,698 bytes; a full start prints about 7,650 bytes less but must also read the 9,156-byte copy, so it costs about 1.5 KB more in total.
 This narrows the [2026-11-07 forced-read](2026-11-07-forced-digest-read.md) decision's "the upstream read-once digest shape stays as it is" for the re-emit and the supervision block only, and the re-emit's held and ready rows under the [2026-11-12 lean re-entry](2026-11-12-lean-reentry-digest.md) and [2026-11-27 ready-rows](2026-11-27-ready-rows-counted.md) records; a full start's backlog listing is unchanged.
 No upstream proposal yet: the shape follows this fork's helm measurements.
 
