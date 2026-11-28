@@ -4,7 +4,7 @@ Item 6 is quieter tool output: one compact status command, shorter wake-drain li
 Its captain calls use the snapshot's own live classification, so they match Bearings' Captain's Call.
 The secondmate home summary's endpoints rows gain each child's repo, PR URL and status age, which the compact view prints; older summaries without them read as unknown.
 The wake drain's queued-signal annotations and UNREAD STATUS section cut each status line to the shared 220-character status-line cap and name the full status log, because those lines are shown once.
-This reverses upstream's full-line annotation from #2331 (`tests/fm-wake-queue.test.sh` pinned it): every unread line still prints, cut on a character boundary, with its log named.
+This reverses upstream's full-line annotation from https://github.com/kunchenguid/firstmate/pull/2331 (`tests/fm-wake-queue.test.sh` pinned it): every unread line still prints, cut on a character boundary, with its log named.
 The gh hint block comes from gh 2.106 itself when it detects an agent, so its fix is a gh wrapper in the `~/nix` repository, not this fork.
 No upstream proposal: the compact view and the cap serve this fleet's helm load.
 
