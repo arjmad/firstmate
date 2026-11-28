@@ -12,10 +12,8 @@ When a maintainer verdict has an identifiable judged commit, record it through t
 Never bind old prose to the head current at capture time merely because no judged head was supplied.
 A STALE verdict describes an earlier version; keep its provenance and reassess the current version before treating its blocker as current.
 Route repairs already within accepted intent to the fleet.
-The classifier does not infer a captain decision from comment prose, and a recorded captain-actor verdict without a live hold asks the fleet to reconcile that missing arbitration.
 
 When filing work corresponding to an upstream ticket, put its canonical issue URL on the structured backlog row and run the observer's `arm` operation.
 That explicit task link, rather than repository membership or a text similarity guess, makes a ready-for-pr transition owned planning input.
 After a signal's disposition is durable as filed work, a captain hold, or a recorded no-action decision in the task, acknowledge that exact event token through `ack`.
 Do not acknowledge merely because the signal was read.
-For secondmate-owned contributions, handle and acknowledge in that home and use the existing parent channel for any captain call.

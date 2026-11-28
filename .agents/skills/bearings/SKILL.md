@@ -138,11 +138,13 @@ Rules that keep the contract unambiguous:
 ## Contribution follow-up
 
 A `check: contributions` wake is arriving information about owned work, not permission to post, answer a maintainer, merge, or close an arbitration.
-Read [references/contributions.md](references/contributions.md) before handling that wake or filing work linked to an upstream issue: it owns the pending read, verdict recording, the upstream-issue link, and acknowledgement.
+Read [references/contributions.md](references/contributions.md) before handling that wake or filing work linked to an upstream issue: it owns the `bin/fm-contributions.sh` pending read, verdict recording, the upstream-issue link, and acknowledgement.
 Only concrete evidence that the forge object is permanently gone, such as a deleted repository, justifies the command's `retire` operation, which records the captain's word; a transient, authentication, or rate-limit failure never does.
 Carry any unresolved scope or authority choice through `captain-hold-lifecycle` in the owning task, then surface it through the existing Captain's Call.
+The classifier does not infer a captain decision from comment prose, and a recorded captain-actor verdict without a live hold asks the fleet to reconcile that missing arbitration.
 A merge-ready classification grants no merge authority and the ordinary exact-PR checks still govern any later approval.
 Filing is local record-keeping; the work itself still publishes only under the destination's authority, so a task targeting firstmate's own repository remains gated by this home's role (`firstmate-self-repo`) and a user/operator home carries it as a local draft instead.
+For secondmate-owned contributions, handle and acknowledge in that home and use the existing parent channel for any captain call.
 
 ## Supervision discipline
 

@@ -154,6 +154,7 @@ Read [references/offload.md](references/offload.md) before the offload sweep in 
 
 **Hard rule: the stow process never creates or writes a firstmate-repo-tracked skill.**
 **Every skill stow's offload produces for a Firstmate home is user-owned and local, excluded through that active home's repository-local exclude file resolved with `git -C "$home_root" rev-parse --git-path info/exclude`; contributing a lesson to the shared tracked template is a separate deliberate captain action, never automatic.**
+A local skill exists only in this home, so offloading an entry out of `data/captain-shared.md` removes it from every inheriting home's always-injected memory: the proposal must say so, and the default for shared entries is keep.
 
 ## Knowledge sweep and routing
 
