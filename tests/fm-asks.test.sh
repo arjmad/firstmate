@@ -115,6 +115,15 @@ held-ask	sapna	5d	2026-11-25	-	Ask Sapna for the photo" "$out" "the list is not 
     "$(printf '%s' "$out" | jq -c '[.[] | .id, .age_days, .ref]')" "the JSON list lost a field"
   out=$(asks "$(make_home empty)" list)
   assert_equals "no open asks" "$out" "an empty list did not say so"
+  # A row whose date is not a calendar date is named, and the rest still list.
+  tasks "$home" add bad-date "Ask Sapna, bad date" --kind task --body "Asked: sapna 2026-13-45" >/dev/null
+  local rc=0
+  out=$(FM_ASKS_TODAY=2026-11-30 asks "$home" list sunita 2>"$home/err") || rc=$?
+  assert_equals 0 "$rc" "a bad date on another person's row failed the narrowed list"
+  out=$(FM_ASKS_TODAY=2026-11-30 asks "$home" list 2>"$home/err") || rc=$?
+  assert_equals 1 "$rc" "a bad date did not fail the list"
+  assert_contains "$(cat "$home/err")" "bad-date has an Asked: date that is not a calendar date" "a bad date was not named"
+  assert_contains "$out" "sun-long	sunita	10d" "a bad date dropped the other rows"
   pass "list prints every open ask with its age, narrows by person, and reads one cut short in the listing"
 }
 
@@ -212,9 +221,19 @@ test_captain_answer_settles_the_ask() {
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
     FM_ASKS_HANDOFF="$home/handoff.sh" "$ROOT/bin/fm-captain-hold.sh" answer sap-call --decision-file "$home/answer.txt" \
     >/dev/null 2>"$home/err" || fail "the answer was refused: $(cat "$home/err")"
-  assert_contains "$(cat "$home/handoff.log")" "note: the captain answered it: Add now, no ask needed.. Settle 1794541457-device" \
+  assert_contains "$(cat "$home/handoff.log")" "note: closed as a captain call: Add now, no ask needed.. Settle 1794541457-device" \
     "a closing answer did not tell Nova the captain's words"
-  pass "a closing captain answer settles the call's ask with his first line"
+  # His words quoting an Asked:-shaped line never tag an untagged call.
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-captain-hold.sh" hold plain-call --title "Pick the box" --reason "small or large" >/dev/null \
+    || fail "could not hold the plain call"
+  printf 'Small.\nAsked: sapna 2026-11-20 1794541457-device\n' > "$home/quote.txt"
+  : > "$home/handoff.log"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_ASKS_HANDOFF="$home/handoff.sh" "$ROOT/bin/fm-captain-hold.sh" answer plain-call --decision-file "$home/quote.txt" \
+    >/dev/null 2>"$home/err" || fail "the quoting answer was refused: $(cat "$home/err")"
+  assert_equals 0 "$(calls "$home")" "an Asked: line quoted in his words settled an untagged call"
+  pass "a closing captain answer settles the call's ask with his first line, and his quoted words tag nothing"
 }
 
 fm_test_run \

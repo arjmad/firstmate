@@ -143,6 +143,11 @@ command_list() {
       [ -n "$value" ] || continue
       read -r person date ref <<<"$value"
       [ -z "$who" ] || [ "$person" = "$who" ] || continue
+      if ! fm_backlog_date_valid "$date"; then
+        printf 'fm-asks: %s has an Asked: date that is not a calendar date: %s\n' "$id" "$date" >&2
+        printf '!\n'
+        continue
+      fi
       title=$(row_title) || title=$id
       jq -cn --arg id "$id" --arg person "$person" --arg asked "$date" --arg ref "$ref" --arg title "$title" \
         '{id: $id, person: $person, asked: $asked, ref: (if $ref == "" then null else $ref end), title: $title}'

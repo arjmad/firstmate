@@ -1603,7 +1603,7 @@ write_resolution_record() {  # <task-id> <mode> <shown-body>
   fi
   # His words sit above the row's own fields; a field the row lacks is written
   # `-` when they quote a line of its shape (bin/fm-backlog-row-lib.sh).
-  for field in due batch; do
+  for field in due batch asked; do
     if [ -z "$(fm_backlog_row_field_of_body "$field" "$body")" ] \
       && [ -n "$(fm_backlog_row_field_of_body "$field" "$new_body")" ]; then
       new_body=$(fm_backlog_row_field_body_append "$field" "$new_body" -)
@@ -1712,14 +1712,15 @@ close_answered() {  # <task-id> <release-0-or-1>
 
 # A closed call that waited on an ask to someone outside the fleet (its
 # `Asked:` line) is settled through bin/fm-asks.sh, as any close is, with the
-# captain's first line as the outcome. Its lines go to stderr, and a failure
+# first line of the decision that closed it (the captain's words, or a
+# reconciliation's evidence) as the outcome. Its lines go to stderr, and a failure
 # only warns: the call is already answered.
 settle_answered_ask() {  # <task-id>
   local words
   [ -x "$SCRIPT_DIR/fm-asks.sh" ] || return 0
   words=$(printf '%s\n' "$DECISION_TEXT" | sed -n '/[^[:space:]]/{p;q;}' | cut -c1-300)
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
-    "$SCRIPT_DIR/fm-asks.sh" settle "$1" "done" --note "the captain answered it: ${words:-his answer is on the row}" >&2 \
+    "$SCRIPT_DIR/fm-asks.sh" settle "$1" "done" --note "closed as a captain call: ${words:-the decision is on the row}" >&2 \
     || printf 'fm-captain-hold: %s is answered, but its ask was not settled; see the line above\n' "$1" >&2
   return 0
 }
@@ -1987,22 +1988,23 @@ deferral_record() {  # <decoded-body>
 }
 
 # The row body after a deferral: <content> (a deferral_record output), then
-# <block> when given, the replaced-deferral line, the row's Due: and Batch:
-# lines, and the owner line, in that order. The row fields follow the
+# <block> when given, the replaced-deferral line, the row's Due:, Batch: and
+# Asked: lines, and the owner line, in that order. The row fields follow the
 # captain's verbatim words so a field-looking line inside them never reads as
 # the row's own (bin/fm-backlog-row-lib.sh readers take the last line); a field
 # the row lacks is written `-` when his words hold a line of its shape.
 deferral_body() {  # <content> <block-or-empty> <replaced-entries> <owner-or-empty>
-  local body=$1 block=$2 replaced=$3 owner=$4 due batch fields='' field
+  local body=$1 block=$2 replaced=$3 owner=$4 due batch asked fields='' field
   due=$(fm_backlog_row_field_of_body due "$body")
   batch=$(fm_backlog_row_field_of_body batch "$body")
-  for field in due batch; do
+  asked=$(fm_backlog_row_field_of_body asked "$body")
+  for field in due batch asked; do
     if printf '%s\n' "$body" | grep -Eq "$(fm_backlog_row_field_pattern "$field")"; then
       body=$(fm_backlog_row_field_body_without "$field" "$body")
     fi
     # A field the row lacks is written `-` while any line of its shape stays.
     if printf '%s\n%s\n' "$body" "$block" | grep -Eq "$(fm_backlog_row_field_pattern "$field")"; then
-      case "$field" in due) due=${due:--} ;; batch) batch=${batch:--} ;; esac
+      case "$field" in due) due=${due:--} ;; batch) batch=${batch:--} ;; asked) asked=${asked:--} ;; esac
     fi
   done
   body=$(fm_backlog_row_trim_trailing_blank "$body")
@@ -2010,6 +2012,7 @@ deferral_body() {  # <content> <block-or-empty> <replaced-entries> <owner-or-emp
   [ -z "$replaced" ] || body="${body:+$body$'\n\n'}Captain deferrals replaced: $(printf '%s\n' "$replaced" | paste -sd ';' - | sed 's/;/; /g')"
   [ -z "$due" ] || fields="Due: $due"
   [ -z "$batch" ] || fields="${fields:+$fields$'\n'}Batch: $batch"
+  [ -z "$asked" ] || fields="${fields:+$fields$'\n'}Asked: $asked"
   [ -z "$fields" ] || body="${body:+$body$'\n\n'}$fields"
   # The owner line stays last (bin/fm-backlog-owner-lib.sh); it is appended
   # rather than rewritten, so an owner-looking line in the words stays put.
