@@ -118,7 +118,11 @@ test_drop_all_closes_each_row_with_a_reopenable_dated_note() {
   key=$(prune "$home" "$MONDAY" offer 2026-10-26 stale-one stale-two stale-three ghost stale-four)
   # Touched after the card was built: the dated note makes it fresh again.
   perl -0pi -e 's/(stale-two .*\n)/$1  2026-10-25: keep this one, the vendor replied\n/' "$home/data/backlog.md"
-  out=$(prune "$home" "$MONDAY" apply "$key" drop-all) || fail "drop-all failed: $out"
+  # A dropped row's ask to Sunita reaches the operator on stderr.
+  perl -0pi -e 's/(stale-three .*\n)/$1  Asked: sunita 2026-09-03 29\n/' "$home/data/backlog.md"
+  out=$(prune "$home" "$MONDAY" apply "$key" drop-all 2>"$home/err") || fail "drop-all failed: $out"
+  assert_contains "$(cat "$home/err")" "Strike item 29 on data/sunita-list.md." "the drop hid the row's ask to Sunita"
+  assert_not_contains "$out" "Strike item" "the ask line leaked into the one-line-per-row output"
   assert_contains "$out" "dropped: stale-one" "drop-all did not drop a stale row: $out"
   assert_contains "$out" "skipped: stale-two (touched 2026-10-25)" "drop-all dropped a row touched since the card: $out"
   assert_contains "$out" "dropped: stale-three" "drop-all did not drop every offered row: $out"
