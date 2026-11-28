@@ -252,6 +252,85 @@ test_unread_output_over_cap_remains_recoverable() {
   pass "unread status over the former byte cap preserves every line"
 }
 
+# A long status line is cut to the shared status-line cap in both the queued
+# signal annotation and the UNREAD STATUS section, and each cut names the full
+# status log so the dropped tail stays one read away.
+test_long_status_line_is_capped_with_its_full_log_path() {
+  local dir state out status long tail_text line
+  dir=$(make_case long-line-cap)
+  state="$dir/state"
+  out="$dir/drain.out"
+  status="$state/task-long.status"
+  prime_cursor "$state" "$status"
+  tail_text='TAIL-ONLY-IN-THE-LOG'
+  long="note: $(printf 'word %.0s' $(seq 1 120))$tail_text"
+  printf '%s\n' "$long" >> "$status"
+  printf 'note: short line stays whole\n' >> "$status"
+  append_wake "$state" signal task-long.status "signal: task-long.status" \
+    || fail "queueing the long-line status signal failed"
+
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "drain failed on a long status line"
+
+  if grep -F "$tail_text" "$out" >/dev/null; then
+    fail "a long status line was printed whole: $(cat "$out")"
+  fi
+  line=$(grep -F 'unread wake-EVENT since last drain, not current state: task-long.status: note: word' "$out") \
+    || fail "the annotation dropped the long line: $(cat "$out")"
+  assert_contains "$line" " [truncated] (full log: $status)" "the cut annotation does not name the full log"
+  line=$(grep -F 'task-long note: word' "$out" | grep -v 'wake annotation') \
+    || fail "UNREAD STATUS dropped the long line: $(cat "$out")"
+  assert_contains "$line" " [truncated] (full log: $status)" "the cut UNREAD STATUS line does not name the full log"
+  [ "${#line}" -le $((220 + ${#status} + 40)) ] || fail "the UNREAD STATUS line is not capped: ${#line} characters"
+  grep -Fx 'task-long note: short line stays whole' "$out" >/dev/null \
+    || fail "a short UNREAD STATUS line was changed: $(cat "$out")"
+  grep -F 'task-long.status: note: short line stays whole' "$out" | grep -F 'full log' >/dev/null \
+    && fail "a short annotation line gained a full-log pointer: $(cat "$out")"
+  pass "a long status line is capped in the annotation and UNREAD STATUS, naming its full log"
+}
+
+# The cap counts characters in a UTF-8 locale, so a cut never splits a
+# multibyte character, in the annotation (whose reads run under LC_ALL=C) and
+# in UNREAD STATUS alike.
+test_long_multibyte_status_line_is_cut_on_a_character() {
+  local dir state out status utf8 line
+  utf8=$(locale -a 2>/dev/null | grep -i -E '^(C|en_US)\.utf-?8$' | head -1)
+  if [ -z "$utf8" ] || ! command -v iconv >/dev/null 2>&1; then
+    pass "skip: no UTF-8 locale or iconv to check a multibyte cut"
+    return 0
+  fi
+  # The locale comes from LC_ALL, or from LANG alone with LC_ALL unset.
+  local mode
+  for mode in lc-all lang; do
+    dir=$(make_case "long-multibyte-cap-$mode")
+    state="$dir/state"
+    out="$dir/drain.out"
+    status="$state/task-mb.status"
+    LC_ALL=$utf8 prime_cursor "$state" "$status"
+    # One ASCII byte first, so a byte-wise cut at an even offset lands mid-character.
+    printf 'note: x%s\n' "$(printf '\303\251%.0s' $(seq 1 300))" >> "$status"
+    append_wake "$state" signal task-mb.status "signal: task-mb.status" \
+      || fail "queueing the multibyte status signal failed"
+    if [ "$mode" = lc-all ]; then
+      LC_ALL=$utf8 FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" 2> "$dir/drain.err" \
+        || fail "drain failed on a multibyte status line ($mode)"
+    else
+      env -u LC_ALL -u LC_CTYPE LANG="$utf8" FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" 2> "$dir/drain.err" \
+        || fail "drain failed on a multibyte status line ($mode)"
+    fi
+    if grep -F setlocale "$dir/drain.err" >/dev/null; then
+      fail "the cut changed to a locale it could not load ($mode): $(cat "$dir/drain.err")"
+    fi
+    line=$(grep -a -F 'task-mb.status: note: x' "$out") || fail "the annotation dropped the multibyte line ($mode): $(cat "$out")"
+    printf '%s' "$line" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 \
+      || fail "the annotation cut split a multibyte character ($mode)"
+    assert_contains "$line" " [truncated] (full log: $status)" "the multibyte annotation was not cut with its log path ($mode)"
+    line=$(grep -a -F 'task-mb note: x' "$out") || fail "UNREAD STATUS dropped the multibyte line ($mode): $(cat "$out")"
+    printf '%s' "$line" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 \
+      || fail "the UNREAD STATUS cut split a multibyte character ($mode)"
+  done
+  pass "a long multibyte status line is cut on a character boundary in both surfaces, from LC_ALL or LANG"
+}
+
 test_snapshot_does_not_ack_a_later_append() {
   local dir state status first second
   dir=$(make_case snapshot-append)
@@ -456,6 +535,8 @@ test_signal_annotation_surfaces_every_unread_note_not_only_the_newest
 test_pending_reply_resolution_surfaces_once
 test_self_announced_pending_reply_close_still_surfaces
 test_unread_output_over_cap_remains_recoverable
+test_long_status_line_is_capped_with_its_full_log_path
+test_long_multibyte_status_line_is_cut_on_a_character
 test_snapshot_does_not_ack_a_later_append
 test_retired_task_id_starts_new_status_unread
 test_weak_identity_still_presents_and_advances

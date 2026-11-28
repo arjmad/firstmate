@@ -3836,7 +3836,52 @@ test_secondmate_group_never_shows_one_member_alone() {
   pass "a secondmate group folds whole by default, and never shows one member alone"
 }
 
+# The compact fleet view (bin/fm-fleet-view.sh --compact) gives one line per
+# live worker and per secondmate child with its repo, state, PR and status age,
+# one line per live captain call, and counts for the rest. Its captain calls
+# must be exactly the ones Bearings shows, local and secondmate alike.
+test_compact_fleet_view_matches_bearings_calls() {
+  local home mate fakebin view json n_view n_bearings
+  home=$(make_home compact-view); write_fixture "$home"
+  mate=$(fixture_mate_home "$home")
+  # A live local captain call and one dated for later, which is not live.
+  awk '{ print } /^## Queued$/ {
+    print "- [ ] main-call - Pick a vendor (repo: firstmate) (kind: captain) (since 2026-07-11) (hold: choose A or B) (hold-kind: captain)"
+    print "- [ ] later-call - Pick a colour (repo: firstmate) (kind: captain) (since 2026-07-11) (hold: decide in August) (hold-kind: captain) (hold-until: 2026-08-01)"
+  }' "$home/data/backlog.md" > "$home/data/backlog.md.new" && mv "$home/data/backlog.md.new" "$home/data/backlog.md"
+  fm_write_meta "$mate/state/mate.meta" \
+    "window=firstmate:fm-mate" "worktree=$mate/projects/mate" "project=firstmate" \
+    "harness=claude" "kind=ship" "mode=no-mistakes" \
+    "pr=https://github.com/kunchenguid/firstmate/pull/51"
+  # Stamped events, 5 minutes and 1 hour before the 18:00Z snapshot.
+  printf 'working [at=1783792500]: building the thing\n' > "$home/state/ship-task.status"
+  printf 'needs-decision [key=race] [at=1783789200]: pick subscribe order\n' > "$mate/state/mate.status"
+  fakebin=$(make_fakebin "$home")
+  json=$(run "$home" "$fakebin" --json)
+  view=$(PATH="$fakebin:$PATH" FM_HOME="$home" FM_SNAPSHOT_NOW=2026-07-11T18:00:00Z "$ROOT/bin/fm-fleet-view.sh" --compact)
+  assert_contains "$view" "  ship-task | firstmate | working | https://github.com/kunchenguid/firstmate/pull/9 | 5m ago" \
+    "compact view lacks the worker line with its PR and status age"
+  assert_contains "$view" "  external-wait | firstmate | paused | - | ? ago" \
+    "compact view lacks a paused worker, or shows an unstamped status age as known"
+  assert_contains "$view" "    mate/mate | firstmate | parked | https://github.com/kunchenguid/firstmate/pull/51 | 1h ago" \
+    "compact view lacks the secondmate child line with its PR and status age"
+  assert_contains "$view" "  main-call | Pick a vendor | choose A or B" "compact view lacks the live local captain call"
+  assert_contains "$view" "  mate/mate-decision-race | Choose subscription order | " "compact view lacks the secondmate captain call"
+  assert_not_contains "$view" "later-call" "compact view lists a captain hold dated for later as live"
+  assert_contains "$view" "1 captain hold(s) blocked, dated or aged" "compact counts lack the dated hold"
+  n_view=$(printf '%s\n' "$view" | sed -n '/^captain calls/,/^counts for this home:/p' | grep -c '^  ')
+  n_bearings=$(printf '%s' "$json" | jq '.decisions_open | length')
+  [ "$n_view" = "$n_bearings" ] && [ "$n_view" -eq 2 ] \
+    || fail "compact view shows $n_view captain call(s), Bearings $n_bearings: $view"
+  assert_contains "$view" "  mate | captain_decision | fresh | 1 queued | 1 open worker decision(s)" \
+    "compact view lacks the secondmate line with its queue and decision counts"
+  assert_contains "$view" "counts for this home: 4 queued (0 unheld 7d+), 1 captain hold(s) blocked, dated or aged, 0 open worker decision(s)," \
+    "compact counts for this home include another home's rows"
+  pass "the compact fleet view lists workers, secondmate children and the same live captain calls as Bearings"
+}
+
 fm_test_run \
+  test_compact_fleet_view_matches_bearings_calls \
   test_full_captain_questions_survive_local_and_secondmate_projection \
   test_supplied_secondmate_questions_and_legacy_optional_fields \
   test_secondmate_group_never_shows_one_member_alone \

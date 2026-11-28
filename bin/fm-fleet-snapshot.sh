@@ -99,7 +99,11 @@
 #     queued, landed, endpoints, counts, and omitted. provenance.summary_source
 #     distinguishes "local-ledger", "remote-ledger", and "remote-ledger-cache";
 #     freshness is "cached" only for the cache source, and observed_at/age_seconds
-#     come from the selected summary's generation. Every successfully sampled home also carries
+#     come from the selected summary's generation. Each endpoints row is one
+#     child task of that home, in any state, with its repo, pr_url, and
+#     status_age_seconds (its last status event's age at the summary's
+#     generation); a summary from an older producer lacks those three fields,
+#     so readers treat a missing one as unknown. Every successfully sampled home also carries
 #     reconcile_inventory independently of projection trust.
 #     Actionable captain holds appear in decisions_open; every captain hold remains
 #     in the bounded queued inventory with its structured classification metadata.
@@ -1211,7 +1215,13 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
              + (map(select(.captain_actionable == true)) | newest_filed_first))
           | .[:$queued_n] | fit($list_bytes)),
         landed:(if $landed_n == 0 then $landed_all else $landed_all[:$landed_n] end),
-        endpoints:([$tasks[] | {id,state:.current_state.state,source:.current_state.source,
+        endpoints:([$tasks[] | .id as $id
+          | {id,state:.current_state.state,source:.current_state.source,
+          repo:(([$backlog.records[]? | select(.id == $id) | .repo][0]
+                 // ((.project // null) | if . == null then null else split("/") | last end))
+                | if . == null then null else trunc(120) end),
+          pr_url:(.pr.url // null),
+          status_age_seconds:(.paths.status_log.last_event.age_seconds // null),
           endpoint:(.endpoint + {target:((.endpoint.target // null) | if . == null then null else trunc(240) end)})}][:$child_n]),
         counts:{
           active_children:($active_all | length),

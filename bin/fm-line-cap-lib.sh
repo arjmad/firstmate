@@ -3,8 +3,9 @@
 # Usage: . bin/fm-line-cap-lib.sh; fm_cap_line "<line>" [<max>]
 #
 # ONE OWNER for the bounded-line shape both digests use. The wake digest's
-# OPEN DECISIONS section (bin/fm-wake-drain.sh) and the session-start digest's
-# per-task status tails (bin/fm-session-start.sh) render the same kind of
+# OPEN DECISIONS section, its queued-signal annotations and UNREAD STATUS
+# section (bin/fm-wake-drain.sh, bin/fm-wake-lib.sh), and the session-start
+# digest's per-task status tails (bin/fm-session-start.sh) render the same kind of
 # content - an agent-written status line, which AGENTS.md section 8 treats as a
 # wake EVENT rather than current state - into a size-bounded view. An agent
 # reading both must recognize one truncation marker, and the two caps must not
@@ -19,8 +20,9 @@
 # practice - is bounded to the same number of bytes, and a multibyte character
 # is never cut in half into an invalid sequence.
 # Truncation stays recoverable because the session-start digest prints each
-# task's full status log path, while every OPEN DECISIONS entry begins with the
-# task id that identifies its durable state/<id>.status source.
+# task's full status log path, every OPEN DECISIONS entry begins with the task
+# id that identifies its durable state/<id>.status source, and a cut annotation
+# or UNREAD STATUS line names its full log itself (fm_cap_status_line_var).
 
 FM_LINE_CAP_DEFAULT=220
 FM_LINE_CAP_SUFFIX=' [truncated]'
@@ -41,6 +43,17 @@ fm_cap_line_var() {
   keep=$((max - ${#FM_LINE_CAP_SUFFIX}))
   [ "$keep" -ge 0 ] || keep=0
   FM_LINE_CAP_LINE="${line:0:$keep}$FM_LINE_CAP_SUFFIX"
+}
+
+# fm_cap_status_line_var <line> <full-log-path> [<max>]: the same cut for a
+# status-log line shown once, away from its log, such as the wake digest's
+# annotations and UNREAD STATUS lines, which are not printed again; a line that
+# was cut also names the log that still holds it whole, so its tail (a choice
+# list, a captain step) is one read away. A line at or under the cap is kept
+# unchanged with no pointer.
+fm_cap_status_line_var() {
+  fm_cap_line_var "$1" "${3:-$FM_LINE_CAP_DEFAULT}"
+  [ "$FM_LINE_CAP_LINE" = "$1" ] || FM_LINE_CAP_LINE="$FM_LINE_CAP_LINE (full log: $2)"
 }
 
 # fm_cap_line <line> [<max>]: the same cut, printed on stdout, for a caller that
