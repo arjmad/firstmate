@@ -6,7 +6,9 @@
 # announced state of notes that predate the marker, bounded receipts JSON with
 # omission disclosure, the reply cursor's strict order, and the readiness
 # projection's model-aware verdict and unknown path. Human note/list/drain
-# behaviour stays unchanged when the new flags are omitted.
+# behaviour stays unchanged when the new flags are omitted. Producer-marked
+# no-action notes and repeats of an open alert are acknowledged without a wake
+# only where their routine outcome reaches the next drain.
 set -euo pipefail
 
 # shellcheck source=tests/lib.sh
@@ -878,3 +880,131 @@ assert_equals "0" "$(reply_count "$home")" "a moved row with no handoff note get
 home=$(make_home handed-off-none)
 assert_equals "" "$(run_inbox "$home" close-handed-off)" "a home with nothing handed off is a silent no-op"
 pass "close-handed-off ignores a moved row with no handoff note"
+
+# --- no-action notes and repeat alerts ----------------------------------------
+# A fake harness (bash under the name "claude") holds each home's session lock,
+# so the gate reads a real process ancestry, the way it reads the primary when a
+# producer calls from cron with no harness of its own.
+
+FAKEBIN="$TMP_ROOT/fakebin"
+mkdir -p "$FAKEBIN"
+ln -s "$(command -v bash)" "$FAKEBIN/claude"
+"$FAKEBIN/claude" -c 'while :; do sleep 1; done' &
+FAKE_PRIMARY_PID=$!
+trap 'kill "$FAKE_PRIMARY_PID" 2>/dev/null || true; fm_test_cleanup' EXIT
+
+primary_home() {
+  local home
+  home=$(make_home "$1")
+  printf '%s\n' "$FAKE_PRIMARY_PID" >"$home/state/.lock"
+  printf '%s\n' "$home"
+}
+
+wakes_for() {  # <home> <id>
+  grep -c "inbox:$2" "$1/state/.wake-queue" 2>/dev/null || true
+}
+
+note_id_of() {  # <note output>
+  printf '%s\n' "$1" | awk '/^(queued|replay) / { print $2; exit }'
+}
+
+home=$(primary_home no-action)
+out=$(run_inbox "$home" note --no-action -- "Cade/Nova health digest: nothing to look at") \
+  || fail "a no-action note should succeed"
+id=$(note_id_of "$out")
+assert_contains "$out" "acknowledged without a firstmate turn" "a no-action note should say it was acknowledged"
+assert_equals "0" "$(count_wakes "$home")" "a no-action note should append no wake"
+[ -f "$home/state/inbox/handled/$id.note" ] || fail "a no-action note should be saved acknowledged"
+assert_grep '"task":"captain-inbox"' "$home/state/branch-outcomes.jsonl" "a no-action note should record a routine outcome"
+assert_grep '"silent":false' "$home/state/branch-outcomes.jsonl" "the routine outcome must be visible"
+# shellcheck disable=SC2016 # $0 expands inside the fake harness's own shell.
+drained=$(FM_HOME="$home" "$FAKEBIN/claude" -c '"$0" 2>&1' "$ROOT/bin/fm-wake-drain.sh")
+assert_contains "$drained" "BRANCH OUTCOMES, ROUTINE" "the next drain should list the routine outcome"
+assert_contains "$drained" "inbox note $id acknowledged without a turn, no-action note" \
+  "the drain should name the acknowledged note"
+assert_contains "$drained" "nothing to look at" "the drain should carry the note's summary"
+json=$(run_inbox "$home" note --json --request-id job-1 --no-action -- "finance pull: 3 new lines") \
+  || fail "a strict no-action note should exit 0"
+assert_equals "True" "$(printf '%s' "$json" | json_get acknowledged)" "JSON should report the note acknowledged"
+assert_equals "False" "$(printf '%s' "$json" | json_get announced)" "JSON should report the note not announced"
+assert_equals "0" "$(count_wakes "$home")" "a strict no-action note should append no wake"
+pass "a no-action note is acknowledged with no wake and listed in the next drain's routine outcomes"
+
+home=$(primary_home no-action-prose)
+out=$(run_inbox "$home" note "Mail digest: nothing to look at (no action)") || fail "plain note should succeed"
+assert_equals "1" "$(count_wakes "$home")" "routine-looking prose must still wake firstmate"
+out=$(printf 'no_action=1\nalert_key=x\n--\ncard charge of 412 dollars\n' | run_inbox "$home" note -) || fail "stdin note should succeed"
+assert_equals "2" "$(count_wakes "$home")" "header-like lines in the body must still wake firstmate"
+out=$(run_inbox "$home" note -- --no-action card charge) || fail "a body after -- should succeed"
+assert_equals "3" "$(count_wakes "$home")" "--no-action after -- is body text and must still wake firstmate"
+[ ! -e "$home/state/branch-outcomes.jsonl" ] || fail "an unmarked note recorded an outcome"
+pass "only the producer's header marker silences a note; its prose never does"
+
+home=$(primary_home no-action-gate-off)
+: >"$home/config/supervision-host-off"
+out=$(run_inbox "$home" note --no-action -- "digest") || fail "a gated-off no-action note should succeed"
+assert_equals "1" "$(count_wakes "$home")" "a home without the supervision host must wake firstmate"
+assert_equals "1" "$(count_notes "$home")" "a gated-off no-action note stays pending"
+home=$(make_home no-action-no-session)
+out=$(run_inbox "$home" note --no-action -- "digest") || fail "a sessionless no-action note should succeed"
+assert_equals "1" "$(count_wakes "$home")" "a home with no live session lock must wake firstmate"
+home=$(make_home no-action-dead-session)
+printf '999999999\n' >"$home/state/.lock"
+out=$(run_inbox "$home" note --no-action -- "digest") || fail "a dead-session no-action note should succeed"
+assert_equals "1" "$(count_wakes "$home")" "a dead session lock holder must wake firstmate"
+home=$(make_home no-action-not-a-harness)
+# Orphaned, so its ancestry cannot reach a harness that runs this suite.
+plain_pid=$(bash -c 'sleep 30 >/dev/null 2>&1 & echo $!')
+printf '%s\n' "$plain_pid" >"$home/state/.lock"
+out=$(run_inbox "$home" note --no-action -- "digest") || fail "a no-harness no-action note should succeed"
+kill "$plain_pid" 2>/dev/null || true
+assert_equals "1" "$(count_wakes "$home")" "a lock holder with no harness ancestry must wake firstmate"
+pass "a no-action note wakes firstmate as before when its routine outcome could not reach main"
+
+home=$(primary_home no-action-store-fault)
+printf 'not json\n' >"$home/state/branch-outcomes.jsonl"
+out=$(run_inbox "$home" note --no-action -- "digest") || fail "a store-fault no-action note should succeed"
+assert_equals "1" "$(count_wakes "$home")" "a failed outcome append must wake firstmate"
+assert_equals "1" "$(count_notes "$home")" "a failed outcome append leaves the note pending"
+pass "a no-action note whose outcome cannot be recorded wakes firstmate"
+
+home=$(primary_home alert-sequence)
+key=canary:walmart-sync
+first=$(note_id_of "$(run_inbox "$home" note --alert-key "$key" -- "canary: walmart sync failing")")
+assert_equals "1" "$(wakes_for "$home" "$first")" "the first keyed alert must wake firstmate"
+early=$(note_id_of "$(run_inbox "$home" note --alert-key "$key" -- "canary: walmart sync failing")")
+assert_equals "1" "$(wakes_for "$home" "$early")" "a repeat before firstmate acknowledged the first must wake"
+run_inbox "$home" drain --ack "$first" "$early" >/dev/null
+repeat=$(note_id_of "$(run_inbox "$home" note --alert-key "$key" -- "canary: walmart sync still failing")")
+assert_equals "0" "$(wakes_for "$home" "$repeat")" "a repeat of an acknowledged open alert must not wake"
+[ -f "$home/state/inbox/handled/$repeat.note" ] || fail "a silent repeat should be saved acknowledged"
+assert_grep "repeat of alert $key" "$home/state/branch-outcomes.jsonl" "a silent repeat should record a routine outcome"
+other=$(note_id_of "$(run_inbox "$home" note --alert-key canary:other -- "canary: other check failing")")
+assert_equals "1" "$(wakes_for "$home" "$other")" "a different key must wake"
+now=$(( $(date +%s) + 86400 ))
+late=$(note_id_of "$(FM_INBOX_NOW=$now run_inbox "$home" note --alert-key "$key" -- "canary: walmart sync failing")")
+assert_equals "1" "$(wakes_for "$home" "$late")" "a repeat a day after firstmate's acknowledgement must wake"
+run_inbox "$home" drain --ack "$late" >/dev/null
+again=$(note_id_of "$(run_inbox "$home" note --alert-key "$key" -- "canary: walmart sync failing")")
+assert_equals "0" "$(wakes_for "$home" "$again")" "acknowledging the repeat reopens the key"
+clear=$(note_id_of "$(run_inbox "$home" note --alert-key "$key" --alert-clear -- "canary: walmart sync recovered")")
+assert_equals "1" "$(wakes_for "$home" "$clear")" "a clear note without --no-action wakes as usual"
+after=$(note_id_of "$(run_inbox "$home" note --alert-key "$key" -- "canary: walmart sync failing")")
+assert_equals "1" "$(wakes_for "$home" "$after")" "a repeat after the clear is a new alert and must wake"
+run_inbox "$home" drain --ack "$clear" "$after" >/dev/null
+quiet_clear=$(note_id_of "$(run_inbox "$home" note --no-action --alert-key "$key" --alert-clear -- "recovered")")
+assert_equals "0" "$(wakes_for "$home" "$quiet_clear")" "a no-action clear is acknowledged silently"
+fresh=$(note_id_of "$(run_inbox "$home" note --alert-key "$key" -- "canary: walmart sync failing")")
+assert_equals "1" "$(wakes_for "$home" "$fresh")" "a silent clear still closes the key"
+pass "a repeat alert is silent only while its key is acknowledged, open, and less than a day old"
+
+home=$(primary_home alert-usage)
+if out=$(run_inbox "$home" note --alert-clear -- "recovered" 2>&1); then
+  fail "--alert-clear without a key should be refused"
+fi
+assert_contains "$out" "--alert-clear needs --alert-key" "the refusal should say what is missing"
+if out=$(run_inbox "$home" note --alert-key .hidden -- "x" 2>&1); then
+  fail "an alert key starting with a dot should be refused"
+fi
+assert_equals "0" "$(count_notes "$home")" "a refused note saves nothing"
+pass "alert flags refuse a clear without a key and an unsafe key"

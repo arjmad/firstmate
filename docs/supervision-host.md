@@ -90,6 +90,7 @@ The other owners read the file at every arm.
 A non-silent row an away turn records after the captain returned is also queued for main as a durable check wake.
 Silent outcomes remain in the store but are not queued or relayed as notes.
 An attended turn queues nothing: its captain rows reach main through the host's `branch-outcome` exit and the drain, and its routine rows stay in the store.
+`bin/fm-inbox.sh` also appends one visible routine row for each captain inbox note it acknowledges without a wake; its header owns when.
 
 ### Leases and authority
 
