@@ -3,6 +3,7 @@ name: bearings
 description: >-
   Generate a "pick up where I left off" fleet digest.
   Use when the captain invokes /bearings (plain, file, or lavish) or asks for a bearings report, morning brief, status report, catch-up, "where did I leave off", or "what's in the works".
+  A quick status question ("what is the status", "where is X") does not load it: answer from `bin/fm-fleet-view.sh --compact`.
   Also use on a contributions check wake, when filing work linked to an upstream issue, and on a procevent lavish wake whose source id is the bearings board's.
   Also load it on a heartbeat review when this home's bearings board exists, to refresh the board only if it changed.
 user-invocable: true
