@@ -3040,6 +3040,154 @@ EOF
   pass "--reemit re-verifies lock ownership and keeps repair ownership with whoever holds it"
 }
 
+# --- short re-emit and the supervision short form ----------------------------
+# Fork patch: docs/fork-decisions/2026-11-28-short-reemit-and-supervision-pointer.md.
+
+test_reemit_is_short_and_keeps_what_a_helm_acts_on() {
+  local rec root home fakebin rows full reemit recent older
+  rec=$(new_world reemit-short)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_tasks_axi_compact "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  write_long_body_backlog "$home/data/backlog.md"
+  recent=$(date_in_days -3)
+  older=$(date_in_days -30)
+  rows="$home/held-rows"
+  {
+    printf '  live-call,queued,ship,firstmate,Live captain call,none,captain,pick one,"-"\n'
+    printf '  near-future,queued,ship,firstmate,Near future hold,none,future,soon,%s\n' "$(date_in_days 1)"
+    printf '  external-undated,queued,task,business,Waiting on a buyer,none,external,waiting,"-"\n'
+  } > "$rows"
+  {
+    printf -- '- [ ] live-call - Live captain call (repo: firstmate) (kind: ship) (since %s)\n' "$older"
+    printf '  Captain hold set: %sT10:00:00Z\n' "$recent"
+  } >> "$home/data/backlog.md"
+  cat > "$home/state/w1.meta" <<'EOF'
+window=fm-w1
+project=/x/projects/firstmate
+kind=ship
+mode=direct-PR
+tasktmp=/tmp/META-DUMP-LINE
+EOF
+  {
+    printf 'working [at=1]: OLDER-STATUS-LINE\n'
+    printf 'gate-wait [at=2]: checks on PR https://github.com/o/r/pull/77\n'
+    printf 'blocked [at=3]: waiting on https://github.com/o/other/pull/744 to land first\n'
+    printf 'ready [at=3]: PR https://github.com/o/r/pull/77; captain step: re-review PR https://github.com/o/other/pull/745\n'
+    printf 'done [at=3]: validation complete; follows PR https://github.com/o/other/pull/746\n'
+    printf 'working [at=4]: newest status line\n'
+  } > "$home/state/w1.status"
+  printf 'done [at=4]: ORPHAN-TAIL-LINE\n' > "$home/state/gone-task.status"
+  printf -- '- firstmate - PROJECTS-BODY-LINE\n' > "$home/data/projects.md"
+  printf 'CAPTAIN-RULING-LINE\n' > "$home/data/captain.md"
+  printf 'LEARNING-LINE\n' > "$home/data/learnings.md"
+
+  full=$(FM_FAKE_TASKS_AXI_HELD_ROWS="$rows" FM_FAKE_TASKS_AXI_READY=6 FM_FAKE_TASKS_AXI_READY_MIXED=1 \
+    FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_contains "$full" "tasktmp=/tmp/META-DUMP-LINE" "a full start stopped printing the whole task record"
+  assert_contains "$full" "done [at=3]: validation complete" "a full start stopped printing the status tail"
+  assert_contains "$full" "ORPHAN-TAIL-LINE" "a full start stopped printing orphan logs"
+  assert_contains "$full" "PROJECTS-BODY-LINE" "a full start stopped printing data/projects.md"
+  assert_contains "$full" "  near-future,queued" "a full start stopped listing a held row due soon"
+  assert_contains "$full" "counted held rows, by group" "a full start stopped counting held rows per group"
+  assert_contains "$full" "counted ready rows, by kind" "a full start stopped counting ready rows by kind"
+  assert_contains "$full" "Everything below is printed in full for this session start" "a full start lost its read-once contract"
+
+  reemit=$(FM_FAKE_TASKS_AXI_HELD_ROWS="$rows" FM_FAKE_TASKS_AXI_READY=6 FM_FAKE_TASKS_AXI_READY_MIXED=1 \
+    FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ PATH="$fakebin:$BASE_PATH" \
+    env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+    "$SESSION_START" --reemit)
+  # Kept in full.
+  assert_contains "$reemit" "CAPTAIN-RULING-LINE" "a re-emit dropped data/captain.md"
+  assert_contains "$reemit" "LEARNING-LINE" "a re-emit dropped data/learnings.md"
+  assert_contains "$reemit" "  compact-startup,in_flight" "a re-emit dropped an in-flight row"
+  assert_contains "$reemit" "  blocked-followup,queued" "a re-emit dropped a blocked row"
+  assert_contains "$reemit" "  live-call,queued,ship,firstmate,Live captain call" "a re-emit dropped a live captain call"
+  assert_contains "$reemit" "w1: repo=firstmate kind=ship mode=direct-PR pr=https://github.com/o/r/pull/77 endpoint: " \
+    "a re-emit did not name the worker with its repo, PR and endpoint on one line"
+  assert_contains "$reemit" "window=fm-w1" "a re-emit dropped the worker's window"
+  assert_contains "$reemit" "  last: working [at=4]: newest status line" "a re-emit dropped the worker's newest status line"
+  # Cut to counts and pointers.
+  assert_not_contains "$reemit" "META-DUMP-LINE" "a re-emit still printed the whole task record"
+  assert_not_contains "$reemit" "done [at=3]: validation complete" "a re-emit still printed older status lines"
+  assert_not_contains "$reemit" "ORPHAN-TAIL-LINE" "a re-emit still printed an orphan log"
+  assert_contains "$reemit" "1 orphan log(s), not reprinted on a re-emit" "a re-emit did not count its orphan logs"
+  assert_contains "$reemit" "gone-task" "a re-emit did not name its orphan logs"
+  assert_not_contains "$reemit" "PROJECTS-BODY-LINE" "a re-emit still printed data/projects.md"
+  assert_contains "$reemit" "data/projects.md: 1 lines, not reprinted on a re-emit" "a re-emit did not point at data/projects.md"
+  assert_contains "$reemit" "data/secondmates.md: ABSENT" "a re-emit lost the ABSENT marker"
+  assert_not_contains "$reemit" "  near-future,queued" "a re-emit still listed a held row that is not a live call"
+  assert_contains "$reemit" "(3 held: 1 live captain call(s) above; 0 listed under in flight or blocked queued; 2 more not listed, 1 of them due or back within 2 days - bin/fm-tasks-axi.sh list --state held" \
+    "a re-emit did not count its other held rows with the list command"
+  assert_not_contains "$reemit" "counted held rows, by group" "a re-emit still counted held rows per group"
+  assert_not_contains "$reemit" "counted ready rows, by kind" "a re-emit still counted ready rows by kind"
+  assert_contains "$reemit" "(listed 0 of 6 ready queued item(s)" "a re-emit dropped the ready total"
+  assert_contains "$reemit" "This re-emit prints in full" "a re-emit did not print its own read-once contract"
+  assert_not_contains "$reemit" "Everything below is printed in full for this session start" \
+    "a re-emit kept the full start's read-once contract"
+  [ "${#reemit}" -lt "${#full}" ] || fail "the re-emit (${#reemit} bytes) is not shorter than the full start (${#full} bytes)"
+  pass "a re-emit keeps calls, rows, workers and memory in full and cuts records, orphans, project lists and row breakdowns to pointers"
+}
+
+test_supervision_short_form_only_where_its_copy_is_saved() {
+  local rec root home fakebin copy out reemit expected holder_pid
+  rec=$(new_world supervision-short-form)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  mkdir -p "$home/state/.digest-read"
+  copy="$home/state/.digest-read/s1.supervision.md"
+
+  out=$(FM_SESSION_START_SUPERVISION_COPY="$copy" FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_contains "$out" "SUPERVISION OPERATING INSTRUCTIONS (short form) - primary harness: claude" "the short form did not print"
+  assert_contains "$out" "are saved at $copy" "the short form does not name its saved copy"
+  assert_contains "$out" "bin/fm-supervision-instructions.sh --harness claude --afk 0 --afk-mode away --x-mode 0 for the same block" \
+    "the short form does not say how to render the block again when its copy is gone"
+  assert_contains "$out" "every other tool is refused until it is read" "a full start's short form does not say its copy is forced"
+  assert_contains "$out" "WAKE_ACK_REQUIRED" "the short form lost the acknowledgement rule"
+  assert_contains "$out" "- Lock: held by this session" "the short form lost the current-state lines"
+  assert_contains "$out" "- Ordinary wake: the Stop-owned auto-arm" "the short form lost the ordinary-wake line"
+  assert_not_contains "$out" "Mode: Claude Stop-hook-owned supervision." "the full block still printed beside its short form"
+  assert_contains "$out" "Follow the supervision operating instructions saved at $copy" "NEXT STEP still points at a block above"
+  expected=$(env FM_HOME="$home" FM_ROOT_OVERRIDE="$root" \
+    "$ROOT/bin/fm-supervision-instructions.sh" --harness claude --read-only 0 --afk 0 --afk-mode away --x-mode 0)
+  assert_equals "$(cat "$copy")" "$expected" "the saved copy is not the full supervision block"
+
+  reemit=$(FM_SESSION_START_SUPERVISION_COPY="$copy" FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ \
+    PATH="$fakebin:$BASE_PATH" env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+    "$SESSION_START" --reemit)
+  assert_contains "$reemit" "SUPERVISION OPERATING INSTRUCTIONS (short form)" "a re-emit did not print the short form"
+  assert_contains "$reemit" "Read that file before you handle anything this short form does not cover" \
+    "a re-emit's short form does not say when its copy must be read"
+  assert_not_contains "$reemit" "every other tool is refused" "a re-emit's short form claims a forced read"
+
+  out=$(FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_contains "$out" "SUPERVISION OPERATING INSTRUCTIONS - primary harness: claude" "a start with no saved copy lost the full block"
+  assert_contains "$out" "Mode: Claude Stop-hook-owned supervision." "a start with no saved copy printed only a pointer"
+
+  out=$(FM_SESSION_START_SUPERVISION_COPY="$home/missing-dir/s1.supervision.md" FM_FAKE_HARNESS_PID=$$ \
+    run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_contains "$out" "Mode: Claude Stop-hook-owned supervision." "an unwritable copy did not fall back to the full block"
+  assert_contains "$out" "Follow the supervision operating instructions block above" "an unwritable copy's NEXT STEP points at a missing file"
+
+  rm -f "$copy"
+  sleep 300 &
+  holder_pid=$!
+  printf '%s\n' "$holder_pid" > "$home/state/.lock"
+  out=$(FM_SESSION_START_SUPERVISION_COPY="$copy" run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  kill "$holder_pid" 2>/dev/null || true
+  wait "$holder_pid" 2>/dev/null || true
+  assert_contains "$out" "READ-ONLY SESSION" "setup: the lock refusal did not take the read-only path"
+  assert_contains "$out" "Mode: Claude Stop-hook-owned supervision." "a read-only session printed only a pointer"
+  [ ! -e "$copy" ] || fail "a read-only session wrote a supervision copy"
+  pass "the supervision block prints as a short form only where its full copy is saved, and inline everywhere else"
+}
+
 # --- fleet-state digest: no in-flight tasks ----------------------------------
 
 test_fleet_digest_empty_fleet() {
@@ -3505,5 +3653,7 @@ test_read_only_pi_compact_refreshes_against_its_own_session_identity
 test_codex_unreachable_reset_sources_do_not_claim_instruction_refresh
 test_agents_baseline_requires_sha256_and_successful_completion
 test_reemit_keeps_repair_ownership_with_the_lock_holder
+test_reemit_is_short_and_keeps_what_a_helm_acts_on
+test_supervision_short_form_only_where_its_copy_is_saved
 
 echo "# fm-session-start.test.sh: all assertions passed"

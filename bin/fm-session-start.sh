@@ -52,7 +52,11 @@
 #                       outcome store's display tail copy when that is absent
 #                       (bin/fm-branch-outcome.sh seed-tail).
 #   4. supervision-instructions - the one emitted operating block for the
-#                       detected primary harness.
+#                       detected primary harness. When the Claude runner set
+#                       FM_SESSION_START_SUPERVISION_COPY and the lock is held,
+#                       the block is saved there and only its short form prints
+#                       (bin/fm-supervision-instructions.sh --pointer); a full
+#                       start then forces its read (bin/fm-digest-read-check.sh).
 #   5. read-once contract - the do-not-re-read contract covering every source
 #                       represented by the two digests below.
 #   6. fleet digest   - a compact data/backlog.md identity/metadata listing,
@@ -77,6 +81,14 @@
 #   9. closing reminder - prints the context-specific watcher next step; this
 #                       script points back to the emitted harness supervision
 #                       block and deliberately never arms the watcher itself.
+#
+# A --reemit shortens steps 5, 6 and 8 for a session that only lost its context
+# (fork patch, docs/fork-decisions/2026-11-28-short-reemit-and-supervision-pointer.md):
+# each task record becomes two lines (id, repo, kind, mode, PR, endpoint, then
+# its newest status line), held rows other than live captain calls and the
+# ready rows become totals with their list commands, orphan logs become a count
+# with their ids, data/projects.md and data/secondmates.md become one line each,
+# and the read-once contract names what was cut and how to read it.
 #
 # Those ten names are also the runtime-bound stage list below, so a truncated
 # startup can name exactly which of them never ran - and the parent banners
@@ -244,8 +256,9 @@
 #             already treats a lock owned through shared ancestry or a trusted
 #             same-session Claude id as its own, so the re-emit proceeds, while
 #             a lock another live session took meanwhile still produces the
-#             ordinary read-only path. A re-emit prints a short RE-EMIT CUE
-#             first, and a startup a READ CUE, so a harness that spills a large
+#             ordinary read-only path. A re-emit prints the shortened digest
+#             described above, opened by a short RE-EMIT CUE; a startup opens
+#             with a READ CUE. So a harness that spills a large
 #             output and shows only its head still tells the model to read the
 #             saved full output.
 #
@@ -454,6 +467,21 @@ print_file_or_absent() {
   fi
 }
 
+# print_file_pointer_or_absent <path> <label>: a re-emit's one line for a file
+# the startup digest printed in full, keeping the ABSENT and empty markers
+# print_file_or_absent gives, because absence still means something.
+print_file_pointer_or_absent() {
+  local path=$1 label=$2
+  if [ ! -f "$path" ]; then
+    printf '\n%s: ABSENT\n' "$label"
+  elif [ ! -s "$path" ]; then
+    printf '\n%s: (present, empty)\n' "$label"
+  else
+    printf '\n%s: %s lines, not reprinted on a re-emit; read %s when this turn needs it.\n' \
+      "$label" "$(awk 'END { print NR }' "$path" 2>/dev/null)" "$path"
+  fi
+}
+
 print_backlog_pointer() {
   printf 'Full task bodies remain available on demand: bin/fm-tasks-axi.sh show <id> --full when compatible tasks-axi is available, or data/backlog.md.\n'
 }
@@ -621,7 +649,7 @@ shorten_axi_titles() {
 print_ready_queued_bounded() {
   local ready=$1 near
   near=$(date_in_days "$NEAR_DAYS") || near=''
-  printf '%s\n' "$ready" | FM_ROW_FACTS="$ROW_FACTS" LC_ALL=C awk -v max="$QUEUED_LIMIT" -v near="$near" -v near_days="$NEAR_DAYS" '
+  printf '%s\n' "$ready" | FM_ROW_FACTS="$ROW_FACTS" LC_ALL=C awk -v max="$QUEUED_LIMIT" -v near="$near" -v near_days="$NEAR_DAYS" -v brief="$REEMIT" '
     function tally(kind, repo) {
       if (!(kind in kinds)) { kinds[kind] = 0; knames[++nkinds] = kind }
       kinds[kind]++
@@ -654,7 +682,9 @@ print_ready_queued_bounded() {
     END {
       for (i = 1; i <= lines; i++) if (i != hdr_at || shown > 0) print line[i]
       if (total == 0) exit
-      if (nkinds > 0) {
+      # A re-emit keeps the totals and the always-listed urgent rows, and drops
+      # the per-kind breakdown.
+      if (nkinds > 0 && !brief) {
         # Kinds and repos by count, most first, then by name.
         for (a = 2; a <= nkinds; a++) {
           k = knames[a]
@@ -700,7 +730,7 @@ print_held_counted() {
   fi
   FM_ROW_FACTS="$ROW_FACTS" FM_LISTED_IDS="$listed" LC_ALL=C awk \
     -v today="$today" -v near="$near" -v cutoff="$cutoff" -v near_days="$NEAR_DAYS" \
-    -v list_command="$HELD_LIST_COMMAND" '
+    -v list_command="$HELD_LIST_COMMAND" -v brief="$REEMIT" '
     function split_row(s, out,   n) {
       n = 0
       while (1) {
@@ -779,7 +809,10 @@ print_held_counted() {
           live = !(stamp != "" && stamp <= cutoff)
         }
       }
-      if (live || soon) { shown++; next }
+      # A re-emit lists only live captain calls and counts the rows due or
+      # back soon with the rest.
+      if (live || (soon && !brief)) { shown++; next }
+      if (soon) soon_counted++
       drop[lines] = 1; counted++
       repo = unquote(f[col["repo"]])
       tag = (id in batch && batch[id] != "-") ? batch[id] : ""
@@ -792,8 +825,8 @@ print_held_counted() {
     in_rows { in_rows = 0 }
     END {
       if (head_at) {
-        if (count_at) line[count_at] = "count: " shown
-        sub(/^tasks\[[0-9]+\]/, "tasks[" shown "]", line[head_at])
+        if (count_at) line[count_at] = "count: " (shown + 0)
+        sub(/^tasks\[[0-9]+\]/, "tasks[" (shown + 0) "]", line[head_at])
       }
       for (i = 2; i <= ngroups; i++) {
         g = gnames[i]
@@ -804,6 +837,11 @@ print_held_counted() {
       for (i = 1; i <= lines; i++) {
         if (!drop[i]) print line[i]
         if (i != at || !head_at || elsewhere + counted == 0) continue
+        if (brief) {
+          printf "(%d held: %d live captain call(s) above; %d listed under in flight or blocked queued; %d more not listed, %d of them due or back within %d days - %s)\n", \
+            total, shown, elsewhere, counted, soon_counted, near_days, list_command
+          continue
+        }
         printf "(%d held: %d above - live captain calls and rows due or back within %d days; %d listed under in flight or blocked queued; %d counted below)\n", \
           total, shown, near_days, elsewhere, counted
         if (counted == 0) continue
@@ -843,8 +881,12 @@ print_backlog_tasks_axi_compact() {
     ROW_FACTS=$(backlog_row_facts "$path")
     listed=$(printf '%s\n%s\n' "$(printf '%s\n' "$in_flight" | strip_axi_help)" \
       "$(printf '%s\n' "$blocked" | strip_axi_help)" | listing_ids)
+    if [ "$REEMIT" -eq 1 ]; then
+      printf 'compact backlog listing for a re-emit (tasks-axi; every in-flight and blocked row and every live captain call in full, other held and ready rows counted; titles cut at 80 characters end in "..."; task bodies omitted)\n'
+    else
     printf 'compact backlog listing (tasks-axi; done rows omitted; every in-flight and blocked row in full; a held row in full only when it is a live captain call or due or back within %s days, every other held row counted per group; ready queued counted by kind and repo, listing as id, kind, repo and due date only the rows due within %s days plus the first %s (FM_SESSION_START_QUEUED_LIMIT); titles cut at 80 characters end in "..."; task bodies omitted)\n' \
       "$NEAR_DAYS" "$NEAR_DAYS" "$QUEUED_LIMIT"
+    fi
     printf '\nin flight:\n'
     printf '%s\n' "$in_flight" | fm_hold_reason_decode_stream | strip_axi_help | shorten_axi_titles
     printf '\nheld (captain- or time-gated; a held row already listed under in flight or blocked queued is not repeated):\n'
@@ -1214,12 +1256,26 @@ if [ "$PRIMARY_HARNESS" = omp ]; then
     fi
   fi
 fi
+# The short form replaces the block only where its full copy is saved for this
+# session and, at a full start, its read is forced: fm-sessionstart-run.sh sets
+# FM_SESSION_START_SUPERVISION_COPY on the Claude transport, which arms
+# bin/fm-digest-read-check.sh on that copy. A manual rerun, another harness, and
+# a read-only session keep the full block inline.
+SUPERVISION_POINTER_ARGS=()
+SUPERVISION_POINTER=0
+if [ -n "${FM_SESSION_START_SUPERVISION_COPY:-}" ] && [ "$READ_ONLY" -eq 0 ]; then
+  SUPERVISION_POINTER_REQUIRED=1
+  [ "$REEMIT" -eq 0 ] || SUPERVISION_POINTER_REQUIRED=0
+  SUPERVISION_POINTER_ARGS=(--pointer "$FM_SESSION_START_SUPERVISION_COPY" --pointer-required "$SUPERVISION_POINTER_REQUIRED")
+fi
 "$SCRIPT_DIR/fm-supervision-instructions.sh" \
   --harness "$PRIMARY_HARNESS" \
   --read-only "$READ_ONLY" \
   --afk "$AFK_PRESENT" \
   --afk-mode "$AFK_MODE" \
-  --x-mode "$X_MODE_PRESENT"
+  --x-mode "$X_MODE_PRESENT" \
+  ${SUPERVISION_POINTER_ARGS[@]+"${SUPERVISION_POINTER_ARGS[@]}"}
+[ "${#SUPERVISION_POINTER_ARGS[@]}" -eq 0 ] || [ ! -s "$FM_SESSION_START_SUPERVISION_COPY" ] || SUPERVISION_POINTER=1
 
 # --- 5. read-once contract -------------------------------------------------
 # Ahead of the two digests it governs, not after them: a truncated tail is
@@ -1229,6 +1285,29 @@ fi
 # a stage that never ran, which the truncation banner names by stage.
 stage read-once
 section "READ-ONCE CONTRACT"
+# A re-emit serves a session that only lost its context, so it reprints what
+# such a helm acts on and names the rest as read-on-demand, with the command
+# for each (fork patch,
+# docs/fork-decisions/2026-11-28-short-reemit-and-supervision-pointer.md).
+if [ "$REEMIT" -eq 1 ]; then
+  cat <<EOF
+This re-emit prints in full: lock, role, bootstrap, the wake queue and its OPEN
+DECISIONS, the in-flight and blocked backlog rows and live captain calls, one
+line per live worker with its newest status line, unread inbox notes, AFK,
+public commitments, network checks, data/captain.md, data/captain-shared.md,
+and data/learnings.md. Do NOT re-read those, and do NOT bulk-read
+data/backlog.md or state/*.status.
+
+It shortens these; read one only when this turn needs it:
+  - a worker's full record or status log: state/<id>.meta, state/<id>.status,
+  - held rows that are not live captain calls, ready rows, and task bodies: the
+    commands the backlog listing below names, where it counted them,
+  - orphan status logs (named below) and data/projects.md, data/secondmates.md.
+Also go to a source when this digest flagged it ABSENT or corrupt, when NETWORK
+CHECKS are still IN PROGRESS (bin/fm-startup-network.sh report), or when a
+STARTUP TRUNCATED banner or a read cue for a cut-short output names it.
+EOF
+else
 cat <<'EOF'
 Everything below is printed in full for this session start: every state/*.meta,
 a compact data/backlog.md listing, a bounded tail of every state/*.status,
@@ -1255,6 +1334,7 @@ Go to a source directly only when:
   - or a context re-emit opened with a read cue because the
     harness cut the digest short.
 EOF
+fi
 
 # --- 6. fleet-state digest ---------------------------------------------
 # Before CONTEXT: see this file's ORDERING note. Live fleet identity is what a
@@ -1263,16 +1343,9 @@ stage fleet-state
 section "FLEET STATE"
 print_backlog_compact "$DATA/backlog.md" "data/backlog.md"
 
-subsection "Work under way (state/*.meta)"
-print_status_tail_legend
-META_FOUND=0
-for meta in "$STATE"/*.meta; do
-  [ -f "$meta" ] || continue
-  META_FOUND=1
-  id=$(basename "$meta" .meta)
-  printf '\n--- %s ---\n' "$id"
-  cat "$meta"
-
+# print_endpoint_line <meta> <id>: one bounded endpoint-liveness line.
+print_endpoint_line() {
+  local meta=$1 id=$2 window target backend endpoint_rc
   window=$(fm_meta_get "$meta" window)
   target=$(fm_backend_target_of_meta "$meta")
   if [ -n "$window" ]; then
@@ -1293,6 +1366,57 @@ for meta in "$STATE"/*.meta; do
   else
     printf 'endpoint: unknown (no window recorded)\n'
   fi
+}
+
+# print_worker_brief <meta> <id>: a re-emit's two lines per worker - what
+# names it (repo, kind, mode, PR) with its endpoint liveness, then its newest
+# status line. The full record stays in state/<id>.meta.
+print_worker_brief() {
+  local meta=$1 id=$2 project kind mode pr status last
+  project=$(fm_meta_get "$meta" project)
+  kind=$(fm_meta_get "$meta" kind)
+  mode=$(fm_meta_get "$meta" mode)
+  pr=$(fm_meta_get "$meta" pr)
+  status="$STATE/$id.status"
+  # A worker declares its own PR at a fixed place in its status lines before
+  # any record field carries it - `ready: PR <url>`, `done: PR <url>` and
+  # `gate-wait: checks on PR <url>` - so the newest declaration stands in; a
+  # URL anywhere else in a line may name someone else's PR.
+  if [ -z "$pr" ] && [ -f "$status" ]; then
+    pr=$(awk '
+        /^(ready|done)( \[[^]]*\])*: PR https:\/\// || /^gate-wait( \[[^]]*\])*: checks on PR https:\/\// {
+          u = $0; sub(/^[^:]*: (checks on )?PR /, "", u); sub(/[ );,].*$/, "", u); url = u
+        } END { print url }' "$status" 2>/dev/null)
+  fi
+  printf '%s: repo=%s kind=%s%s pr=%s %s\n' "$id" "${project:+$(basename "$project")}" "${kind:--}" \
+    "${mode:+ mode=$mode}" "${pr:--}" "$(print_endpoint_line "$meta" "$id")"
+  if [ -f "$status" ]; then
+    last=$(tail -n 1 "$status" 2>/dev/null)
+    printf '  last: %s\n' "$(fm_cap_line "${last:-(empty status log)}")"
+  else
+    printf '  last: (no status file yet)\n'
+  fi
+}
+
+subsection "Work under way (state/*.meta)"
+if [ "$REEMIT" -eq 1 ]; then
+  printf 'One entry per live worker: its id, repo, kind, mode, PR and endpoint, then the newest line of %s/<id>.status capped at %s characters (wake-EVENT history, not current state); the full record is state/<id>.meta.\n' \
+    "$STATE" "$FM_LINE_CAP_DEFAULT"
+else
+  print_status_tail_legend
+fi
+META_FOUND=0
+for meta in "$STATE"/*.meta; do
+  [ -f "$meta" ] || continue
+  META_FOUND=1
+  id=$(basename "$meta" .meta)
+  if [ "$REEMIT" -eq 1 ]; then
+    print_worker_brief "$meta" "$id"
+    continue
+  fi
+  printf '\n--- %s ---\n' "$id"
+  cat "$meta"
+  print_endpoint_line "$meta" "$id"
 
   status="$STATE/$id.status"
   if [ -f "$status" ]; then
@@ -1305,17 +1429,25 @@ done
 
 subsection "Orphan status logs (state/*.status without matching .meta)"
 ORPHAN_STATUS_FOUND=0
+ORPHAN_IDS=
 for status in "$STATE"/*.status; do
   [ -f "$status" ] || continue
   id=$(basename "$status" .status)
   [ -f "$STATE/$id.meta" ] && continue
-  ORPHAN_STATUS_FOUND=1
+  ORPHAN_STATUS_FOUND=$((ORPHAN_STATUS_FOUND + 1))
+  ORPHAN_IDS="${ORPHAN_IDS:+$ORPHAN_IDS, }$id"
+  [ "$REEMIT" -eq 0 ] || continue
   printf '\n--- %s ---\n' "$id"
   # No task record means no worker to recover: its open decisions are already
   # folded into the wake drain's OPEN DECISIONS, so its newest line is enough.
   print_status_tail "$status" 1
 done
-[ "$ORPHAN_STATUS_FOUND" -eq 1 ] || printf '(none)\n'
+if [ "$ORPHAN_STATUS_FOUND" -eq 0 ]; then
+  printf '(none)\n'
+elif [ "$REEMIT" -eq 1 ]; then
+  printf '%s orphan log(s), not reprinted on a re-emit (their open decisions are in the wake queue'"'"'s OPEN DECISIONS): %s\n' \
+    "$ORPHAN_STATUS_FOUND" "$ORPHAN_IDS"
+fi
 
 subsection "Unread inbox notes (state/inbox)"
 FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-inbox.sh" unread 2>&1 \
@@ -1397,8 +1529,13 @@ fi
 # take (see this file's ORDERING note).
 stage context
 section "CONTEXT"
-print_file_or_absent "$DATA/projects.md" "data/projects.md"
-print_file_or_absent "$DATA/secondmates.md" "data/secondmates.md"
+if [ "$REEMIT" -eq 1 ]; then
+  print_file_pointer_or_absent "$DATA/projects.md" "data/projects.md"
+  print_file_pointer_or_absent "$DATA/secondmates.md" "data/secondmates.md"
+else
+  print_file_or_absent "$DATA/projects.md" "data/projects.md"
+  print_file_or_absent "$DATA/secondmates.md" "data/secondmates.md"
+fi
 print_file_or_absent "$DATA/captain.md" "data/captain.md"
 print_file_or_absent "$DATA/captain-shared.md" "data/captain-shared.md (shared, main-authoritative, read-only in secondmate homes)"
 print_file_or_absent "$DATA/learnings.md" "data/learnings.md"
@@ -1409,6 +1546,8 @@ fi
 # --- 9. closing reminder -----------------------------------------------
 stage next-step
 section "NEXT STEP"
+SUP_REF='the supervision operating instructions block above'
+[ "$SUPERVISION_POINTER" -eq 0 ] || SUP_REF="the supervision operating instructions saved at $FM_SESSION_START_SUPERVISION_COPY (short form above)"
 if [ "$READ_ONLY" -eq 1 ]; then
   cat <<'EOF'
 This session did not acquire the fleet lock. Stay read-only: do not arm,
@@ -1417,30 +1556,30 @@ with verified fleet-lock ownership may perform mutable follow-up.
 
 EOF
 elif [ "$AFK_PRESENT" -eq 1 ] && [ "$AFK_MODE" = quiet ]; then
-  cat <<'EOF'
-Quiet mode is active. Follow the supervision operating instructions block
-above: load /quiet and ensure the daemon is running, because the daemon owns
+  cat <<EOF
+Quiet mode is active. Follow $SUP_REF:
+load /quiet and ensure the daemon is running, because the daemon owns
 watcher supervision. Ordinary captain chat does not exit it; only an
 explicit /quiet off does.
 
 EOF
 elif [ "$AFK_PRESENT" -eq 1 ]; then
-  cat <<'EOF'
-Away mode is active. Follow the supervision operating instructions block above:
+  cat <<EOF
+Away mode is active. Follow $SUP_REF:
 load /afk and ensure the daemon is running, because the daemon owns watcher
 supervision.
 
 EOF
 elif [ -f "$CONFIG/x-mode.env" ]; then
   cat <<EOF
-Follow the supervision operating instructions block above for harness '$PRIMARY_HARNESS'.
+Follow $SUP_REF for harness '$PRIMARY_HARNESS'.
 X mode is active, so the emitted block's cadence instruction applies.
 This script never starts supervision itself.
 
 EOF
 else
 cat <<EOF
-Follow the supervision operating instructions block above for harness '$PRIMARY_HARNESS'.
+Follow $SUP_REF for harness '$PRIMARY_HARNESS'.
 This script never starts supervision itself.
 
 EOF

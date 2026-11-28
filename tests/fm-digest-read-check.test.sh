@@ -22,6 +22,7 @@ git -C "$PRIMARY" init -q
 
 COPY="$STATE/.digest-read/$SID.txt"
 PENDING="$STATE/.digest-read/$SID.pending"
+DOC="$STATE/.digest-read/$SID.supervision.md"
 
 # write_digest <file> <lines> [tag]: a digest shaped like the real one - a fixed
 # cue line, then a line naming the copy - padded past the default
@@ -43,9 +44,15 @@ spill_of() {
   head -c "$(($(wc -c < "$1") - 1))" "$1" > "$2"
 }
 
-arm() {
+arm() {  # [supervision-copy]
   env FM_ROOT_OVERRIDE="$PRIMARY" FM_HOME="$PRIMARY" FM_STATE_OVERRIDE="$STATE" \
-    "$CHECK" arm "$SID" "$COPY" >/dev/null 2>&1
+    "$CHECK" arm "$SID" "$COPY" "$@" >/dev/null 2>&1
+}
+
+# write_doc <lines>: a saved supervision instructions copy.
+write_doc() {
+  mkdir -p "$(dirname "$DOC")"
+  awk -v n="$1" 'BEGIN { for (i = 1; i <= n; i++) printf "supervision rule %03d\n", i }' > "$DOC"
 }
 
 payload() {  # <session> <tool> [file_path] [offset] [limit]
@@ -228,6 +235,11 @@ printf 'READ CUE: copy=%s\n' "${FM_SESSION_START_DIGEST_COPY:-none}"
 # The copy a reader can find must not exist until the digest is complete.
 [ -z "${FM_SESSION_START_DIGEST_COPY:-}" ] || [ ! -e "$FM_SESSION_START_DIGEST_COPY" ] \
   || printf 'COPY VISIBLE WHILE WRITING\n'
+printf 'SUPERVISION COPY: %s\n' "${FM_SESSION_START_SUPERVISION_COPY:-none}"
+printf 'ARGS: %s\n' "$*"
+if [ -n "${FM_SESSION_START_SUPERVISION_COPY:-}" ] && [ -z "${FAKE_NO_SUPERVISION:-}" ]; then
+  printf 'supervision rule\n' > "$FM_SESSION_START_SUPERVISION_COPY"
+fi
 i=0
 while [ "$i" -lt "${FAKE_DIGEST_LINES:-400}" ]; do
   printf 'fake digest line %04d padding padding padding padding\n' "$i"
@@ -259,8 +271,108 @@ SH
     env -u CLAUDE_ENV_FILE FM_HOME="$fixture" FM_ROOT_OVERRIDE="$fixture" FM_GATE_REFUSE_BYPASS=1 \
       FAKE_DIGEST_LINES=5 bash "$fixture/bin/fm-sessionstart-run.sh" --claude 2>/dev/null)
   [ -f "$copy" ] || fail "the Claude runner did not save a small digest"
-  [ ! -e "$pending" ] || fail "the Claude runner armed a digest small enough to show inline"
-  pass "the runner saves and arms the digest only for Claude, and only when it would spill"
+  [ -f "$pending" ] || fail "a full start did not arm the read of its supervision copy beside a small digest"
+  assert_contains "$(cat "$pending")" "doc $fixture/state/.digest-read/$SID.supervision.md" \
+    "a full start armed without naming its supervision copy"
+  assert_not_contains "$(cat "$pending")" "copy " "a small digest was itself required"
+
+  # A digest that wrote no supervision copy (a read-only start) arms nothing
+  # for it, and a stale copy from an earlier digest of the session is removed.
+  rm -f "$pending"
+  out=$(printf '{"source":"startup","session_id":"%s"}' "$SID" |
+    env -u CLAUDE_ENV_FILE FM_HOME="$fixture" FM_ROOT_OVERRIDE="$fixture" FM_GATE_REFUSE_BYPASS=1 \
+      FAKE_DIGEST_LINES=5 FAKE_NO_SUPERVISION=1 bash "$fixture/bin/fm-sessionstart-run.sh" --claude 2>/dev/null)
+  [ ! -e "$fixture/state/.digest-read/$SID.supervision.md" ] || fail "the runner kept a stale supervision copy"
+  [ ! -e "$pending" ] || fail "a digest with no supervision copy armed its read"
+  pass "the runner saves and arms the digest only for Claude, only when it would spill, and a full start's supervision copy always"
+}
+
+test_runner_reemit_saves_but_does_not_force_the_supervision_copy() {
+  local fixture="$TMP_ROOT/runner" out pending
+  pending="$fixture/state/.digest-read/$SID.pending"
+  # The completion record makes compact a re-emit; the ownership check is
+  # replaced because this test runs under no harness.
+  printf '%s\n' "$$" > "$fixture/state/.lock"
+  printf '%s\n' "$$" > "$fixture/state/.session-start-complete"
+  printf '\nfm_session_lock_owned_by_self() { return 0; }\n' >> "$fixture/bin/fm-session-lock-lib.sh"
+  rm -rf "$fixture/state/.digest-read"
+  out=$(printf '{"source":"compact","session_id":"%s"}' "$SID" |
+    env -u CLAUDE_ENV_FILE FM_HOME="$fixture" FM_ROOT_OVERRIDE="$fixture" FM_GATE_REFUSE_BYPASS=1 \
+      FAKE_DIGEST_LINES=5 bash "$fixture/bin/fm-sessionstart-run.sh" --claude 2>/dev/null)
+  assert_contains "$out" "ARGS: --reemit" "setup: compact with a completion record did not re-emit"
+  assert_contains "$out" "SUPERVISION COPY: $fixture/state/.digest-read/$SID.supervision.md" \
+    "a re-emit was not handed a supervision copy path"
+  [ -s "$fixture/state/.digest-read/$SID.supervision.md" ] || fail "setup: the re-emit wrote no supervision copy"
+  [ ! -e "$pending" ] || fail "a small re-emit forced the read of its supervision copy"
+
+  out=$(printf '{"source":"compact","session_id":"%s"}' "$SID" |
+    env -u CLAUDE_ENV_FILE FM_HOME="$fixture" FM_ROOT_OVERRIDE="$fixture" FM_GATE_REFUSE_BYPASS=1 \
+      FAKE_DIGEST_LINES=400 bash "$fixture/bin/fm-sessionstart-run.sh" --claude 2>/dev/null)
+  [ -f "$pending" ] || fail "a spilled re-emit did not arm its digest read"
+  assert_not_contains "$(cat "$pending")" "doc " "a re-emit forced the read of its supervision copy"
+  pass "a re-emit saves the supervision copy and forces only a spilled digest, not the copy"
+}
+
+# Deny on a session whose only requirement is the supervision copy: the
+# message names that copy, not the digest.
+expect_deny_doc() {  # <label> <payload>
+  local label=$1 body=$2 rc=0
+  run_check "$body" || rc=$?
+  [ "$rc" -eq 2 ] || fail "$label must deny with exit 2, got $rc"
+  jq -e --arg doc "$DOC" '.systemMessage | startswith("[digest-read]") and contains($doc) and contains("supervision operating instructions")' "$ERR" >/dev/null 2>&1 \
+    || fail "$label deny message does not name the supervision copy: $(cat "$ERR")"
+}
+
+test_supervision_copy_is_required_whatever_the_digest_size() {
+  # A digest small enough to show inline still arms on the supervision copy.
+  rm -rf "$STATE/.digest-read"
+  write_digest "$COPY" 20
+  write_doc 90
+  arm "$DOC"
+  [ -f "$PENDING" ] || fail "a required supervision copy did not arm beside a small digest"
+  expect_deny_doc "Bash before the supervision copy is read" "$(payload "$SID" Bash)"
+  jq -e '.systemMessage | contains("90 lines, still unread: 1-90")' "$ERR" >/dev/null 2>&1 \
+    || fail "deny message does not name the supervision copy's unread lines: $(cat "$ERR")"
+  expect_allow "Read of the supervision copy" "$(payload "$SID" Read "$DOC")"
+  run_record "$(payload "$SID" Read "$DOC" 1 40)"
+  [ -f "$PENDING" ] || fail "a partial read of the supervision copy disarmed"
+  run_record "$(payload "$SID" Read "$DOC" 41 60)"
+  [ ! -e "$PENDING" ] || fail "reading every line of the supervision copy did not disarm"
+  expect_allow "Bash after the supervision copy is read" "$(payload "$SID" Bash)"
+
+  # A spilled digest and the supervision copy are each required: covering one
+  # never disarms the other.
+  rm -rf "$STATE/.digest-read"
+  write_digest "$COPY" 1000
+  write_doc 90
+  arm "$DOC"
+  run_check "$(payload "$SID" Bash)" || true
+  jq -e --arg copy "$COPY" --arg doc "$DOC" '.systemMessage | contains($copy) and contains($doc)' "$ERR" >/dev/null 2>&1 \
+    || fail "deny message does not name both required copies: $(cat "$ERR")"
+  run_record "$(payload "$SID" Read "$COPY")"
+  [ -f "$PENDING" ] || fail "reading the digest alone disarmed the supervision copy's read"
+  expect_deny_doc "Bash with only the digest read" "$(payload "$SID" Bash)"
+  jq -e --arg copy "$COPY" '.systemMessage | (contains("cut to a preview") or contains($copy)) | not' "$ERR" >/dev/null 2>&1 \
+    || fail "the deny message still asks for a digest already read in full: $(cat "$ERR")"
+  run_record "$(payload "$SID" Read "$DOC")"
+  [ ! -e "$PENDING" ] || fail "reading both copies did not disarm"
+
+  # A supervision copy that has gone missing drops out of the requirement.
+  rm -rf "$STATE/.digest-read"
+  write_digest "$COPY" 20
+  write_doc 90
+  arm "$DOC"
+  rm -f "$DOC"
+  expect_allow "Bash with the supervision copy gone" "$(payload "$SID" Bash)"
+  [ ! -e "$PENDING" ] || fail "a missing supervision copy did not disarm"
+
+  # No supervision copy named: a small digest still arms nothing.
+  rm -rf "$STATE/.digest-read"
+  write_digest "$COPY" 20
+  write_doc 90
+  arm
+  [ ! -e "$PENDING" ] || fail "a supervision copy that was not named armed the check"
+  pass "the supervision copy is required on its own, whatever the digest's size, and fails open when missing"
 }
 
 test_small_digest_never_arms
@@ -270,3 +382,5 @@ test_spill_file_counts_only_when_it_is_this_digest
 test_rearm_requires_a_fresh_read
 test_fail_open_paths
 test_runner_saves_and_arms_only_for_claude
+test_runner_reemit_saves_but_does_not_force_the_supervision_copy
+test_supervision_copy_is_required_whatever_the_digest_size

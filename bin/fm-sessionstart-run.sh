@@ -27,7 +27,12 @@
 #             state/.digest-read/<session>.txt before it is printed, and
 #             bin/fm-digest-read-check.sh arms its forced read when the digest
 #             is too large for Claude Code to show inline (fork patch,
-#             docs/fork-decisions/2026-11-07-forced-digest-read.md).
+#             docs/fork-decisions/2026-11-07-forced-digest-read.md). The
+#             supervision operating instructions are saved beside it as
+#             <session>.supervision.md, the digest prints their short form, and
+#             a full start (not a re-emit) arms a forced read of that copy too,
+#             whatever the digest's size (fork patch,
+#             docs/fork-decisions/2026-11-28-short-reemit-and-supervision-pointer.md).
 #
 # Source routing (see docs/sessionstart-nudge.md for the per-harness names):
 #   startup, new            full digest - this process has not taken the helm
@@ -157,22 +162,32 @@ fi
 # session id gets it saved first, printed from the saved copy, and its forced
 # read armed; any failure to save falls back to printing it directly.
 run_digest() {
-  local dir copy out
+  local dir copy out supervision arg reemit=0
+  for arg in "$@"; do
+    [ "$arg" != --reemit ] || reemit=1
+  done
   case "$SESSION_ID" in
     ''|*[!A-Za-z0-9_-]*) "$SCRIPT_DIR/fm-session-start.sh" "$@" || true; return 0 ;;
   esac
   dir="$STATE/.digest-read"
   copy="$dir/$SESSION_ID.txt"
+  # The supervision operating instructions are saved beside the digest, which
+  # then prints only their short form; a full start forces their read below. A
+  # copy left from an earlier digest of this session is removed first, so only
+  # a copy this digest wrote can arm the gate.
+  supervision="$dir/$SESSION_ID.supervision.md"
   # The digest is written to a partial file and renamed onto the copy its cue
   # names only once it is complete, so a reader of the saved copies, such as
   # bin/fm-startup-memory-budget.sh report, never measures one still being
   # written.
   out="$dir/.$SESSION_ID.partial"
-  if ! mkdir -p "$dir" 2>/dev/null || ! : > "$out" 2>/dev/null; then
+  if ! mkdir -p "$dir" 2>/dev/null || ! : > "$out" 2>/dev/null \
+    || ! rm -f "$supervision" 2>/dev/null; then
     "$SCRIPT_DIR/fm-session-start.sh" "$@" || true
     return 0
   fi
-  FM_SESSION_START_DIGEST_COPY="$copy" "$SCRIPT_DIR/fm-session-start.sh" "$@" > "$out" || true
+  FM_SESSION_START_DIGEST_COPY="$copy" FM_SESSION_START_SUPERVISION_COPY="$supervision" \
+    "$SCRIPT_DIR/fm-session-start.sh" "$@" > "$out" || true
   if ! mv -f "$out" "$copy" 2>/dev/null; then
     # Unpublished, so nothing arms: the check fails open on a missing copy.
     cat "$out"
@@ -180,7 +195,11 @@ run_digest() {
     return 0
   fi
   cat "$copy"
-  "$SCRIPT_DIR/fm-digest-read-check.sh" arm "$SESSION_ID" "$copy" >/dev/null 2>&1 || true
+  if [ "$reemit" -eq 0 ] && [ -s "$supervision" ]; then
+    "$SCRIPT_DIR/fm-digest-read-check.sh" arm "$SESSION_ID" "$copy" "$supervision" >/dev/null 2>&1 || true
+  else
+    "$SCRIPT_DIR/fm-digest-read-check.sh" arm "$SESSION_ID" "$copy" >/dev/null 2>&1 || true
+  fi
 }
 
 # Claude Code hands SessionStart hooks a CLAUDE_ENV_FILE whose lines run before
