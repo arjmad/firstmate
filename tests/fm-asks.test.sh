@@ -200,7 +200,7 @@ test_close_paths_and_their_limits() {
     "a hung send did not say to check before resending"
   # Its claim stays, so a replay with a working handoff sends nothing and says to look first.
   : > "$home/handoff.log"
-  FM_HOME="$home" "$ROOT/bin/fm-tasks-axi.sh" "done" sap-hang2 >/dev/null 2>"$home/err" || fail "a replay after a hung send failed"
+  tasks "$home" "done" sap-hang2 >/dev/null 2>"$home/err" || fail "a replay after a hung send failed"
   assert_equals 0 "$(calls "$home")" "a replay after a send that timed out told Nova again"
   assert_contains "$(cat "$home/err")" "did not finish, so nothing was sent; check fm-handoff.sh sent" "the replay did not say to check by hand"
   [ ! -e "$home/state/asks/sap-hang.settled" ] || fail "a hung read of the envelope kept a claim, so a retry could not send"
