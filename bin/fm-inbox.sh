@@ -22,8 +22,9 @@
 #           fleet work and must not become fleet work.
 #
 # Usage:
-#   fm-inbox.sh note [--request-id <id>] [--json] [--acknowledged] [--] <text>...
-#   fm-inbox.sh note [--request-id <id>] [--json] [--acknowledged] -   (body from stdin)
+#   fm-inbox.sh note [--request-id <id>] [--json] [--acknowledged] [--no-action]
+#                [--alert-key <key> [--alert-clear]] [--] <text>...
+#   fm-inbox.sh note [...the same flags...] -   (body from stdin)
 #   fm-inbox.sh announce [--json] [--why <text>] <id>
 #   fm-inbox.sh reply [--json] <id> <text>... | reply [--json] <id> -
 #   fm-inbox.sh close-reply <item-id> done|removed [--pr <url>] [--report <path>]
@@ -48,6 +49,39 @@
 # `note --acknowledged` saves the note straight into handled/ and appends no
 # wake: a record for firstmate's history that needs no turn, such as a relay
 # confirming it passed an answer on.
+#
+# NO-ACTION NOTES (fork patch, docs/fork-decisions/2026-11-28-no-action-inbox-notes.md).
+# This header owns the marker contract. A producer marks a note in its header,
+# never in its prose: the body is never read for it, because a routine-looking
+# body can carry what the captain must hear.
+#   --no-action          header `no_action=1`: the producer computed, for this
+#                        run, that the note needs no firstmate action.
+#   --alert-key <key>    header `alert_key=<key>` (1-128 of A-Za-z0-9._:-, not
+#                        starting with a dot): the alert this note repeats.
+#   --alert-clear        header `alert_clear=1`, with --alert-key: the alert
+#                        has cleared. Saving it closes the key.
+# A pending note is acknowledged silently, with no wake, only when one holds:
+#   - it carries no_action=1;
+#   - its alert key is OPEN and it is not a clear: firstmate acknowledged an
+#     earlier note with that key through `drain --ack` (which opens the key,
+#     state/inbox/.alerts/<key>) less than 24 hours ago, and that note was
+#     raised after the key's newest clear note (state/inbox/.alerts/.cleared/<key>
+#     holds the clear's capture epoch, the leading part of its note id), so
+#     acknowledging an alert older than its clear opens nothing.
+#     A silent acknowledgement never opens or extends a key, so a still-firing
+#     alert reaches firstmate again at least once a day, and a repeat that
+#     arrives before firstmate acknowledged the first note wakes as usual.
+# and the routine outcome it records reaches main's next drain: no away record
+# exists, jq is installed, the session lock's holder is alive, its process
+# ancestry names a non-Pi harness, and this home runs the supervision host for
+# it (fm_supervision_host_enabled), which is where bin/fm-wake-drain.sh prints
+# BRANCH OUTCOMES, ROUTINE. Clears, drain --ack's opening, and a repeat's final
+# check run under the wake-queue lock, and a clear that cannot be recorded is
+# announced. The
+# silent acknowledgement first appends one visible routine row (task
+# captain-inbox) to bin/fm-branch-outcome.sh's store, then moves the note to
+# handled/. Any failed step, an unprovable gate, or an older firstmate that
+# reads the flags as body text announces the note exactly as before.
 # `announce` repairs the wake for an already-saved note without creating another;
 # --why puts one line of context ahead of the note's summary in that wake.
 # A plain `note` (no --request-id or --json) that `bin/fm-capture-autoland.sh
@@ -242,6 +276,8 @@ RECEIPTS_HANDLED_BOUND=20
 RECEIPTS_REPLIES_BOUND=20
 
 REWOKEN_DIR="$INBOX/.rewoken"
+ALERTS_DIR="$INBOX/.alerts"
+ALERT_OPEN_SECONDS=86400
 UNREAD_BOUND=10
 REWAKE_SECONDS=${FM_INBOX_REWAKE_SECONDS:-86400}
 case "$REWAKE_SECONDS" in ''|*[!0-9]*|0) REWAKE_SECONDS=86400 ;; esac
@@ -414,9 +450,151 @@ announce_note() {  # <id> <summary>
   return "$status"
 }
 
+# ---------------------------------------------------------------- no-action notes
+# The header owns the contract (NO-ACTION NOTES above).
+
+valid_alert_key() {
+  case "$1" in ''|.*) return 1 ;; esac
+  valid_request_id "$1"
+}
+
+# A header field of the note at <path>, read only above the first `--` line.
+note_header_value() {  # <path> <name>
+  awk -v key="$2=" '/^--$/ { exit } index($0, key) == 1 { print substr($0, length(key) + 1); exit }' "$1"
+}
+
+# A note id starts with its capture epoch, which orders alerts against clears.
+note_epoch() {  # <id>
+  case "${1%%-*}" in ''|*[!0-9]*) return 1 ;; esac
+  printf '%s\n' "${1%%-*}"
+}
+
+# Epoch of the newest clear note saved for <key>, or 0.
+alert_cleared_epoch() {  # <key>
+  local at=0
+  [ ! -f "$ALERTS_DIR/.cleared/$1" ] || read -r at <"$ALERTS_DIR/.cleared/$1" || true
+  case "$at" in ''|*[!0-9]*) at=0 ;; esac
+  printf '%s\n' "$at"
+}
+
+# Print the note id that opened <key> and return 0 while the key is open: it
+# was opened under a day ago by a note raised after the newest clear.
+alert_open_note() {  # <key>
+  local record="$ALERTS_DIR/$1" at first raised now
+  valid_alert_key "$1" && [ -f "$record" ] || return 1
+  read -r at first <"$record" || [ -n "${at:-}" ] || return 1
+  case "$at" in ''|*[!0-9]*) return 1 ;; esac
+  valid_note_id "${first:-}" && raised=$(note_epoch "$first") || return 1
+  [ "$raised" -gt "$(alert_cleared_epoch "$1")" ] || return 1
+  now=${FM_INBOX_NOW:-$(date +%s)}
+  [ $((now - at)) -lt "$ALERT_OPEN_SECONDS" ] || return 1
+  printf '%s\n' "$first"
+}
+
+# drain --ack opens the key of each note firstmate acknowledges, unless the note
+# is itself a clear or was raised no later than the key's newest clear.
+open_alert_for_note() {  # <path> <id>
+  local key raised
+  key=$(note_header_value "$1" alert_key)
+  valid_alert_key "$key" || return 0
+  [ "$(note_header_value "$1" alert_clear)" != 1 ] || return 0
+  raised=$(note_epoch "$2") && [ "$raised" -gt "$(alert_cleared_epoch "$key")" ] || return 0
+  mkdir -p "$ALERTS_DIR" \
+    && printf '%s %s\n' "${FM_INBOX_NOW:-$(date +%s)}" "$2" >"$ALERTS_DIR/$key" \
+    || printf 'fm-inbox: could not open alert %s for note %s; its repeats will wake firstmate\n' "$key" "$2" >&2
+}
+
+# Saving a clear note closes its key, whether or not the note itself wakes. It
+# records the clear's own epoch, so a replay of the same clear changes nothing
+# and never closes a key a later alert opened. It runs under the wake-queue
+# lock, as drain --ack's opening and a repeat's final check do. Returns 1 when
+# the clear could not be recorded, so the clear itself is announced.
+close_alert_for_note() {  # <path> <id>
+  local key cleared at first raised rc=0
+  [ "$(note_header_value "$1" alert_clear)" = 1 ] || return 0
+  key=$(note_header_value "$1" alert_key)
+  valid_alert_key "$key" && cleared=$(note_epoch "$2") || return 0
+  load_wake_lib && fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+  if [ "$cleared" -gt "$(alert_cleared_epoch "$key")" ]; then
+    if ! { mkdir -p "$ALERTS_DIR/.cleared" && printf '%s\n' "$cleared" >"$ALERTS_DIR/.cleared/$key"; } 2>/dev/null; then
+      printf 'fm-inbox: could not record the clear of alert %s\n' "$key" >&2
+      rc=1
+    fi
+    if [ -f "$ALERTS_DIR/$key" ]; then
+      read -r at first <"$ALERTS_DIR/$key" || true
+      if ! raised=$(note_epoch "${first:-}") || [ "$raised" -le "$cleared" ]; then
+        rm -f -- "$ALERTS_DIR/$key" 2>/dev/null \
+          || printf 'fm-inbox: could not close alert %s\n' "$key" >&2
+      fi
+    fi
+  fi
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  return "$rc"
+}
+
+# 0 when a routine row appended to the outcome store reaches main's next drain.
+# The producer runs outside any harness (cron, ssh), so the primary is read
+# from the session lock's holder, never from this process.
+silent_ack_presented() {
+  local pid primary lib="$FM_ROOT/bin/fm-supervision-engine-lib.sh"
+  [ -r "$lib" ] && command -v jq >/dev/null 2>&1 || return 1
+  # The drain holds outcomes back while an away record exists.
+  [ "$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$FM_ROOT/bin/fm-afk-contract.sh" mode 2>/dev/null)" != away ] \
+    || return 1
+  # The drain's own read of the store must succeed, or it would skip the row.
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$FM_ROOT/bin/fm-branch-outcome.sh" present >/dev/null 2>&1 \
+    || return 1
+  pid=$(sed -n '1p' "$STATE/.lock" 2>/dev/null) || return 1
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$pid" 2>/dev/null || return 1
+  primary=$("$FM_ROOT/bin/fm-harness.sh" ancestry "$pid" 2>/dev/null | awk 'NR == 1 { print $2 }')
+  case "$primary" in ''|unknown|pi|pi-signed) return 1 ;; esac
+  # shellcheck source=bin/fm-supervision-engine-lib.sh
+  . "$lib"
+  fm_supervision_host_enabled "$CONFIG" "$primary"
+}
+
+# Acknowledge an eligible pending note without a wake. Returns 0 when the note
+# is acknowledged, 1 when it must be announced as usual.
+silent_ack_note() {  # <id> <summary>
+  local id=$1 summary=$2 path="$INBOX/$1.note" key='' first='' why rc=1
+  [ -f "$path" ] && ! note_announced "$id" || return 1
+  if [ "$(note_header_value "$path" no_action)" = 1 ]; then
+    why="no-action note"
+  else
+    key=$(note_header_value "$path" alert_key)
+    valid_alert_key "$key" && [ "$(note_header_value "$path" alert_clear)" != 1 ] \
+      && first=$(alert_open_note "$key") && [ "$first" != "$id" ] || return 1
+    why="repeat of alert $key (open since note $first)"
+  fi
+  silent_ack_presented || return 1
+  # Under the wake-queue lock, taken before the outcome store's own lock as the
+  # drain takes them, so a concurrent retry or announce of the same note either
+  # finds it still pending and unannounced or sees it acknowledged.
+  load_wake_lib && fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+  if [ -f "$INBOX/handled/$id.note" ]; then
+    rc=0
+  elif [ -f "$path" ] && ! note_announced "$id" \
+    && { [ -z "$first" ] || [ "$(alert_open_note "$key")" = "$first" ]; } \
+    && FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$FM_ROOT/bin/fm-branch-outcome.sh" append \
+      --task captain-inbox --verdict routine --silent false \
+      --wake "check: captain inbox note $id" \
+      --summary "inbox note $id acknowledged without a turn, $why: $summary" >/dev/null 2>&1 \
+    && mkdir -p "$INBOX/handled" && mv "$path" "$INBOX/handled/$id.note"; then
+    rc=0
+  fi
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  return "$rc"
+}
+
 finish_note_result() {  # <outcome> <id> <request-id> <json> <strict-exit> <summary>
   local outcome=$1 id=$2 request_id=$3 json=$4 strict=$5 summary=$6
-  local announced=0 acknowledged=0 path="$INBOX/$id.note" rc=0
+  local announced=0 acknowledged=0 path="$INBOX/$id.note" rc=0 silent=0 saved
+  # A clear closed its key before it was published (queue_note), so no repeat
+  # slips in between; this second, idempotent pass reports a clear that could
+  # not be recorded, which is then announced.
+  local cleared=1
+  saved=$(note_path "$id") && { close_alert_for_note "$saved" "$id" || cleared=0; }
   # A plain note that is an opted-in green capture note is landed instead of
   # announced; the lander announces it itself on any failure
   # (bin/fm-capture-autoland.sh). --request-id and --json callers keep the
@@ -426,9 +604,13 @@ finish_note_result() {  # <outcome> <id> <request-id> <json> <strict-exit> <summ
     printf 'queued %s\n  %s\n  landing automatically; firstmate hears only if it fails.\n' "$id" "$summary"
     return 0
   fi
-  announce_note "$id" "$summary" || rc=$?
+  if [ "$cleared" -eq 1 ] && silent_ack_note "$id" "$summary"; then
+    acknowledged=1 silent=1
+  else
+    announce_note "$id" "$summary" || rc=$?
+  fi
   case "$rc" in
-    0) announced=1 ;;
+    0) [ "$silent" -eq 1 ] || announced=1 ;;
     2) acknowledged=1 ;;
   esac
   [ -f "$INBOX/handled/$id.note" ] && path="$INBOX/handled/$id.note"
@@ -443,6 +625,8 @@ finish_note_result() {  # <outcome> <id> <request-id> <json> <strict-exit> <summ
     printf '  %s\n' "$summary"
     if [ "$announced" -eq 1 ]; then
       printf '  firstmate will pick this up at its next check.\n'
+    elif [ "$silent" -eq 1 ]; then
+      printf '  acknowledged without a firstmate turn; its next drain lists it as a routine outcome.\n'
     elif [ "$acknowledged" -eq 1 ]; then
       printf '  firstmate has already acknowledged this note.\n'
     fi
@@ -478,6 +662,7 @@ publish_from_reservation() {  # <request-id> <source> <body> <extra>
   if [ ! -f "$INBOX/$id.note" ] && [ ! -f "$INBOX/handled/$id.note" ]; then
     tmp=$(mktemp "$INBOX/.staging-XXXXXX")
     write_note_file "$tmp" "$id" "$source" "$body" "$extra" "$request_id"
+    close_alert_for_note "$tmp" "$id" || :
     mv "$tmp" "$NOTE_DEST/$id.note"
   fi
   printf '%s\n' "$id"
@@ -515,6 +700,7 @@ queue_note() {
       finish_note_result replay "$id" "$request_id" "$json" "$strict" "$summary"
       return $?
     fi
+    close_alert_for_note "$tmp" "$id" || :
     mv "$tmp" "$NOTE_DEST/$id.note"
     summary=$(note_summary_from_body "$body")
     finish_note_result created "$id" "$request_id" "$json" "$strict" "$summary"
@@ -525,39 +711,55 @@ queue_note() {
   staging_name=$(basename "$tmp")
   id="$(date +%s)-${staging_name#.staging-}"
   write_note_file "$tmp" "$id" "$source" "$body" "$extra" ""
+  close_alert_for_note "$tmp" "$id" || :
   mv "$tmp" "$NOTE_DEST/$id.note"
   summary=$(note_summary_from_body "$body")
   finish_note_result created "$id" "" "$json" "$strict" "$summary"
 }
 
+NOTE_USAGE="usage: fm-inbox.sh note [--request-id <id>] [--json] [--acknowledged] [--no-action] [--alert-key <key> [--alert-clear]] [--] <text>... (or: note [flags] -)"
+
 cmd_note() {
-  local body json=0 request_id=""
+  local body json=0 request_id="" no_action=0 alert_key="" alert_clear=0 extra=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --json) json=1; shift ;;
       --acknowledged) NOTE_DEST="$INBOX/handled"; shift ;;
+      --no-action) no_action=1; shift ;;
+      --alert-clear) alert_clear=1; shift ;;
+      --alert-key)
+        if [ "$#" -lt 2 ] || ! valid_alert_key "$2"; then
+          die "invalid alert key (use 1-128 characters: A-Za-z0-9._:-, not starting with a dot)"
+        fi
+        alert_key=$2
+        shift 2
+        ;;
       --request-id)
-        [ "$#" -ge 2 ] || die "usage: fm-inbox.sh note [--request-id <id>] [--json] [--acknowledged] [--] <text>... (or: note -)"
+        [ "$#" -ge 2 ] || die "$NOTE_USAGE"
         request_id=$2
         valid_request_id "$request_id" \
           || die "invalid request id (use 1-128 characters: A-Za-z0-9._:-)"
         shift 2
         ;;
       --) shift; break ;;
-      -h|--help) die "usage: fm-inbox.sh note [--request-id <id>] [--json] [--acknowledged] [--] <text>... (or: note -)" ;;
+      -h|--help) die "$NOTE_USAGE" ;;
       *) break ;;
     esac
   done
   if [ "$#" -eq 0 ]; then
-    die "usage: fm-inbox.sh note [--request-id <id>] [--json] [--acknowledged] [--] <text>... (or: note -)"
+    die "$NOTE_USAGE"
   elif [ "$1" = "-" ]; then
-    [ "$#" -eq 1 ] || die "usage: fm-inbox.sh note [--request-id <id>] [--json] [--acknowledged] -"
+    [ "$#" -eq 1 ] || die "$NOTE_USAGE"
     body=$(cat; printf .)
     body=${body%.}
   else
     body="$*"
   fi
-  queue_note text "$body" "" "$request_id" "$json"
+  [ "$alert_clear" -eq 0 ] || [ -n "$alert_key" ] || die "--alert-clear needs --alert-key <key>"
+  [ "$no_action" -eq 0 ] || extra="no_action=1"
+  [ -z "$alert_key" ] || extra="${extra:+$extra$'\n'}alert_key=$alert_key"
+  [ "$alert_clear" -eq 0 ] || extra="$extra"$'\nalert_clear=1'
+  queue_note text "$body" "$extra" "$request_id" "$json"
 }
 
 cmd_announce() {
@@ -1406,6 +1608,9 @@ cmd_drain() {
       if [ -f "$INBOX/$id.note" ]; then
         mv "$INBOX/$id.note" "$INBOX/handled/$id.note"
         ! valid_note_id "$id" || rm -f -- "$REWOKEN_DIR/$id"
+        if [ "$locked" -eq 1 ] && valid_note_id "$id"; then
+          open_alert_for_note "$INBOX/handled/$id.note" "$id"
+        fi
         printf 'acked %s\n' "$id"
       else
         printf 'already-acked %s\n' "$id"
