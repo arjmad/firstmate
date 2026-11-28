@@ -146,6 +146,14 @@
       "audience": "agent-runtime"
     },
     {
+      "path": ".agents/skills/bearings/references/contributions.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".agents/skills/bearings/references/file-report.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": ".agents/skills/bootstrap-diagnostics/SKILL.md",
       "audience": "agent-runtime"
     },
@@ -282,6 +290,18 @@
       "audience": "agent-runtime"
     },
     {
+      "path": ".agents/skills/process-event-sources/references/adapters.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".agents/skills/process-event-sources/references/guarantees.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".agents/skills/process-event-sources/references/recovery.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": ".agents/skills/project-management/SKILL.md",
       "audience": "agent-runtime"
     },
@@ -299,6 +319,26 @@
     },
     {
       "path": ".agents/skills/stow/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".agents/skills/stow/references/cascade.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".agents/skills/stow/references/cold-tier.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".agents/skills/stow/references/migration.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".agents/skills/stow/references/offload.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".agents/skills/stow/references/pass-horizon.md",
       "audience": "agent-runtime"
     },
     {
