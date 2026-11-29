@@ -6,7 +6,10 @@
 #
 # Without a Claude worker account pin ($FM_HOME/config/claude-account, owned by
 # bin/fm-worker-account-lib.sh) this is exactly `quota-axi` or
-# `quota-axi --json`, unchanged.
+# `quota-axi --json`, unchanged, except that every read here passes the
+# --provider list fm_quota_axi_read_providers prints (bin/fm-quota-axi-lib.sh),
+# which leaves agy out so no read starts `agy -p /quota` on a consumer Google
+# sign-in.
 #
 # With a pin, an ambient quota-axi read measures whichever Claude login the
 # caller's environment selects, which is not the pinned worker account, so
@@ -41,6 +44,8 @@ FM_QUOTA_CLAUDE_USAGE_SECONDS=${FM_QUOTA_CLAUDE_USAGE_SECONDS:-30}
 
 # shellcheck source=bin/fm-worker-account-lib.sh
 . "$SCRIPT_DIR/fm-worker-account-lib.sh"
+# shellcheck source=bin/fm-quota-axi-lib.sh
+. "$SCRIPT_DIR/fm-quota-axi-lib.sh"
 
 JSON=0
 case "${1:-}" in
@@ -51,9 +56,15 @@ case "${1:-}" in
 esac
 [ "$#" -le 1 ] || { echo "usage: fm-quota-snapshot.sh [--json]" >&2; exit 2; }
 
+providers=$(fm_quota_axi_read_providers "$CONFIG")
+# The read's own arguments ride the positional list, which an empty
+# expansion leaves safe under set -u on macOS's bash 3.2.
+set --
+[ -z "$providers" ] || set -- --provider "$providers"
+
 pin=$(fm_worker_account_resolve claude "$CONFIG" config/claude-account) || exit 2
 if [ -z "$pin" ]; then
-  if [ "$JSON" = 1 ]; then exec quota-axi --json; else exec quota-axi; fi
+  if [ "$JSON" = 1 ]; then exec quota-axi --json "$@"; else exec quota-axi "$@"; fi
 fi
 root=$(printf '%s\n' "$pin" | cut -f2)
 
@@ -86,7 +97,7 @@ claude_usage() {
 }
 
 if [ "$JSON" = 0 ]; then
-  "${pinned[@]}" quota-axi
+  "${pinned[@]}" quota-axi "$@"
   rc=$?
   if usage=$(claude_usage); then
     printf '%s\n' "$usage" | jq -r --arg pin "${root:-ordinary}" '
@@ -99,7 +110,7 @@ if [ "$JSON" = 0 ]; then
   exit "$rc"
 fi
 
-snapshot=$("${pinned[@]}" quota-axi --json)
+snapshot=$("${pinned[@]}" quota-axi --json "$@")
 rc=$?
 [ "$rc" = 0 ] || { printf '%s\n' "$snapshot"; exit "$rc"; }
 measured=$(printf '%s\n' "$snapshot" | jq -r '

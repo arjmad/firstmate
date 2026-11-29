@@ -16,6 +16,42 @@ The skill tree rooted at [`.agents/skills/harness-adapters/SKILL.md`](../../.age
 Every command below ran inside the disposable firstmate task worktree or the named Herdr lab session.
 No captain fleet state was touched.
 
+## Consumer sign-in: agy runs only in API-key mode
+
+agy runs only in API-key mode, never on a consumer Google sign-in.
+This record owns that rule; every other mention points here.
+
+Arjun's ruling, 2026-11-29, through the helm selector, "By hand only (Recommended)": he uses Gemini Neon by hand on Google AI Pro, the fleet stays off his Google sign-in, and no agy worker, Hermes plugin, or script runs on a consumer Google login.
+Google's Antigravity terms, section 6, read 2026-11-29 at `antigravity.google/terms`: "Using third party software, tools, or services to access the Service (e.g. using OpenClaw with Antigravity OAuth) is a breach of this Agreement. Such actions may be grounds for suspension or termination of your Antigravity and/or Gemini CLI accounts."
+Google's Antigravity FAQ, read 2026-11-29 at `antigravity.google/docs/faq`: "Wrapping `agy` inside third-party coding agents or applications ... is not supported under consumer plans", and a third-party agent should use "a Gemini Enterprise or Google AI Studio API key".
+Every adapter fact in this record was established on a consumer sign-in before the rule, and none has been re-verified in API-key mode.
+
+Enforcement is default-off and deterministic: `fm_agy_api_key_mode` in `bin/fm-quota-axi-lib.sh` holds only when the home declares `config/agy-api-key-mode` or a non-empty `FM_AGY_API_KEY_MODE` opens it, and nothing verifies that declaration.
+Without it, `bin/fm-spawn.sh` refuses any agy launch before pane creation, `bin/fm-dispatch-resolve.sh` marks every agy candidate not eligible (including under `shared_quota`), the single-provider quota table omits agy, `bin/fm-capacity.sh` makes no `quota-provider agy` read, and every all-provider quota read (`bin/fm-quota-snapshot.sh`, `bin/fm-procevent-quota.sh`) passes an explicit `--provider` list without agy.
+That last point matters most, because quota-axi has no exclude flag and its bare read runs agy itself whenever agy is on `PATH`.
+The primary session's own agy launch does not go through `bin/fm-spawn.sh` and is not gated here; a home that launches an agy primary is outside this rule's enforcement and breaks it.
+
+Verified 2026-11-29 with the real quota-axi 0.1.68 on Linux and a stand-in `agy` first on `PATH` that appends each of its invocations to `agy-calls.log`; each block starts from an empty log:
+
+```
+$ bin/fm-quota-snapshot.sh --json >/dev/null          # main, before the gate
+$ cat agy-calls.log
+1795952624 agy -p /quota --output-format json
+
+$ bin/fm-quota-snapshot.sh --json >/dev/null          # with the gate
+$ bin/fm-quota-snapshot.sh >/dev/null                 # TOON
+$ bin/fm-procevent-quota.sh poll --interval 0.01 --threshold 10 --provider claude --timeout 20   # about 3 minutes of reads, then stopped
+$ wc -l < agy-calls.log
+0
+
+$ FM_AGY_API_KEY_MODE=1 bin/fm-quota-snapshot.sh --json >/dev/null
+$ cat agy-calls.log
+1795952820 agy -p /quota --output-format json
+```
+
+The narrowed JSON carries the same provider rows as the bare read minus agy; the narrowed TOON also lists providers that are not set up under `attention`, where the bare TOON folds them into one help line.
+`tests/fm-quota-snapshot.test.sh`, `tests/fm-procevent-quota.test.sh`, `tests/fm-dispatch-resolve.test.sh`, `tests/fm-quota-choose.test.sh`, `tests/fm-capacity.test.sh`, and `tests/fm-agy-harness.test.sh` pin each gate, both ways.
+
 ## Detection: ancestry only, no marker
 
 ```

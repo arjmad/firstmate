@@ -54,6 +54,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
+CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 
 # shellcheck source=bin/fm-pr-lib.sh
 . "$SCRIPT_DIR/fm-pr-lib.sh"
@@ -109,7 +110,8 @@ valid_percent() {
 }
 
 # quota_json [timeout]
-# Run `quota-axi --json` bounded by the given timeout.
+# Run `quota-axi --json` bounded by the given timeout, with the --provider list
+# fm_quota_axi_read_providers prints so the poll never starts agy.
 # Exit status: 0 prints JSON; 1 timed out; 2 missing; 3 incompatible; 4 other failure.
 # A missing or incompatible quota-axi is an error condition, not a signal to fire.
 # Callers tolerate a bounded streak of 1/4 before going terminal; 2/3 stay distinct.
@@ -118,7 +120,7 @@ valid_percent() {
 # A slow or failing probe stays 1/4; "incompatible" is reserved for an actual
 # unsupported or unparseable version string.
 quota_json() {
-  local timeout=${1:-} output rc=0
+  local timeout=${1:-} output providers rc=0
   if ! command -v quota-axi >/dev/null 2>&1; then
     return 2
   fi
@@ -133,7 +135,8 @@ quota_json() {
     fi
     fm_quota_axi_version_compatible "$output" || return 3
     rc=0
-    output=$(fm_run_timed "$timeout" quota-axi --json 2>/dev/null </dev/null) || rc=$?
+    providers=$(fm_quota_axi_read_providers "$CONFIG" "$timeout")
+    output=$(fm_run_timed "$timeout" quota-axi --json ${providers:+--provider "$providers"} 2>/dev/null </dev/null) || rc=$?
     if [ "$rc" -ne 0 ]; then
       if fm_timed_out "$rc"; then
         return 1
@@ -145,7 +148,8 @@ quota_json() {
     output=$(quota-axi --version 2>/dev/null </dev/null) || rc=$?
     [ "$rc" -eq 0 ] || return 4
     fm_quota_axi_version_compatible "$output" || return 3
-    output=$(quota-axi --json 2>/dev/null </dev/null) || return 4
+    providers=$(fm_quota_axi_read_providers "$CONFIG")
+    output=$(quota-axi --json ${providers:+--provider "$providers"} 2>/dev/null </dev/null) || return 4
   fi
   printf '%s\n' "$output"
 }

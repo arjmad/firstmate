@@ -97,7 +97,8 @@
 #     present and at or over it idle; anything unreadable is unknown),
 #   quota null | {provider, runway} (the all_models runway status from
 #     quota-axi --json --provider <p> --max-age 15m, bounded to 5 s; unknown
-#     when it cannot be read),
+#     when it cannot be read, and for agy unread and unknown unless
+#     fm_agy_api_key_mode holds),
 #   limits {min_avail_gb, min_disk_gb, max_load1} (null when unset),
 #   verdict {admit, free_lanes, reasons[]}.
 # verdict.admit is true only with a valid cap, lanes under it, and no
@@ -1291,7 +1292,11 @@ fi
 quota_json=null
 if [ -n "$quota_provider" ]; then
   runway=unknown
-  if command -v quota-axi >/dev/null 2>&1; then
+  # shellcheck source=bin/fm-quota-axi-lib.sh
+  . "$SCRIPT_DIR/fm-quota-axi-lib.sh"
+  if [ "$quota_provider" = agy ] && ! fm_agy_api_key_mode "$CONFIG"; then
+    : # agy is read only in API-key mode, so its runway stays unknown
+  elif command -v quota-axi >/dev/null 2>&1; then
     # shellcheck source=bin/fm-timeout-lib.sh
     . "$SCRIPT_DIR/fm-timeout-lib.sh"
     qout=$(fm_run_timed "$QUOTA_TIMEOUT" quota-axi --json --provider "$quota_provider" --max-age 15m 2>/dev/null) || qout=

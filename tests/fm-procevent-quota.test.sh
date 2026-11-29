@@ -40,6 +40,13 @@ if [ "${1:-}" = "--version" ]; then
   printf 'quota-axi %s\n' "${QUOTA_AXI_VERSION:-0.1.51}"
   exit 0
 fi
+# --help names the provider list fm_quota_axi_read_providers narrows; every
+# other call's arguments go to QUOTA_AXI_ARGS when a case asks for them.
+if [ "${1:-}" = "--help" ]; then
+  printf 'flags[2]:\n  --provider <claude,codex,agy,cursor>, --json\n'
+  exit 0
+fi
+[ -z "${QUOTA_AXI_ARGS:-}" ] || printf '%s\n' "$*" >> "$QUOTA_AXI_ARGS"
 case "${QUOTA_AXI_MALFORMED:-}" in
   schema)
     printf '{"schemaVersion":4,"providers":[]}\n'
@@ -493,5 +500,21 @@ printf '%s\n' "$out" | grep -Fq 'incompatible' \
 [ "$(cat "$VERSION_COUNT")" = 4 ] \
   || fail "expected exactly four version launches across the slow streak, got $(cat "$VERSION_COUNT" 2>/dev/null)"
 ok "later slow version probe reports timeout not incompatible"
+
+# agy: the poll's read names every provider but agy, timed or not, and stays
+# bare only when the home declares agy's API-key mode.
+ARGS="$LAB/args"
+for timeout in 1 ''; do
+  rm -f "$COUNT" "$ARGS"
+  QUOTA_AXI_ARGS="$ARGS" QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" \
+    "$BIN/fm-procevent-quota.sh" poll --interval 0.01 --threshold 10 --provider codex ${timeout:+--timeout "$timeout"} >/dev/null
+  [ "$(head -1 "$ARGS")" = '--json --provider claude,codex,cursor' ] \
+    || fail "poll read ${timeout:+(timed) }did not name every provider but agy: $(cat "$ARGS")"
+done
+rm -f "$COUNT" "$ARGS"
+FM_AGY_API_KEY_MODE=1 QUOTA_AXI_ARGS="$ARGS" QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" \
+  "$BIN/fm-procevent-quota.sh" poll --interval 0.01 --threshold 10 --provider codex --timeout 1 >/dev/null
+[ "$(head -1 "$ARGS")" = '--json' ] || fail "API-key mode did not keep the poll read bare: $(cat "$ARGS")"
+ok "the poll never names agy unless the home declares API-key mode"
 
 printf '# all fm-procevent-quota tests passed\n'

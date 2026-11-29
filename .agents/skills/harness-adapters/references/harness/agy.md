@@ -4,6 +4,9 @@ Antigravity's `agy` TUI, verified end to end with agy 1.2.0+ on Linux through th
 Verified as a full Firstmate harness (Primary, Secondmate, and Crewmate/Scout).
 `../../../../../docs/verification/agy.md` owns how every fact below was established and what is still unproven.
 
+agy runs only in API-key mode, never on a consumer Google sign-in (Arjun, 2026-11-29; Google's Antigravity terms section 6 and FAQ, read 2026-11-29).
+Never dispatch, spawn, or start agy, and never read its quota, unless the home declares `config/agy-api-key-mode`; `bin/fm-spawn.sh`, the dispatch resolver, and every quota read already refuse it without that flag, and `../../../../../docs/verification/agy.md` "Consumer sign-in" owns the rule.
+
 ## Operating facts
 
 | Fact | Value |
@@ -33,7 +36,7 @@ Never steer into a pane still showing the dialog; a spawn that reported success 
 
 ## Credential precondition
 
-A verified agy worker ran under a signed-in Google account with no key export and no dialog.
+A verified agy worker ran under a signed-in consumer Google account with no key export and no dialog; that sign-in is now barred ("Consumer sign-in" above), and API-key mode is not yet verified.
 The unauthenticated failure mode was not observed, so treat any auth prompt or refusal as a credential blocker under `../../../../../AGENTS.md` section 9, fix the environment, and retire the endpoint rather than typing into it.
 
 ## Detection

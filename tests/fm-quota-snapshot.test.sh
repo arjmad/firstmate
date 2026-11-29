@@ -6,7 +6,8 @@
 # measured at 14%, and the pinned worker root reads as unavailable because its
 # login is in the Keychain. A fake claude answers `claude -p /usage` for the
 # pinned root only. The cases prove dispatch evidence comes from the pinned
-# worker account and never from the caller's own login.
+# worker account and never from the caller's own login, and that no read names
+# agy unless the home declares agy's API-key mode.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -24,6 +25,11 @@ cat > "$FAKEBIN/quota-axi" <<'SH'
 #!/usr/bin/env bash
 set -u
 printf 'quota-axi %s ccd=%s key=%s\n' "$*" "${CLAUDE_CONFIG_DIR-<unset>}" "${ANTHROPIC_API_KEY-<unset>}" >> "${FAKE_LOG:?}"
+if [ "${1:-}" = --help ]; then
+  [ "${FAKE_HELP_NO_LIST:-0}" = 1 ] && { printf 'usage: quota-axi\n'; exit 0; }
+  printf 'flags[2]:\n  --provider <claude,codex,agy,zai>, --json\n'
+  exit 0
+fi
 if [ "${CLAUDE_CONFIG_DIR-}" = "${FAKE_PIN_ROOT:?}" ] && [ "${FAKE_PIN_MEASURED:-0}" = 0 ]; then
   status=unknown avail='[]'
 else
@@ -72,7 +78,7 @@ printf '%s\n' "$PIN_ROOT" > "$HOME_DIR/config/claude-account"
 out=$(run --json)
 assert_equals '[{"scope":"all_models","pct":78},{"scope":"model:fable","pct":69}]' "$(printf '%s' "$out" | claude_pct)" "the pinned account's /usage replaces the unmeasured claude row"
 assert_not_contains "$out" '"effectivePercentRemaining":14' "the personal account's 14% never reaches dispatch"
-assert_contains "$(cat "$LOG")" "quota-axi --json ccd=$PIN_ROOT key=<unset>" "quota-axi reads the pinned root with ranked credentials shed"
+assert_contains "$(cat "$LOG")" "quota-axi --json --provider claude,codex,zai ccd=$PIN_ROOT key=<unset>" "quota-axi reads the pinned root with ranked credentials shed"
 assert_contains "$(cat "$LOG")" "claude -p /usage ccd=$PIN_ROOT key=<unset>" "claude /usage reads the pinned root with ranked credentials shed"
 assert_equals '1' "$(grep -c '^claude -p /usage .* cwd=/$' "$LOG")" "claude /usage runs from / so no project SessionStart hook fires"
 assert_equals '50' "$(printf '%s' "$out" | jq '.providers[] | select(.provider == "codex") | .quotaSemantics.effectiveAvailability[0].effectivePercentRemaining')" "other providers are untouched"
@@ -103,7 +109,29 @@ assert_contains "$out" '  model:fable: 69% remaining (week 69%)' "TOON carries t
 # ordinary pins the vendor default: CLAUDE_CONFIG_DIR unset.
 printf 'ordinary\n' > "$HOME_DIR/config/claude-account"
 out=$(run --json)
-assert_contains "$(cat "$LOG")" "quota-axi --json ccd=<unset>" "ordinary unsets CLAUDE_CONFIG_DIR"
+assert_contains "$(cat "$LOG")" "quota-axi --json --provider claude,codex,zai ccd=<unset>" "ordinary unsets CLAUDE_CONFIG_DIR"
+
+# agy: no read names it, pinned or not, JSON or TOON, unless the home declares
+# API-key mode; then the read is bare, as it was before the rule.
+rm -f "$HOME_DIR/config/claude-account"
+for args in --json ''; do
+  run ${args:+"$args"} >/dev/null
+  assert_contains "$(cat "$LOG")" "quota-axi ${args:+$args }--provider claude,codex,zai ccd=" "an unpinned ${args:-TOON} read names every provider but agy"
+  assert_not_contains "$(grep -v -- '--help' "$LOG")" "agy" "an unpinned ${args:-TOON} read never names agy"
+done
+printf '%s\n' "$PIN_ROOT" > "$HOME_DIR/config/claude-account"
+run >/dev/null
+assert_contains "$(cat "$LOG")" "quota-axi --provider claude,codex,zai ccd=$PIN_ROOT" "a pinned TOON read names every provider but agy"
+FAKE_HELP_NO_LIST=1 run --json >/dev/null
+assert_contains "$(cat "$LOG")" "quota-axi --json --provider $FM_QUOTA_AXI_FALLBACK_PROVIDERS ccd=" "a --help with no list falls back to the static list"
+assert_not_contains ",$FM_QUOTA_AXI_FALLBACK_PROVIDERS," ",agy," "the fallback list never names agy"
+: > "$HOME_DIR/config/agy-api-key-mode"
+run --json >/dev/null
+assert_contains "$(cat "$LOG")" "quota-axi --json ccd=$PIN_ROOT" "config/agy-api-key-mode keeps the read bare"
+rm -f "$HOME_DIR/config/agy-api-key-mode"
+FM_AGY_API_KEY_MODE=1 run --json >/dev/null
+assert_contains "$(cat "$LOG")" "quota-axi --json ccd=$PIN_ROOT" "FM_AGY_API_KEY_MODE=1 keeps the read bare"
+printf 'ordinary\n' > "$HOME_DIR/config/claude-account"
 
 # A malformed pin refuses rather than reading the ambient account.
 printf 'relative\n' > "$HOME_DIR/config/claude-account"

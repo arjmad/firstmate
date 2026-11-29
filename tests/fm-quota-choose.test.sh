@@ -891,4 +891,23 @@ out=$(bash -c 'set -e; . "$1/fm-quota-axi-lib.sh"; fm_quota_single_provider_for_
 [ "$out" = claude ] || fail "provider-table lookup under set -e printed: $out"
 ok "provider-table lookup prints the provider when called directly under set -e"
 
+# agy runs only in API-key mode: the table lists it only when the home or the
+# environment declares that mode.
+AGY_CONFIG="$LAB/agy-config"
+mkdir -p "$AGY_CONFIG"
+unset FM_AGY_API_KEY_MODE
+out=$(bash -c '. "$1/fm-quota-axi-lib.sh"; fm_quota_single_provider_table "$2"' _ "$BIN" "$AGY_CONFIG")
+printf '%s\n' "$out" | grep -q '^agy ' && fail "the default provider table lists agy: $out"
+if bash -c '. "$1/fm-quota-axi-lib.sh"; fm_quota_single_provider_for_harness agy "$2"' _ "$BIN" "$AGY_CONFIG" >/dev/null; then
+  fail "the default provider lookup maps agy"
+fi
+: > "$AGY_CONFIG/agy-api-key-mode"
+out=$(bash -c '. "$1/fm-quota-axi-lib.sh"; fm_quota_single_provider_for_harness agy "$2"' _ "$BIN" "$AGY_CONFIG")
+[ "$out" = agy ] || fail "config/agy-api-key-mode did not map agy: $out"
+out=$(FM_AGY_API_KEY_MODE=off bash -c '. "$1/fm-quota-axi-lib.sh"; fm_quota_single_provider_table "$2"' _ "$BIN" "$AGY_CONFIG")
+printf '%s\n' "$out" | grep -q '^agy ' && fail "FM_AGY_API_KEY_MODE=off did not override the config file: $out"
+out=$(FM_AGY_API_KEY_MODE=1 bash -c '. "$1/fm-quota-axi-lib.sh"; fm_quota_single_provider_for_harness agy' _ "$BIN")
+[ "$out" = agy ] || fail "FM_AGY_API_KEY_MODE=1 did not map agy: $out"
+ok "the provider table lists agy only in API-key mode"
+
 printf '# all fm-quota-choose tests passed\n'

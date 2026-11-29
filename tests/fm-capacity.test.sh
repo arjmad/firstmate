@@ -519,6 +519,18 @@ SH
   doc=$(capacity_doc "$home" "$fakebin")
   assert_equals 'unknown|unknown' "$(printf '%s\n' "$doc" | jq -r '"\(.captain)|\(.quota.runway)"')" \
     "unreadable presence and quota must read unknown"
+  # agy is read only in API-key mode: a quota-provider agy line makes no read.
+  printf '#!/usr/bin/env bash\necho "$*" >> "%s"\nexit 1\n' "$TMP_ROOT/captain-quota.calls" > "$fakebin/quota-axi"
+  printf '3\nquota-provider agy\n' > "$home/config/lane-capacity"
+  doc=$(capacity_doc "$home" "$fakebin")
+  assert_equals 'agy|unknown' "$(printf '%s\n' "$doc" | jq -r '"\(.quota.provider)|\(.quota.runway)"')" \
+    "an agy quota provider outside API-key mode must read unknown"
+  [ ! -e "$TMP_ROOT/captain-quota.calls" ] || fail "an agy quota provider outside API-key mode must make no quota-axi call"
+  : > "$home/config/agy-api-key-mode"
+  capacity_doc "$home" "$fakebin" >/dev/null
+  assert_equals '--json --provider agy --max-age 15m' "$(cat "$TMP_ROOT/captain-quota.calls" 2>/dev/null)" \
+    "config/agy-api-key-mode must allow the agy quota read"
+  rm -f "$home/config/agy-api-key-mode"
   pass "captain presence and quota runway publish derived words only, unknown when unreadable"
 }
 
