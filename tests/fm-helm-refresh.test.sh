@@ -401,7 +401,10 @@ echo empty
 SEND_EOF
 chmod +x "$SEND"
 NOTIFY="$FAKEBIN/fake-notify"
-printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${*: -1}" >> "$NOTIFY_LOG"\n' > "$NOTIFY"
+cat > "$NOTIFY" <<'NOTIFY_EOF'
+#!/usr/bin/env bash
+printf '%s\n' "${*: -1}" >> "$NOTIFY_LOG"
+NOTIFY_EOF
 chmod +x "$NOTIFY"
 NEW_SID=99999999-8888-7777-6666-555555555555
 

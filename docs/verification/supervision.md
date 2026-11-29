@@ -1061,6 +1061,25 @@ evidence: Claude Code 2.1.328: /stow recorded {"sid":"38fd7ea4-b514-4bb3-9360-93
 ok - Claude Code 2.1.328: a typed /stow reaches the tracked prompt hook as /stow and records the lock session's offer
 ```
 
+The daily path (`daily=1`) was measured on 2026-11-28 on Linux x86_64 (Omarchy) with Claude Code 2.1.332 (model `sonnet`, effort `low`) and Herdr 0.9.5.
+A real Claude primary ran in the root pane of an isolated Herdr lab session from `bin/fm-herdr-lab.sh`, on a lab home from `bin/fm-lab-home.sh` checked out at the branch, with `--setting-sources project,local`, so no Remote Control session started.
+With the last full `/stow` set 25 hours back, the probe turn's end got the guard's daily ask, which recorded `daily:{sid, at}` for the lock session in that Herdr pane.
+The primary ran `/stow`, then `bin/fm-helm-refresh.sh daily`; the owner typed `/clear` and the doorbell through the Herdr backend, and the fresh session ran `bin/fm-helm-refresh.sh drain`:
+
+```text
+requested  mode=daily transport=herdr
+typed      mode=daily submit=empty
+cleared    new_sid=4ff8a482-... lock_pid=3611292 submit=empty
+doorbell   doorbell=empty
+finished   doorbell=empty drained=1795923611
+after: lock_pid=3611292 alive=yes; no alert sent
+old session context last: 67889; new session context first: 49704
+```
+
+The lab session's teardown passed the helper's fleet-state check.
+Claude Code's Remote Control documentation says a `/clear` resets the conversation on connected devices; the bridge session staying the same across `/clear` is the 2026-11-22 measurement above, not re-read on 2.1.332.
+A stale login after `/clear` was not reproduced live; `tests/fm-helm-refresh.test.sh` pins that a fresh session that never drains leaves the same lock holder and sends one alert.
+
 Deterministic entry points:
 
 ```sh
