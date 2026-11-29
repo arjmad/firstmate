@@ -396,6 +396,12 @@ test_daily_prompt_records_captain_prompts() {
   invoke_prompt "$PRIMARY" "$(prompt_payload /stow)"
   assert_no_offer "a typed /stow with daily=1 and no restart=1"
 
+  # Another Claude session in the same checkout does not overwrite the stamp.
+  prepare_prompt_case daily-captain-other
+  printf 'tokens=1000\ndaily=1\n' > "$CASE_CONFIG/stow-guard"
+  invoke_prompt "$PRIMARY" "$(prompt_payload "what is next" other-session)"
+  [ ! -e "$CASE_STATE/.helm-refresh-last-captain" ] || fail "another session's prompt was stamped as the lock session's captain prompt"
+
   prepare_prompt_case restart-only-captain
   invoke_prompt "$PRIMARY" "$(prompt_payload "what is next")"
   [ ! -e "$CASE_STATE/.helm-refresh-last-captain" ] || fail "restart=1 alone recorded a captain prompt"

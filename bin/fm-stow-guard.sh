@@ -76,8 +76,9 @@
 # writes state/.helm-refresh-last-prompt, one line `<epoch> <kind> <sid>`
 # (tab-separated) for every submitted prompt: kind fleet for a from-firstmate
 # marker, an operational envelope or doorbell, or a <task-notification>, and
-# captain for anything else. With daily=1 it writes every captain prompt, at
-# any time, to state/.helm-refresh-last-captain as `<epoch> <sid>`
+# captain for anything else. With daily=1 it writes every captain prompt to the
+# session state/.lock-session names, at any time, to
+# state/.helm-refresh-last-captain as `<epoch> <sid>`
 # (tab-separated). bin/fm-helm-refresh.sh reads both. This
 # mode prints nothing and always exits 0, because UserPromptSubmit output
 # enters the context and a non-zero exit can block the prompt.
@@ -202,7 +203,8 @@ if [ "$mode" = prompt ]; then
     esac
   fi
   # The daily refresh waits for, and refuses on, a recent captain prompt.
-  if [ "$daily" -eq 1 ] && [ "$prompt_kind" = captain ]; then
+  if [ "$daily" -eq 1 ] && [ "$prompt_kind" = captain ] \
+    && [ "$(cat "$STATE/.lock-session" 2>/dev/null)" = "$sid" ]; then
     write_line "$STATE/.helm-refresh-last-captain" "$prompt_now"$'\t'"$sid"
   fi
   # While a helm refresh waits for this session, tell its owner who started

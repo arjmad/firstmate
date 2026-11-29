@@ -86,12 +86,16 @@
 # rings one record-backed watcher doorbell so the fresh session reads its
 # digest and runs `drain`. It then waits up to FM_HELM_REFRESH_DRAIN_WAIT
 # seconds (default 900) for state/.helm-refresh-drained to name the new
-# session, written only by a `drain` whose wake drain exited 0 inside the
-# session that holds the lock. A daily run never types /clear while the
-# durable wake queue holds a row for the main actor (fm_wake_actor_pending_count),
-# so no wake is unacknowledged at the clear: it drops its idle proofs and
-# waits inside the same deadline, since the watcher delivers that wake as a
-# fleet turn. Every outcome is one line in
+# session, written only by a `drain` whose wake drain exited 0, and was not
+# skipped on a busy queue lock, inside the session that holds the lock. A
+# daily run never types /clear while the durable wake queue holds a row for
+# the main actor (fm_wake_actor_pending_count), read last before the send: it
+# drops its idle proofs and waits inside the same deadline, since the watcher
+# delivers that wake as a fleet turn, and a row appended after that read stays
+# queued for the fresh session's drain. A daily run also gives up when the
+# stow guard stamps a captain prompt to the session after the daily ask. A
+# /clear submit that reads send-failed pressed no Enter, so it gives up as
+# before /clear. Every outcome is one line in
 # state/.helm-refresh.log. Any stop before /clear leaves the session exactly
 # as it was, so Claude's own compaction stays the fallback.
 #
@@ -223,10 +227,12 @@ fi
 
 if [ "$1" = drain ]; then
   rc=0
-  "$SCRIPT_DIR/fm-wake-drain.sh" || rc=$?
+  out=$("$SCRIPT_DIR/fm-wake-drain.sh") || rc=$?
+  printf '%s\n' "$out"
   # Only a drain that ran to the end inside the lock holder proves the fresh
-  # session is working.
-  if [ "$rc" -eq 0 ] && fm_session_lock_owned_by_self "$STATE"; then
+  # session is working; one skipped on a busy queue lock did not drain.
+  if [ "$rc" -eq 0 ] && ! grep -q '^WAKE DRAIN SKIPPED' <<<"$out" \
+    && fm_session_lock_owned_by_self "$STATE"; then
     sid=$(cat "$STATE/.lock-session" 2>/dev/null) || sid=
     if [ -n "$sid" ] && tmp=$(mktemp "$DRAINED.XXXXXX" 2>/dev/null); then
       if ! printf '%s\t%s\n' "$(date +%s)" "$sid" > "$tmp" || ! mv -f "$tmp" "$DRAINED"; then
@@ -302,8 +308,9 @@ if [ "$1" = request ] || [ "$1" = daily ]; then
   if ! jq -n --arg token "$token" --arg sid "$sid" --arg lock_pid "$lock_pid" \
     --arg lock_identity "$lock_identity" --arg transport "$FM_PRIMARY_PANE_TRANSPORT" \
     --arg target "$FM_PRIMARY_PANE_TARGET" --argjson at "$(date +%s)" --arg mode "$mode" \
+    --arg offer_at "$offer_at" \
     '{token:$token, sid:$sid, lock_pid:$lock_pid, lock_identity:$lock_identity,
-      transport:$transport, target:$target, at:$at, mode:$mode}' > "$tmp" \
+      transport:$transport, target:$target, at:$at, mode:$mode, offer_at:$offer_at}' > "$tmp" \
     || ! mv -f "$tmp" "$PENDING"; then
     rm -f "$tmp"
     refuse "state/.helm-refresh-pending cannot be written"
@@ -341,6 +348,8 @@ TRANSPORT=$(pending_field transport)
 TARGET=$(pending_field target)
 MODE=$(pending_field mode)
 [ "$MODE" = daily ] || MODE=typed
+OFFER_AT=$(pending_field offer_at)
+case "$OFFER_AT" in ''|*[!0-9]*) OFFER_AT=0 ;; esac
 if [ -z "$SID" ] || [ -z "$LOCK_PID" ] || [ -z "$LOCK_IDENTITY" ] || [ -z "$TARGET" ]; then
   finish 1 gave-up "the pending request is incomplete"
 fi
@@ -379,6 +388,17 @@ stop_reason() {
     || { echo "the session changed before the clear"; return; }
   ! away_mode_on || { echo "away mode turned on"; return; }
   opted_in "$MODE" || { echo "config/stow-guard no longer holds $(opt_line "$MODE")"; return; }
+  # A captain prompt the stow guard stamped after the daily ask, including one
+  # that landed before this request was recorded, may be unanswered.
+  if [ "$MODE" = daily ]; then
+    local at='' who=''
+    IFS=$'\t' read -r at who 2>/dev/null < "$LAST_CAPTAIN" || at=
+    case "$at" in ''|*[!0-9]*) at= ;; esac
+    if [ -n "$at" ] && [ "$who" = "$SID" ] && [ "$at" -ge "$OFFER_AT" ]; then
+      echo "the captain sent a prompt after the daily /stow began"
+      return
+    fi
+  fi
 }
 
 # alert <message>: send the captain one line through config/stow-guard's
@@ -496,13 +516,15 @@ while :; do
       # nothing, while a fleet wake there waits as above.
       why=$(stop_reason)
       [ -z "$why" ] || finish 1 gave-up "$why; nothing was typed"
-      if [ "$MODE" = daily ] && wakes_waiting; then
-        proofs=0
-        sleep "$POLL"
-        continue
-      fi
       if pane_ready && [ -z "$(prompt_since "$proof_at")" ]; then
         [ "$SECONDS" -lt "$deadline" ] || finish 1 gave-up "the turn did not end within ${WAIT}s; nothing was typed"
+        # The queue is read last, as close to the send as the loop allows; a
+        # row appended after it stays queued for the fresh session's drain.
+        if [ "$MODE" = daily ] && wakes_waiting; then
+          proofs=0
+          sleep "$POLL"
+          continue
+        fi
         break
       fi
       retry_or_give_up "the pane stopped reading idle and empty just before /clear"
@@ -513,6 +535,8 @@ while :; do
   sleep "$POLL"
 done
 verdict=$(send_submit "/clear" 2>/dev/null) || verdict=unconfirmed
+# send-failed means the backend pressed no Enter, so nothing was submitted.
+[ "$verdict" != send-failed ] || finish 1 gave-up "the /clear submit read send-failed; nothing was submitted"
 log typed "token=$TOKEN sid=$SID mode=$MODE submit=$verdict"
 
 # The re-key below is the proof that /clear ran, so an ambiguous submit

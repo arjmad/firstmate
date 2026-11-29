@@ -261,14 +261,16 @@ exit 1
 PROBE_EOF
 chmod +x "$PROBE"
 
-# run_probed <name> <sequence...>: a granted request whose pane reads the sequence.
+# run_probed <name> <sequence...>: a granted request whose pane reads the
+# sequence; the fake send below takes its /clear, which does not re-key.
 run_probed() {
   local name=$1 rc=0
   shift
   prepare_case "$name"
   printf '%s\n' "$@" > "$CASE_HOME/seq"
   run_as_session request FM_HELM_REFRESH_WAIT=30 FM_HELM_REFRESH_POLL=1 FM_HELM_REFRESH_CLEAR_WAIT=1 \
-    FM_HELM_REFRESH_PANE_PROBE="$PROBE" PROBE_SEQ="$CASE_HOME/seq" PROBE_STATE="$CASE_STATE" PROBE_SID="$SID" || rc=$?
+    FM_HELM_REFRESH_PANE_PROBE="$PROBE" PROBE_SEQ="$CASE_HOME/seq" PROBE_STATE="$CASE_STATE" PROBE_SID="$SID" \
+    FM_HELM_REFRESH_SEND="$SEND" SEND_LOG="$CASE_HOME/sent" SEND_NO_REKEY=1 || rc=$?
   [ "$rc" -eq 0 ] || fail "$name: request must exit 0, got $rc: $(cat "$ERR")"
   wait_until 40 owner_finished || fail "$name: the owner never finished: $(cat "$CASE_STATE/.helm-refresh.log")"
 }
@@ -384,13 +386,15 @@ test_daily_refusals() {
 # A send for FM_HELM_REFRESH_SEND that plays the session: /clear re-keys
 # state/.lock-session to NEW_SID unless SEND_NO_REKEY is set, and the doorbell
 # runs the drain record as the fresh session would unless SEND_NO_DRAIN is
-# set. Every text it gets is appended to SEND_LOG.
+# set. SEND_FAIL_CLEAR makes /clear read send-failed, as when no Enter went in. Every text it gets is appended to SEND_LOG.
 SEND="$FAKEBIN/fake-send"
 cat > "$SEND" <<'SEND_EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$3" >> "$SEND_LOG"
 case "$3" in
-  /clear) [ -n "${SEND_NO_REKEY:-}" ] || printf '%s\n' "$NEW_SID" > "$PROBE_STATE/.lock-session" ;;
+  /clear)
+    [ -z "${SEND_FAIL_CLEAR:-}" ] || { echo send-failed; exit 0; }
+    [ -n "${SEND_NO_REKEY:-}" ] || printf '%s\n' "$NEW_SID" > "$PROBE_STATE/.lock-session" ;;
   *) [ -n "${SEND_NO_DRAIN:-}" ] || printf '%s\t%s\n' "$(date +%s)" "$NEW_SID" > "$PROBE_STATE/.helm-refresh-drained" ;;
 esac
 echo empty
@@ -468,6 +472,27 @@ test_daily_waits_for_a_queued_wake() {
   pass "daily never types /clear while a wake is queued, before or after the request, and clears once it is acknowledged"
 }
 
+test_daily_gives_up_before_clear() {
+  local log
+  # A captain prompt stamped after the daily ask, here while a wake holds the
+  # owner, stops it with nothing typed.
+  DAILY_QUEUE_FIRST=1 run_daily daily-captain-late FM_HELM_REFRESH_WAIT=60
+  log="$CASE_STATE/.helm-refresh.log"
+  printf '%s\t%s\n' "$(date +%s)" "$SID" > "$CASE_STATE/.helm-refresh-last-captain"
+  wait_until 40 owner_finished || fail "the owner never finished after a late captain prompt: $(cat "$log")"
+  grep -q $'\tgave-up\t.*the captain sent a prompt after the daily /stow began; nothing was typed' "$log" \
+    || fail "a late captain prompt did not stop the owner: $(cat "$log")"
+
+  # A /clear the backend never submitted is a give-up, with no typed line and no alert.
+  run_daily daily-send-failed SEND_FAIL_CLEAR=1
+  log="$CASE_STATE/.helm-refresh.log"
+  wait_until 40 owner_finished || fail "the owner never finished after send-failed: $(cat "$log")"
+  grep -q $'\tgave-up\t.*read send-failed; nothing was submitted' "$log" || fail "send-failed did not give up: $(cat "$log")"
+  ! grep -q $'\ttyped\t' "$log" || fail "send-failed was logged as typed: $(cat "$log")"
+  [ ! -e "$CASE_HOME/notified" ] || fail "send-failed alerted: $(cat "$CASE_HOME/notified")"
+  pass "daily gives up with nothing submitted on a captain prompt after the ask or a /clear that read send-failed"
+}
+
 test_failure_after_clear_keeps_the_session_and_alerts_once() {
   local log lock_pid
   run_daily daily-no-drain SEND_NO_DRAIN=1
@@ -538,6 +563,7 @@ fm_test_run \
   test_daily_refusals \
   test_daily_clears_drains_and_finishes \
   test_daily_waits_for_a_queued_wake \
+  test_daily_gives_up_before_clear \
   test_failure_after_clear_keeps_the_session_and_alerts_once \
   test_drain_records_only_inside_the_lock_holder \
   test_status_and_usage
