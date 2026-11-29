@@ -174,8 +174,9 @@ FM_QUOTA_AXI_FALLBACK_PROVIDERS=claude,codex,cursor,copilot,grok,kimi,zai,alibab
 # installed quota-axi lists in its --help, minus agy. quota-axi has no exclude
 # flag, and its bare read runs `agy -p /quota` whenever agy is on PATH. Prints
 # nothing when fm_agy_api_key_mode holds, so the read stays bare. When --help
-# names no list it prints FM_QUOTA_AXI_FALLBACK_PROVIDERS, so a read is never
-# bare by accident. An explicit list makes quota-axi's TOON name providers that
+# names no list, or none but agy and empty entries, it prints
+# FM_QUOTA_AXI_FALLBACK_PROVIDERS, so a read is never bare by accident: quota-axi
+# reads an empty or comma-only --provider value as every provider. An explicit list makes quota-axi's TOON name providers that
 # are not set up; its JSON is unchanged apart from the missing agy row.
 fm_quota_axi_read_providers() {
   local config_dir=${1-} timeout=${2:-} help='' list
@@ -186,7 +187,7 @@ fm_quota_axi_read_providers() {
     help=$(quota-axi --help 2>/dev/null </dev/null) || help=''
   fi
   list=$(printf '%s\n' "$help" | sed -n 's/.*--provider <\([a-z0-9,-]*\)>.*/\1/p' | head -1 |
-    tr ',' '\n' | grep -vx 'agy' | paste -sd, -)
+    tr ',' '\n' | grep -vx -e 'agy' -e '' | paste -sd, -)
   printf '%s\n' "${list:-$FM_QUOTA_AXI_FALLBACK_PROVIDERS}"
 }
 

@@ -13,6 +13,15 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 fm_live_gate opt-in FM_AGY_PRIMARY_LIVE,FM_AGY_PRIMARY_LIVE_E2E agy jq
+# agy runs only in API-key mode, never on a consumer Google sign-in
+# (docs/verification/agy.md "Consumer sign-in"), so this guard starts no agy
+# unless the home declares that mode, even under FM_LIVE=1.
+# shellcheck source=bin/fm-quota-axi-lib.sh
+. "$ROOT/bin/fm-quota-axi-lib.sh"
+if ! fm_agy_api_key_mode "${FM_CONFIG_OVERRIDE:-${FM_HOME:-$ROOT}/config}"; then
+  printf 'skip: live: agy runs only in API-key mode; declare config/agy-api-key-mode or set FM_AGY_API_KEY_MODE=1 on a key-mode login\n'
+  exit 0
+fi
 
 AGY_BIN=${FM_AGY_BIN:-$(command -v agy 2>/dev/null || true)}
 [ -n "$AGY_BIN" ] && [ -x "$AGY_BIN" ] \

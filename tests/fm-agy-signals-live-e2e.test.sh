@@ -31,6 +31,15 @@ pass() {
 }
 
 fm_live_gate opt-in FM_AGY_SIGNALS_LIVE agy tmux
+# agy runs only in API-key mode, never on a consumer Google sign-in
+# (docs/verification/agy.md "Consumer sign-in"), so this guard starts no agy
+# unless the home declares that mode, even under FM_LIVE=1.
+# shellcheck source=bin/fm-quota-axi-lib.sh
+. "$ROOT/bin/fm-quota-axi-lib.sh"
+if ! fm_agy_api_key_mode "${FM_CONFIG_OVERRIDE:-${FM_HOME:-$ROOT}/config}"; then
+  printf 'skip: live: agy runs only in API-key mode; declare config/agy-api-key-mode or set FM_AGY_API_KEY_MODE=1 on a key-mode login\n'
+  exit 0
+fi
 [ -n "$AGY_BIN" ] || fail "agy is not installed"
 
 LAB=$(mktemp -d "${TMPDIR:-/tmp}/fm-agy-signals.XXXXXX") || fail "could not create the isolated agy lab"

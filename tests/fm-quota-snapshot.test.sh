@@ -27,7 +27,7 @@ set -u
 printf 'quota-axi %s ccd=%s key=%s\n' "$*" "${CLAUDE_CONFIG_DIR-<unset>}" "${ANTHROPIC_API_KEY-<unset>}" >> "${FAKE_LOG:?}"
 if [ "${1:-}" = --help ]; then
   [ "${FAKE_HELP_NO_LIST:-0}" = 1 ] && { printf 'usage: quota-axi\n'; exit 0; }
-  printf 'flags[2]:\n  --provider <claude,codex,agy,zai>, --json\n'
+  printf 'flags[2]:\n  --provider <%s>, --json\n' "${FAKE_HELP_LIST:-claude,codex,agy,zai}"
   exit 0
 fi
 if [ "${CLAUDE_CONFIG_DIR-}" = "${FAKE_PIN_ROOT:?}" ] && [ "${FAKE_PIN_MEASURED:-0}" = 0 ]; then
@@ -125,6 +125,8 @@ assert_contains "$(cat "$LOG")" "quota-axi --provider claude,codex,zai ccd=$PIN_
 FAKE_HELP_NO_LIST=1 run --json >/dev/null
 assert_contains "$(cat "$LOG")" "quota-axi --json --provider $FM_QUOTA_AXI_FALLBACK_PROVIDERS ccd=" "a --help with no list falls back to the static list"
 assert_not_contains ",$FM_QUOTA_AXI_FALLBACK_PROVIDERS," ",agy," "the fallback list never names agy"
+FAKE_HELP_LIST='agy,,,agy' run --json >/dev/null
+assert_contains "$(cat "$LOG")" "quota-axi --json --provider $FM_QUOTA_AXI_FALLBACK_PROVIDERS ccd=" "a --help list of only agy and empty entries falls back to the static list"
 : > "$HOME_DIR/config/agy-api-key-mode"
 run --json >/dev/null
 assert_contains "$(cat "$LOG")" "quota-axi --json ccd=$PIN_ROOT" "config/agy-api-key-mode keeps the read bare"
