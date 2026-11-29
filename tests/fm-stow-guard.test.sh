@@ -310,6 +310,98 @@ test_pending_refresh_records_each_prompt_kind() {
   pass "while a refresh is pending for this session, each prompt is recorded as fleet or captain"
 }
 
+# invoke_stop_as_session <payload> [env assignments...]: the Stop hook run as
+# the lock-owning session, like invoke_prompt.
+invoke_stop_as_session() {
+  local body=$1 rc=0
+  shift
+  : > "$OUT"
+  : > "$ERR"
+  # shellcheck disable=SC2016 # the session script expands its own arguments.
+  env -u GROK_AGENT -u GROK_HOOK_EVENT -u HERDR_ENV -u HERDR_PANE_ID -u HERDR_SESSION -u TMUX \
+    TMUX_PANE=%7 FM_ROOT_OVERRIDE="$PRIMARY" FM_HOME="$PRIMARY" \
+    FM_STATE_OVERRIDE="$CASE_STATE" FM_CONFIG_OVERRIDE="$CASE_CONFIG" \
+    "$@" \
+    "$FAKE_CLAUDE" -c 'printf "%s\n" "$$" > "$1/.lock"; printf "%s" "$2" | "$3" >"$4" 2>"$5"; exit $?' _ \
+    "$CASE_STATE" "$body" "$GUARD" "$OUT" "$ERR" || rc=$?
+  [ "$rc" -eq 0 ] || fail "the Stop hook must exit 0, got $rc: $(cat "$ERR")"
+}
+
+# prepare_daily_case <name>: a daily=1 home whose lock session is PROMPT_SID
+# and whose last full /stow is a day and more old at 100000.
+prepare_daily_case() {
+  prepare_case "$1"
+  printf 'tokens=1000\ndaily=1\n' > "$CASE_CONFIG/stow-guard"
+  printf '%s\n' "$PROMPT_SID" > "$CASE_STATE/.lock-session"
+  printf '{"last_stow":1000,"asked":0,"fired":{}}\n' > "$CASE_STATE/.stow-guard.json"
+  write_usage 10
+}
+
+daily_stop_payload() {  # [<session id>]
+  jq -nc --arg sid "${1:-$PROMPT_SID}" --arg t "$CASE_TRANSCRIPT" '{session_id:$sid, transcript_path:$t}'
+}
+
+test_daily_age_ask_records_the_daily_pass() {
+  prepare_daily_case daily-ask
+  invoke_stop_as_session "$(daily_stop_payload)" FM_STOW_GUARD_NOW=100000
+  assert_block "the daily age ask" "this is the daily pass that can start the helm fresh"
+  jq -e --arg sid "$PROMPT_SID" '.daily == {sid:$sid, at:100000} and .asked == 100000 and (has("offer") | not)' \
+    "$CASE_STATE/.stow-guard.json" >/dev/null \
+    || fail "the daily ask did not record only its daily pass: $(cat "$CASE_STATE/.stow-guard.json")"
+  # A later stop carries the record through.
+  write_usage 1200
+  invoke_stop_as_session "$(daily_stop_payload)" FM_STOW_GUARD_NOW=100010
+  assert_block "the context ask after the daily ask" "context is 1200 tokens"
+  jq -e --arg sid "$PROMPT_SID" '.daily == {sid:$sid, at:100000}' "$CASE_STATE/.stow-guard.json" >/dev/null \
+    || fail "a later stop dropped the daily record: $(cat "$CASE_STATE/.stow-guard.json")"
+
+  # A captain prompt inside the quiet window holds the daily ask; an older one does not.
+  prepare_daily_case daily-quiet
+  printf '99000\t%s\n' "$PROMPT_SID" > "$CASE_STATE/.helm-refresh-last-captain"
+  invoke_stop_as_session "$(daily_stop_payload)" FM_STOW_GUARD_NOW=100000
+  assert_silent "the daily ask inside the captain's quiet window"
+  jq -e '(has("daily") | not) and .asked == 0' "$CASE_STATE/.stow-guard.json" >/dev/null \
+    || fail "a held daily ask still recorded or moved its clock: $(cat "$CASE_STATE/.stow-guard.json")"
+  printf '90000\t%s\n' "$PROMPT_SID" > "$CASE_STATE/.helm-refresh-last-captain"
+  invoke_stop_as_session "$(daily_stop_payload)" FM_STOW_GUARD_NOW=100000
+  assert_block "the daily ask after the quiet window" "daily pass"
+
+  # Another session's stop, or a home without daily=1, gets the plain age ask.
+  prepare_daily_case daily-other-session
+  invoke_stop_as_session "$(daily_stop_payload other-session)" FM_STOW_GUARD_NOW=100000
+  assert_block "the age ask for another session" "older than 24h"
+  ! grep -q 'daily pass' "$OUT" || fail "another session's age ask was a daily one: $(cat "$OUT")"
+  jq -e 'has("daily") | not' "$CASE_STATE/.stow-guard.json" >/dev/null \
+    || fail "another session's age ask recorded a daily pass: $(cat "$CASE_STATE/.stow-guard.json")"
+  prepare_daily_case daily-off
+  printf 'tokens=1000\nrestart=1\n' > "$CASE_CONFIG/stow-guard"
+  invoke_stop_as_session "$(daily_stop_payload)" FM_STOW_GUARD_NOW=100000
+  assert_block "the age ask without daily=1" "older than 24h"
+  jq -e 'has("daily") | not' "$CASE_STATE/.stow-guard.json" >/dev/null \
+    || fail "an age ask without daily=1 recorded a daily pass: $(cat "$CASE_STATE/.stow-guard.json")"
+  pass "with daily=1 the lock session's age ask records the daily pass, waits out a recent captain prompt, and is carried through; other sessions and homes keep the plain ask"
+}
+
+test_daily_prompt_records_captain_prompts() {
+  local mark=$'\xE2\x81\xA3'
+  prepare_prompt_case daily-captain
+  printf 'tokens=1000\ndaily=1\n' > "$CASE_CONFIG/stow-guard"
+  invoke_prompt "$PRIMARY" "$(prompt_payload "what is next")"
+  [ "$(cat "$CASE_STATE/.helm-refresh-last-captain" 2>/dev/null)" = "5000"$'\t'"$PROMPT_SID" ] \
+    || fail "a captain prompt was not recorded: $(cat "$CASE_STATE/.helm-refresh-last-captain" 2>/dev/null)"
+  rm -f "$CASE_STATE/.helm-refresh-last-captain"
+  invoke_prompt "$PRIMARY" "$(prompt_payload "${mark}FIRSTMATE_OP: v1 watcher: one event")"
+  [ ! -e "$CASE_STATE/.helm-refresh-last-captain" ] || fail "a fleet prompt was recorded as the captain's"
+  # daily=1 alone makes no typed /stow offer.
+  invoke_prompt "$PRIMARY" "$(prompt_payload /stow)"
+  assert_no_offer "a typed /stow with daily=1 and no restart=1"
+
+  prepare_prompt_case restart-only-captain
+  invoke_prompt "$PRIMARY" "$(prompt_payload "what is next")"
+  [ ! -e "$CASE_STATE/.helm-refresh-last-captain" ] || fail "restart=1 alone recorded a captain prompt"
+  pass "with daily=1 the prompt hook records each captain prompt and no fleet one, and makes no typed offer without restart=1"
+}
+
 test_typed_stow_outside_the_primary_session_records_no_offer() {
   local rc=0 child="$TMP_ROOT/prompt-child" second="$TMP_ROOT/prompt-second"
 
@@ -751,6 +843,8 @@ fm_test_run \
   test_typed_stow_quick_records_no_offer \
   test_fleet_sent_stow_records_no_offer \
   test_pending_refresh_records_each_prompt_kind \
+  test_daily_age_ask_records_the_daily_pass \
+  test_daily_prompt_records_captain_prompts \
   test_typed_stow_outside_the_primary_session_records_no_offer \
   test_continuation_stop_blocks_once_per_crossing \
   test_age_interval_blocks_once_per_hour \

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# fm-helm-refresh.sh - clear a Claude primary to a fresh context after a /stow
-# the captain typed came back reset-safe, instead of letting it compact.
+# fm-helm-refresh.sh - clear a Claude primary to a fresh context after a
+# reset-safe /stow, instead of letting it compact: after a /stow the captain
+# typed, on his word, or once a day after the stow guard's daily full pass.
 #
 # Usage:
 #   fm-helm-refresh.sh request      the helm runs this, as its last step, only
@@ -8,8 +9,15 @@
 #                                   typed says the session is reset-safe and
 #                                   he then picked "Start fresh now" (the stow
 #                                   skill owns that question)
+#   fm-helm-refresh.sh daily        the helm runs this, as its last step, only
+#                                   when the receipt of the stow guard's daily
+#                                   /stow says the session is reset-safe; it
+#                                   asks the captain nothing
+#   fm-helm-refresh.sh drain        the fresh session runs this on its doorbell:
+#                                   bin/fm-wake-drain.sh, then the record that
+#                                   proves this session drained
 #   fm-helm-refresh.sh status       print the pending request and the newest log lines
-#   fm-helm-refresh.sh run <token>  the detached owner `request` starts; not for hand use
+#   fm-helm-refresh.sh run <token>  the detached owner `request` or `daily` starts; not for hand use
 #
 # Why /clear and not a relaunch: Claude Code's /clear starts a new session in
 # the same process, so the lock pid, the parked supervision host and its
@@ -39,6 +47,27 @@
 # own process group, so the owner outlives the tool call that started it and is
 # never one of Claude's background tasks.
 #
+# daily is the same request with the daily checks in place of the typed offer.
+# It refuses, exits 1 and changes nothing unless all of these hold:
+#   - config/stow-guard holds daily=1 (restart=1 is not needed and not enough);
+#   - the lock, session id, pane, away-mode and cooldown checks above;
+#   - state/.stow-guard.json holds a daily record for exactly that session id,
+#     made within FM_HELM_REFRESH_OFFER_TTL seconds by bin/fm-stow-guard.sh's
+#     daily age ask, so only the stow guard's daily pass starts it;
+#   - state/.question-open is absent, so no captain question is open;
+#   - state/.helm-refresh-last-captain, which the stow guard's prompt hook
+#     writes with daily=1, shows no captain prompt to this session at or after
+#     the daily ask (it may be unanswered) or within FM_HELM_REFRESH_DAILY_QUIET
+#     seconds (default 1800);
+#   - the durable wake queue holds no row for the main actor
+#     (fm_wake_actor_pending_count), so no wake is unacknowledged;
+#   - state/.helm-refresh.log records no daily /clear within
+#     FM_HELM_REFRESH_DAILY_COOLDOWN seconds (default 72000), so it runs at
+#     most once a day.
+# The stow skill runs daily only after a receipt that says reset-safe, which
+# it never says while the pass left an exception; that receipt is the one
+# check here that rests on the helm's own word.
+#
 # run waits, up to FM_HELM_REFRESH_WAIT seconds (default 1800), for the turn to
 # end: two proofs in a row, FM_HELM_REFRESH_POLL seconds apart (default 3),
 # that the pane is idle with an empty composer (fm_primary_pane_idle_proven),
@@ -57,12 +86,27 @@
 # state/.lock-session to name a new session under the same lock pid, and then,
 # once the pane proves idle twice again (up to FM_HELM_REFRESH_KICK_WAIT, default 120),
 # rings one record-backed watcher doorbell so the fresh session reads its
-# digest and goes on supervising. Every outcome is one line in
+# digest and runs `drain`. It then waits up to FM_HELM_REFRESH_DRAIN_WAIT
+# seconds (default 900) for state/.helm-refresh-drained to name the new
+# session, written only by a `drain` whose wake drain exited 0 inside the
+# session that holds the lock. A daily request also waits, before /clear,
+# while a wake is queued for the main actor, dropping its idle proofs, since
+# the watcher delivers that wake as a fleet turn. Every outcome is one line in
 # state/.helm-refresh.log. Any stop before /clear leaves the session exactly
 # as it was, so Claude's own compaction stays the fallback.
 #
-# Exit status: request 0 requested (or already pending), 1 refused, 2 usage;
-# status 0; run 0 cleared, 1 gave up.
+# Because /clear runs inside the same process, the helm never exits: a stale
+# login or a fresh session that never drains leaves the same process in its
+# pane, never no helm. Every failure after /clear is typed (no re-key, an
+# unconfirmed doorbell, no drain record in time, or the lock moving) sends the
+# captain one alert through config/stow-guard's notify_command=<command> line,
+# which takes the message as its last argument (the same contract as
+# docs/configuration.md "Account drain"); with no such line the log says so.
+# A give-up before /clear sends nothing.
+#
+# Exit status: request and daily 0 requested (or already pending), 1 refused,
+# 2 usage; drain the wake drain's own; status 0; run 0 cleared and drained,
+# 1 gave up or failed.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -92,6 +136,11 @@ POLL=$(posint "${FM_HELM_REFRESH_POLL:-}" 3)
 CLEAR_WAIT=$(posint "${FM_HELM_REFRESH_CLEAR_WAIT:-}" 60)
 KICK_WAIT=$(posint "${FM_HELM_REFRESH_KICK_WAIT:-}" 120)
 COOLDOWN=$(posint "${FM_HELM_REFRESH_COOLDOWN:-}" 3600)
+DAILY_COOLDOWN=$(posint "${FM_HELM_REFRESH_DAILY_COOLDOWN:-}" 72000)
+DAILY_QUIET=$(posint "${FM_HELM_REFRESH_DAILY_QUIET:-}" 1800)
+DRAIN_WAIT=$(posint "${FM_HELM_REFRESH_DRAIN_WAIT:-}" 900)
+DRAINED="$STATE/.helm-refresh-drained"
+LAST_CAPTAIN="$STATE/.helm-refresh-last-captain"
 
 log() {  # <event> <detail>
   local tmp
@@ -108,8 +157,22 @@ refuse() {  # <reason>
   exit 1
 }
 
-opted_in() {
-  grep -Eq '^restart=1[[:space:]]*$' "$CONFIG/stow-guard" 2>/dev/null
+opted_in() {  # [typed|daily]
+  case "${1:-typed}" in
+    daily) grep -Eq '^daily=1[[:space:]]*$' "$CONFIG/stow-guard" 2>/dev/null ;;
+    *) grep -Eq '^restart=1[[:space:]]*$' "$CONFIG/stow-guard" 2>/dev/null ;;
+  esac
+}
+
+# opt_line <mode>: the config line that mode needs.
+opt_line() {
+  case "$1" in daily) echo daily=1 ;; *) echo restart=1 ;; esac
+}
+
+# Queued wake rows the main actor has not acknowledged; an unreadable queue
+# counts as one.
+wakes_waiting() {
+  [ "$(fm_wake_actor_pending_count main)" != 0 ]
 }
 
 # Away posture starts with state/.afk-contract before state/.afk is written.
@@ -131,7 +194,7 @@ owner_alive() {
 
 case "${1:-}" in
   -h|--help) usage; exit 0 ;;
-  request|status) [ "$#" -eq 1 ] || { usage >&2; exit 2; } ;;
+  request|daily|drain|status) [ "$#" -eq 1 ] || { usage >&2; exit 2; } ;;
   run) [ "$#" -eq 2 ] || { usage >&2; exit 2; } ;;
   *) usage >&2; exit 2 ;;
 esac
@@ -158,8 +221,26 @@ if [ "$1" = status ]; then
   exit 0
 fi
 
-if [ "$1" = request ]; then
-  opted_in || refuse "config/stow-guard does not hold restart=1"
+if [ "$1" = drain ]; then
+  rc=0
+  "$SCRIPT_DIR/fm-wake-drain.sh" || rc=$?
+  # Only a drain that ran to the end inside the lock holder proves the fresh
+  # session is working.
+  if [ "$rc" -eq 0 ] && fm_session_lock_owned_by_self "$STATE"; then
+    sid=$(cat "$STATE/.lock-session" 2>/dev/null) || sid=
+    if [ -n "$sid" ] && tmp=$(mktemp "$DRAINED.XXXXXX" 2>/dev/null); then
+      if ! printf '%s\t%s\n' "$(date +%s)" "$sid" > "$tmp" || ! mv -f "$tmp" "$DRAINED"; then
+        rm -f "$tmp"
+      fi
+    fi
+  fi
+  exit "$rc"
+fi
+
+if [ "$1" = request ] || [ "$1" = daily ]; then
+  mode=typed
+  [ "$1" = request ] || mode=daily
+  opted_in "$mode" || refuse "config/stow-guard does not hold $(opt_line "$mode")"
   fm_session_lock_owned_by_self "$STATE" \
     || refuse "this process is not in the session that holds the firstmate session lock"
   lock_pid=$(head -n 1 "$STATE/.lock" 2>/dev/null)
@@ -167,13 +248,23 @@ if [ "$1" = request ]; then
   [ -n "$lock_identity" ] || refuse "the session lock's process identity cannot be read"
   sid=$(cat "$STATE/.lock-session" 2>/dev/null) || sid=
   [ -n "$sid" ] || refuse "no trusted Claude session id is recorded beside the lock"
-  offer_sid=$(jq -r '.offer.sid // empty' "$GUARD_STATE" 2>/dev/null) || offer_sid=
-  offer_at=$(jq -r '.offer.at // empty' "$GUARD_STATE" 2>/dev/null) || offer_at=
-  [ -n "$offer_sid" ] && [ "$offer_sid" = "$sid" ] \
-    || refuse "no /stow the captain typed made a restart offer to this session"
-  case "$offer_at" in ''|*[!0-9]*) refuse "the typed /stow's restart offer has no readable time" ;; esac
-  [ $(( $(date +%s) - offer_at )) -le "$OFFER_TTL" ] \
-    || refuse "the typed /stow's restart offer is older than ${OFFER_TTL}s"
+  if [ "$mode" = typed ]; then
+    offer_sid=$(jq -r '.offer.sid // empty' "$GUARD_STATE" 2>/dev/null) || offer_sid=
+    offer_at=$(jq -r '.offer.at // empty' "$GUARD_STATE" 2>/dev/null) || offer_at=
+    [ -n "$offer_sid" ] && [ "$offer_sid" = "$sid" ] \
+      || refuse "no /stow the captain typed made a restart offer to this session"
+    case "$offer_at" in ''|*[!0-9]*) refuse "the typed /stow's restart offer has no readable time" ;; esac
+    [ $(( $(date +%s) - offer_at )) -le "$OFFER_TTL" ] \
+      || refuse "the typed /stow's restart offer is older than ${OFFER_TTL}s"
+  else
+    offer_sid=$(jq -r '.daily.sid // empty' "$GUARD_STATE" 2>/dev/null) || offer_sid=
+    offer_at=$(jq -r '.daily.at // empty' "$GUARD_STATE" 2>/dev/null) || offer_at=
+    [ -n "$offer_sid" ] && [ "$offer_sid" = "$sid" ] \
+      || refuse "the stow guard made no daily /stow ask to this session"
+    case "$offer_at" in ''|*[!0-9]*) refuse "the daily /stow ask has no readable time" ;; esac
+    [ $(( $(date +%s) - offer_at )) -le "$OFFER_TTL" ] \
+      || refuse "the daily /stow ask is older than ${OFFER_TTL}s"
+  fi
   # The default Herdr session puts no HERDR_SESSION in its panes, and the
   # Heimdall helm runs there.
   fm_primary_pane_transport --default-session \
@@ -185,6 +276,24 @@ if [ "$1" = request ]; then
   case "$last_cleared" in ''|*[!0-9]*) last_cleared=0 ;; esac
   [ $(( $(date +%s) - last_cleared )) -ge "$COOLDOWN" ] \
     || refuse "this home cleared a session less than ${COOLDOWN}s ago, so a fresh context is already near the stow line"
+  if [ "$mode" = daily ]; then
+    [ ! -e "$STATE/.question-open" ] || refuse "a captain question is open"
+    captain_at=
+    captain_sid=
+    IFS=$'\t' read -r captain_at captain_sid 2>/dev/null < "$LAST_CAPTAIN" || captain_at=
+    case "$captain_at" in ''|*[!0-9]*) captain_at= ;; esac
+    if [ -n "$captain_at" ] && [ "$captain_sid" = "$sid" ]; then
+      [ "$captain_at" -lt "$offer_at" ] \
+        || refuse "the captain sent a prompt after the daily /stow began, so it may be unanswered"
+      [ $(( $(date +%s) - captain_at )) -ge "$DAILY_QUIET" ] \
+        || refuse "the captain sent a prompt less than ${DAILY_QUIET}s ago"
+    fi
+    ! wakes_waiting || refuse "a queued wake is not acknowledged yet"
+    last_daily=$(awk -F '\t' '$2 == "typed" && $3 ~ /(^| )mode=daily( |$)/ { t = $1 } END { print t }' "$LOG" 2>/dev/null)
+    case "$last_daily" in ''|*[!0-9]*) last_daily=0 ;; esac
+    [ $(( $(date +%s) - last_daily )) -ge "$DAILY_COOLDOWN" ] \
+      || refuse "the daily refresh already cleared a session less than ${DAILY_COOLDOWN}s ago"
+  fi
   if [ -f "$PENDING" ] && owner_alive; then
     echo "fm-helm-refresh: already requested; the session clears once this turn ends."
     exit 0
@@ -193,9 +302,9 @@ if [ "$1" = request ]; then
   tmp=$(mktemp "$PENDING.XXXXXX") || refuse "state/.helm-refresh-pending cannot be written"
   if ! jq -n --arg token "$token" --arg sid "$sid" --arg lock_pid "$lock_pid" \
     --arg lock_identity "$lock_identity" --arg transport "$FM_PRIMARY_PANE_TRANSPORT" \
-    --arg target "$FM_PRIMARY_PANE_TARGET" --argjson at "$(date +%s)" \
+    --arg target "$FM_PRIMARY_PANE_TARGET" --argjson at "$(date +%s)" --arg mode "$mode" \
     '{token:$token, sid:$sid, lock_pid:$lock_pid, lock_identity:$lock_identity,
-      transport:$transport, target:$target, at:$at}' > "$tmp" \
+      transport:$transport, target:$target, at:$at, mode:$mode}' > "$tmp" \
     || ! mv -f "$tmp" "$PENDING"; then
     rm -f "$tmp"
     refuse "state/.helm-refresh-pending cannot be written"
@@ -207,7 +316,7 @@ if [ "$1" = request ]; then
     </dev/null >/dev/null 2>&1 &
   owner_pid=$!
   set +m
-  log requested "token=$token sid=$sid transport=$FM_PRIMARY_PANE_TRANSPORT owner=$owner_pid"
+  log requested "token=$token sid=$sid mode=$mode transport=$FM_PRIMARY_PANE_TRANSPORT owner=$owner_pid"
   echo "fm-helm-refresh: requested; end the turn now. Once the pane is idle the session clears to a fresh context, and a doorbell starts its first turn."
   exit 0
 fi
@@ -231,6 +340,8 @@ LOCK_PID=$(pending_field lock_pid)
 LOCK_IDENTITY=$(pending_field lock_identity)
 TRANSPORT=$(pending_field transport)
 TARGET=$(pending_field target)
+MODE=$(pending_field mode)
+[ "$MODE" = daily ] || MODE=typed
 if [ -z "$SID" ] || [ -z "$LOCK_PID" ] || [ -z "$LOCK_IDENTITY" ] || [ -z "$TARGET" ]; then
   finish 1 gave-up "the pending request is incomplete"
 fi
@@ -238,6 +349,8 @@ fi
 . "$SCRIPT_DIR/fm-backend.sh"
 # shellcheck source=bin/fm-operational-input.sh
 . "$SCRIPT_DIR/fm-operational-input.sh"
+# shellcheck source=bin/fm-timeout-lib.sh
+. "$SCRIPT_DIR/fm-timeout-lib.sh"
 fm_backend_source tmux || finish 1 gave-up "the tmux adapter would not load"
 case "$TRANSPORT" in
   tmux) ;;
@@ -266,7 +379,34 @@ stop_reason() {
   [ "$(cat "$STATE/.lock-session" 2>/dev/null)" = "$SID" ] \
     || { echo "the session changed before the clear"; return; }
   ! away_mode_on || { echo "away mode turned on"; return; }
-  opted_in || { echo "config/stow-guard no longer holds restart=1"; return; }
+  opted_in "$MODE" || { echo "config/stow-guard no longer holds $(opt_line "$MODE")"; return; }
+}
+
+# alert <message>: send the captain one line through config/stow-guard's
+# notify_command, and log what happened. Called once, on a failure after
+# /clear was typed.
+alert() {
+  local value
+  local -a words
+  value=$(sed -n 's/^notify_command=//p' "$CONFIG/stow-guard" 2>/dev/null | tail -n 1)
+  read -r -a words <<<"$value"
+  if [ "${#words[@]}" -eq 0 ]; then
+    log alert "token=$TOKEN no notify_command is configured, so no alert was sent"
+    return 0
+  fi
+  # shellcheck disable=SC2088 # a literal ~/ prefix is what this expands
+  case "${words[0]}" in '~/'*) words[0]="$HOME/${words[0]#\~/}" ;; esac
+  if fm_run_timed 30 "${words[@]}" "$1" >/dev/null 2>&1; then
+    log alerted "token=$TOKEN"
+  else
+    log alert "token=$TOKEN the notify_command failed, so no alert was sent"
+  fi
+}
+
+# fail_after_clear <detail>: a failure once /clear was typed; one alert.
+fail_after_clear() {
+  alert "Firstmate helm refresh ($MODE) in $FM_HOME: $1. The helm process is still in its pane; look at it."
+  finish 1 failed "$1"
 }
 
 pane_ready() {
@@ -277,6 +417,16 @@ pane_ready() {
     return
   fi
   fm_primary_pane_idle_proven "$TRANSPORT" "$TARGET" "$LOCK_PID"
+}
+
+# send_submit <text>: type and submit text into the pane; prints the verdict.
+send_submit() {
+  # Tests swap the send for a command; nothing in production sets it.
+  if [ -n "${FM_HELM_REFRESH_SEND:-}" ]; then
+    "$FM_HELM_REFRESH_SEND" "$TRANSPORT" "$TARGET" "$1"
+    return
+  fi
+  fm_backend_send_text_submit "$TRANSPORT" "$TARGET" "$1" 2 0.2 0.2
 }
 
 # The prompt record bin/fm-stow-guard.sh writes for this session at or after
@@ -326,6 +476,13 @@ while :; do
   # Stamped before the probe, one second early: a prompt recorded while the
   # proof ran still counts as after it, and an extra retry costs one poll.
   probe_at=$(( $(date +%s) - 1 ))
+  # A daily refresh never clears over a queued wake: the watcher delivers it
+  # as a fleet turn, so drop the proofs and wait for that turn to end.
+  if [ "$MODE" = daily ] && wakes_waiting; then
+    proofs=0
+    sleep "$POLL"
+    continue
+  fi
   if pane_ready; then
     # A fleet turn that started and ended between two polls leaves the pane
     # idle, so a fleet record since the proof also starts the proofs over.
@@ -340,6 +497,11 @@ while :; do
       # nothing, while a fleet wake there waits as above.
       why=$(stop_reason)
       [ -z "$why" ] || finish 1 gave-up "$why; nothing was typed"
+      if [ "$MODE" = daily ] && wakes_waiting; then
+        proofs=0
+        sleep "$POLL"
+        continue
+      fi
       if pane_ready && [ -z "$(prompt_since "$proof_at")" ]; then
         [ "$SECONDS" -lt "$deadline" ] || finish 1 gave-up "the turn did not end within ${WAIT}s; nothing was typed"
         break
@@ -351,8 +513,8 @@ while :; do
   fi
   sleep "$POLL"
 done
-verdict=$(fm_backend_send_text_submit "$TRANSPORT" "$TARGET" "/clear" 2 0.2 0.2 2>/dev/null) || verdict=unconfirmed
-log typed "token=$TOKEN sid=$SID submit=$verdict"
+verdict=$(send_submit "/clear" 2>/dev/null) || verdict=unconfirmed
+log typed "token=$TOKEN sid=$SID mode=$MODE submit=$verdict"
 
 # The re-key below is the proof that /clear ran, so an ambiguous submit
 # verdict still waits for it rather than giving up on a session that cleared.
@@ -366,8 +528,9 @@ while [ "$SECONDS" -lt "$clear_deadline" ]; do
   new_sid=
   sleep 1
 done
-[ -n "$new_sid" ] || finish 1 failed "/clear submit read '$verdict', and no new session took the lock within ${CLEAR_WAIT}s; look at the pane"
+[ -n "$new_sid" ] || fail_after_clear "/clear submit read '$verdict', and no new session took the lock within ${CLEAR_WAIT}s"
 log cleared "token=$TOKEN sid=$SID new_sid=$new_sid lock_pid=$LOCK_PID submit=$verdict"
+cleared_at=$(date +%s)
 
 kick_deadline=$((SECONDS + KICK_WAIT))
 kicked=deferred
@@ -385,8 +548,8 @@ while [ "$SECONDS" -lt "$kick_deadline" ]; do
   # the SessionStart hook, before the digest is in the new context.
   if [ "$proofs" -ge 2 ]; then
     if fm_operational_record_write "$STATE" watcher \
-      'check: helm-refresh - this session was cleared to a fresh context after a reset-safe /stow, in place of compaction. Read the startup digest, run bin/fm-wake-drain.sh and handle its queued work, then go on supervising. This is automatic supervision, not a captain return.' message; then
-      kicked=$(fm_backend_send_text_submit "$TRANSPORT" "$TARGET" "$message" 2 0.2 0.2 2>/dev/null) || kicked=unconfirmed
+      'check: helm-refresh - this session was cleared to a fresh context after a reset-safe /stow, in place of compaction. Read the startup digest, run bin/fm-helm-refresh.sh drain (it runs bin/fm-wake-drain.sh and records that this fresh session drained) and handle its queued work, then go on supervising. This is automatic supervision, not a captain return.' message; then
+      kicked=$(send_submit "$message" 2>/dev/null) || kicked=unconfirmed
     fi
     break
   fi
@@ -394,5 +557,18 @@ while [ "$SECONDS" -lt "$kick_deadline" ]; do
 done
 # The session cleared either way; a doorbell that did not read empty is
 # reported as unconfirmed.
-[ "$kicked" = empty ] || finish 1 failed "new_sid=$new_sid doorbell=$kicked; the session cleared, but its doorbell was not confirmed"
-finish 0 finished "new_sid=$new_sid doorbell=$kicked"
+[ "$kicked" = empty ] || fail_after_clear "new_sid=$new_sid doorbell=$kicked; the session cleared, but its doorbell was not confirmed"
+log doorbell "token=$TOKEN new_sid=$new_sid doorbell=$kicked"
+
+# The fresh session proves it works by draining once under the same lock.
+drain_deadline=$((SECONDS + DRAIN_WAIT))
+while [ "$SECONDS" -lt "$drain_deadline" ]; do
+  lock_held || fail_after_clear "new_sid=$new_sid; the session lock moved to another process before the fresh session drained"
+  IFS=$'\t' read -r drained_at drained_sid 2>/dev/null < "$DRAINED" || drained_at=
+  case "${drained_at:-}" in ''|*[!0-9]*) drained_at= ;; esac
+  if [ -n "$drained_at" ] && [ "$drained_sid" = "$new_sid" ] && [ "$drained_at" -ge "$cleared_at" ]; then
+    finish 0 finished "new_sid=$new_sid doorbell=$kicked drained=$drained_at"
+  fi
+  sleep "$POLL"
+done
+fail_after_clear "new_sid=$new_sid; the fresh session did not drain within ${DRAIN_WAIT}s (a stale login is one cause)"

@@ -309,6 +309,195 @@ test_captain_prompt_or_draft_gives_up() {
   pass "a captain prompt, a draft, or a busy pane with no new fleet record still gives up without typing"
 }
 
+# prepare_daily_case <name>: a daily=1 home whose stow guard just made its
+# daily ask to SID.
+prepare_daily_case() {
+  prepare_case "$1"
+  printf 'tokens=1000\ndaily=1\n' > "$CASE_CONFIG/stow-guard"
+  write_daily "$SID" "$(date +%s)"
+}
+
+write_daily() {  # <sid> <at>
+  jq -n --arg sid "$1" --argjson at "$2" \
+    '{asked:$at, fired:{}, daily:{sid:$sid, at:$at}}' > "$CASE_STATE/.stow-guard.json"
+}
+
+assert_daily_refused() {  # <label> <needle> [env assignments...]
+  local label=$1 needle=$2 rc=0
+  shift 2
+  run_as_session daily "$@" || rc=$?
+  [ "$rc" -eq 1 ] || fail "$label: expected refusal exit 1, got $rc: $(cat "$OUT") $(cat "$ERR")"
+  grep -qF "$needle" "$ERR" || fail "$label: refusal did not say '$needle': $(cat "$ERR")"
+  [ ! -e "$CASE_STATE/.helm-refresh-pending" ] || fail "$label: a refused daily request left a pending record"
+}
+
+queue_wake() {  # one durable row the main actor has not acknowledged
+  printf 'w\t7\tcheck\tprobe\tcheck: probe\n' >> "$CASE_STATE/.wake-queue"
+}
+
+test_daily_refusals() {
+  local now
+  now=$(date +%s)
+  prepare_daily_case daily-no-opt-in
+  printf 'tokens=1000\nrestart=1\n' > "$CASE_CONFIG/stow-guard"
+  assert_daily_refused "restart=1 without daily=1" "config/stow-guard does not hold daily=1"
+
+  prepare_daily_case daily-no-record
+  write_offer "$SID" "$now"
+  assert_daily_refused "a typed offer only" "the stow guard made no daily /stow ask to this session"
+
+  prepare_daily_case daily-other-session
+  write_daily other-session "$now"
+  assert_daily_refused "a daily ask to another session" "the stow guard made no daily /stow ask to this session"
+
+  prepare_daily_case daily-stale
+  write_daily "$SID" "$((now - 7300))"
+  assert_daily_refused "a stale daily ask" "the daily /stow ask is older than 7200s"
+
+  prepare_daily_case daily-question
+  : > "$CASE_STATE/.question-open"
+  assert_daily_refused "an open question" "a captain question is open"
+
+  prepare_daily_case daily-captain-after
+  printf '%s\t%s\n' "$((now + 1))" "$SID" > "$CASE_STATE/.helm-refresh-last-captain"
+  assert_daily_refused "a captain prompt after the ask" "so it may be unanswered"
+
+  prepare_daily_case daily-captain-recent
+  printf '%s\t%s\n' "$((now - 100))" "$SID" > "$CASE_STATE/.helm-refresh-last-captain"
+  assert_daily_refused "a recent captain prompt" "less than 1800s ago"
+
+  prepare_daily_case daily-wake
+  queue_wake
+  assert_daily_refused "a queued wake" "a queued wake is not acknowledged yet"
+
+  prepare_daily_case daily-once-a-day
+  printf '%s\ttyped\ttoken=x sid=y mode=daily submit=empty\n' "$((now - 7200))" > "$CASE_STATE/.helm-refresh.log"
+  assert_daily_refused "a daily clear two hours ago" "less than 72000s ago"
+
+  prepare_daily_case daily-afk
+  : > "$CASE_STATE/.afk"
+  assert_daily_refused "away mode" "away mode is on"
+
+  # The daily record never stands in for a typed offer.
+  prepare_daily_case daily-not-typed
+  printf 'tokens=1000\nrestart=1\ndaily=1\n' > "$CASE_CONFIG/stow-guard"
+  assert_refused "a daily ask to request" "no /stow the captain typed made a restart offer to this session"
+  pass "daily refuses without daily=1, its own fresh ask, outside away mode, and while a question, a captain prompt, a queued wake or today's clear stands"
+}
+
+# A send for FM_HELM_REFRESH_SEND that plays the session: /clear re-keys
+# state/.lock-session to NEW_SID unless SEND_NO_REKEY is set, and the doorbell
+# runs the drain record as the fresh session would unless SEND_NO_DRAIN is
+# set. Every text it gets is appended to SEND_LOG.
+SEND="$FAKEBIN/fake-send"
+cat > "$SEND" <<'SEND_EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$3" >> "$SEND_LOG"
+case "$3" in
+  /clear) [ -n "${SEND_NO_REKEY:-}" ] || printf '%s\n' "$NEW_SID" > "$PROBE_STATE/.lock-session" ;;
+  *) [ -n "${SEND_NO_DRAIN:-}" ] || printf '%s\t%s\n' "$(date +%s)" "$NEW_SID" > "$PROBE_STATE/.helm-refresh-drained" ;;
+esac
+echo empty
+SEND_EOF
+chmod +x "$SEND"
+NOTIFY="$FAKEBIN/fake-notify"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${*: -1}" >> "$NOTIFY_LOG"\n' > "$NOTIFY"
+chmod +x "$NOTIFY"
+NEW_SID=99999999-8888-7777-6666-555555555555
+
+# run_daily <name> [env assignments...]: a granted daily request whose pane
+# always reads idle, played by the fake send. DAILY_NO_NOTIFY=1 leaves the
+# notify_command line out.
+run_daily() {
+  local name=$1 rc=0
+  shift
+  prepare_daily_case "$name"
+  [ -n "${DAILY_NO_NOTIFY:-}" ] || printf 'notify_command=%s --subject helm\n' "$NOTIFY" >> "$CASE_CONFIG/stow-guard"
+  yes idle | head -n 400 > "$CASE_HOME/seq"
+  run_as_session daily FM_HELM_REFRESH_WAIT=30 FM_HELM_REFRESH_POLL=1 FM_HELM_REFRESH_CLEAR_WAIT=2 \
+    FM_HELM_REFRESH_KICK_WAIT=10 FM_HELM_REFRESH_DRAIN_WAIT=3 \
+    FM_HELM_REFRESH_PANE_PROBE="$PROBE" PROBE_SEQ="$CASE_HOME/seq" PROBE_STATE="$CASE_STATE" PROBE_SID="$SID" \
+    FM_HELM_REFRESH_SEND="$SEND" SEND_LOG="$CASE_HOME/sent" NEW_SID="$NEW_SID" NOTIFY_LOG="$CASE_HOME/notified" \
+    "$@" || rc=$?
+  [ "$rc" -eq 0 ] || fail "$name: daily must exit 0, got $rc: $(cat "$ERR")"
+}
+
+test_daily_clears_drains_and_finishes() {
+  local log
+  run_daily daily-ok
+  log="$CASE_STATE/.helm-refresh.log"
+  wait_until 40 owner_finished || fail "the daily owner never finished: $(cat "$log")"
+  grep -q $'\trequested\t.*mode=daily' "$log" || fail "the daily request was not logged as daily: $(cat "$log")"
+  grep -q $'\ttyped\t.*mode=daily' "$log" || fail "the daily /clear was not logged as daily: $(cat "$log")"
+  grep -q $'\tfinished\t.*new_sid='"$NEW_SID"'.*drained=' "$log" \
+    || fail "the daily refresh did not finish on the fresh session's drain: $(cat "$log")"
+  grep -qx /clear "$CASE_HOME/sent" || fail "no /clear was sent: $(cat "$CASE_HOME/sent")"
+  grep -rqF 'bin/fm-helm-refresh.sh drain' "$CASE_STATE/operational-inbox" \
+    || fail "the doorbell's record did not ask for the drain: $(cat "$CASE_STATE"/operational-inbox/*.msg 2>/dev/null)"
+  [ ! -e "$CASE_HOME/notified" ] || fail "a good refresh alerted: $(cat "$CASE_HOME/notified")"
+  pass "daily clears an idle helm, rings the doorbell, and finishes once the fresh session drained, with no alert"
+}
+
+test_daily_waits_for_a_queued_wake() {
+  local log
+  run_daily daily-wake-wait FM_HELM_REFRESH_WAIT=60
+  log="$CASE_STATE/.helm-refresh.log"
+  queue_wake
+  sleep 4
+  ! grep -q $'\ttyped\t' "$log" || fail "daily typed /clear over a queued wake: $(cat "$log")"
+  : > "$CASE_STATE/.wake-queue"
+  wait_until 40 owner_finished || fail "the owner never finished after the wake cleared: $(cat "$log")"
+  grep -q $'\tfinished\t' "$log" || fail "the daily refresh did not go on once the wake was acknowledged: $(cat "$log")"
+  pass "daily waits, without giving up, while a wake is queued, and clears once it is acknowledged"
+}
+
+test_failure_after_clear_keeps_the_session_and_alerts_once() {
+  local log lock_pid
+  run_daily daily-no-drain SEND_NO_DRAIN=1
+  log="$CASE_STATE/.helm-refresh.log"
+  lock_pid=$(head -n 1 "$CASE_STATE/.lock")
+  wait_until 40 owner_finished || fail "the owner never finished: $(cat "$log")"
+  grep -q $'\tfailed\t.*did not drain within 3s' "$log" || fail "a fresh session that never drained did not fail: $(cat "$log")"
+  grep -q $'\talerted\t' "$log" || fail "no alert was logged: $(cat "$log")"
+  [ "$(wc -l < "$CASE_HOME/notified")" -eq 1 ] || fail "expected exactly one alert, got: $(cat "$CASE_HOME/notified")"
+  grep -q 'did not drain' "$CASE_HOME/notified" || fail "the alert did not say what failed: $(cat "$CASE_HOME/notified")"
+  kill -0 "$lock_pid" 2>/dev/null && [ "$(head -n 1 "$CASE_STATE/.lock")" = "$lock_pid" ] \
+    || fail "the helm process did not stay as the lock holder"
+
+  run_daily daily-no-rekey SEND_NO_REKEY=1
+  log="$CASE_STATE/.helm-refresh.log"
+  wait_until 40 owner_finished || fail "the owner never finished: $(cat "$log")"
+  grep -q $'\tfailed\t.*no new session took the lock within 2s' "$log" || fail "a /clear with no re-key did not fail: $(cat "$log")"
+  [ "$(wc -l < "$CASE_HOME/notified")" -eq 1 ] || fail "expected exactly one alert, got: $(cat "$CASE_HOME/notified" 2>/dev/null)"
+
+  # With no notify_command the log says no alert went out.
+  DAILY_NO_NOTIFY=1 run_daily daily-no-notify SEND_NO_DRAIN=1
+  log="$CASE_STATE/.helm-refresh.log"
+  wait_until 40 owner_finished || fail "the owner never finished: $(cat "$log")"
+  grep -q $'\talert\t.*no notify_command is configured' "$log" || fail "a missing notify_command was not logged: $(cat "$log")"
+  pass "a failure after /clear keeps the same helm process holding the lock and sends exactly one alert, or logs that none is configured"
+}
+
+test_drain_records_only_inside_the_lock_holder() {
+  local rc=0
+  prepare_daily_case drain-holder
+  run_as_session drain || rc=$?
+  [ "$rc" -eq 0 ] || fail "drain inside the lock holder must exit with the wake drain's 0, got $rc: $(cat "$ERR")"
+  grep -q $'\t'"$SID"'$' "$CASE_STATE/.helm-refresh-drained" \
+    || fail "drain did not record this session: $(cat "$CASE_STATE/.helm-refresh-drained" 2>/dev/null)"
+
+  prepare_daily_case drain-outsider
+  # The lock names a live process that is not this test's ancestor.
+  sleep 60 &
+  printf '%s\n' "$!" > "$CASE_STATE/.lock"
+  SESSIONS+=("$!")
+  rc=0
+  env -u HERDR_ENV -u TMUX FM_HOME="$CASE_HOME" FM_STATE_OVERRIDE="$CASE_STATE" FM_CONFIG_OVERRIDE="$CASE_CONFIG" \
+    "$SCRIPT" drain >"$OUT" 2>"$ERR" || rc=$?
+  [ ! -e "$CASE_STATE/.helm-refresh-drained" ] || fail "a drain outside the lock holder wrote the record"
+  pass "drain records the fresh session only when it runs inside the session that holds the lock"
+}
+
 test_status_and_usage() {
   local rc=0
   prepare_case status
@@ -329,4 +518,9 @@ fm_test_run \
   test_session_change_stops_the_owner \
   test_fleet_wake_after_proof_retries \
   test_captain_prompt_or_draft_gives_up \
+  test_daily_refusals \
+  test_daily_clears_drains_and_finishes \
+  test_daily_waits_for_a_queued_wake \
+  test_failure_after_clear_keeps_the_session_and_alerts_once \
+  test_drain_records_only_inside_the_lock_holder \
   test_status_and_usage
