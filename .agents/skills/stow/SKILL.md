@@ -224,8 +224,9 @@ In a primary home the receipt is written after the cascade below, not instead of
 When the captain typed `/stow` himself, `state/.stow-guard.json` holds an `offer` whose `sid` is the id in `state/.lock-session` (the record the typed `/stow` leaves when a fresh start can follow), and the receipt says reset-safe, end the pass by asking him through the native question selector whether to start fresh, with the options "Start fresh now" (recommended, listed first) and "Keep this session".
 Run `bin/fm-helm-refresh.sh request` as your last step only when he picks "Start fresh now"; "Keep this session" changes nothing.
 If the question guard refuses the selector, ask the same question in the turn's final message instead; when he answers "Start fresh now", run `request` only if nothing but his answer reached the session since the receipt, and otherwise run the `/stow` pass again first, because the receipt no longer covers that work, then run `request` only if that pass's receipt also says reset-safe.
-When `request` refuses, say so in one line; the session keeps its context.
-Apart from that re-run for his answer, ask nothing and leave `request` unrun after a receipt that is not reset-safe, and after a `/stow` the stow guard, an agent, or the cascade started.
+When this pass answered the stow guard's daily ask (its message says it is the daily pass that can start the helm fresh), `state/.stow-guard.json` holds a `daily` record whose `sid` is the id in `state/.lock-session`, and the receipt says reset-safe with no exception, run `bin/fm-helm-refresh.sh daily` as your last step and ask nothing: the captain chose the daily fresh start, and that script owns every check after the receipt.
+When `request` or `daily` refuses, say so in one line; the session keeps its context.
+Apart from that re-run for his answer and the daily pass, ask nothing and leave `request` and `daily` unrun after a receipt that is not reset-safe, and after a `/stow` the stow guard, an agent, or the cascade started.
 
 ## Automatic cascade to secondmates
 

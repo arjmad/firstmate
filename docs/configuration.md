@@ -1617,7 +1617,7 @@ It runs for a plain Claude primary checkout of this home.
 It stays silent in a crew worktree and in a marked secondmate home, because a Stop block there leaves the parent recording that mate as idle while it is still working.
 The file is per home and is not inherited.
 Blank lines and lines that start with `#` are ignored.
-Optional lines are `tokens=<n>`, `hours=<n>`, and `restart=1`.
+Optional lines are `tokens=<n>`, `hours=<n>`, `restart=1`, `daily=1`, and `notify_command=<command>`.
 An unusable value keeps its default.
 Remove the file to turn the ask off.
 The script header owns the transcript read, the state file, and the block message.
@@ -1632,7 +1632,18 @@ The process, its session lock, its parked supervision, its Remote Control sessio
 Without a reset-safe receipt, or when any refresh check fails, the session keeps its context and compacts as it does today.
 A fleet wake that starts a turn while the refresh waits, such as a doorbell, a from-firstmate message, or a watcher rewake, does not cancel it: the refresh waits for that turn to end too, within the same deadline.
 A prompt the captain sends, a draft in the composer, or a busy pane with no recorded fleet prompt still cancels it, and nothing is typed.
-The `bin/fm-helm-refresh.sh` header owns the request checks, the wait for an idle pane, and its log, `state/.helm-refresh.log`.
+The refreshed session proves it works by running `bin/fm-helm-refresh.sh drain`, which runs the wake drain and records that it did; when that record does not come within 15 minutes, or `/clear` or its doorbell fails, the same helm process stays in its pane and the captain gets one alert through `notify_command`.
+`notify_command` names a command that takes one message as its last argument and sends it to the captain, the same contract as `notify_command` in [Account drain](#account-drain-configaccount-drain); without it the refresh log records that no alert went out.
+
+With `daily=1`, the helm also starts fresh once a day without asking: the guard's age ask, which comes once a day, becomes the daily pass.
+It waits until the captain has sent the primary nothing for 30 minutes, and records the daily pass for that session.
+When that pass's receipt says reset-safe, the primary runs `bin/fm-helm-refresh.sh daily`, which clears the session as above.
+The daily refresh refuses, and the session keeps its context, while a captain question is open, after a captain prompt during the pass or within 30 minutes, while a wake is queued and not acknowledged, in away mode, or when it already ran in the last 20 hours.
+It needs neither `restart=1` nor a typed `/stow`, and `restart=1` alone never starts it.
+Because `/clear` keeps the process, the lock, and the Remote Control session, the captain sees the same Remote Control entry each morning with its conversation reset, and the app's session list does not grow.
+Open calls, held rows, and work carry over through the backlog, which the fresh session reads in its startup digest.
+
+The `bin/fm-helm-refresh.sh` header owns the request and daily checks, the wait for an idle pane, the drain proof, the alert, and its log, `state/.helm-refresh.log`.
 
 ## Self-update source (config/self-update-source)
 
