@@ -2147,7 +2147,7 @@ EOF
   out=$(FM_FAKE_TASKS_AXI_LOG="$log" FM_FAKE_TASKS_AXI_READY=3 \
     run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
 
-  assert_contains "$out" 'compact backlog listing (tasks-axi; done rows omitted; every in-flight and blocked row in full; a held row in full only when it is a live captain call or due or back within 2 days, every other held row counted per group; ready queued counted by kind and repo, listing as id, kind, repo and due date only the rows due within 2 days plus the first 0 (FM_SESSION_START_QUEUED_LIMIT); titles cut at 80 characters end in "..."; task bodies omitted)' \
+  assert_contains "$out" 'compact backlog listing (tasks-axi; done rows omitted; every in-flight and blocked row in full; a held row in full only when it is a live captain call or due or back within 2 days, a live idea call as id and title, every other held row counted per group; ready queued counted by kind and repo, listing as id, kind, repo and due date only the rows due within 2 days plus the first 0 (FM_SESSION_START_QUEUED_LIMIT); titles cut at 80 characters end in "..."; task bodies omitted)' \
     "compatible tasks-axi backend did not render the compact backlog listing"
   assert_contains "$out" "tasks[1]{id,state,kind,repo,title,blocked_by,hold_kind,hold_reason}:" \
     "tasks-axi compact listing omitted the expected structured field header"

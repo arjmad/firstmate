@@ -915,9 +915,9 @@ print_backlog_tasks_axi_compact() {
     listed=$(printf '%s\n%s\n' "$(printf '%s\n' "$in_flight" | strip_axi_help)" \
       "$(printf '%s\n' "$blocked" | strip_axi_help)" | listing_ids)
     if [ "$REEMIT" -eq 1 ]; then
-      printf 'compact backlog listing for a re-emit (tasks-axi; every in-flight and blocked row and every live captain call in full, other held and ready rows counted; titles cut at 80 characters end in "..."; task bodies omitted)\n'
+      printf 'compact backlog listing for a re-emit (tasks-axi; every in-flight and blocked row and every live captain call in full except a live idea call, shown as id and title; other held and ready rows counted; titles cut at 80 characters end in "..."; task bodies omitted)\n'
     else
-    printf 'compact backlog listing (tasks-axi; done rows omitted; every in-flight and blocked row in full; a held row in full only when it is a live captain call or due or back within %s days, every other held row counted per group; ready queued counted by kind and repo, listing as id, kind, repo and due date only the rows due within %s days plus the first %s (FM_SESSION_START_QUEUED_LIMIT); titles cut at 80 characters end in "..."; task bodies omitted)\n' \
+    printf 'compact backlog listing (tasks-axi; done rows omitted; every in-flight and blocked row in full; a held row in full only when it is a live captain call or due or back within %s days, a live idea call as id and title, every other held row counted per group; ready queued counted by kind and repo, listing as id, kind, repo and due date only the rows due within %s days plus the first %s (FM_SESSION_START_QUEUED_LIMIT); titles cut at 80 characters end in "..."; task bodies omitted)\n' \
       "$NEAR_DAYS" "$NEAR_DAYS" "$QUEUED_LIMIT"
     fi
     printf '\nin flight:\n'
@@ -1530,9 +1530,10 @@ fi
 # gates: a home that never opted into the relay runs one [ -f ] test, prints no
 # subsection, and never reaches fm-public-followup.sh.
 PUBLIC_FOLLOWUP=
+PUBLIC_FOLLOWUP_RC=0
 if fm_pf_relay_active "$FM_HOME" \
   && { fm_pf_has_registrations "$STATE" || fm_pf_has_events "$STATE"; }; then
-  PUBLIC_FOLLOWUP=$("$SCRIPT_DIR/fm-public-followup.sh" pending 2>/dev/null) || PUBLIC_FOLLOWUP=
+  PUBLIC_FOLLOWUP=$("$SCRIPT_DIR/fm-public-followup.sh" pending 2>/dev/null) || { PUBLIC_FOLLOWUP=; PUBLIC_FOLLOWUP_RC=1; }
   if [ -n "$PUBLIC_FOLLOWUP" ]; then
     subsection "Public commitments"
     printf '%s\n' "$PUBLIC_FOLLOWUP"
@@ -1542,7 +1543,8 @@ if fm_pf_relay_active "$FM_HOME" \
     printf '%s/bin/fm-public-followup.sh retire <id> --reason "...". Load fmx-respond for the procedure.\n' "$FM_ROOT"
   fi
 fi
-[ -n "$PUBLIC_FOLLOWUP" ] || FOLDED+=("public commitments (none)")
+# A failed read is not a known-empty one, so it never folds as none.
+[ -n "$PUBLIC_FOLLOWUP" ] || [ "$PUBLIC_FOLLOWUP_RC" -ne 0 ] || FOLDED+=("public commitments (none)")
 
 # --- 7. network checks ------------------------------------------------------
 # Deliberately here and not later: these lines are actionable (a stuck clone, a
