@@ -1325,8 +1325,9 @@ section "READ-ONCE CONTRACT"
 if [ "$REEMIT" -eq 1 ]; then
   cat <<EOF
 This re-emit prints in full: lock, role, bootstrap, the wake queue and its OPEN
-DECISIONS, the in-flight and blocked backlog rows and live captain calls, one
-line per live worker with its newest status line, unread inbox notes, AFK,
+DECISIONS, the in-flight and blocked backlog rows and live captain calls (a
+live idea call as id and title only; $IDEA_LIST_COMMAND
+reads them in full), one line per live worker with its newest status line, unread inbox notes, AFK,
 public commitments, network checks, data/captain.md, data/captain-shared.md,
 and data/learnings.md. Do NOT re-read those, and do NOT bulk-read
 data/backlog.md or state/*.status.
@@ -1343,7 +1344,9 @@ EOF
 else
 cat <<'EOF'
 Everything below is printed in full for this session start: every state/*.meta,
-a compact data/backlog.md listing, a bounded tail of every state/*.status,
+a compact data/backlog.md listing (a live idea call as id and title only;
+bin/fm-tasks-axi.sh list --state held --kind idea --fields blocked_by,hold_kind,hold_reason,hold_until
+reads them in full), a bounded tail of every state/*.status,
 the unread inbox notes (oldest 10), data/projects.md, data/secondmates.md,
 data/captain.md, data/captain-shared.md, and data/learnings.md.
 Do NOT re-read any of them after reading this digest, and do NOT bulk-read
