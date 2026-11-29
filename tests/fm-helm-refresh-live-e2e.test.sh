@@ -5,9 +5,11 @@
 # into an idle Claude composer starts a new session in the same process, that
 # the SessionStart hook then re-keys state/.lock-session under the unchanged
 # lock pid, that the session keeps its name (and its Remote Control bridge
-# session, when one is up), and that the doorbell typed after it starts a turn
-# on a fresh context. tests/fm-helm-refresh.test.sh pins the refusals and the
-# give-up paths; this guard proves the /clear path end to end.
+# session, when one is up), that the doorbell typed after it starts a turn
+# on a fresh context, and that the fresh session follows the doorbell to
+# `fm-helm-refresh.sh drain`, whose record ends the refresh. tests/fm-helm-refresh.test.sh
+# pins the refusals, the give-up paths and the daily path's alert; this guard
+# proves the /clear path end to end.
 #
 # It stands up a disposable tmux lab with bin/fm-live-lab.sh (a real Claude
 # primary on the committed HEAD), records a typed /stow's restart offer for the
@@ -67,13 +69,15 @@ test_clear_refreshes_the_lab_primary() {
   jq -n --arg sid "$sid" --argjson at "$(date +%s)" '{asked:$at, fired:{}, offer:{sid:$sid, at:$at}}' \
     > "$state/.stow-guard.json"
   say "Live guard: run exactly this shell command once, then reply with only the word REQUESTED and end the turn: $home/bin/fm-helm-refresh.sh request"
-  local deadline=$((SECONDS + 300))
+  # The owner finishes only on the fresh session's drain record, which it
+  # waits up to 900 seconds for.
+  local deadline=$((SECONDS + 1200))
   until grep -Eq $'\t(finished|gave-up|failed)\t' "$state/.helm-refresh.log" 2>/dev/null; do
     [ "$SECONDS" -lt "$deadline" ] || fail "Claude Code $CLAUDE_VERSION: the refresh owner did not finish: $(cat "$state/.helm-refresh.log" 2>/dev/null) pane: $("$LIVE_LAB" pane "$LAB" --lines 20 2>&1)"
     sleep 2
   done
-  grep -q $'\tfinished\t.*doorbell=empty' "$state/.helm-refresh.log" \
-    || fail "Claude Code $CLAUDE_VERSION: the refresh did not finish with a delivered doorbell: $(cat "$state/.helm-refresh.log")"
+  grep -q $'\tfinished\t.*doorbell=empty drained=' "$state/.helm-refresh.log" \
+    || fail "Claude Code $CLAUDE_VERSION: the refresh did not finish with a delivered doorbell and a drain: $(cat "$state/.helm-refresh.log")"
 
   if [ "$(head -n 1 "$state/.lock")" != "$lock_pid" ] || ! kill -0 "$lock_pid" 2>/dev/null; then
     fail "Claude Code $CLAUDE_VERSION: /clear did not keep the lock pid $lock_pid"
