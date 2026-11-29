@@ -45,7 +45,8 @@ With --repair-line, print one concise repair instruction for guard and hook mess
 With --pointer <file>, write the full block to <file> and print a short form:
 the current-state lines, the drain and WAKE_ACK rule, and a pointer to <file>.
 --pointer-required 1 says the file must be read before any other tool (the
-caller arms that gate); 0 says read it unless it is still in context. When the
+caller arms that gate); 0 carries the BRANCH OUTCOMES rule inline and says read
+it only for the cases the short form lists. When the
 file cannot be written, the full block prints instead.
 --afk-mode only matters when --afk 1 (present); it selects the away-mode vs
 quiet-mode (kunchenguid/firstmate#2356) wording, and defaults to away.
@@ -396,6 +397,12 @@ if [ -n "$POINTER_COPY" ] && write_pointer_copy; then
   render_state_lines 'the full instructions'
   if [ "$READ_ONLY" -eq 0 ]; then
     printf '%s\n' '- Drain and acknowledge: handle every wake by running bin/fm-wake-drain.sh first; after handling every wake it presents and reconciling its OPEN DECISIONS and UNREAD STATUS entries, run the exact --ack-through command it printed as WAKE_ACK_REQUIRED. Until then the queued work stays durable for re-handling.'
+    # An unforced copy is often never read, so a re-emit carries the BRANCH
+    # OUTCOMES rule inline rather than in its read-first list (fork patch,
+    # docs/fork-decisions/2026-11-29-reemit-short-form-and-folded-sections.md).
+    if [ "$POINTER_REQUIRED" -eq 0 ]; then
+      printf '%s\n' '- BRANCH OUTCOMES: process each entry as firstmate from the task'"'"'s current state, then run the bin/fm-branch-outcome.sh mark-processed command the drain printed; routine outcomes (BRANCH OUTCOMES, ROUTINE) need no acknowledgement.'
+    fi
   fi
   printf '\nThe full operating instructions for this harness, rendered from %s,\n' "$sources"
   printf 'are saved at %s\n' "$POINTER_COPY"
@@ -408,7 +415,7 @@ if [ -n "$POINTER_COPY" ] && write_pointer_copy; then
   else
     # A re-emit does not force the read, so it names the wakes the short form
     # does not cover; a compaction leaves none of the full rules in context.
-    printf 'Read that file before you handle anything this short form does not cover: a supervision-host: line, a watcher auto-arm failure notice, an away or quiet posture, a captain question, a lease refusal (exit 6), or a BRANCH OUTCOMES entry.\n'
+    printf 'Read that file before you handle anything this short form does not cover: a supervision-host: line, a watcher auto-arm failure notice, an away or quiet posture, a captain question, or a lease refusal (exit 6).\n'
   fi
   printf '\n'
   exit 0

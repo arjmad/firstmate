@@ -856,17 +856,25 @@ EOF
   assert_contains "$out" "fm-role: user (default)" "digest did not report the home's firstmate-repository role"
 
   assert_contains "$out" "data/captain.md" "digest did not label the captain.md section"
-  assert_contains "$out" "data/captain-shared.md (shared, main-authoritative, read-only in secondmate homes)" \
-    "digest did not label the shared captain section"
+  # An absent shared file folds into the one folded-sections line, which
+  # still names it ABSENT for the read cue and the read-once contract.
+  assert_not_contains "$out" "data/captain-shared.md (shared, main-authoritative, read-only in secondmate homes)" \
+    "an absent shared captain file still printed its own section"
+  assert_contains "$out" "data/captain-shared.md (ABSENT)" "the folded line did not name the absent shared captain file"
+  printf '%s\n' "SHARED-RULE-LINE" > "$home/data/captain-shared.md"
+  assert_contains "$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")" "data/captain-shared.md (shared, main-authoritative, read-only in secondmate homes)
+--------------------------------------------------------------------------------
+SHARED-RULE-LINE" "a present shared captain file did not print its section"
+  rm -f "$home/data/captain-shared.md"
 
   assert_contains "$out" "data/secondmates.md" "digest did not label the secondmates.md section"
   assert_contains "$out" "data/learnings.md" "digest did not label the learnings.md section"
 
-  # Exactly four context ABSENT markers (secondmates.md, captain-shared.md,
-  # learnings.md; backlog.md is covered by its own test) - and the
+  # Exactly three section ABSENT markers (secondmates.md, learnings.md;
+  # backlog.md is covered by its own test; captain-shared.md folds) - and the
   # present-but-empty captain.md must NOT print ABSENT.
   absent_count=$(printf '%s\n' "$out" | grep -c '^ABSENT$')
-  [ "$absent_count" -eq 4 ] || fail "expected 4 ABSENT markers (secondmates.md, captain-shared.md, learnings.md, backlog.md), got $absent_count: $out"
+  [ "$absent_count" -eq 3 ] || fail "expected 3 ABSENT markers (secondmates.md, learnings.md, backlog.md), got $absent_count: $out"
 
   cap_section=$(printf '%s\n' "$out" | awk '/^data\/captain\.md$/{flag=1;next}/^data\//{flag=0}flag')
   assert_contains "$cap_section" "(present, empty)" "empty-but-present captain.md was not distinguished from ABSENT"
@@ -876,8 +884,9 @@ EOF
 
 # --- unread inbox notes ------------------------------------------------------
 
+# An AFK section folds when absent, so the next heading or the folded line ends it.
 unread_inbox_section() {  # <digest>
-  printf '%s\n' "$1" | awk '/^Unread inbox notes/ { flag = 1; next } /^AFK$/ { flag = 0 } flag'
+  printf '%s\n' "$1" | awk '/^Unread inbox notes/ { flag = 1; next } flag && (/^AFK$/ || /^Folded, nothing to report: / || /^====/) { flag = 0 } flag'
 }
 
 test_unread_inbox_notes_listed() {
@@ -890,8 +899,9 @@ EOF
   make_fake_ps_claude "$fakebin"
 
   out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
-  assert_contains "$(unread_inbox_section "$out")" "(no unread inbox notes)" \
-    "an empty inbox did not say so in the digest"
+  assert_not_contains "$out" "Unread inbox notes (state/inbox)" "an empty inbox still printed its own section"
+  assert_contains "$(printf '%s\n' "$out" | grep '^Folded, nothing to report: ')" "unread inbox notes (none)" \
+    "an empty inbox was not named on the folded-sections line"
 
   note_id=$(FM_HOME="$home" "$ROOT/bin/fm-inbox.sh" note "remember the retro note")
   note_id=${note_id#queued }
@@ -2239,6 +2249,8 @@ EOF
   rows="$home/held-rows"
   {
     printf '  live-call,queued,ship,firstmate,Live captain call,none,captain,pick one,"-"\n'
+    printf '  idea-call,queued,idea,fleet,An idea worth a look,none,captain,"[reversible; options: A|B; recommended: A] IDEA-ASK-TEXT","-"\n'
+    printf '  arjun-step,queued,captain,business,Sign the form,none,captain,"[arjun-only; options: Sign|Skip; recommended: Sign] CAPTAIN-ASK-TEXT","-"\n'
   printf '  edge-live,queued,ship,firstmate,Call 13 days 23 hours old,none,captain,still live,"-"\n'
   printf '  edge-aged,queued,ship,firstmate,Call 14 days 1 hour old,none,captain,aged,"-"\n'
     printf '  aged-call,queued,ship,firstmate,Aged captain call,none,captain,waiting long,"-"\n'
@@ -2290,15 +2302,18 @@ EOF
   out=$(FM_FAKE_TASKS_AXI_HELD_ROWS="$rows" run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
   held_group=$(printf '%s\n' "$out" | sed -n '/^held (captain- or time-gated/,/^blocked queued:/p')
 
-  assert_contains "$held_group" "count: 6
-tasks[6]{id,state,kind,repo,title,blocked_by,hold_kind,hold_reason,hold_until}:
+  assert_contains "$held_group" "count: 7
+tasks[7]{id,state,kind,repo,title,blocked_by,hold_kind,hold_reason,hold_until}:
   live-call,queued,ship,firstmate,Live captain call,none,captain,pick one,\"-\"
+  arjun-step,queued,captain,business,Sign the form,none,captain,\"[arjun-only; options: Sign|Skip; recommended: Sign] CAPTAIN-ASK-TEXT\",\"-\"
   edge-live,queued,ship,firstmate,Call 13 days 23 hours old,none,captain,still live,\"-\"
   passed-call,queued,ship,firstmate,Captain call back today,none,captain,back now,$today
   near-future,queued,ship,firstmate,\"Near future hold title...\",none,future,soon,$near
   due-soon,queued,ship,firstmate,Due soon,none,future,later,$back40
   title-dated,queued,task,business,\"[$due_near] Title dated, with comma\",none,external,waiting,\"-\"
-(18 held: 6 above - live captain calls and rows due or back within 2 days; 2 listed under in flight or blocked queued; 10 counted below)
+1 live captain call(s) of kind idea, by id and title only (bin/fm-tasks-axi.sh list --state held --kind idea --fields blocked_by,hold_kind,hold_reason,hold_until lists them in full):
+  idea-call,An idea worth a look
+(20 held: 8 above - live captain calls and rows due or back within 2 days; 2 listed under in flight or blocked queued; 10 counted below)
 counted held rows, by group (bin/fm-tasks-axi.sh list --state held --fields blocked_by,hold_kind,hold_reason,hold_until lists every one):
   captain board: 1 (board:subpass-board 1)
   captain place: 1 (office 1); next back $back12
@@ -2307,6 +2322,7 @@ counted held rows, by group (bin/fm-tasks-axi.sh list --state held --fields bloc
   external: 2 (business 1, place:store 1)
   future: 2 (firstmate 1, skills 1); next back $near_out
 " "the held group did not keep live calls and near rows whole and count the rest per group"
+  assert_not_contains "$held_group" "IDEA-ASK-TEXT" "a live idea call still printed its options and ask"
   assert_not_contains "$held_group" "compact-startup," "a held row the in-flight group lists was printed again"
   assert_not_contains "$held_group" "blocked-followup," "a held row the blocked group lists was printed again"
   assert_not_contains "$out" "parked until " "the replaced count line per month still printed"
@@ -3058,6 +3074,7 @@ EOF
   rows="$home/held-rows"
   {
     printf '  live-call,queued,ship,firstmate,Live captain call,none,captain,pick one,"-"\n'
+    printf '  idea-call,queued,idea,fleet,An idea worth a look,none,captain,"[reversible; options: A|B; recommended: A] IDEA-ASK-TEXT","-"\n'
     printf '  near-future,queued,ship,firstmate,Near future hold,none,future,soon,%s\n' "$(date_in_days 1)"
     printf '  external-undated,queued,task,business,Waiting on a buyer,none,external,waiting,"-"\n'
   } > "$rows"
@@ -3120,8 +3137,14 @@ EOF
   assert_contains "$reemit" "data/projects.md: 1 lines, not reprinted on a re-emit" "a re-emit did not point at data/projects.md"
   assert_contains "$reemit" "data/secondmates.md: ABSENT" "a re-emit lost the ABSENT marker"
   assert_not_contains "$reemit" "  near-future,queued" "a re-emit still listed a held row that is not a live call"
-  assert_contains "$reemit" "(3 held: 1 live captain call(s) above; 0 listed under in flight or blocked queued; 2 more not listed, 1 of them due or back within 2 days - bin/fm-tasks-axi.sh list --state held" \
-    "a re-emit did not count its other held rows with the list command"
+  assert_contains "$reemit" "count: 1
+tasks[1]{id,state,kind,repo,title,blocked_by,hold_kind,hold_reason,hold_until}:
+  live-call,queued,ship,firstmate,Live captain call,none,captain,pick one,\"-\"
+1 live captain call(s) of kind idea, by id and title only (bin/fm-tasks-axi.sh list --state held --kind idea --fields blocked_by,hold_kind,hold_reason,hold_until lists them in full):
+  idea-call,An idea worth a look
+(4 held: 2 live captain call(s) above; 0 listed under in flight or blocked queued; 2 more not listed, 1 of them due or back within 2 days - bin/fm-tasks-axi.sh list --state held" \
+    "a re-emit did not shorten its idea call and count its other held rows with the list command"
+  assert_not_contains "$reemit" "IDEA-ASK-TEXT" "a re-emit still printed a live idea call's options and ask"
   assert_not_contains "$reemit" "counted held rows, by group" "a re-emit still counted held rows per group"
   assert_not_contains "$reemit" "counted ready rows, by kind" "a re-emit still counted ready rows by kind"
   assert_contains "$reemit" "(listed 0 of 6 ready queued item(s)" "a re-emit dropped the ready total"
@@ -3165,6 +3188,25 @@ EOF
   assert_contains "$reemit" "Read that file before you handle anything this short form does not cover" \
     "a re-emit's short form does not say when its copy must be read"
   assert_not_contains "$reemit" "every other tool is refused" "a re-emit's short form claims a forced read"
+  # A re-emit's copy is not forced, so the BRANCH OUTCOMES rule rides inline,
+  # leaves the read-first list, and NEXT STEP names the copy only for the cases
+  # the short form lists (docs/fork-decisions/2026-11-29-reemit-short-form-and-folded-sections.md).
+  assert_contains "$reemit" "- BRANCH OUTCOMES: process each entry as firstmate from the task's current state, then run the bin/fm-branch-outcome.sh mark-processed command the drain printed; routine outcomes (BRANCH OUTCOMES, ROUTINE) need no acknowledgement." \
+    "a re-emit's short form does not carry the BRANCH OUTCOMES rule inline"
+  assert_contains "$reemit" "a captain question, or a lease refusal (exit 6)." "a re-emit's read-first list changed beyond BRANCH OUTCOMES"
+  assert_not_contains "$reemit" "or a BRANCH OUTCOMES entry" "a re-emit still sends BRANCH OUTCOMES to the saved copy"
+  assert_not_contains "$reemit" "Follow the supervision operating instructions saved at" "a re-emit's NEXT STEP still says to follow the saved copy"
+  assert_contains "$reemit" "Follow the supervision short form above (read the full copy saved at $copy only for a case it lists) for harness 'claude'." \
+    "a re-emit's NEXT STEP does not name the copy only for the listed cases"
+  assert_not_contains "$out" "- BRANCH OUTCOMES: process each entry" "a full start's short form gained the re-emit's inline BRANCH OUTCOMES rule"
+  # Away posture is one of the listed cases, so its NEXT STEP still names the copy.
+  : > "$home/state/.afk"
+  reemit=$(FM_SESSION_START_SUPERVISION_COPY="$copy" FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ \
+    PATH="$fakebin:$BASE_PATH" env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+    "$SESSION_START" --reemit)
+  rm -f "$home/state/.afk"
+  assert_contains "$reemit" "Away mode is active. Follow the supervision short form above (read the full copy saved at $copy only for a case it lists):" \
+    "an away re-emit's NEXT STEP does not name the saved copy"
 
   out=$(FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
   assert_contains "$out" "SUPERVISION OPERATING INSTRUCTIONS - primary harness: claude" "a start with no saved copy lost the full block"
@@ -3186,6 +3228,77 @@ EOF
   assert_contains "$out" "Mode: Claude Stop-hook-owned supervision." "a read-only session printed only a pointer"
   [ ! -e "$copy" ] || fail "a read-only session wrote a supervision copy"
   pass "the supervision block prints as a short form only where its full copy is saved, and inline everywhere else"
+}
+
+# Sections with nothing to report fold into one line that names each of them,
+# on a full start and a re-emit, and each prints as before once it has content
+# (docs/fork-decisions/2026-11-29-reemit-short-form-and-folded-sections.md).
+test_empty_sections_fold_into_one_line() {
+  local rec root home fakebin out folded reemit i network_folded=0
+  rec=$(new_world fold-empty)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_tasks_axi_compact "$fakebin"
+  fm_fake_version_tool "$fakebin" quota-axi FM_FAKE_QUOTA_AXI_VERSION 0.1.51
+  make_fake_ps_claude "$fakebin"
+
+  out=$(FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  folded=$(printf '%s\n' "$out" | grep '^Folded, nothing to report: ')
+  [ "$(printf '%s\n' "$folded" | grep -c .)" -eq 1 ] || fail "a full start did not print exactly one folded-sections line: $out"
+  assert_contains "$folded" "Folded, nothing to report: BOOTSTRAP (silent - all good); unread inbox notes (none); AFK (absent); public commitments (none); " \
+    "the folded line did not name each empty section in digest order"
+  assert_contains "$folded" "data/captain-shared.md (ABSENT)." "the folded line did not name the absent shared captain file as ABSENT"
+  for heading in BOOTSTRAP AFK 'Unread inbox notes (state/inbox)' 'Public commitments' 'data/captain-shared.md (shared, main-authoritative, read-only in secondmate homes)'; do
+    printf '%s\n' "$out" | grep -Fxq "$heading" && fail "the folded section '$heading' still printed its heading"
+  done
+  # A network stage still running is content, so it prints as before.
+  if printf '%s\n' "$out" | grep -Fxq 'NETWORK CHECKS'; then
+    assert_not_contains "$folded" "NETWORK CHECKS" "NETWORK CHECKS printed and was also folded"
+  else
+    assert_contains "$folded" "NETWORK CHECKS (silent - no problems found)" "NETWORK CHECKS neither printed nor folded"
+  fi
+  [ "$(printf '%s\n' "$out" | grep -n '^Folded, nothing to report: ' | cut -d: -f1)" -lt "$(printf '%s\n' "$out" | grep -n '^CONTEXT$' | cut -d: -f1)" ] \
+    || fail "the folded line did not land ahead of CONTEXT"
+  assert_contains "$(printf '%s\n' "$out" | head -n 3)" "if any of them is missing below." "the read cue changed"
+
+  # A re-emit owes only the quick probe, so its silent NETWORK CHECKS folds
+  # once the probe has finished by harvest time.
+  for i in 1 2 3 4 5; do
+    reemit=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ PATH="$fakebin:$BASE_PATH" \
+      env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT "$SESSION_START" --reemit)
+    folded=$(printf '%s\n' "$reemit" | grep '^Folded, nothing to report: ')
+    assert_contains "$folded" "BOOTSTRAP (silent - all good); unread inbox notes (none); AFK (absent); public commitments (none); " \
+      "a re-emit did not fold its empty sections"
+    case "$folded" in
+      *'NETWORK CHECKS (silent - no problems found); data/captain-shared.md (ABSENT).')
+        printf '%s\n' "$reemit" | grep -Fxq 'NETWORK CHECKS' && fail "a folded NETWORK CHECKS still printed its heading"
+        network_folded=1
+        break
+        ;;
+    esac
+  done
+  [ "$network_folded" -eq 1 ] || fail "a silent NETWORK CHECKS never folded on a re-emit: $reemit"
+
+  # Content brings each section back as it was.
+  rm -f "$fakebin/node"
+  FM_HOME="$home" "$ROOT/bin/fm-inbox.sh" note "FOLD-NOTE-TEXT" >/dev/null
+  : > "$home/state/.afk"
+  printf 'SHARED-RULE-LINE\n' > "$home/data/captain-shared.md"
+  out=$(FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$(fm_test_base_path_sans "$BASE_PATH" node)")
+  rm -f "$home/state/.afk"
+  for heading in BOOTSTRAP AFK 'Unread inbox notes (state/inbox)' 'data/captain-shared.md (shared, main-authoritative, read-only in secondmate homes)'; do
+    printf '%s\n' "$out" | grep -Fxq "$heading" || fail "the section '$heading' did not print once it had content: $out"
+  done
+  assert_contains "$out" "MISSING: node" "the bootstrap section lost its content"
+  assert_contains "$out" "FOLD-NOTE-TEXT" "the inbox section lost its note"
+  assert_contains "$out" "SHARED-RULE-LINE" "the shared captain section lost its content"
+  assert_contains "$(printf '%s\n' "$out" | grep '^Folded, nothing to report: ')" "public commitments (none)" \
+    "the folded line lost the one section still empty"
+  assert_not_contains "$(printf '%s\n' "$out" | grep '^Folded, nothing to report: ')" "BOOTSTRAP" \
+    "a contentful section was still folded"
+  pass "empty sections fold into one line naming each, and print in full once they have content"
 }
 
 # --- fleet-state digest: no in-flight tasks ----------------------------------
@@ -3655,5 +3768,6 @@ test_agents_baseline_requires_sha256_and_successful_completion
 test_reemit_keeps_repair_ownership_with_the_lock_holder
 test_reemit_is_short_and_keeps_what_a_helm_acts_on
 test_supervision_short_form_only_where_its_copy_is_saved
+test_empty_sections_fold_into_one_line
 
 echo "# fm-session-start.test.sh: all assertions passed"

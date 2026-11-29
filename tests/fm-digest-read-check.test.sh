@@ -237,7 +237,14 @@ printf 'READ CUE: copy=%s\n' "${FM_SESSION_START_DIGEST_COPY:-none}"
   || printf 'COPY VISIBLE WHILE WRITING\n'
 printf 'SUPERVISION COPY: %s\n' "${FM_SESSION_START_SUPERVISION_COPY:-none}"
 printf 'ARGS: %s\n' "$*"
-if [ -n "${FM_SESSION_START_SUPERVISION_COPY:-}" ] && [ -z "${FAKE_NO_SUPERVISION:-}" ]; then
+if [ -n "${FM_SESSION_START_SUPERVISION_COPY:-}" ] && [ -n "${FAKE_REAL_SUPERVISION:-}" ]; then
+  # The real renderer, asked as bin/fm-session-start.sh asks it: a re-emit's
+  # copy is not required.
+  required=1
+  [ "${1:-}" != --reemit ] || required=0
+  "$FAKE_REAL_SUPERVISION" --harness claude --read-only 0 --afk 0 --afk-mode away --x-mode 0 \
+    --pointer "$FM_SESSION_START_SUPERVISION_COPY" --pointer-required "$required"
+elif [ -n "${FM_SESSION_START_SUPERVISION_COPY:-}" ] && [ -z "${FAKE_NO_SUPERVISION:-}" ]; then
   printf 'supervision rule\n' > "$FM_SESSION_START_SUPERVISION_COPY"
 fi
 i=0
@@ -310,7 +317,30 @@ test_runner_reemit_saves_but_does_not_force_the_supervision_copy() {
       FAKE_DIGEST_LINES=400 bash "$fixture/bin/fm-sessionstart-run.sh" --claude 2>/dev/null)
   [ -f "$pending" ] || fail "a spilled re-emit did not arm its digest read"
   assert_not_contains "$(cat "$pending")" "doc " "a re-emit forced the read of its supervision copy"
-  pass "a re-emit saves the supervision copy and forces only a spilled digest, not the copy"
+
+  # Because a re-emit's copy is not forced, the short form the digest carries
+  # must hold the BRANCH OUTCOMES rule itself and leave it off the read-first
+  # list, while a full start's forced short form stays as it was
+  # (docs/fork-decisions/2026-11-29-reemit-short-form-and-folded-sections.md).
+  rm -rf "$fixture/state/.digest-read"
+  out=$(printf '{"source":"compact","session_id":"%s"}' "$SID" |
+    env -u CLAUDE_ENV_FILE FM_HOME="$fixture" FM_ROOT_OVERRIDE="$fixture" FM_GATE_REFUSE_BYPASS=1 \
+      FAKE_DIGEST_LINES=5 FAKE_REAL_SUPERVISION="$ROOT/bin/fm-supervision-instructions.sh" \
+      bash "$fixture/bin/fm-sessionstart-run.sh" --claude 2>/dev/null)
+  [ ! -e "$pending" ] || fail "a re-emit with the real short form forced the read of its supervision copy"
+  assert_contains "$out" "- BRANCH OUTCOMES: process each entry as firstmate from the task's current state, then run the bin/fm-branch-outcome.sh mark-processed command the drain printed" \
+    "an unforced re-emit short form left the BRANCH OUTCOMES rule only in the unread copy"
+  assert_not_contains "$out" "or a BRANCH OUTCOMES entry" "an unforced re-emit short form still sends BRANCH OUTCOMES to the copy"
+  assert_contains "$(cat "$fixture/state/.digest-read/$SID.supervision.md")" "BRANCH OUTCOMES" \
+    "the saved copy lost the full BRANCH OUTCOMES protocol"
+  rm -f "$fixture/state/.session-start-complete"
+  out=$(printf '{"source":"startup","session_id":"%s"}' "$SID" |
+    env -u CLAUDE_ENV_FILE FM_HOME="$fixture" FM_ROOT_OVERRIDE="$fixture" FM_GATE_REFUSE_BYPASS=1 \
+      FAKE_DIGEST_LINES=5 FAKE_REAL_SUPERVISION="$ROOT/bin/fm-supervision-instructions.sh" \
+      bash "$fixture/bin/fm-sessionstart-run.sh" --claude 2>/dev/null)
+  assert_contains "$(cat "$pending")" "doc $fixture/state/.digest-read/$SID.supervision.md" "a full start stopped forcing its supervision copy"
+  assert_not_contains "$out" "- BRANCH OUTCOMES: process each entry" "a full start's forced short form gained the re-emit's inline rule"
+  pass "a re-emit saves the supervision copy and forces only a spilled digest, not the copy, so its short form carries the BRANCH OUTCOMES rule"
 }
 
 # Deny on a session whose only requirement is the supervision copy: the

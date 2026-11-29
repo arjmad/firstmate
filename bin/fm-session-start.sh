@@ -57,6 +57,9 @@
 #                       the block is saved there and only its short form prints
 #                       (bin/fm-supervision-instructions.sh --pointer); a full
 #                       start then forces its read (bin/fm-digest-read-check.sh).
+#                       A re-emit does not, so its short form carries the
+#                       BRANCH OUTCOMES rule and NEXT STEP names the copy only
+#                       for the cases that short form lists.
 #   5. read-once contract - the do-not-re-read contract covering every source
 #                       represented by the two digests below.
 #   6. fleet digest   - a compact data/backlog.md identity/metadata listing,
@@ -89,6 +92,14 @@
 # ready rows become totals with their list commands, orphan logs become a count
 # with their ids, data/projects.md and data/secondmates.md become one line each,
 # and the read-once contract names what was cut and how to read it.
+#
+# On a full start and a re-emit alike (fork patch,
+# docs/fork-decisions/2026-11-29-reemit-short-form-and-folded-sections.md), a
+# section with nothing to report - BOOTSTRAP silent, no unread inbox notes, AFK
+# absent, no public commitments, NETWORK CHECKS silent, data/captain-shared.md
+# ABSENT - prints no heading and is named instead on one "Folded, nothing to
+# report:" line at the end of the network-checks stage, and a live captain call
+# whose backlog kind is idea prints as its id and title only.
 #
 # Those ten names are also the runtime-bound stage list below, so a truncated
 # startup can name exactly which of them never ran - and the parent banners
@@ -482,6 +493,14 @@ print_file_pointer_or_absent() {
   fi
 }
 
+# FOLDED collects each section that has nothing to report: BOOTSTRAP silent,
+# no unread inbox notes, AFK absent, no public commitments, NETWORK CHECKS
+# silent, and data/captain-shared.md ABSENT. They print as one line at the end
+# of the network-checks stage, ahead of CONTEXT as the ORDERING note wants, and
+# each predicate fails toward printing its section as before (fork patch,
+# docs/fork-decisions/2026-11-29-reemit-short-form-and-folded-sections.md).
+FOLDED=()
+
 print_backlog_pointer() {
   printf 'Full task bodies remain available on demand: bin/fm-tasks-axi.sh show <id> --full when compatible tasks-axi is available, or data/backlog.md.\n'
 }
@@ -579,6 +598,7 @@ NEAR_DAYS=2
 HOLD_AGE_DAYS=${FM_SNAPSHOT_UNDATED_HOLD_AGE_DAYS:-14}
 case "$HOLD_AGE_DAYS" in ''|*[!0-9]*) HOLD_AGE_DAYS=14 ;; esac
 HELD_LIST_COMMAND="bin/fm-tasks-axi.sh list --state held --fields $BACKLOG_FIELDS,hold_until"
+IDEA_LIST_COMMAND="bin/fm-tasks-axi.sh list --state held --kind idea --fields $BACKLOG_FIELDS,hold_until"
 
 # date_in_days <signed days> [<format>]: the UTC date (or <format>) that many
 # days from now; UTC, because bin/fm-fleet-snapshot.sh decides hold buckets in
@@ -717,6 +737,10 @@ print_ready_queued_bounded() {
 # its help block stripped. Rows already listed in the in-flight or blocked
 # group are dropped, live captain calls and rows due or back within NEAR_DAYS
 # stay in full, and every other row is counted per group after the table.
+# A live captain call whose backlog kind is idea leaves the table and prints as
+# its id and title only, under one count line naming the command that lists
+# those rows in full, on a full start and a re-emit alike (fork patch,
+# docs/fork-decisions/2026-11-29-reemit-short-form-and-folded-sections.md).
 print_held_counted() {
   local listed=$1 today near cutoff
   today=$(date -u +%Y-%m-%d)
@@ -730,7 +754,7 @@ print_held_counted() {
   fi
   FM_ROW_FACTS="$ROW_FACTS" FM_LISTED_IDS="$listed" LC_ALL=C awk \
     -v today="$today" -v near="$near" -v cutoff="$cutoff" -v near_days="$NEAR_DAYS" \
-    -v list_command="$HELD_LIST_COMMAND" -v brief="$REEMIT" '
+    -v list_command="$HELD_LIST_COMMAND" -v idea_command="$IDEA_LIST_COMMAND" -v brief="$REEMIT" '
     function split_row(s, out,   n) {
       n = 0
       while (1) {
@@ -811,7 +835,11 @@ print_held_counted() {
       }
       # A re-emit lists only live captain calls and counts the rows due or
       # back soon with the rest.
-      if (live || (soon && !brief)) { shown++; next }
+      if (live || (soon && !brief)) {
+        shown++
+        if (live && unquote(f[col["kind"]]) == "idea") { drop[lines] = 1; idea_row[++nideas] = "  " id "," f[col["title"]] }
+        next
+      }
       if (soon) soon_counted++
       drop[lines] = 1; counted++
       repo = unquote(f[col["repo"]])
@@ -825,8 +853,8 @@ print_held_counted() {
     in_rows { in_rows = 0 }
     END {
       if (head_at) {
-        if (count_at) line[count_at] = "count: " (shown + 0)
-        sub(/^tasks\[[0-9]+\]/, "tasks[" (shown + 0) "]", line[head_at])
+        if (count_at) line[count_at] = "count: " (shown - nideas)
+        sub(/^tasks\[[0-9]+\]/, "tasks[" (shown - nideas) "]", line[head_at])
       }
       for (i = 2; i <= ngroups; i++) {
         g = gnames[i]
@@ -836,7 +864,12 @@ print_held_counted() {
       at = last_row ? last_row : head_at
       for (i = 1; i <= lines; i++) {
         if (!drop[i]) print line[i]
-        if (i != at || !head_at || elsewhere + counted == 0) continue
+        if (i != at || !head_at) continue
+        if (nideas > 0) {
+          printf "%d live captain call(s) of kind idea, by id and title only (%s lists them in full):\n", nideas, idea_command
+          for (k = 1; k <= nideas; k++) print idea_row[k]
+        }
+        if (elsewhere + counted == 0) continue
         if (brief) {
           printf "(%d held: %d live captain call(s) above; %d listed under in flight or blocked queued; %d more not listed, %d of them due or back within %d days - %s)\n", \
             total, shown, elsewhere, counted, soon_counted, near_days, list_command
@@ -1132,7 +1165,6 @@ fi
 # the deferred stage above is running right now, and running it twice would both
 # re-block this digest and race the worker's sweeps against themselves.
 stage bootstrap
-subsection "BOOTSTRAP"
 if [ "$READ_ONLY" -eq 1 ]; then
   BOOT_OUT=$(FM_BOOTSTRAP_DETECT_ONLY=1 FM_BOOTSTRAP_NETWORK=skip \
     FM_TASKS_AXI_COMPATIBLE="$TASKS_AXI_COMPATIBLE" \
@@ -1152,9 +1184,10 @@ else
   )
 fi
 if [ -n "$BOOT_OUT" ]; then
+  subsection "BOOTSTRAP"
   printf '%s\n' "$BOOT_OUT"
 else
-  printf '(silent - all good)\n'
+  FOLDED+=("BOOTSTRAP (silent - all good)")
 fi
 
 # --- 3. wake-drain ---------------------------------------------------------
@@ -1449,15 +1482,21 @@ elif [ "$REEMIT" -eq 1 ]; then
     "$ORPHAN_STATUS_FOUND" "$ORPHAN_IDS"
 fi
 
-subsection "Unread inbox notes (state/inbox)"
-FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-inbox.sh" unread 2>&1 \
-  || printf '(the inbox could not be read; run bin/fm-inbox.sh list)\n'
+INBOX_RC=0
+INBOX_OUT=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-inbox.sh" unread 2>&1) || INBOX_RC=$?
+if [ "$INBOX_RC" -eq 0 ] && [ "$INBOX_OUT" = '(no unread inbox notes)' ]; then
+  FOLDED+=("unread inbox notes (none)")
+else
+  subsection "Unread inbox notes (state/inbox)"
+  [ -z "$INBOX_OUT" ] || printf '%s\n' "$INBOX_OUT"
+  [ "$INBOX_RC" -eq 0 ] || printf '(the inbox could not be read; run bin/fm-inbox.sh list)\n'
+fi
 
-subsection "AFK"
 # The away posture is the record (bin/fm-afk-contract.sh); the legacy flag
 # still marks a running daemon on the harnesses that launch one.
 # A quiet record (bin/fm-afk-contract.sh mode) is a present captain: it holds
 # nothing for a return.
+[ ! -f "$STATE/.afk-contract" ] && [ ! -e "$STATE/.afk" ] || subsection "AFK"
 if [ -f "$STATE/.afk-contract" ]; then
   if [ "$("$SCRIPT_DIR/fm-afk-contract.sh" mode 2>/dev/null)" = quiet ]; then
     printf 'present - quiet mode recorded at %s (the captain is present and nothing is held for a return: requested actions proceed under ordinary attended authority; only an explicit /quiet off exits it)' \
@@ -1482,7 +1521,7 @@ elif [ -e "$STATE/.afk" ]; then
     printf 'present - away-mode supervision is active; the daemon owns the watcher (legacy flag with no posture record).\n'
   fi
 else
-  printf 'absent\n'
+  FOLDED+=("AFK (absent)")
 fi
 
 # Public commitments made through the myfirstmate relay. A promise to reply in a
@@ -1490,6 +1529,7 @@ fi
 # here rather than from conversation memory. fm-public-followup-lib.sh owns both
 # gates: a home that never opted into the relay runs one [ -f ] test, prints no
 # subsection, and never reaches fm-public-followup.sh.
+PUBLIC_FOLLOWUP=
 if fm_pf_relay_active "$FM_HOME" \
   && { fm_pf_has_registrations "$STATE" || fm_pf_has_events "$STATE"; }; then
   PUBLIC_FOLLOWUP=$("$SCRIPT_DIR/fm-public-followup.sh" pending 2>/dev/null) || PUBLIC_FOLLOWUP=
@@ -1502,6 +1542,7 @@ if fm_pf_relay_active "$FM_HOME" \
     printf '%s/bin/fm-public-followup.sh retire <id> --reason "...". Load fmx-respond for the procedure.\n' "$FM_ROOT"
   fi
 fi
+[ -n "$PUBLIC_FOLLOWUP" ] || FOLDED+=("public commitments (none)")
 
 # --- 7. network checks ------------------------------------------------------
 # Deliberately here and not later: these lines are actionable (a stuck clone, a
@@ -1512,14 +1553,32 @@ fi
 # is a NON-BLOCKING read either way - whatever the worker has published by now is
 # printed, and whatever it has not is named as not yet confirmed.
 stage network-checks
-section "NETWORK CHECKS"
 if [ "$READ_ONLY" -eq 1 ]; then
+  section "NETWORK CHECKS"
   printf 'skipped (read-only session) - GitHub authentication, project clone refresh,\n'
   printf 'secondmate liveness and convergence, and pending handoff delivery were not run.\n'
   printf 'They need the fleet lock, and this session must not spawn, steer, or merge, so it\n'
   printf 'has no action they would gate. The session holding the lock runs them.\n'
 else
-  "$SCRIPT_DIR/fm-startup-network.sh" harvest --pid $$ 2>&1 || true
+  NETWORK_OUT=$("$SCRIPT_DIR/fm-startup-network.sh" harvest --pid $$ 2>&1) || true
+  # Only a clean finished stage with an empty report folds: its two lines are
+  # the completion line and the silent marker. Anything else prints in full.
+  if [ "$(printf '%s\n' "$NETWORK_OUT" | awk 'END { print NR }')" -eq 2 ] \
+    && printf '%s\n' "$NETWORK_OUT" | sed -n '1p' | grep -Eq '^completed off the startup path in [0-9]+s: .*\.$' \
+    && [ "$(printf '%s\n' "$NETWORK_OUT" | sed -n '2p')" = '(silent - no problems found)' ]; then
+    FOLDED+=("NETWORK CHECKS (silent - no problems found)")
+  else
+    section "NETWORK CHECKS"
+    [ -z "$NETWORK_OUT" ] || printf '%s\n' "$NETWORK_OUT"
+  fi
+fi
+# Absence is the one fact this file's section would print, so it folds too; the
+# READ CUE's "missing below" and the read-once contract's "flagged it ABSENT"
+# both still find it named on the line below.
+[ -f "$DATA/captain-shared.md" ] || FOLDED+=("data/captain-shared.md (ABSENT)")
+if [ "${#FOLDED[@]}" -gt 0 ]; then
+  FOLDED_LINE=$(printf '%s; ' "${FOLDED[@]}")
+  printf '\nFolded, nothing to report: %s.\n' "${FOLDED_LINE%; }"
 fi
 
 # --- 8. context digest -----------------------------------------------------
@@ -1537,7 +1596,8 @@ else
   print_file_or_absent "$DATA/secondmates.md" "data/secondmates.md"
 fi
 print_file_or_absent "$DATA/captain.md" "data/captain.md"
-print_file_or_absent "$DATA/captain-shared.md" "data/captain-shared.md (shared, main-authoritative, read-only in secondmate homes)"
+[ ! -f "$DATA/captain-shared.md" ] \
+  || print_file_or_absent "$DATA/captain-shared.md" "data/captain-shared.md (shared, main-authoritative, read-only in secondmate homes)"
 print_file_or_absent "$DATA/learnings.md" "data/learnings.md"
 if [ -e "$CONFIG/pr-follow" ]; then
   printf 'PR following is enabled: for follow or unfollow requests, read %s/docs/configuration.md (Explicit PR follows).\n' "$FM_ROOT"
@@ -1547,7 +1607,14 @@ fi
 stage next-step
 section "NEXT STEP"
 SUP_REF='the supervision operating instructions block above'
-[ "$SUPERVISION_POINTER" -eq 0 ] || SUP_REF="the supervision operating instructions saved at $FM_SESSION_START_SUPERVISION_COPY (short form above)"
+if [ "$SUPERVISION_POINTER" -eq 1 ] && [ "$REEMIT" -eq 1 ]; then
+  # A re-emit does not force the saved copy's read, so NEXT STEP names it only
+  # for the cases the short form lists (fork patch,
+  # docs/fork-decisions/2026-11-29-reemit-short-form-and-folded-sections.md).
+  SUP_REF="the supervision short form above (read the full copy saved at $FM_SESSION_START_SUPERVISION_COPY only for a case it lists)"
+elif [ "$SUPERVISION_POINTER" -eq 1 ]; then
+  SUP_REF="the supervision operating instructions saved at $FM_SESSION_START_SUPERVISION_COPY (short form above)"
+fi
 if [ "$READ_ONLY" -eq 1 ]; then
   cat <<'EOF'
 This session did not acquire the fleet lock. Stay read-only: do not arm,
