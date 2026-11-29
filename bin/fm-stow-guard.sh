@@ -9,7 +9,9 @@
 #
 # With the file present, defaults are 300000 context tokens and 24 hours since
 # the newest /stow this hook has seen. Optional lines are tokens=<n>,
-# hours=<n> and restart=1. Blank lines and lines starting with # are ignored.
+# hours=<n>, restart=1 and daily=1. Blank lines and lines starting with # are
+# ignored; a line this hook does not know, such as the notify_command line
+# bin/fm-helm-refresh.sh reads, is skipped.
 # An unusable value keeps its default. An hour above 87600 or a token count above
 # 100000000 is unusable, so the shell comparison stays inside integer range.
 # FM_STOW_CONTEXT_TOKENS and FM_STOW_MAX_AGE_HOURS override those two lines
@@ -43,6 +45,18 @@
 # for saves and keeps the session. It carries an existing offer through
 # unchanged.
 #
+# With daily=1, the age ask is the daily one. When the session asking holds
+# state/.lock under the same id in state/.lock-session and runs in a tmux or
+# Herdr pane bin/fm-primary-pane-lib.sh can name, the ask also records
+# daily:{sid, at} in the state file, and its message says the pass is the
+# daily one; the stow skill's receipt then runs `bin/fm-helm-refresh.sh
+# daily`, which owns every check after it. For that session the age ask also
+# waits while state/.helm-refresh-last-captain shows a captain prompt for it
+# within FM_HELM_REFRESH_DAILY_QUIET seconds (default 1800), so the daily pass
+# lands in a quiet spell; 6 hours past the age line it gives the plain age ask
+# instead, so the full pass is never lost to a busy day. A daily record is
+# carried through like the offer.
+#
 # With restart=1, `fm-stow-guard.sh prompt` is the one writer of that offer:
 # it records offer:{sid, at} for the session, and changes nothing else in the
 # state file, when a submitted prompt is /stow itself: after trimming
@@ -59,11 +73,15 @@
 # the helm's pane counts as the captain's, whoever typed it. The offer lets
 # `bin/fm-helm-refresh.sh request`, which owns what happens next, run after a
 # reset-safe receipt; with no request, the session compacts as before.
-# While state/.helm-refresh-pending names this session, the same hook also
+# With restart=1 or daily=1, while state/.helm-refresh-pending names this
+# session, the same hook also
 # writes state/.helm-refresh-last-prompt, one line `<epoch> <kind> <sid>`
 # (tab-separated) for every submitted prompt: kind fleet for a from-firstmate
 # marker, an operational envelope or doorbell, or a <task-notification>, and
-# captain for anything else. bin/fm-helm-refresh.sh reads it. This
+# captain for anything else. With daily=1 it writes every captain prompt to the
+# session state/.lock-session names, at any time, to
+# state/.helm-refresh-last-captain as `<epoch> <sid>`
+# (tab-separated). bin/fm-helm-refresh.sh reads both. This
 # mode prints nothing and always exits 0, because UserPromptSubmit output
 # enters the context and a non-zero exit can block the prompt.
 #
@@ -136,6 +154,7 @@ fm_root_is_secondmate_home "$FM_ROOT" && exit 0
 threshold=300000
 hours=24
 restart=0
+daily=0
 line='' key='' value=''
 while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in
@@ -150,18 +169,29 @@ while IFS= read -r line || [ -n "$line" ]; do
     tokens) threshold=$value ;;
     hours) hours=$value ;;
     restart) [ "$value" != 1 ] || restart=1 ;;
+    daily) [ "$value" != 1 ] || daily=1 ;;
   esac
 done < "$CONFIG/stow-guard"
 
+# write_line <path> <line>: replace a one-line record atomically, or leave it.
+write_line() {
+  local tmp
+  tmp=$(mktemp "$1.XXXXXX" 2>/dev/null) || return 0
+  if ! printf '%s\n' "$2" > "$tmp" 2>/dev/null || ! mv -f "$tmp" "$1" 2>/dev/null; then
+    rm -f "$tmp"
+  fi
+}
+
 if [ "$mode" = prompt ]; then
-  [ "$restart" -eq 1 ] && [ "$sid" != session ] || exit 0
+  { [ "$restart" -eq 1 ] || [ "$daily" -eq 1 ]; } && [ "$sid" != session ] || exit 0
   prompt=$(jq -r '.prompt // empty | strings' <<<"$payload" 2>/dev/null) || exit 0
-  # While a helm refresh waits for this session, tell its owner who started
-  # each new turn: a fleet wake it may wait through, or the captain.
+  prompt_now=${FM_STOW_GUARD_NOW:-$(date +%s)}
   pending="$STATE/.helm-refresh-pending"
-  if [ -f "$pending" ] \
-    && [ "$(jq -r '.sid // empty' "$pending" 2>/dev/null)" = "$sid" ]; then
-    prompt_kind=captain
+  # Who started this turn: a fleet wake (a from-firstmate marker, an
+  # operational envelope or doorbell, or a rewake), or the captain. Only the
+  # two records below need the answer.
+  prompt_kind=captain
+  if [ "$daily" -eq 1 ] || [ -f "$pending" ]; then
     # shellcheck source=bin/fm-operational-input.sh
     if . "$SCRIPT_DIR/fm-operational-input.sh" >/dev/null 2>&1; then
       if fm_message_from_firstmate "$prompt" \
@@ -173,7 +203,16 @@ if [ "$mode" = prompt ]; then
     case "${prompt#"${prompt%%[![:space:]]*}"}" in
       '<task-notification>'*) prompt_kind=fleet ;;
     esac
-    prompt_now=${FM_STOW_GUARD_NOW:-$(date +%s)}
+  fi
+  # The daily refresh waits for, and refuses on, a recent captain prompt.
+  if [ "$daily" -eq 1 ] && [ "$prompt_kind" = captain ] \
+    && [ "$(cat "$STATE/.lock-session" 2>/dev/null)" = "$sid" ]; then
+    write_line "$STATE/.helm-refresh-last-captain" "$prompt_now"$'\t'"$sid"
+  fi
+  # While a helm refresh waits for this session, tell its owner who started
+  # each new turn: a fleet wake it may wait through, or the captain.
+  if [ -f "$pending" ] \
+    && [ "$(jq -r '.sid // empty' "$pending" 2>/dev/null)" = "$sid" ]; then
     record="$STATE/.helm-refresh-last-prompt"
     # A captain prompt since the request stays recorded, so a later fleet
     # prompt never hides it from the owner.
@@ -192,6 +231,8 @@ if [ "$mode" = prompt ]; then
       fi
     fi
   fi
+  # Only restart=1 makes a typed /stow offer a fresh start.
+  [ "$restart" -eq 1 ] || exit 0
   prompt=${prompt#"${prompt%%[![:space:]]*}"}
   prompt=${prompt%"${prompt##*[![:space:]]}"}
   case "$prompt" in
@@ -262,11 +303,13 @@ last_stow=
 asked=0
 fired='{}'
 offer=null
+daily_record=null
 if [ -f "$state_path" ]; then
   last_stow=$(jq -r '.last_stow // empty' "$state_path" 2>/dev/null || true)
   asked=$(jq -r '.asked // 0' "$state_path" 2>/dev/null || echo 0)
   fired=$(jq -c '.fired // {}' "$state_path" 2>/dev/null || echo '{}')
   offer=$(jq -c '.offer // null' "$state_path" 2>/dev/null || echo null)
+  daily_record=$(jq -c '.daily // null' "$state_path" 2>/dev/null || echo null)
 fi
 case "$last_stow" in
   ''|*[!0-9]*) last_stow= ;;
@@ -279,6 +322,9 @@ if ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$fired"; then
 fi
 if ! jq -e 'type == "object" or . == null' >/dev/null 2>&1 <<<"$offer"; then
   offer=null
+fi
+if ! jq -e 'type == "object" or . == null' >/dev/null 2>&1 <<<"$daily_record"; then
+  daily_record=null
 fi
 
 tokens=0
@@ -334,6 +380,27 @@ if [ -n "$seen_stow" ]; then
   fi
 fi
 
+# daily_session: with daily=1, this stop is the lock-holding primary's own,
+# in a pane a refresh can prove, so its age ask is the daily one.
+daily_session() {
+  [ "$daily" -eq 1 ] && [ "$sid" != session ] || return 1
+  # shellcheck source=bin/fm-session-lock-lib.sh
+  . "$SCRIPT_DIR/fm-session-lock-lib.sh" >/dev/null 2>&1 || return 1
+  fm_session_lock_owned_by_self "$STATE" >/dev/null 2>&1 || return 1
+  [ "$(cat "$STATE/.lock-session" 2>/dev/null)" = "$sid" ] || return 1
+  fm_primary_pane_transport --default-session
+}
+
+# captain_recent: the captain prompted this session within the quiet window.
+captain_recent() {
+  local at=0 who='' quiet
+  quiet=${FM_HELM_REFRESH_DAILY_QUIET:-}
+  case "$quiet" in ''|0*|*[!0-9]*) quiet=1800 ;; esac
+  IFS=$'\t' read -r at who 2>/dev/null < "$STATE/.helm-refresh-last-captain" || return 1
+  case "$at" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$who" = "$sid" ] && [ $((now - at)) -lt "$quiet" ]
+}
+
 reason=
 has_fired=$(jq -r --arg sid "$sid" 'if .[$sid] == true then "1" else "0" end' <<<"$fired") || exit 0
 if [ "$tokens" -ge "$threshold" ] && [ "$has_fired" -eq 0 ]; then
@@ -344,8 +411,18 @@ elif [ "$saves_readable" -eq 1 ] && [ -z "$last_stow" ]; then
   last_stow=$now
 elif [ "$saves_readable" -eq 1 ] && [ "$tokens" -lt "$threshold" ] \
     && [ $((now - last_stow)) -ge "$max_age" ] && [ $((now - asked)) -ge 3600 ]; then
-  reason="fm-stow-guard: the last full /stow is older than ${hours}h."
-  reason="$reason Run the /stow skill now (full pass, no argument), then continue the turn you were in."
+  # The daily pass waits for a quiet spell, at most 6 hours past the age
+  # line, and records its daily ask; past that bound, the plain ask fires.
+  if daily_session && ! captain_recent; then
+    reason="fm-stow-guard: the last full /stow is older than ${hours}h, and this is the daily pass that can start the helm fresh."
+    reason="$reason Run the /stow skill now (full pass, no argument); its receipt says what follows, then continue the turn you were in."
+    daily_record=$(jq -nc --arg sid "$sid" --argjson at "$now" '{sid:$sid, at:$at}') || exit 0
+  elif daily_session && [ $((now - last_stow)) -lt $((max_age + 21600)) ]; then
+    :
+  else
+    reason="fm-stow-guard: the last full /stow is older than ${hours}h."
+    reason="$reason Run the /stow skill now (full pass, no argument), then continue the turn you were in."
+  fi
 fi
 if [ -n "$reason" ]; then
   asked=$now
@@ -354,12 +431,15 @@ fi
 tmp=$(mktemp "$STATE/.stow-guard.json.XXXXXX") || exit 0
 if [ -n "$last_stow" ]; then
   jq -n --argjson last_stow "$last_stow" --argjson asked "$asked" --argjson fired "$fired" \
-    --argjson offer "$offer" \
-    '{last_stow:$last_stow, asked:$asked, fired:$fired} + (if $offer == null then {} else {offer:$offer} end)' \
+    --argjson offer "$offer" --argjson daily "$daily_record" \
+    '{last_stow:$last_stow, asked:$asked, fired:$fired} + (if $offer == null then {} else {offer:$offer} end)
+      + (if $daily == null then {} else {daily:$daily} end)' \
     > "$tmp" || { rm -f "$tmp"; exit 0; }
 else
   jq -n --argjson asked "$asked" --argjson fired "$fired" --argjson offer "$offer" \
-    '{asked:$asked, fired:$fired} + (if $offer == null then {} else {offer:$offer} end)' \
+    --argjson daily "$daily_record" \
+    '{asked:$asked, fired:$fired} + (if $offer == null then {} else {offer:$offer} end)
+      + (if $daily == null then {} else {daily:$daily} end)' \
     > "$tmp" || { rm -f "$tmp"; exit 0; }
 fi
 mv -f "$tmp" "$state_path" || { rm -f "$tmp"; exit 0; }
