@@ -393,6 +393,7 @@ cat > "$SEND" <<'SEND_EOF'
 printf '%s\n' "$3" >> "$SEND_LOG"
 case "$3" in
   /clear)
+    if [ -e "$PROBE_STATE/.wake-queue.lock" ]; then echo queue-locked >> "$SEND_LOG"; fi
     [ -z "${SEND_FAIL_CLEAR:-}" ] || { echo send-failed; exit 0; }
     [ -n "${SEND_NO_REKEY:-}" ] || printf '%s\n' "$NEW_SID" > "$PROBE_STATE/.lock-session" ;;
   *) [ -n "${SEND_NO_DRAIN:-}" ] || printf '%s\t%s\n' "$(date +%s)" "$NEW_SID" > "$PROBE_STATE/.helm-refresh-drained" ;;
@@ -436,10 +437,12 @@ test_daily_clears_drains_and_finishes() {
   grep -q $'\tfinished\t.*new_sid='"$NEW_SID"'.*drained=' "$log" \
     || fail "the daily refresh did not finish on the fresh session's drain: $(cat "$log")"
   grep -qx /clear "$CASE_HOME/sent" || fail "no /clear was sent: $(cat "$CASE_HOME/sent")"
+  grep -qx queue-locked "$CASE_HOME/sent" || fail "the daily /clear was sent without the wake queue lock held"
+  [ ! -e "$CASE_STATE/.wake-queue.lock" ] || fail "the owner left the wake queue lock behind"
   grep -rqF 'bin/fm-helm-refresh.sh drain' "$CASE_STATE/operational-inbox" \
     || fail "the doorbell's record did not ask for the drain: $(cat "$CASE_STATE"/operational-inbox/*.msg 2>/dev/null)"
   [ ! -e "$CASE_HOME/notified" ] || fail "a good refresh alerted: $(cat "$CASE_HOME/notified")"
-  pass "daily clears an idle helm, rings the doorbell, and finishes once the fresh session drained, with no alert"
+  pass "daily clears an idle helm under the wake queue lock, rings the doorbell, and finishes once the fresh session drained, with no alert"
 }
 
 test_daily_waits_for_a_queued_wake() {

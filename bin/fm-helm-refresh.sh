@@ -89,10 +89,11 @@
 # session, written only by a `drain` whose wake drain exited 0, and was not
 # skipped on a busy queue lock, inside the session that holds the lock. A
 # daily run never types /clear while the durable wake queue holds a row for
-# the main actor (fm_wake_actor_pending_count), read last before the send: it
-# drops its idle proofs and waits inside the same deadline, since the watcher
-# delivers that wake as a fleet turn, and a row appended after that read stays
-# queued for the fresh session's drain. A daily run also gives up when the
+# the main actor (fm_wake_actor_pending_count): it drops its idle proofs and
+# waits inside the same deadline, since the watcher delivers that wake as a
+# fleet turn, and it holds the wake queue lock (state/.wake-queue.lock, at
+# most 10 seconds to take) from its last count through the /clear submit, so
+# no wake is appended ahead of the clear. A daily run also gives up when the
 # stow guard stamps a captain prompt to the session after the daily ask. A
 # /clear submit that reads send-failed pressed no Enter, so it gives up as
 # before /clear. Every outcome is one line in
@@ -332,7 +333,9 @@ fi
 TOKEN=$2
 
 # Every end of this owner is one log line, and it removes only its own records.
+QUEUE_LOCKED=0
 finish() {  # <status> <event> <detail>
+  [ "$QUEUE_LOCKED" = 0 ] || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; QUEUE_LOCKED=0; }
   log "$2" "token=$TOKEN $3"
   [ "$(pending_field token)" != "$TOKEN" ] || rm -f "$PENDING" "$STATE/.helm-refresh-last-prompt"
   [ "$(cut -f1 "$OWNER" 2>/dev/null)" != "$$" ] || rm -f "$OWNER"
@@ -518,12 +521,19 @@ while :; do
       [ -z "$why" ] || finish 1 gave-up "$why; nothing was typed"
       if pane_ready && [ -z "$(prompt_since "$proof_at")" ]; then
         [ "$SECONDS" -lt "$deadline" ] || finish 1 gave-up "the turn did not end within ${WAIT}s; nothing was typed"
-        # The queue is read last, as close to the send as the loop allows; a
-        # row appended after it stays queued for the fresh session's drain.
-        if [ "$MODE" = daily ] && wakes_waiting; then
-          proofs=0
-          sleep "$POLL"
-          continue
+        # A daily clear holds the wake queue lock from this last count through
+        # the /clear submit, so no wake can be appended ahead of the clear.
+        if [ "$MODE" = daily ]; then
+          fm_lock_acquire_wait_max "$FM_WAKE_QUEUE_LOCK" 10 \
+            || finish 1 gave-up "the wake queue lock stayed busy; nothing was typed"
+          QUEUE_LOCKED=1
+          if wakes_waiting; then
+            fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+            QUEUE_LOCKED=0
+            proofs=0
+            sleep "$POLL"
+            continue
+          fi
         fi
         break
       fi
@@ -535,6 +545,7 @@ while :; do
   sleep "$POLL"
 done
 verdict=$(send_submit "/clear" 2>/dev/null) || verdict=unconfirmed
+[ "$QUEUE_LOCKED" = 0 ] || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; QUEUE_LOCKED=0; }
 # send-failed means the backend pressed no Enter, so nothing was submitted.
 [ "$verdict" != send-failed ] || finish 1 gave-up "the /clear submit read send-failed; nothing was submitted"
 log typed "token=$TOKEN sid=$SID mode=$MODE submit=$verdict"
