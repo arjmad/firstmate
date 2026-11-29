@@ -417,6 +417,10 @@ run_daily() {
   shift
   prepare_daily_case "$name"
   [ -z "${DAILY_QUEUE_FIRST:-}" ] || queue_wake
+  # DAILY_LOCK_HOLDER=<pid>: the wake queue lock is held by that live process.
+  if [ -n "${DAILY_LOCK_HOLDER:-}" ]; then
+    mkdir "$CASE_STATE/.wake-queue.lock" && printf '%s\n' "$DAILY_LOCK_HOLDER" > "$CASE_STATE/.wake-queue.lock/pid"
+  fi
   [ -n "${DAILY_NO_NOTIFY:-}" ] || printf 'notify_command=%s --subject helm\n' "$NOTIFY" >> "$CASE_CONFIG/stow-guard"
   yes idle | head -n 400 > "$CASE_HOME/seq"
   run_as_session daily FM_HELM_REFRESH_WAIT=30 FM_HELM_REFRESH_POLL=1 FM_HELM_REFRESH_CLEAR_WAIT=2 \
@@ -485,6 +489,20 @@ test_daily_gives_up_before_clear() {
   wait_until 40 owner_finished || fail "the owner never finished after a late captain prompt: $(cat "$log")"
   grep -q $'\tgave-up\t.*the captain sent a prompt after the daily /stow began; nothing was typed' "$log" \
     || fail "a late captain prompt did not stop the owner: $(cat "$log")"
+
+  # A captain prompt that lands while the owner waits for the wake queue lock
+  # is seen once it holds the lock.
+  sleep 60 &
+  SESSIONS+=("$!")
+  DAILY_LOCK_HOLDER=$! run_daily daily-captain-during-lock FM_HELM_REFRESH_WAIT=60
+  log="$CASE_STATE/.helm-refresh.log"
+  sleep 3
+  printf '%s\t%s\n' "$(date +%s)" "$SID" > "$CASE_STATE/.helm-refresh-last-captain"
+  rm -rf "$CASE_STATE/.wake-queue.lock"
+  wait_until 40 owner_finished || fail "the owner never finished after the lock freed: $(cat "$log")"
+  grep -q $'\tgave-up\t.*the captain sent a prompt after the daily /stow began; nothing was typed' "$log" \
+    || fail "a captain prompt during the lock wait did not stop the owner: $(cat "$log")"
+  ! grep -qx /clear "$CASE_HOME/sent" 2>/dev/null || fail "the owner sent /clear after a captain prompt during the lock wait"
 
   # A /clear the backend never submitted is a give-up, with no typed line and no alert.
   run_daily daily-send-failed SEND_FAIL_CLEAR=1

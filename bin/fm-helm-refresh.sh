@@ -514,6 +514,14 @@ while :; do
     proofs=$((proofs + 1))
     [ "$proofs" -gt 1 ] || proof_at=$probe_at
     if [ "$proofs" -ge 2 ]; then
+      # A daily clear takes the wake queue lock first and holds it through
+      # the /clear submit, so no wake can be appended ahead of the clear and
+      # every check below sees the state at the moment of typing.
+      if [ "$MODE" = daily ]; then
+        fm_lock_acquire_wait_max "$FM_WAKE_QUEUE_LOCK" 10 \
+          || finish 1 gave-up "the wake queue lock stayed busy; nothing was typed"
+        QUEUE_LOCKED=1
+      fi
       # One last check at the moment of typing, so a draft or question that
       # arrived after the second proof, or a deadline it crossed, still types
       # nothing, while a fleet wake there waits as above.
@@ -521,22 +529,16 @@ while :; do
       [ -z "$why" ] || finish 1 gave-up "$why; nothing was typed"
       if pane_ready && [ -z "$(prompt_since "$proof_at")" ]; then
         [ "$SECONDS" -lt "$deadline" ] || finish 1 gave-up "the turn did not end within ${WAIT}s; nothing was typed"
-        # A daily clear holds the wake queue lock from this last count through
-        # the /clear submit, so no wake can be appended ahead of the clear.
-        if [ "$MODE" = daily ]; then
-          fm_lock_acquire_wait_max "$FM_WAKE_QUEUE_LOCK" 10 \
-            || finish 1 gave-up "the wake queue lock stayed busy; nothing was typed"
-          QUEUE_LOCKED=1
-          if wakes_waiting; then
-            fm_lock_release "$FM_WAKE_QUEUE_LOCK"
-            QUEUE_LOCKED=0
-            proofs=0
-            sleep "$POLL"
-            continue
-          fi
+        if [ "$MODE" != daily ] || ! wakes_waiting; then
+          break
         fi
-        break
+        fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+        QUEUE_LOCKED=0
+        proofs=0
+        sleep "$POLL"
+        continue
       fi
+      [ "$QUEUE_LOCKED" = 0 ] || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; QUEUE_LOCKED=0; }
       retry_or_give_up "the pane stopped reading idle and empty just before /clear"
     fi
   elif [ "$proofs" -gt 0 ]; then
