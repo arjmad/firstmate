@@ -59,8 +59,6 @@
 #     writes with daily=1, shows no captain prompt to this session at or after
 #     the daily ask (it may be unanswered) or within FM_HELM_REFRESH_DAILY_QUIET
 #     seconds (default 1800);
-#   - the durable wake queue holds no row for the main actor
-#     (fm_wake_actor_pending_count), so no wake is unacknowledged;
 #   - state/.helm-refresh.log records no daily /clear within
 #     FM_HELM_REFRESH_DAILY_COOLDOWN seconds (default 72000), so it runs at
 #     most once a day.
@@ -89,9 +87,11 @@
 # digest and runs `drain`. It then waits up to FM_HELM_REFRESH_DRAIN_WAIT
 # seconds (default 900) for state/.helm-refresh-drained to name the new
 # session, written only by a `drain` whose wake drain exited 0 inside the
-# session that holds the lock. A daily request also waits, before /clear,
-# while a wake is queued for the main actor, dropping its idle proofs, since
-# the watcher delivers that wake as a fleet turn. Every outcome is one line in
+# session that holds the lock. A daily run never types /clear while the
+# durable wake queue holds a row for the main actor (fm_wake_actor_pending_count),
+# so no wake is unacknowledged at the clear: it drops its idle proofs and
+# waits inside the same deadline, since the watcher delivers that wake as a
+# fleet turn. Every outcome is one line in
 # state/.helm-refresh.log. Any stop before /clear leaves the session exactly
 # as it was, so Claude's own compaction stays the fallback.
 #
@@ -288,7 +288,6 @@ if [ "$1" = request ] || [ "$1" = daily ]; then
       [ $(( $(date +%s) - captain_at )) -ge "$DAILY_QUIET" ] \
         || refuse "the captain sent a prompt less than ${DAILY_QUIET}s ago"
     fi
-    ! wakes_waiting || refuse "a queued wake is not acknowledged yet"
     last_daily=$(awk -F '\t' '$2 == "typed" && $3 ~ /(^| )mode=daily( |$)/ { t = $1 } END { print t }' "$LOG" 2>/dev/null)
     case "$last_daily" in ''|*[!0-9]*) last_daily=0 ;; esac
     [ $(( $(date +%s) - last_daily )) -ge "$DAILY_COOLDOWN" ] \
@@ -562,6 +561,7 @@ log doorbell "token=$TOKEN new_sid=$new_sid doorbell=$kicked"
 
 # The fresh session proves it works by draining once under the same lock.
 drain_deadline=$((SECONDS + DRAIN_WAIT))
+drained_sid=
 while [ "$SECONDS" -lt "$drain_deadline" ]; do
   lock_held || fail_after_clear "new_sid=$new_sid; the session lock moved to another process before the fresh session drained"
   IFS=$'\t' read -r drained_at drained_sid 2>/dev/null < "$DRAINED" || drained_at=

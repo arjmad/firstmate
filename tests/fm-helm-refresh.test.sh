@@ -366,10 +366,6 @@ test_daily_refusals() {
   printf '%s\t%s\n' "$((now - 100))" "$SID" > "$CASE_STATE/.helm-refresh-last-captain"
   assert_daily_refused "a recent captain prompt" "less than 1800s ago"
 
-  prepare_daily_case daily-wake
-  queue_wake
-  assert_daily_refused "a queued wake" "a queued wake is not acknowledged yet"
-
   prepare_daily_case daily-once-a-day
   printf '%s\ttyped\ttoken=x sid=y mode=daily submit=empty\n' "$((now - 7200))" > "$CASE_STATE/.helm-refresh.log"
   assert_daily_refused "a daily clear two hours ago" "less than 72000s ago"
@@ -382,7 +378,7 @@ test_daily_refusals() {
   prepare_daily_case daily-not-typed
   printf 'tokens=1000\nrestart=1\ndaily=1\n' > "$CASE_CONFIG/stow-guard"
   assert_refused "a daily ask to request" "no /stow the captain typed made a restart offer to this session"
-  pass "daily refuses without daily=1, its own fresh ask, outside away mode, and while a question, a captain prompt, a queued wake or today's clear stands"
+  pass "daily refuses without daily=1, its own fresh ask, outside away mode, and while a question, a captain prompt or today's clear stands"
 }
 
 # A send for FM_HELM_REFRESH_SEND that plays the session: /clear re-keys
@@ -410,11 +406,12 @@ NEW_SID=99999999-8888-7777-6666-555555555555
 
 # run_daily <name> [env assignments...]: a granted daily request whose pane
 # always reads idle, played by the fake send. DAILY_NO_NOTIFY=1 leaves the
-# notify_command line out.
+# notify_command line out; DAILY_QUEUE_FIRST=1 queues a wake before the request.
 run_daily() {
   local name=$1 rc=0
   shift
   prepare_daily_case "$name"
+  [ -z "${DAILY_QUEUE_FIRST:-}" ] || queue_wake
   [ -n "${DAILY_NO_NOTIFY:-}" ] || printf 'notify_command=%s --subject helm\n' "$NOTIFY" >> "$CASE_CONFIG/stow-guard"
   yes idle | head -n 400 > "$CASE_HOME/seq"
   run_as_session daily FM_HELM_REFRESH_WAIT=30 FM_HELM_REFRESH_POLL=1 FM_HELM_REFRESH_CLEAR_WAIT=2 \
@@ -451,7 +448,24 @@ test_daily_waits_for_a_queued_wake() {
   : > "$CASE_STATE/.wake-queue"
   wait_until 40 owner_finished || fail "the owner never finished after the wake cleared: $(cat "$log")"
   grep -q $'\tfinished\t' "$log" || fail "the daily refresh did not go on once the wake was acknowledged: $(cat "$log")"
-  pass "daily waits, without giving up, while a wake is queued, and clears once it is acknowledged"
+
+  # A wake already queued when the daily request runs is waited for, too.
+  DAILY_QUEUE_FIRST=1 run_daily daily-wake-first FM_HELM_REFRESH_WAIT=60
+  log="$CASE_STATE/.helm-refresh.log"
+  grep -q $'\trequested\t' "$log" || fail "a queued wake refused the daily request: $(cat "$ERR")"
+  sleep 4
+  ! grep -q $'\ttyped\t' "$log" || fail "daily typed /clear over a wake queued before the request: $(cat "$log")"
+  : > "$CASE_STATE/.wake-queue"
+  wait_until 40 owner_finished || fail "the owner never finished after the earlier wake cleared: $(cat "$log")"
+  grep -q $'\tfinished\t' "$log" || fail "the daily refresh did not go on once the earlier wake was acknowledged: $(cat "$log")"
+
+  # A wake that is never acknowledged ends in a give-up with nothing typed.
+  DAILY_QUEUE_FIRST=1 run_daily daily-wake-stuck FM_HELM_REFRESH_WAIT=4
+  log="$CASE_STATE/.helm-refresh.log"
+  wait_until 40 owner_finished || fail "the owner never finished with a stuck wake: $(cat "$log")"
+  grep -q $'\tgave-up\t.*did not end within 4s; nothing was typed' "$log" || fail "a stuck wake did not end in a give-up: $(cat "$log")"
+  ! grep -q $'\ttyped\t' "$log" || fail "daily typed /clear over a stuck wake: $(cat "$log")"
+  pass "daily never types /clear while a wake is queued, before or after the request, and clears once it is acknowledged"
 }
 
 test_failure_after_clear_keeps_the_session_and_alerts_once() {

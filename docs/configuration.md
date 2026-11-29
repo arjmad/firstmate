@@ -1638,7 +1638,8 @@ The refreshed session proves it works by running `bin/fm-helm-refresh.sh drain`,
 With `daily=1`, the helm also starts fresh once a day without asking: the guard's age ask, which comes once a day, becomes the daily pass.
 It waits until the captain has sent the primary nothing for 30 minutes, and records the daily pass for that session.
 When that pass's receipt says reset-safe, the primary runs `bin/fm-helm-refresh.sh daily`, which clears the session as above.
-The daily refresh refuses, and the session keeps its context, while a captain question is open, after a captain prompt during the pass or within 30 minutes, while a wake is queued and not acknowledged, in away mode, or when it already ran in the last 20 hours.
+The daily refresh refuses, and the session keeps its context, while a captain question is open, after a captain prompt during the pass or within 30 minutes, in away mode, or when it already ran in the last 20 hours.
+It never clears while a wake is queued and not acknowledged: it waits for that wake's turn to end, and gives up with nothing typed when the turn does not end within the refresh's wait.
 It needs neither `restart=1` nor a typed `/stow`, and `restart=1` alone never starts it.
 Because `/clear` keeps the process, the lock, and the Remote Control session, the captain sees the same Remote Control entry each morning with its conversation reset, and the app's session list does not grow.
 Open calls, held rows, and work carry over through the backlog, which the fresh session reads in its startup digest.
