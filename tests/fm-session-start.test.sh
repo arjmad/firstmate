@@ -1206,6 +1206,8 @@ EOF
 
   assert_contains "$out" "Do NOT re-read any of them after reading this digest" \
     "the read-once contract lost its core instruction"
+  assert_contains "$out" "bin/fm-tasks-axi.sh list --state held --kind idea --fields blocked_by,hold_kind,hold_reason,hold_until" \
+    "the read-once contract does not name the command that reads live idea calls in full"
   assert_contains "$out" "STARTUP TRUNCATED banner named the stage that would have printed it" \
     "the read-once contract does not void itself for a stage that never ran"
   assert_contains "$out" "The READ-ONCE CONTRACT" \
@@ -3149,6 +3151,8 @@ tasks[1]{id,state,kind,repo,title,blocked_by,hold_kind,hold_reason,hold_until}:
   assert_not_contains "$reemit" "counted ready rows, by kind" "a re-emit still counted ready rows by kind"
   assert_contains "$reemit" "(listed 0 of 6 ready queued item(s)" "a re-emit dropped the ready total"
   assert_contains "$reemit" "This re-emit prints in full" "a re-emit did not print its own read-once contract"
+  assert_contains "$reemit" "live idea call as id and title only; bin/fm-tasks-axi.sh list --state held --kind idea --fields blocked_by,hold_kind,hold_reason,hold_until" \
+    "the re-emit read-once contract does not say live idea calls are shortened or name the command"
   assert_not_contains "$reemit" "Everything below is printed in full for this session start" \
     "a re-emit kept the full start's read-once contract"
   [ "${#reemit}" -lt "${#full}" ] || fail "the re-emit (${#reemit} bytes) is not shorter than the full start (${#full} bytes)"
