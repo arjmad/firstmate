@@ -93,6 +93,13 @@ resolve_provider() {
   fm_procevent_source_id_valid "$CANONICAL_SOURCE_ID" || die "source id is not path-safe: $CANONICAL_SOURCE_ID"
 }
 
+# An agy watch reads agy, which runs only in API-key mode (bin/fm-quota-axi-lib.sh
+# fm_agy_api_key_mode), so arm and poll refuse it; retire still accepts it.
+refuse_agy_watch() {
+  [ "$PROVIDER" = agy ] || return 0
+  fm_agy_api_key_mode "$CONFIG" || die "agy runs only in API-key mode, never on a consumer Google sign-in; no agy quota watch (docs/verification/agy.md)"
+}
+
 positive_number() {
   local n=${1-}
   local LC_ALL=C
@@ -221,6 +228,7 @@ cmd_arm() {
     esac
   done
   resolve_provider "$PROVIDER"
+  refuse_agy_watch
   fm_quota_axi_compatible 5 >/dev/null 2>&1 || die "quota-axi is missing or below the compatibility floor"
   local timeout
   timeout=$(perl -e 'print int($ARGV[0] * 0.8 + 0.5)' "$interval") || timeout=30
@@ -251,6 +259,7 @@ cmd_poll() {
   valid_percent "$threshold" || die "--threshold needs a percent 0-100"
   [ -z "$timeout" ] || positive_int "$timeout" || die "--timeout needs a positive integer"
   resolve_provider "$PROVIDER"
+  refuse_agy_watch
   local json detail status polls=0 consecutive_failures=0 read_rc detail_msg
   while :; do
     polls=$((polls + 1))

@@ -26,12 +26,13 @@ Google's Antigravity terms, section 6, read 2026-11-29 at `antigravity.google/te
 Google's Antigravity FAQ, read 2026-11-29 at `antigravity.google/docs/faq`: "Wrapping `agy` inside third-party coding agents or applications ... is not supported under consumer plans", and a third-party agent should use "a Gemini Enterprise or Google AI Studio API key".
 Every adapter fact in this record was established on a consumer sign-in before the rule, and none has been re-verified in API-key mode.
 
-Enforcement is default-off and deterministic: `fm_agy_api_key_mode` in `bin/fm-quota-axi-lib.sh` holds only when the home declares `config/agy-api-key-mode` or a non-empty `FM_AGY_API_KEY_MODE` opens it, and nothing verifies that declaration.
+Enforcement is default-off and deterministic: `fm_agy_api_key_mode` in `bin/fm-quota-axi-lib.sh` holds only when the home declares `config/agy-api-key-mode` or `FM_AGY_API_KEY_MODE` is 1, on, true, or yes; any other non-empty value closes it, file or not, and nothing verifies that declaration.
 Without it, `bin/fm-spawn.sh` refuses any agy launch before pane creation, `bin/fm-dispatch-resolve.sh` marks every agy candidate not eligible (including under `shared_quota`), the single-provider quota table omits agy, `bin/fm-capacity.sh` makes no `quota-provider agy` read, and every all-provider quota read (`bin/fm-quota-snapshot.sh`, `bin/fm-procevent-quota.sh`) passes an explicit `--provider` list without agy.
 That last point matters most, because quota-axi has no exclude flag and its bare read runs agy itself whenever agy is on `PATH`.
 The primary session's own agy launch does not go through `bin/fm-spawn.sh`, and a raw launch command such as `--harness 'env agy ...'` does not resolve to the agy harness, so neither is gated here; either one on a consumer sign-in breaks the rule.
 The two live guards, `tests/fm-agy-signals-live-e2e.test.sh` and `tests/fm-agy-primary-live-e2e.test.sh`, skip outside API-key mode even under `FM_LIVE=1`.
-A quota poll that was already running before this gate landed keeps its old read loop until it fires or is retired, so re-arm it after the update.
+A quota poll that was already running before this gate landed keeps its old read loop until it fires or is retired, so re-arm it after the update; `bin/fm-procevent-quota.sh` refuses to arm or poll an agy watch outside API-key mode, so retire one without re-arming it.
+A rule `floor` that names agy escalates with that reason outside API-key mode, because no snapshot carries an agy row.
 
 Verified 2026-11-29 with the real quota-axi 0.1.68 on Linux and a stand-in `agy` first on `PATH` that appends each of its invocations to `agy-calls.log`; each block starts from an empty log:
 

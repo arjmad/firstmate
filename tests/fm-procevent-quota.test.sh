@@ -517,4 +517,15 @@ FM_AGY_API_KEY_MODE=1 QUOTA_AXI_ARGS="$ARGS" QUOTA_AXI_COUNT="$COUNT" PATH="$FAK
 [ "$(head -1 "$ARGS")" = '--json' ] || fail "API-key mode did not keep the poll read bare: $(cat "$ARGS")"
 ok "the poll never names agy unless the home declares API-key mode"
 
+for sub in arm poll; do
+  rm -f "$COUNT" "$ARGS"
+  rc=0
+  out=$(QUOTA_AXI_ARGS="$ARGS" QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" \
+    "$BIN/fm-procevent-quota.sh" "$sub" --interval 0.01 --threshold 10 --provider agy 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "$sub --provider agy should refuse outside API-key mode"
+  printf '%s\n' "$out" | grep -Fq 'agy runs only in API-key mode' || fail "$sub --provider agy lacked its reason: $out"
+  [ ! -s "$ARGS" ] || fail "$sub --provider agy read quota: $(cat "$ARGS")"
+done
+ok "an agy quota watch refuses to arm or poll outside API-key mode"
+
 printf '# all fm-procevent-quota tests passed\n'

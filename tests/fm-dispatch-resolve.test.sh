@@ -1320,6 +1320,15 @@ printf '%s\n' '{"shared_quota":true,"rules":[{"when":"Agy work.","use":{"harness
 reset_log
 TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
 assert_not_contains "$out" '  profile:' "an agy-only shared-quota rule emits no profile"
+# A narrowed snapshot carries no agy row, so an agy rule floor cannot be read.
+printf '%s\n' '{"rules":[{"when":"Agy work.","floor":{"provider":"agy","scope":"all_models","min_percent":20},"use":{"harness":"claude"}}]}' > "$RULES"
+cp "$QUOTA" "$QUOTA.with-agy"
+jq '.providers |= map(select(.provider != "agy"))' "$QUOTA.with-agy" > "$QUOTA"
+reset_log
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+cp "$QUOTA.with-agy" "$QUOTA"
+assert_contains "$out" 'reason: rule rule_1 floor names agy, which runs only in API-key mode' "an agy rule floor escalates with its reason outside API-key mode"
+assert_not_contains "$out" '  profile:' "an agy rule floor emits no profile outside API-key mode"
 pass "the resolver never picks agy outside API-key mode"
 
 # A home that declares API-key mode measures and ranks agy as any provider.
