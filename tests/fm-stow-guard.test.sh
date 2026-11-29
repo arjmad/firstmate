@@ -365,6 +365,15 @@ test_daily_age_ask_records_the_daily_pass() {
   printf '90000\t%s\n' "$PROMPT_SID" > "$CASE_STATE/.helm-refresh-last-captain"
   invoke_stop_as_session "$(daily_stop_payload)" FM_STOW_GUARD_NOW=100000
   assert_block "the daily ask after the quiet window" "daily pass"
+  # A captain who never goes quiet holds it at most 6 hours past the age line;
+  # then the plain age ask fires, with no daily record.
+  prepare_daily_case daily-never-quiet
+  printf '199000\t%s\n' "$PROMPT_SID" > "$CASE_STATE/.helm-refresh-last-captain"
+  invoke_stop_as_session "$(daily_stop_payload)" FM_STOW_GUARD_NOW=200000
+  assert_block "the plain age ask past the quiet bound" "older than 24h"
+  ! grep -q 'daily pass' "$OUT" || fail "the bounded ask was a daily one: $(cat "$OUT")"
+  jq -e '(has("daily") | not) and .asked == 200000' "$CASE_STATE/.stow-guard.json" >/dev/null \
+    || fail "the bounded plain ask recorded a daily pass or kept its clock: $(cat "$CASE_STATE/.stow-guard.json")"
 
   # Another session's stop, or a home without daily=1, gets the plain age ask.
   prepare_daily_case daily-other-session

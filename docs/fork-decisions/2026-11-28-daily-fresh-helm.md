@@ -8,7 +8,8 @@ The process, its session lock and its parked supervision never stop, so the rule
 A relaunch would need a lock handover between two live processes, a launch command from the `~/nix` launcher outside this repository, and a way to archive the old Remote Control entry, which Claude Code documents only in the web UI; a stale login (the main login renewal is due 2026-12-03 while he travels) could then leave no helm.
 The cost of this choice: the app shows no new entry each morning, only the same entry cleared, and a stale login is caught after the clear (no drain record within 15 minutes, then one alert), not before it; the old context is gone by then, which the reset-safe receipt makes safe.
 The daily refresh refuses while a captain question is open, after a captain prompt during the pass or within 30 minutes, in away mode, or within 20 hours of the last daily clear, and it never types `/clear` while a wake is queued, waiting for that wake's turn instead, because a wake often lands during the pass itself; the "stow left an exception" rule rests on the stow skill's receipt, the one check that is the helm's own word.
-Any failure after `/clear` is typed sends the captain one alert through the new `notify_command` line, and the typed path gains the same drain proof and alert.
+Any failure after `/clear` is typed, including a submit that pressed no Enter but may have left `/clear` in the composer, or a signal that stops the refresh, sends the captain one alert through the new `notify_command` line, and the typed path gains the same drain proof and alert.
+When the captain is never quiet for 30 minutes within 6 hours of the age line, the guard falls back to its plain age ask, so the daily wait never costs the full `/stow`.
 It ships off: the main firstmate turns it on per home by adding `daily=1` and `notify_command=<command>` to `config/stow-guard`.
 No upstream proposal yet, for the same reason as the records it amends.
 

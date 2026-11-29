@@ -1637,6 +1637,7 @@ The refreshed session proves it works by running `bin/fm-helm-refresh.sh drain`,
 
 With `daily=1`, the helm also starts fresh once a day without asking: the guard's age ask, which comes once a day, becomes the daily pass.
 It waits until the captain has sent the primary nothing for 30 minutes, and records the daily pass for that session.
+When no quiet spell comes within 6 hours of the age line, the plain age ask fires instead, so the full `/stow` is never skipped, and the daily refresh waits for the next day.
 When that pass's receipt says reset-safe, the primary runs `bin/fm-helm-refresh.sh daily`, which clears the session as above.
 The daily refresh refuses, and the session keeps its context, while a captain question is open, after a captain prompt during the pass or within 30 minutes, in away mode, or when it already ran in the last 20 hours.
 It never clears while a wake is queued and not acknowledged: it waits for that wake's turn to end, and gives up with nothing typed when the turn does not end within the refresh's wait.

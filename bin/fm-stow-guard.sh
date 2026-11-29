@@ -53,7 +53,9 @@
 # daily`, which owns every check after it. For that session the age ask also
 # waits while state/.helm-refresh-last-captain shows a captain prompt for it
 # within FM_HELM_REFRESH_DAILY_QUIET seconds (default 1800), so the daily pass
-# lands in a quiet spell. A daily record is carried through like the offer.
+# lands in a quiet spell; 6 hours past the age line it gives the plain age ask
+# instead, so the full pass is never lost to a busy day. A daily record is
+# carried through like the offer.
 #
 # With restart=1, `fm-stow-guard.sh prompt` is the one writer of that offer:
 # it records offer:{sid, at} for the session, and changes nothing else in the
@@ -409,13 +411,14 @@ elif [ "$saves_readable" -eq 1 ] && [ -z "$last_stow" ]; then
   last_stow=$now
 elif [ "$saves_readable" -eq 1 ] && [ "$tokens" -lt "$threshold" ] \
     && [ $((now - last_stow)) -ge "$max_age" ] && [ $((now - asked)) -ge 3600 ]; then
-  if daily_session; then
-    # The daily pass waits for a quiet spell, and records its daily ask.
-    if ! captain_recent; then
-      reason="fm-stow-guard: the last full /stow is older than ${hours}h, and this is the daily pass that can start the helm fresh."
-      reason="$reason Run the /stow skill now (full pass, no argument); its receipt says what follows, then continue the turn you were in."
-      daily_record=$(jq -nc --arg sid "$sid" --argjson at "$now" '{sid:$sid, at:$at}') || exit 0
-    fi
+  # The daily pass waits for a quiet spell, at most 6 hours past the age
+  # line, and records its daily ask; past that bound, the plain ask fires.
+  if daily_session && ! captain_recent; then
+    reason="fm-stow-guard: the last full /stow is older than ${hours}h, and this is the daily pass that can start the helm fresh."
+    reason="$reason Run the /stow skill now (full pass, no argument); its receipt says what follows, then continue the turn you were in."
+    daily_record=$(jq -nc --arg sid "$sid" --argjson at "$now" '{sid:$sid, at:$at}') || exit 0
+  elif daily_session && [ $((now - last_stow)) -lt $((max_age + 21600)) ]; then
+    :
   else
     reason="fm-stow-guard: the last full /stow is older than ${hours}h."
     reason="$reason Run the /stow skill now (full pass, no argument), then continue the turn you were in."

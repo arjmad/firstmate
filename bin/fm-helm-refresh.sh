@@ -86,8 +86,8 @@
 # rings one record-backed watcher doorbell so the fresh session reads its
 # digest and runs `drain`. It then waits up to FM_HELM_REFRESH_DRAIN_WAIT
 # seconds (default 900) for state/.helm-refresh-drained to name the new
-# session, written only by a `drain` whose wake drain exited 0, and was not
-# skipped on a busy queue lock, inside the session that holds the lock. A
+# session, written only by a `drain` run inside the session that holds the
+# lock whose wake drain was not skipped on a busy queue lock. A
 # daily run never types /clear while the durable wake queue holds a row for
 # the main actor (fm_wake_actor_pending_count): it drops its idle proofs and
 # waits inside the same deadline, since the watcher delivers that wake as a
@@ -96,14 +96,16 @@
 # no wake is appended ahead of the clear. A daily run also gives up when the
 # stow guard stamps a captain prompt to the session after the daily ask. A
 # /clear submit that reads send-failed pressed no Enter, so it gives up as
-# before /clear. Every outcome is one line in
+# before /clear when the pane still proves idle with an empty composer, and
+# otherwise counts as a failure after /clear. Every outcome is one line in
 # state/.helm-refresh.log. Any stop before /clear leaves the session exactly
 # as it was, so Claude's own compaction stays the fallback.
 #
 # Because /clear runs inside the same process, the helm never exits: a stale
 # login or a fresh session that never drains leaves the same process in its
 # pane, never no helm. Every failure after /clear is typed (no re-key, an
-# unconfirmed doorbell, no drain record in time, or the lock moving) sends the
+# unconfirmed doorbell, no drain record in time, the lock moving, or a signal
+# stopping the owner) sends the
 # captain one alert through config/stow-guard's notify_command=<command> line,
 # which takes the message as its last argument (the same contract as
 # docs/configuration.md "Account drain"); with no such line the log says so.
@@ -228,11 +230,13 @@ fi
 
 if [ "$1" = drain ]; then
   rc=0
-  out=$("$SCRIPT_DIR/fm-wake-drain.sh") || rc=$?
+  # FM_HELM_REFRESH_WAKE_DRAIN is a test seam that stands in for the wake drain.
+  out=$("${FM_HELM_REFRESH_WAKE_DRAIN:-$SCRIPT_DIR/fm-wake-drain.sh}") || rc=$?
   printf '%s\n' "$out"
-  # Only a drain that ran to the end inside the lock holder proves the fresh
-  # session is working; one skipped on a busy queue lock did not drain.
-  if [ "$rc" -eq 0 ] && ! grep -q '^WAKE DRAIN SKIPPED' <<<"$out" \
+  # A drain the lock holder ran proves the fresh session is working, even one
+  # whose exit reports a later section's error (its output says so); one
+  # skipped on a busy queue lock did not drain.
+  if ! grep -q '^WAKE DRAIN SKIPPED' <<<"$out" \
     && fm_session_lock_owned_by_self "$STATE"; then
     sid=$(cat "$STATE/.lock-session" 2>/dev/null) || sid=
     if [ -n "$sid" ] && tmp=$(mktemp "$DRAINED.XXXXXX" 2>/dev/null); then
@@ -548,9 +552,16 @@ while :; do
 done
 verdict=$(send_submit "/clear" 2>/dev/null) || verdict=unconfirmed
 [ "$QUEUE_LOCKED" = 0 ] || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; QUEUE_LOCKED=0; }
-# send-failed means the backend pressed no Enter, so nothing was submitted.
-[ "$verdict" != send-failed ] || finish 1 gave-up "the /clear submit read send-failed; nothing was submitted"
+# send-failed means the backend pressed no Enter. With the pane still idle and
+# its composer empty nothing was submitted; otherwise /clear may sit in the
+# composer, which is a failure after typing.
+if [ "$verdict" = send-failed ]; then
+  pane_ready && finish 1 gave-up "the /clear submit read send-failed and the composer is empty; nothing was submitted"
+  fail_after_clear "the /clear submit read send-failed and the composer is not proven empty; /clear may still sit in the helm's composer"
+fi
 log typed "token=$TOKEN sid=$SID mode=$MODE submit=$verdict"
+# From here a signal is a failure after /clear, too.
+trap 'fail_after_clear "the refresh owner was stopped by a signal after /clear was typed"' TERM INT HUP
 
 # The re-key below is the proof that /clear ran, so an ambiguous submit
 # verdict still waits for it rather than giving up on a session that cleared.

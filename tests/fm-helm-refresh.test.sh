@@ -361,6 +361,7 @@ test_daily_refusals() {
   assert_daily_refused "an open question" "a captain question is open"
 
   prepare_daily_case daily-captain-after
+  write_daily "$SID" "$now"
   printf '%s\t%s\n' "$((now + 1))" "$SID" > "$CASE_STATE/.helm-refresh-last-captain"
   assert_daily_refused "a captain prompt after the ask" "so it may be unanswered"
 
@@ -386,7 +387,8 @@ test_daily_refusals() {
 # A send for FM_HELM_REFRESH_SEND that plays the session: /clear re-keys
 # state/.lock-session to NEW_SID unless SEND_NO_REKEY is set, and the doorbell
 # runs the drain record as the fresh session would unless SEND_NO_DRAIN is
-# set. SEND_FAIL_CLEAR makes /clear read send-failed, as when no Enter went in. Every text it gets is appended to SEND_LOG.
+# set. SEND_FAIL_CLEAR makes /clear read send-failed, as when no Enter went in;
+# SEND_FAIL_CLEAR=draft also leaves the pane reading busy, as a typed /clear would. Every text it gets is appended to SEND_LOG.
 SEND="$FAKEBIN/fake-send"
 cat > "$SEND" <<'SEND_EOF'
 #!/usr/bin/env bash
@@ -394,7 +396,12 @@ printf '%s\n' "$3" >> "$SEND_LOG"
 case "$3" in
   /clear)
     if [ -e "$PROBE_STATE/.wake-queue.lock" ]; then echo queue-locked >> "$SEND_LOG"; fi
-    [ -z "${SEND_FAIL_CLEAR:-}" ] || { echo send-failed; exit 0; }
+    if [ -n "${SEND_FAIL_CLEAR:-}" ]; then
+      # draft: the text stayed in the composer, so the pane reads busy from here.
+      [ "$SEND_FAIL_CLEAR" != draft ] || : > "$PROBE_SEQ"
+      echo send-failed
+      exit 0
+    fi
     [ -n "${SEND_NO_REKEY:-}" ] || printf '%s\n' "$NEW_SID" > "$PROBE_STATE/.lock-session" ;;
   *) [ -n "${SEND_NO_DRAIN:-}" ] || printf '%s\t%s\n' "$(date +%s)" "$NEW_SID" > "$PROBE_STATE/.helm-refresh-drained" ;;
 esac
@@ -508,7 +515,8 @@ test_daily_gives_up_before_clear() {
   run_daily daily-send-failed SEND_FAIL_CLEAR=1
   log="$CASE_STATE/.helm-refresh.log"
   wait_until 40 owner_finished || fail "the owner never finished after send-failed: $(cat "$log")"
-  grep -q $'\tgave-up\t.*read send-failed; nothing was submitted' "$log" || fail "send-failed did not give up: $(cat "$log")"
+  grep -q $'\tgave-up\t.*read send-failed and the composer is empty; nothing was submitted' "$log" \
+    || fail "send-failed did not give up: $(cat "$log")"
   ! grep -q $'\ttyped\t' "$log" || fail "send-failed was logged as typed: $(cat "$log")"
   [ ! -e "$CASE_HOME/notified" ] || fail "send-failed alerted: $(cat "$CASE_HOME/notified")"
   pass "daily gives up with nothing submitted on a captain prompt after the ask or a /clear that read send-failed"
@@ -538,7 +546,26 @@ test_failure_after_clear_keeps_the_session_and_alerts_once() {
   log="$CASE_STATE/.helm-refresh.log"
   wait_until 40 owner_finished || fail "the owner never finished: $(cat "$log")"
   grep -q $'\talert\t.*no notify_command is configured' "$log" || fail "a missing notify_command was not logged: $(cat "$log")"
-  pass "a failure after /clear keeps the same helm process holding the lock and sends exactly one alert, or logs that none is configured"
+
+  # A send-failed /clear that may still sit in the composer alerts once.
+  run_daily daily-send-failed-draft SEND_FAIL_CLEAR=draft
+  log="$CASE_STATE/.helm-refresh.log"
+  wait_until 40 owner_finished || fail "the owner never finished: $(cat "$log")"
+  grep -q $'\tfailed\t.*composer is not proven empty' "$log" || fail "a send-failed draft did not fail: $(cat "$log")"
+  [ "$(wc -l < "$CASE_HOME/notified")" -eq 1 ] || fail "expected exactly one alert, got: $(cat "$CASE_HOME/notified" 2>/dev/null)"
+
+  # A signal that stops the owner after /clear alerts once.
+  local owner
+  run_daily daily-signal SEND_NO_DRAIN=1 FM_HELM_REFRESH_DRAIN_WAIT=60
+  log="$CASE_STATE/.helm-refresh.log"
+  wait_until 30 grep -q $'\tdoorbell\t' "$log" || fail "the owner never rang the doorbell: $(cat "$log")"
+  owner=$(sed -n 's/.* owner=\([0-9]*\).*/\1/p' "$log" | head -n 1)
+  [ -n "$owner" ] || fail "the requested line named no owner: $(cat "$log")"
+  kill -TERM "$owner"
+  wait_until 30 owner_finished || fail "the owner never finished after TERM: $(cat "$log")"
+  grep -q $'\tfailed\t.*stopped by a signal after /clear was typed' "$log" || fail "a signal after /clear did not fail: $(cat "$log")"
+  [ "$(wc -l < "$CASE_HOME/notified")" -eq 1 ] || fail "expected exactly one alert, got: $(cat "$CASE_HOME/notified" 2>/dev/null)"
+  pass "a failure after /clear, including a send-failed draft or a signal, keeps the same helm process holding the lock and sends exactly one alert, or logs that none is configured"
 }
 
 test_drain_records_only_inside_the_lock_holder() {
@@ -558,7 +585,31 @@ test_drain_records_only_inside_the_lock_holder() {
   env -u HERDR_ENV -u TMUX FM_HOME="$CASE_HOME" FM_STATE_OVERRIDE="$CASE_STATE" FM_CONFIG_OVERRIDE="$CASE_CONFIG" \
     "$SCRIPT" drain >"$OUT" 2>"$ERR" || rc=$?
   [ ! -e "$CASE_STATE/.helm-refresh-drained" ] || fail "a drain outside the lock holder wrote the record"
-  pass "drain records the fresh session only when it runs inside the session that holds the lock"
+
+  # A drain skipped on a busy queue lock is no proof; one that presented the
+  # queue but failed a later section, and exits 1, still is.
+  cat > "$FAKEBIN/drain-skipped" <<'EOF'
+#!/usr/bin/env bash
+echo 'WAKE DRAIN SKIPPED: queue lock remains held by live pid 1 after 5s; retry on the next drain.'
+EOF
+  cat > "$FAKEBIN/drain-late-error" <<'EOF'
+#!/usr/bin/env bash
+echo 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 0'
+exit 1
+EOF
+  chmod +x "$FAKEBIN/drain-skipped" "$FAKEBIN/drain-late-error"
+  prepare_daily_case drain-skipped
+  rc=0
+  FM_HELM_REFRESH_WAKE_DRAIN="$FAKEBIN/drain-skipped" run_as_session drain || rc=$?
+  [ "$rc" -eq 0 ] || fail "a skipped drain must exit with the wake drain's 0, got $rc"
+  [ ! -e "$CASE_STATE/.helm-refresh-drained" ] || fail "a skipped drain wrote the record"
+  prepare_daily_case drain-late-error
+  rc=0
+  FM_HELM_REFRESH_WAKE_DRAIN="$FAKEBIN/drain-late-error" run_as_session drain || rc=$?
+  [ "$rc" -eq 1 ] || fail "drain must pass the wake drain's exit 1 through, got $rc"
+  grep -q $'\t'"$SID"'$' "$CASE_STATE/.helm-refresh-drained" \
+    || fail "a drain that presented the queue but exited 1 wrote no record"
+  pass "drain records the fresh session only when it runs inside the session that holds the lock and the wake drain was not skipped"
 }
 
 test_status_and_usage() {
