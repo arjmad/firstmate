@@ -168,11 +168,22 @@ chmod +x "$FAKEBIN/curl"
 cat > "$FAKEBIN/quota-axi" <<'SH'
 #!/usr/bin/env bash
 set -u
+secret=0
 if [ -n "${TYPESAFE_API_KEY+x}" ] || [ -n "${TYPESAFE_API_KEY_PRIVATE+x}" ] ||
   [ -n "${OPENROUTER_API_KEY+x}" ] || [ -n "${OPENROUTER_API_KEY_PRIVATE+x}" ] ||
   [ -n "${OPENAI_API_KEY+x}" ] || [ -n "${OPENAI_API_KEY_PRIVATE+x}" ] ||
   [ -n "${FM_DISPATCH_API_KEY+x}" ] || [ -n "${DISPATCH_API_KEY_PRIVATE+x}" ] ||
   [ -n "${KEY_PRIVATE+x}" ]; then
+  secret=1
+fi
+# The snapshot's --help read of the provider list logs only a leaked key, so
+# the one-line child-environment expectations below still describe the read.
+if [ "${1:-}" = --help ]; then
+  [ "$secret" = 0 ] || printf 'quota-axi:secret-present\n' >> "${CHILD_ENV_LOG:?}"
+  printf 'flags[2]:\n  --provider <claude,codex,cursor,agy,kimi>, --json\n'
+  exit 0
+fi
+if [ "$secret" = 1 ]; then
   printf 'quota-axi:secret-present\n' >> "${CHILD_ENV_LOG:?}"
 else
   printf 'quota-axi:clean\n' >> "${CHILD_ENV_LOG:?}"
@@ -1284,10 +1295,52 @@ cp "$AGY_RULE" "$RULES"
 cat > "$RESPONSE" <<'JSON'
 {"model":"jev-1.13.0","answers":{"rule":{"type":"choice","choice":"rule_1","confidence":0.99,"probabilities":{"rule_1":0.99,"default":0.01}}},"usage":{"input_tokens":100,"output_tokens":60}}
 JSON
+# agy runs only in API-key mode: by default no candidate list sends a worker
+# to it, a provider-less agy profile is no malformed file, and no quota read
+# names agy.
+AGY_REFUSED='-> not eligible: agy runs only in API-key mode, never on a consumer Google sign-in (see docs/verification/agy.md)'
 reset_log
 TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+assert_equals 0 "$code" "a provider-less agy rule is no malformed file outside API-key mode ($err)"
+assert_contains "$out" "candidate: agy:-  $AGY_REFUSED" "agy is never eligible outside API-key mode"
+assert_contains "$out" '  status: escalate' "an agy-only rule escalates outside API-key mode"
+assert_not_contains "$out" '  profile:' "an agy-only rule emits no profile outside API-key mode"
+assert_contains "$(cat "$LOG/quota-axi.calls")" '--json --provider claude,codex,cursor,kimi' "the dispatch quota read names every provider but agy"
+printf '%s\n' '{"rules":[{"when":"Agy work.","use":[{"harness":"agy"},{"harness":"claude"}]}]}' > "$RULES"
+reset_log
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+assert_contains "$out" "candidate: agy:-  $AGY_REFUSED" "agy is refused beside another candidate"
+assert_contains "$out" "  profile: --harness 'claude'" "the resolver picks the other candidate, never agy"
+printf '%s\n' '{"shared_quota":true,"rules":[{"when":"Agy work.","use":[{"harness":"agy","provider":"agy"},{"harness":"claude"}]}]}' > "$RULES"
+reset_log
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+assert_contains "$out" "candidate: agy:-  provider=agy  $AGY_REFUSED" "a declared agy provider under shared quota is still refused"
+assert_contains "$out" "  profile: --harness 'claude'" "shared quota's first declared profile skips agy"
+printf '%s\n' '{"shared_quota":true,"rules":[{"when":"Agy work.","use":{"harness":"agy","provider":"agy"}}]}' > "$RULES"
+reset_log
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+assert_not_contains "$out" '  profile:' "an agy-only shared-quota rule emits no profile"
+# A narrowed snapshot carries no agy row, so an agy rule floor cannot be read.
+printf '%s\n' '{"rules":[{"when":"Agy work.","floor":{"provider":"agy","scope":"all_models","min_percent":20},"use":{"harness":"claude"}}]}' > "$RULES"
+cp "$QUOTA" "$QUOTA.with-agy"
+jq '.providers |= map(select(.provider != "agy"))' "$QUOTA.with-agy" > "$QUOTA"
+reset_log
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+cp "$QUOTA.with-agy" "$QUOTA"
+assert_contains "$out" 'reason: rule rule_1 floor names agy, which runs only in API-key mode' "an agy rule floor escalates with its reason outside API-key mode"
+assert_not_contains "$out" '  profile:' "an agy rule floor emits no profile outside API-key mode"
+pass "the resolver never picks agy outside API-key mode"
+
+# A home that declares API-key mode measures and ranks agy as any provider.
+cp "$AGY_RULE" "$RULES"
+: > "$HOME_DIR/config/agy-api-key-mode"
+reset_log
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+rm -f "$HOME_DIR/config/agy-api-key-mode"
 assert_contains "$out" 'candidate: agy:-  provider=agy  scope=all_models  remaining=64%  spendPriority=0.4  runway=through_reset  -> eligible' "agy uses its resolver-only authoritative quota provider"
 assert_contains "$out" "  profile: --harness 'agy'" "provider-less agy rule resolves"
+assert_equals '--json' "$(cat "$LOG/quota-axi.calls")" "API-key mode keeps the dispatch quota read bare"
+export FM_AGY_API_KEY_MODE=1
 
 write_agy_tiers() {  # <path> <gemini row JSON or ""> <claude_gpt row JSON or "">
   jq -n --argjson g "${2:-null}" --argjson c "${3:-null}" '{
@@ -1335,6 +1388,7 @@ assert_not_contains "$out" 'not eligible' "a missing declared tier row never blo
 
 cp "$QUOTA.base" "$QUOTA"
 cp "$BASE_RULES" "$RULES"
+unset FM_AGY_API_KEY_MODE
 pass "quota_scope binds an agy candidate to its declared tier row"
 
 GEMINI_RULE="$TMP_ROOT/gemini-rule.json"
@@ -1775,7 +1829,7 @@ assert_contains "$out" 'candidate: pi:openai-codex-work/gpt-5.6-terra  provider=
 assert_contains "$out" 'candidate: pi:openai-codex/gpt-5.6-sol  provider=codex  scope=all_models  remaining=0%  spendPriority=-  runway=exhausted_now  -> not eligible: runway exhausted_now at all_models' "the sibling lane reads its own exhausted row"
 assert_contains "$out" 'candidate: codex:gpt-5.6-sol  provider=codex  -> eligible, unranked: provider codex has no quota row for account codex-home: disclosed uncertainty' "native Codex never infers an account from a Pi lane"
 assert_contains "$out" "  profile: --harness 'pi' --model 'openai-codex-work/gpt-5.6-terra'" "the lane with headroom is chosen"
-assert_equals '--json' "$(cat "$LOG/quota-axi.calls")" "schema 6 needs one quota-axi --json read"
+assert_equals '--json --provider claude,codex,cursor,kimi' "$(cat "$LOG/quota-axi.calls")" "schema 6 needs one quota-axi --json read"
 
 SCHEMA6_NATIVE="$TMP_ROOT/schema6-native.json"
 jq '
@@ -1855,7 +1909,7 @@ reset_log
 write_response "$RESPONSE" rule_4 0.9
 TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
 expect_code 0 "$code" "quota-axi path exits 0"
-assert_equals '--json' "$(cat "$LOG/quota-axi.calls")" "quota-axi --json is called exactly once"
+assert_equals '--json --provider claude,codex,cursor,kimi' "$(cat "$LOG/quota-axi.calls")" "quota-axi --json is called exactly once"
 assert_contains "$out" "  profile: --harness 'cursor' --model 'cursor-grok-4.6-medium'" "quota-axi snapshot drives the argmax"
 reset_log
 TYPESAFE_API_KEY=$KEY FAKE_QUOTA_FAIL=1 run code out err "$BRIEF"

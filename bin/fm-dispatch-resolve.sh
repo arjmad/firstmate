@@ -61,6 +61,8 @@
 #   family restriction before spendPriority ranks the remaining candidates.
 #   An eligible but wholly unrankable preferred family escalates rather than
 #   authorizing another family.
+#   An agy candidate is never eligible, shared quota included, unless
+#   fm_agy_api_key_mode (bin/fm-quota-axi-lib.sh) holds for this home.
 #   The model never sees quota, catalogs, approvals, preferred_provider,
 #   confidence floors, `why`, or `use`. With no rules, it returns a non-clear
 #   result so firstmate keeps using the existing intake.
@@ -447,7 +449,10 @@ missing_provider=$(jq -r '
   ((.rules // [])[] | profiles(.use)[] | select(has("provider") | not) | "use\t\(.harness)"),
   (profiles(.default // null)[] | select(has("provider") | not) | "default\t\(.harness)")
 ' "$RULES" | while IFS=$'\t' read -r location harness; do
-  if ! fm_quota_single_provider_for_harness "$harness" >/dev/null; then
+  # An agy profile outside API-key mode is refused per candidate below, not
+  # as a malformed file, so one stale agy entry never blocks every intake.
+  if [ "$harness" = agy ] && ! fm_agy_api_key_mode "$CONFIG"; then continue; fi
+  if ! fm_quota_single_provider_for_harness "$harness" "$CONFIG" >/dev/null; then
     printf '%s\t%s\n' "$location" "$harness"
   fi
 done)
@@ -463,7 +468,7 @@ fi
 PMAP='{}'
 while IFS= read -r h; do
   [ -n "$h" ] || continue
-  p=$(fm_quota_single_provider_for_harness "$h" 2>/dev/null) || p=''
+  p=$(fm_quota_single_provider_for_harness "$h" "$CONFIG" 2>/dev/null) || p=''
   PMAP=$(jq -c --arg h "$h" --arg p "$p" '. + {($h): (if $p == "" then null else $p end)}' <<<"$PMAP")
 done < <(jq -r '
   def profiles($v): if ($v | type) == "array" then $v elif ($v | type) == "object" then [$v] else [] end;
@@ -651,7 +656,9 @@ else
 fi
 
 # ---- resolution: declared gates + quota evidence + argmax, all in jq ------------
-RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg none_criterion "$DEFAULT_WHEN" --argjson pmap "$PMAP" --argjson sq "$SQ" \
+AGY_OK=false
+if fm_agy_api_key_mode "$CONFIG"; then AGY_OK=true; fi
+RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg none_criterion "$DEFAULT_WHEN" --argjson pmap "$PMAP" --argjson sq "$SQ" --argjson agy_ok "$AGY_OK" \
   --slurpfile resp "$RESP_FILE" --slurpfile rules "$RULES" --slurpfile quota "$QUOTA" "$FM_QUOTA_ROW_JQ"'
   ($resp[0]) as $r | ($rules[0]) as $cfg | ($quota[0]) as $q | ($r.answers.rule) as $a |
   def profiles($v): if ($v | type) == "array" then $v elif ($v | type) == "object" then [$v] else [] end;
@@ -682,7 +689,9 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
     $rows | map({scope, status, pct: (.effectivePercentRemaining // null), runway: (.runway.status // null), spendPriority: (.selection.spendPriority // null)});
   def evaluate($c):
     (provider_of($c)) as $p | (lane_of($c)) as $lane |
-    if $sq then
+    if $c.harness == "agy" and ($agy_ok | not) then
+      {profile: $c, provider: $p, eligible: false, reason: "agy runs only in API-key mode, never on a consumer Google sign-in (see docs/verification/agy.md)"}
+    elif $sq then
       {profile: $c, provider: $p, eligible: true, sq: true, reason: "ok"}
     elif $p == null then {profile: $c, eligible: false, reason: "no provider family for harness \($c.harness); declare provider on the profile"}
     elif prov($p; $lane) == null then
@@ -762,6 +771,7 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
   (if $choice != "default" and $rule == null then {invalid: "rule \($choice) is not in the rules file"}
    elif $rule == null then {source: "default", use: profiles($cfg.default // null), note: "no rule matched"}
    elif ($rule.approval // "") == "captain" then {source: $choice, escalate: "rule requires the captain'"'"'s explicit approval before dispatch"}
+   elif $rule_floor_state == "unknown" and $rule.floor.provider == "agy" and ($agy_ok | not) then {source: $choice, escalate: "rule \($choice) floor names agy, which runs only in API-key mode and is never read on a consumer Google sign-in; move the floor to another provider or declare config/agy-api-key-mode"}
    elif $rule_floor_state == "unknown" then {source: $choice, escalate: "rule \($choice) floor \($rule.floor.provider)/\($rule.floor.scope) is unverifiable"}
    elif $rule_floor_state == "below"
      then {source: "default", use: profiles($cfg.default // null), note: "rule \($choice) floor \($rule.floor.scope) below \($rule.floor.min_percent)%: fall through to default"}

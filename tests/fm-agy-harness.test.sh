@@ -610,6 +610,7 @@ run_agy_spawn() {
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_PROJECTS_OVERRIDE="$home/projects" FM_CONFIG_OVERRIDE="$home/config" \
     FM_SPAWN_NO_GUARD=1 FM_FAKE_PANE_PATH="$wt" TMUX="fake,1,0" \
+    FM_AGY_API_KEY_MODE="${AGY_KEY_MODE-1}" \
     FM_FAKE_LAUNCH_LOG="$case_dir/launch.log" \
     FM_FAKE_TMUX_CALL_LOG="$case_dir/tmux-calls.log" \
     FM_FAKE_AGY_STATE="$case_dir/agy.state" \
@@ -862,6 +863,25 @@ test_agy_missing_binary_refuses_before_pane_creation() {
   pass "fm-spawn: a missing agy executable refuses before pane creation"
 }
 
+test_agy_consumer_sign_in_refuses_before_pane_creation() {
+  local id rec out rc
+  id="agy-consumer-z9-$$"
+  rec=$(make_agy_spawn_case consumer "$id")
+  read_agy_spawn_record "$rec"
+  rc=0
+  out=$(AGY_KEY_MODE=0 run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id") || rc=$?
+  [ "$rc" -ne 0 ] || fail "an agy spawn outside API-key mode should refuse"
+  assert_contains "$out" "agy runs only in API-key mode" "consumer sign-in refusal lacked its reason"
+  [ -s "$CASE_DIR/launch.log" ] && fail "an agy spawn outside API-key mode created a launch command" || true
+  : > "$HOME_DIR/config/agy-api-key-mode"
+  rc=0
+  out=$(AGY_KEY_MODE='' run_agy_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id") || rc=$?
+  rm -f "$HOME_DIR/config/agy-api-key-mode"
+  expect_code 0 "$rc" "an agy spawn in a home declaring config/agy-api-key-mode should launch ($out)"
+  assert_not_contains "$out" "agy runs only in API-key mode" "config/agy-api-key-mode did not open the API-key lane"
+  pass "fm-spawn: agy refuses before pane creation unless the home declares API-key mode"
+}
+
 test_agy_secondmate_launch_pre_trusts_home_and_records_meta() {
   local id rec sm_home out rc store meta
   id="agy-secondmate-z6-$$"
@@ -879,6 +899,7 @@ test_agy_secondmate_launch_pre_trusts_home_and_records_meta() {
     FM_STATE_OVERRIDE="$HOME_DIR/state" FM_DATA_OVERRIDE="$HOME_DIR/data" \
     FM_PROJECTS_OVERRIDE="$HOME_DIR/projects" FM_CONFIG_OVERRIDE="$HOME_DIR/config" \
     FM_SPAWN_NO_GUARD=1 FM_FAKE_PANE_PATH="$sm_home" TMUX="fake,1,0" \
+    FM_AGY_API_KEY_MODE=1 \
     FM_FAKE_LAUNCH_LOG="$CASE_DIR/launch.log" \
     FM_FAKE_TMUX_CALL_LOG="$CASE_DIR/tmux-calls.log" \
     FM_FAKE_AGY_STATE="$CASE_DIR/agy.state" \
@@ -942,5 +963,6 @@ test_agy_unregistered_path_ignores_busy_until_the_dialog_is_answered
 test_agy_unregistered_path_without_a_dialog_fails_the_spawn
 test_agy_pre_trusted_path_that_never_turns_busy_fails_the_spawn
 test_agy_missing_binary_refuses_before_pane_creation
+test_agy_consumer_sign_in_refuses_before_pane_creation
 test_agy_secondmate_launch_pre_trusts_home_and_records_meta
 test_agy_spawn_arms_no_busy_wiring

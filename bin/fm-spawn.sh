@@ -4213,6 +4213,12 @@ omp)
   }
   ;;
 agy)
+  # shellcheck source=bin/fm-quota-axi-lib.sh
+  . "$SCRIPT_DIR/fm-quota-axi-lib.sh"
+  fm_agy_api_key_mode "$CONFIG" || {
+    echo "error: agy runs only in API-key mode, never on a consumer Google sign-in; this home does not declare config/agy-api-key-mode (docs/verification/agy.md); select a different verified harness" >&2
+    exit 1
+  }
   AGY_BIN=$(resolve_pi_executable agy) || {
     echo "error: agy executable not found on PATH; install Antigravity CLI or select a different verified harness" >&2
     exit 1

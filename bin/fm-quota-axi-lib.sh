@@ -144,6 +144,55 @@ fm_quota_json_valid() {
   ' >/dev/null 2>&1
 }
 
+# fm_agy_api_key_mode [config-dir]
+# True only when this home declares that its agy (Antigravity CLI) runs on a
+# Gemini API key. agy never runs on a consumer Google sign-in
+# (docs/verification/agy.md "Consumer sign-in" owns the rule and its sources),
+# so every firstmate path that would start agy - a quota read, a dispatch
+# candidate, a spawn - is off unless this holds. A non-empty
+# FM_AGY_API_KEY_MODE wins (1, on, true, or yes is on; any other value is off);
+# otherwise the presence of <config-dir>/agy-api-key-mode decides, and its
+# absence is the default-off. Nothing here verifies the declaration.
+fm_agy_api_key_mode() {
+  local config_dir=${1-} v
+  if [ -n "${FM_AGY_API_KEY_MODE:-}" ]; then
+    v=$(printf '%s' "$FM_AGY_API_KEY_MODE" | tr '[:upper:]' '[:lower:]')
+    case "$v" in
+      1 | on | true | yes) return 0 ;;
+      *) return 1 ;;
+    esac
+  fi
+  [ -n "$config_dir" ] && [ -f "$config_dir/agy-api-key-mode" ]
+}
+
+# quota-axi 0.1.68's --provider list without agy, used when the installed
+# quota-axi's --help names no list.
+FM_QUOTA_AXI_FALLBACK_PROVIDERS=claude,codex,cursor,copilot,grok,kimi,zai,alibaba,opencode-go,commandcode,minimax,mimo,deepseek,openrouter,elevenlabs,devin,muse,higgsfield
+
+# fm_quota_axi_read_providers <config-dir> [timeout]
+# The --provider value an all-provider quota read passes: every provider the
+# installed quota-axi lists in its --help, minus agy. quota-axi has no exclude
+# flag, and its bare read runs `agy -p /quota` whenever agy is on PATH. Prints
+# nothing when fm_agy_api_key_mode holds, so the read stays bare. When --help
+# names no list, or none but agy and empty entries, it prints
+# FM_QUOTA_AXI_FALLBACK_PROVIDERS, so a read is never bare by accident: quota-axi
+# reads an empty or comma-only --provider value as every provider. An explicit list makes quota-axi's TOON name providers that
+# are not set up; its JSON is unchanged apart from the missing agy row.
+fm_quota_axi_read_providers() {
+  local config_dir=${1-} timeout=${2:-} help='' list
+  fm_agy_api_key_mode "$config_dir" && return 0
+  if [ -n "$timeout" ] && [ "$(type -t fm_run_timed)" = function ]; then
+    help=$(fm_run_timed "$timeout" quota-axi --help 2>/dev/null </dev/null) || help=''
+  else
+    help=$(quota-axi --help 2>/dev/null </dev/null) || help=''
+  fi
+  list=$(printf '%s\n' "$help" | sed -n 's/.*--provider <\([a-z0-9,-]*\)>.*/\1/p' | head -1 |
+    tr ',' '\n' | grep -vx -e 'agy' -e '' | paste -sd, -)
+  printf '%s\n' "${list:-$FM_QUOTA_AXI_FALLBACK_PROVIDERS}"
+}
+
+# fm_quota_single_provider_table [config-dir]
+# Lists agy only under fm_agy_api_key_mode.
 fm_quota_single_provider_table() {
   printf '%s\n' \
     'claude claude' \
@@ -151,18 +200,18 @@ fm_quota_single_provider_table() {
     'grok grok' \
     'kimi kimi' \
     'cursor cursor' \
-    'agy agy' \
     'muse meta'
+  if fm_agy_api_key_mode "${1-}"; then printf '%s\n' 'agy agy'; fi
 }
 
 # Reads the whole table before answering: leaving the loop early closes the
 # pipe mid-write, and where SIGPIPE is ignored the writer prints a broken-pipe
 # error on stderr.
-fm_quota_single_provider_for_harness() {
+fm_quota_single_provider_for_harness() {  # <harness> [config-dir]
   local harness provider found=''
   while read -r harness provider; do
     [ -z "$found" ] && [ "$harness" = "$1" ] && found=$provider || :
-  done < <(fm_quota_single_provider_table)
+  done < <(fm_quota_single_provider_table "${2-}")
   [ -n "$found" ] || return 1
   printf '%s\n' "$found"
 }
