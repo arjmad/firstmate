@@ -1,5 +1,5 @@
 2026-11-29: The weekly upstream sync at f6e4915f, from the standing row Arjun's 2026-11-09 "can we update firstmate?" set up, drops one fork change in favor of upstream's equivalent.
-Upstream's #8859 gives the signal-checkpoint case in `tests/fm-watch-triage.test.sh` the same `source=/dev/null` directive and per-stub suppressions the fork's 11587207 added, so the fork's subshell-wide disable is dropped and its row in the [2026-11-28 sync record](2026-11-28-upstream-sync-9ac0288e.md) reads `upstreamed`.
+Upstream's #8859 gives the signal-checkpoint case in `tests/fm-watch-triage.test.sh` the same `source=/dev/null` directive the fork's 11587207 added, with a suppression at each stub in place of the fork's subshell-wide disable, so the fork's disable is dropped and its row in the [2026-11-28 sync record](2026-11-28-upstream-sync-9ac0288e.md) reads `upstreamed`.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |

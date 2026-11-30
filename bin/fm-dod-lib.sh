@@ -35,7 +35,9 @@
 # captain-approved <host>/<owner>/<repo> publication scope for this one task,
 # rendered as an `upstream-consent=<scope>` suffix token on the Delivery
 # contract line so brief, spawn record, and worker instructions agree.
-# The optional eighth argument is the issue the task fixes, from bin/fm-brief.sh
+# The optional eighth argument is the project's PR-opening posture, ready (the
+# default) or until-ready, which fm_dod_project_draft reads.
+# The optional ninth argument is the issue the task fixes, from bin/fm-brief.sh
 # --closes: an explicit positive number, never inferred from the task id, title,
 # or branch. It renders a `closes=<n>` suffix token on the Delivery contract line
 # and tells the worker to pass `--closes <n>` on every `no-mistakes axi run` that
