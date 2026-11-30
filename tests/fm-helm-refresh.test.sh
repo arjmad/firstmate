@@ -103,6 +103,13 @@ owner_finished() {
   grep -Eq $'\t(gave-up|failed|finished)\t' "$CASE_STATE/.helm-refresh.log" 2>/dev/null
 }
 
+# The detached owner records itself only after its startup checks have read
+# the pending request, so a case that then changes the request is testing the
+# running owner, not one that has not started yet.
+owner_recorded() {
+  [ -s "$CASE_STATE/.helm-refresh-owner" ] || owner_finished
+}
+
 test_refusals() {
   prepare_case no-opt-in
   : > "$CASE_CONFIG/stow-guard"
@@ -223,6 +230,7 @@ test_session_change_stops_the_owner() {
   rc=0
   run_as_session request FM_HELM_REFRESH_WAIT=60 FM_HELM_REFRESH_POLL=1 || rc=$?
   [ "$rc" -eq 0 ] || fail "request must exit 0, got $rc: $(cat "$ERR")"
+  wait_until 30 owner_recorded || fail "the owner never recorded itself: $(cat "$CASE_STATE/.helm-refresh.log")"
   rm -f "$CASE_STATE/.helm-refresh-pending"
   wait_until 30 owner_finished || fail "the owner never finished: $(cat "$CASE_STATE/.helm-refresh.log")"
   grep -q $'\tgave-up\t.*the request was replaced or removed; nothing was typed' "$CASE_STATE/.helm-refresh.log" \
