@@ -31,9 +31,8 @@
 #   fm-google-workspace.sh auth <account>            run one attended consent ceremony
 #   fm-google-workspace.sh verify <account>          real read; prints the authenticated account
 #   fm-google-workspace.sh status                    per-account readiness, values never shown
-#   fm-google-workspace.sh claude-config [--docs]    print the Claude Code MCP entries as JSON
+#   fm-google-workspace.sh claude-config             print the Claude Code MCP entries as JSON
 #   fm-google-workspace.sh claude-install            register the servers in Claude Code user scope
-#                                                    and write the --docs opt-in MCP config
 #   fm-google-workspace.sh claude-uninstall          remove those same servers again
 #   fm-google-workspace.sh hermes-config             print the Hermes mcp_servers YAML block
 #   fm-google-workspace.sh revoke <account> [--yes]  delete that account's local credentials
@@ -57,38 +56,35 @@
 # ALLOWED_FILE_DIRS, the directories workspace-mcp may read attachments from.
 # claude_tool_list names, by absolute path, a tab-separated tool list: '#' comment and
 # blank lines, then a header row naming one 'tool' and one 'claude' column among any
-# others, then one row per tool whose claude value is 'on', 'docs', or 'off'.
-# claude-install and claude-config append every 'off' and 'docs' tool, in file order,
-# to each Claude Code user-scope server's argv as --disabled-tools, and 'claude-config
-# --docs' appends only the 'off' tools; the argv, hermes-config, and the consent driver
-# never carry it. A missing or malformed list, one with no tool rows, a bad tool name,
-# or a duplicate tool refuses both rather than registering a server with the tools it
-# was meant to remove.
+# others, then one row per tool whose claude value is 'on' or 'off'.
+# claude-install and claude-config append every 'off' tool, in file order, to each
+# Claude Code user-scope server's argv as --disabled-tools; the argv, hermes-config,
+# and the consent driver never carry it. A missing or malformed list, one with no tool
+# rows, a bad tool name, a duplicate tool, or any other claude value refuses both
+# rather than registering a server with the tools it was meant to remove.
 # claude_listeners names, by absolute path, a JSON listener table (fleet's
 # hosts/heimdall/workspace-mcp.json): {"listeners": [{"profile", "account", "server",
 # "port", ...}]}, one row per account and tool profile, each a workspace-mcp already
 # serving http://127.0.0.1:<port>/mcp with its own credentials, ALLOWED_FILE_DIRS, and
 # --disabled-tools. With it, claude-install and claude-config write each gws-<slug> as
-# {"type": "http", "url": <that URL>} from its 'claude' row, and the --docs file from
-# its 'claude-docs' row, with no command, args, or env, so allowed_file_dirs,
-# claude_tool_list, and FM_GWS_SERVER no longer reach those entries; only those two
-# profiles are read. Every configured slug needs exactly one row of each, whose server
-# is gws-<slug> and whose port is 1-65535 and used by no other row of the table;
-# anything else refuses claude-install before any server is removed, rather than leave
-# a store half moved or point a server at another account's or profile's listener, and
-# refuses claude-config for the profile it prints ('claude', or 'claude-docs' with --docs).
+# {"type": "http", "url": <that URL>} from its 'claude' row, with no command, args, or
+# env, so allowed_file_dirs, claude_tool_list, and FM_GWS_SERVER no longer reach those
+# entries; only the 'claude' profile is read. Every configured slug needs exactly one
+# 'claude' row, whose server is gws-<slug> and whose port is 1-65535 and used by no
+# other row of the table; anything else refuses claude-install before any server is
+# removed, rather than leave a store half moved or point a server at another account's
+# or profile's listener, and refuses claude-config.
 # Blank lines and '#' comments are ignored. There is no built-in table: a missing,
 # unreadable, or malformed file, a duplicate slug or email, or an implausible email
 # refuses every subcommand except help, naming the file and the accepted format.
 #
-# The 'docs' rows are opt-in per session (captain, 2026-11-22: Docs, Sheets, and
-# Contacts). claude-install also writes <root>/claude-docs.mcp.json (0600), what
-# 'claude-config --docs' prints: the same gws-<slug> servers without those
-# subtractions, which a session loads with claude --mcp-config=<that file>
-# (fm-spawn.sh --docs) to replace the user-scope ones. claude-uninstall removes that
-# file too. Every server keeps the full --permissions: in that mode upstream consents
-# to every listed service whatever tools are disabled, so a sign-in from any session
-# keeps one credential that serves every runtime.
+# There is no per-session tool tier: every Claude Code session gets the same gws-<slug>
+# servers, Docs, Sheets, and Contacts included (captain, 2026-11-30, "Merge the pairs",
+# which replaced the 2026-11-22 per-session opt-in). claude-install and
+# claude-uninstall remove <root>/claude-docs.mcp.json, the file that opt-in loaded,
+# when one is left from before. Every server keeps the full --permissions: in that mode
+# upstream consents to every listed service whatever tools are disabled, so a sign-in
+# from any session keeps one credential that serves every runtime.
 #
 # Paths. FM_GWS_ROOT overrides the root, which otherwise defaults to
 # ${XDG_STATE_HOME:-$HOME/.local/state}/google-workspace-mcp. The root is shared by
@@ -127,7 +123,8 @@ PERMISSIONS="gmail:full drive:full calendar:full docs:full sheets:full contacts:
 GWS_ROOT="${FM_GWS_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/google-workspace-mcp}"
 ACCOUNTS_ROOT="$GWS_ROOT/accounts"
 CLIENT_SECRET_FILE="$GWS_ROOT/client_secret.json"
-CLAUDE_DOCS_CONFIG="$GWS_ROOT/claude-docs.mcp.json"
+# The retired opt-in file (header above), removed by claude-install and claude-uninstall.
+LEGACY_DOCS_CONFIG="$GWS_ROOT/claude-docs.mcp.json"
 CLAUDE_BIN="${FM_GWS_CLAUDE:-claude}"
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -243,17 +240,15 @@ server_argv() {
   printf '%s\n' $PERMISSIONS
 }
 
-# claude_disabled_tools [docs] prints the claude_tool_list's 'off' and 'docs' tools, or
-# with docs only its 'off' tools, one per line in file order, and nothing when no list
-# is configured; it fails, naming the list, on anything the header comment above does
-# not accept.
+# claude_disabled_tools prints the claude_tool_list's 'off' tools, one per line in file
+# order, and nothing when no list is configured; it fails, naming the list, on anything
+# the header comment above does not accept.
 claude_disabled_tools() {
-  local tier="${1:-}"
   [ -n "$CLAUDE_TOOL_LIST" ] || return 0
   [ -f "$CLAUDE_TOOL_LIST" ] && [ -r "$CLAUDE_TOOL_LIST" ] \
     || die "$CONFIG_FILE: claude_tool_list $CLAUDE_TOOL_LIST is not a readable file"
   local out
-  out=$(awk -F'\t' -v tier="$tier" '
+  out=$(awk -F'\t' '
     { sub(/\r$/, "") }
     /^#/ || /^[[:space:]]*$/ { next }
     !header {
@@ -268,28 +263,28 @@ claude_disabled_tools() {
     { rows++ }
     $t !~ /^[a-z][a-z0-9_]*$/ { print "line " NR ": bad tool name \"" $t "\""; bad = 1; exit }
     seen[$t]++ { print "line " NR ": duplicate tool " $t; bad = 1; exit }
-    $c != "on" && $c != "docs" && $c != "off" { print "line " NR ": " $t " claude value must be on, docs, or off"; bad = 1; exit }
-    $c == "off" || ($c == "docs" && tier != "docs") { print $t }
+    $c != "on" && $c != "off" { print "line " NR ": " $t " claude value must be on or off"; bad = 1; exit }
+    $c == "off" { print $t }
     END { if (!bad && !rows) { print "no tool rows"; bad = 1 } exit bad }' "$CLAUDE_TOOL_LIST") \
     || die "$CLAUDE_TOOL_LIST (claude_tool_list): ${out##*$'\n'}"
   [ -z "$out" ] || printf '%s\n' "$out"
 }
 
-# claude_argv [docs] is server_argv plus Claude Code's own subtraction: --disabled-tools
-# and claude_disabled_tools' tools for that tier, or nothing when none is disabled.
+# claude_argv is server_argv plus Claude Code's own subtraction: --disabled-tools and
+# claude_disabled_tools' tools, or nothing when none is disabled.
 claude_argv() {
   local off
-  off=$(claude_disabled_tools "${1:-}") || exit 1
+  off=$(claude_disabled_tools) || exit 1
   server_argv
   [ -z "$off" ] || printf '%s\n' --disabled-tools "$off"
 }
 
-# claude_listener_urls <profile> prints slug<TAB>url, in account-table order, for the
-# claude_listeners table's <profile> row of every configured account (profile 'claude'
-# or 'claude-docs'), and fails, naming the table, on anything the header comment above
-# does not accept, so no caller removes a server before every row is known.
+# claude_listener_urls prints slug<TAB>url, in account-table order, for the
+# claude_listeners table's 'claude' row of every configured account, and fails, naming
+# the table, on anything the header comment above does not accept, so no caller
+# removes a server before every row is known.
 claude_listener_urls() {
-  local profile="$1" out
+  local profile=claude out
   [ -f "$CLAUDE_LISTENERS" ] && [ -r "$CLAUDE_LISTENERS" ] \
     || die "$CONFIG_FILE: claude_listeners $CLAUDE_LISTENERS is not a readable file"
   out=$(accounts_rows | python3 -c 'import json, sys
@@ -415,7 +410,6 @@ cmd_paths() {
   printf 'accounts root:   %s\n' "$ACCOUNTS_ROOT"
   printf 'client secret:   %s\n' "$CLIENT_SECRET_FILE"
   printf 'permissions:     %s\n' "$PERMISSIONS"
-  printf 'claude --docs:   %s\n' "$CLAUDE_DOCS_CONFIG"
 }
 
 cmd_init() {
@@ -552,14 +546,10 @@ cmd_status() {
 }
 
 cmd_claude_config() {
-  local command argv tier="" urls
-  case "${1:-}" in
-    '') ;;
-    --docs) tier=docs ;;
-    *) die "unknown claude-config option '$1'; expected nothing or --docs" ;;
-  esac
+  local command argv urls
+  [ "$#" -eq 0 ] || die "claude-config takes no option; the --docs opt-in was retired on 2026-11-30, so every session gets the same servers"
   if [ -n "$CLAUDE_LISTENERS" ]; then
-    urls=$(claude_listener_urls "claude${tier:+-$tier}") || exit 1
+    urls=$(claude_listener_urls) || exit 1
     printf '%s\n' "$urls" | python3 -c 'import json, sys
 servers = {}
 for line in sys.stdin.read().splitlines():
@@ -569,7 +559,7 @@ for line in sys.stdin.read().splitlines():
 print(json.dumps({"mcpServers": servers}, indent=2))'
     return
   fi
-  argv=$(claude_argv "$tier") || exit 1
+  argv=$(claude_argv) || exit 1
   command=$(head -n 1 <<<"$argv")
   argv=$(tail -n +2 <<<"$argv")
   accounts_rows | python3 -c 'import json, sys
@@ -595,12 +585,11 @@ print(json.dumps({"mcpServers": servers}, indent=2))' "$argv" "$ACCOUNTS_ROOT" "
 
 cmd_claude_install() {
   command -v "$CLAUDE_BIN" >/dev/null 2>&1 || die "$CLAUDE_BIN is not on PATH"
-  local slug email argv docs urls url
-  # Every entry, the --docs file's included, is built before the first remove, so a
-  # bad listener row or tool list refuses the install with every server as it was.
-  docs=$(cmd_claude_config --docs) || exit 1
+  local slug email argv urls url
+  # Every entry is built before the first remove, so a bad listener row or tool list
+  # refuses the install with every server as it was.
   if [ -n "$CLAUDE_LISTENERS" ]; then
-    urls=$(claude_listener_urls claude) || exit 1
+    urls=$(claude_listener_urls) || exit 1
     while IFS=$'\t' read -r slug url; do
       [ -n "$slug" ] || continue
       email=$(account_email "$slug")
@@ -622,15 +611,15 @@ cmd_claude_install() {
       printf 'registered: gws-%s -> %s\n' "$slug" "$email"
     done || exit 1
   fi
-  # Written beside the credentials through a same-directory rename, so a session that
-  # reads it mid-install sees the old file or the new one, never a partial one.
-  ensure_dir_0700 "$GWS_ROOT"
-  if ! { ( umask 077 && printf '%s\n' "$docs" > "$CLAUDE_DOCS_CONFIG.tmp.$$" ) &&
-    mv -f -- "$CLAUDE_DOCS_CONFIG.tmp.$$" "$CLAUDE_DOCS_CONFIG"; }; then
-    rm -f -- "$CLAUDE_DOCS_CONFIG.tmp.$$"
-    die "cannot write $CLAUDE_DOCS_CONFIG"
-  fi
-  printf 'wrote:      %s (--docs opt-in)\n' "$CLAUDE_DOCS_CONFIG"
+  remove_legacy_docs_config
+}
+
+# remove_legacy_docs_config deletes the retired opt-in file (header above), which names
+# listeners that no longer serve, so nothing can load it again.
+remove_legacy_docs_config() {
+  [ -e "$LEGACY_DOCS_CONFIG" ] || [ -L "$LEGACY_DOCS_CONFIG" ] || return 0
+  rm -f -- "$LEGACY_DOCS_CONFIG" || die "cannot remove $LEGACY_DOCS_CONFIG"
+  printf 'removed: %s (retired --docs opt-in)\n' "$LEGACY_DOCS_CONFIG"
 }
 
 cmd_claude_uninstall() {
@@ -643,10 +632,7 @@ cmd_claude_uninstall() {
       printf 'absent:  gws-%s\n' "$slug"
     fi
   done
-  if [ -f "$CLAUDE_DOCS_CONFIG" ]; then
-    rm -f -- "$CLAUDE_DOCS_CONFIG" || die "cannot remove $CLAUDE_DOCS_CONFIG"
-    printf 'removed: %s\n' "$CLAUDE_DOCS_CONFIG"
-  fi
+  remove_legacy_docs_config
 }
 
 cmd_hermes_config() {
