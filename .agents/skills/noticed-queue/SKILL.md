@@ -67,7 +67,7 @@ Do not mention a filed item in your next reply, unless it is a NOW item or bears
 ## Monday: sweep and triage
 
 The jobs launcher's Monday `[open-items]` note dispatches the open-items sweep scout.
-Add five duties to that scout's brief:
+Add six duties to that scout's brief:
 
 - **Noticed re-check.** Re-check every open noticed item (`bin/fm-noticed.sh list noticed`) against live state.
   Firstmate closes one fixed elsewhere with `bin/fm-noticed.sh close <id> --evidence <what fixed it>`, fixes a routine one under Acting first, and carries to the triage any item still broken 7 days or more after its `created` date that needs his call, with the recommended fix.
@@ -76,6 +76,7 @@ Add five duties to that scout's brief:
 - **Usage.** Run `node ~/code/apps/apps/launchpad/server/usage-summary.js --json --days 7` (Arjun, 2026-11-25, a4-02): per kind, its `never` lists the desk's fixed surfaces with no use that week and its `quiet` lists those used before the week but not in it.
   Check each page or whole feature among them against the idea bar below as a "landed but unused" idea candidate, never one idea per tap, and return one triage line: the week's events and active days, the never and quiet counts, and at most five page-level names.
   When the script fails or is missing, return that line as `usage summary unavailable: <reason>` instead.
+- **Brain inbox.** Check that the brain's `inbox/` holds only `README.md` and `attachments/`, and return one line naming each note still there; firstmate files every such note that Monday in one brain PR beside the Drive 00.01 Inbox proposal, under the owner rule in the brain's `inbox/README.md` Triage (https://github.com/arjmad/brain/pull/84).
 - **Effort split.** Run this home's `bin/fm-effort-split.sh` by its absolute path (Arjun, 2026-11-27, `docs/fork-decisions/2026-11-27-effort-class-split.md`) and return the one line it prints, last week's shipped work by `Class:` line against the target; when it fails, return `effort split unavailable: <reason>` instead.
 
 The weekly `triage-weekly` backlog row is where the result reaches him.
