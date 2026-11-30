@@ -303,6 +303,7 @@ MODEL_SET=0
 EFFORT_SET=0
 ACCOUNT_SET=0
 NO_CONTENT=0
+NO_DOCS=0
 NOTE=
 NOTE_SET=0
 control_want_value=
@@ -338,7 +339,7 @@ for control_arg in "$@"; do
     --advisor=*) NEW_ADVISOR=${control_arg#--advisor=}; ADVISOR_SET=1 ;;
     --account) control_want_value=account ;;
     --no-content) NO_CONTENT=1 ;;
-    --no-docs) echo "notice: --no-docs is retired and ignored; every Claude session's gws-* servers carry Google Docs, Sheets, and Contacts (2026-11-30)" >&2 ;;
+    --no-docs) NO_DOCS=1 ;;
     --account=*) NEW_ACCOUNT=${control_arg#--account=}; ACCOUNT_SET=1 ;;
     --note) control_want_value=note ;;
     --note=*) NOTE=${control_arg#--note=}; NOTE_SET=1 ;;
@@ -357,9 +358,10 @@ if [ -n "$control_want_value" ]; then
 fi
 
 if [ "$VERB" != relaunch ]; then
-  [ "$HARNESS_SET" = 0 ] && [ "$MODEL_SET" = 0 ] && [ "$EFFORT_SET" = 0 ] && [ "$ADVISOR_SET" = 0 ] && [ "$ACCOUNT_SET" = 0 ] && [ "$NO_CONTENT" = 0 ] && [ "$NOTE_SET" = 0 ] \
-    || die "--harness, --model, --effort, --advisor, --account, --no-content, and --note apply to 'relaunch' only"
+  [ "$HARNESS_SET" = 0 ] && [ "$MODEL_SET" = 0 ] && [ "$EFFORT_SET" = 0 ] && [ "$ADVISOR_SET" = 0 ] && [ "$ACCOUNT_SET" = 0 ] && [ "$NO_CONTENT" = 0 ] && [ "$NO_DOCS" = 0 ] && [ "$NOTE_SET" = 0 ] \
+    || die "--harness, --model, --effort, --advisor, --account, --no-content, --no-docs, and --note apply to 'relaunch' only"
 fi
+[ "$NO_DOCS" = 0 ] || echo "notice: --no-docs is retired and ignored; every Claude session's gws-* servers carry Google Docs, Sheets, and Contacts (2026-11-30)" >&2
 [ "$ACCOUNT_SET" = 0 ] || [ -n "$NEW_ACCOUNT" ] || die "--account requires a non-empty value"
 [ "$HARNESS_SET" = 0 ] || [ -n "$NEW_HARNESS" ] || die "--harness requires a non-empty value"
 [ "$MODEL_SET" = 0 ] || [ -n "$NEW_MODEL" ] || die "--model requires a non-empty value"
