@@ -828,25 +828,27 @@ test_signal_paths_checkpoint_between_workers() {
   printf 'window=sb:fm-a\nkind=ship\n' > "$state/a.meta"
   printf 'window=sb:fm-b\nkind=ship\n' > "$state/b.meta"
   : > "$state/a.status"; : > "$state/b.status"
-  # Not following fm-watch.sh keeps its background jobs from marking `$!` as
-  # set in this subshell for every later `pid=$!` in the file (SC2031), so the
-  # stubs and settings below that the sourced watcher reads look unused here.
-  # shellcheck disable=SC2034,SC2329
   (
     # shellcheck source=/dev/null
     . "$ROOT/bin/fm-watch.sh"
     STATE="$state"; CONFIG="$dir/config"; mkdir -p "$CONFIG"
     : > "$CONFIG/turnend-churn-absorb"
+    # shellcheck disable=SC2034 # Read by the sourced watcher.
     TURNEND_CHURN_ABSORB_SECS=60
+    # shellcheck disable=SC2329 # Runtime override called by the sourced watcher.
     watcher_checkpoint() { printf 'x\n' >> "$count_file"; }
+    # shellcheck disable=SC2329 # Runtime override called by the sourced watcher.
     crew_is_provably_working() { return 0; }
     signal_crew_provably_working "$state/a.status" "$state/b.status" \
       || fail "the signal classifier rejected provably working workers"
     : > "$state/a.turn-ended"; : > "$state/b.turn-ended"
     printf '%s' '00000000000000000000000000000000' > "$state/.hash-$(window_key sb:fm-a)"
     printf '%s' '11111111111111111111111111111111' > "$state/.hash-$(window_key sb:fm-b)"
+    # shellcheck disable=SC2034,SC2329 # Runtime override called by the sourced watcher, which reads WATCHER_CAPTURE.
     watcher_capture() { WATCHER_CAPTURE='new pane'; }
+    # shellcheck disable=SC2329 # Runtime override called by the sourced watcher.
     wedge_episode_end() { return 0; }
+    # shellcheck disable=SC2329 # Runtime override called by the sourced watcher.
     crew_is_provably_working() { return 1; }
     signal_turnend_panes_churned "$state/a.turn-ended" "$state/b.turn-ended" \
       || fail "the churn classifier rejected churning workers"
