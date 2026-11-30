@@ -3,13 +3,12 @@
 # worker launch inputs of this home's ship and scout workers: the lists that
 # keep tools out of them, config/crew-exclude-tools and the fleet-rendered
 # worker-denied MCP server and MCP tool lists, the Claude compaction
-# window, config/crew-compact-window, and the content and docs MCP configs a
-# --content or --docs worker loads. Sourced by bin/fm-spawn.sh and
-# bin/fm-control.sh.
+# window, config/crew-compact-window, and the content MCP config a --content
+# worker loads. Sourced by bin/fm-spawn.sh and bin/fm-control.sh.
 #
 # docs/configuration.md "Worker tool exclusions", "Worker-denied MCP
-# servers", "Worker-denied MCP tools", "Content workers", "Docs workers",
-# and "Worker compaction window" own the file formats and operator contracts;
+# servers", "Worker-denied MCP tools", "Content workers", and "Worker
+# compaction window" own the file formats and operator contracts;
 # bin/fm-spawn.sh's header owns
 # launch-flag mechanics.
 # Name verification belongs inside the worker's loaded-tool registry, never
@@ -214,29 +213,12 @@ fm_content_mcp_config_file() {
   printf '%s' "${FM_CONTENT_MCP_CONFIG_FILE:-$HOME/.config/fleet/claude/content.mcp.json}"
 }
 
-# fm_docs_mcp_config_file: print the path of the docs MCP config a --docs
-# Claude ship or scout loads through --mcp-config, the claude-docs.mcp.json
-# that bin/fm-google-workspace.sh claude-install writes in its root
-# (FM_GWS_ROOT, else XDG state's google-workspace-mcp directory);
-# FM_DOCS_MCP_CONFIG_FILE overrides it for tests.
-fm_docs_mcp_config_file() {
-  printf '%s' "${FM_DOCS_MCP_CONFIG_FILE:-${FM_GWS_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/google-workspace-mcp}/claude-docs.mcp.json}"
-}
-
 # fm_content_mcp_check <harness> <raw-launch 0|1> <backend> <hidden-tools>
 # <denied-servers>: fm_optin_mcp_check for --content, whose servers sign in
 # through authenticate and complete_authentication.
 fm_content_mcp_check() {
   fm_optin_mcp_check content "$(fm_content_mcp_config_file)" FM_CONTENT_MCP_CONFIG_FILE \
     'render it from the fleet configuration' 'authenticate complete_authentication' "$@"
-}
-
-# fm_docs_mcp_check <harness> <raw-launch 0|1> <backend> <hidden-tools>
-# <denied-servers>: fm_optin_mcp_check for --docs, whose gws-* servers sign
-# in through start_google_auth.
-fm_docs_mcp_check() {
-  fm_optin_mcp_check docs "$(fm_docs_mcp_config_file)" FM_DOCS_MCP_CONFIG_FILE \
-    'run bin/fm-google-workspace.sh claude-install' start_google_auth "$@"
 }
 
 # fm_optin_mcp_check <switch> <file> <override-var> <render-hint>

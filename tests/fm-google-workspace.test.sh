@@ -204,9 +204,9 @@ test_the_two_runtimes_are_configured_from_one_invocation() {
   local root argv claude hermes
   root=$(new_root oneowner)
   argv=$(gws "$root" argv | tail -n +2 | tr '\n' ' ')
-  claude=$(gws "$root" claude-config --docs | python3 -c 'import json, sys; print(" ".join(json.load(sys.stdin)["mcpServers"]["gws-alpha"]["args"]) + " ")')
+  claude=$(gws "$root" claude-config | python3 -c 'import json, sys; print(" ".join(json.load(sys.stdin)["mcpServers"]["gws-alpha"]["args"]) + " ")')
   hermes=$(gws "$root" hermes-config)
-  [ "$argv" = "$claude" ] || fail "Claude Code --docs args drifted from the tool's own invocation: '$claude' vs '$argv'"
+  [ "$argv" = "$claude" ] || fail "Claude Code args drifted from the tool's own invocation: '$claude' vs '$argv'"
   assert_contains "$hermes" "gmail:full" "the Hermes block carries the same permissions"
   assert_contains "$hermes" "trust: untrusted" "a mailbox server is untrusted input in Hermes"
   pass "both runtimes are configured from the one invocation the tool owns"
@@ -304,46 +304,45 @@ test_registering_with_claude_code_keeps_the_accounts_apart() {
   pass "registering with Claude Code keeps the accounts apart"
 }
 
-test_claude_code_loads_docs_sheets_and_contacts_only_on_opt_in() {
-  local root log list installed docs out code permissions
+test_claude_install_retires_the_docs_opt_in() {
+  local root log list installed out code
   root=$(new_root docstier)
   log="$TMP_ROOT/docstier.log"
   list="$TMP_ROOT/docstier-tools.tsv"
   printf '%s\n' "$(printf 'tool\tclaude\tcade')" \
     "$(printf 'search_gmail_messages\ton\ton')" \
     "$(printf 'manage_out_of_office\toff\tsend')" \
-    "$(printf 'get_doc_content\tdocs\ton')" \
-    "$(printf 'read_sheet_values\tdocs\ton')" > "$list"
+    "$(printf 'get_doc_content\ton\ton')" \
+    "$(printf 'read_sheet_values\ton\ton')" > "$list"
   write_config "account alpha $PERSONAL_ACCOUNT
 account ops   $WORKSPACE_ACCOUNT
 account bravo $THIRD_ACCOUNT
 claude_tool_list $list"
-  permissions="--permissions gmail:full drive:full calendar:full docs:full sheets:full contacts:full"
+  # The opt-in file an install before the 2026-11-30 retirement left behind.
+  printf '{"mcpServers": {}}\n' > "$root/claude-docs.mcp.json"
   : > "$log"
-  CLAUDE_STUB_LOG="$log" gws "$root" claude-install >/dev/null || fail "claude-install failed"
+  out=$(CLAUDE_STUB_LOG="$log" gws "$root" claude-install) || fail "claude-install failed"
   installed=$(grep "mcp add -s user gws-alpha" "$log")
-  assert_contains "$installed" "$permissions --disabled-tools manage_out_of_office get_doc_content read_sheet_values" \
-    "the user-scope server keeps every consented service and disables the off and docs tools, in file order"
-  [ -f "$root/claude-docs.mcp.json" ] || fail "claude-install did not write the --docs opt-in config"
-  expect_code 600 "$(python3 -c 'import os, stat, sys; print(format(stat.S_IMODE(os.stat(sys.argv[1]).st_mode), "o"))' "$root/claude-docs.mcp.json")" "the --docs config is private to the user"
-  docs=$(cat "$root/claude-docs.mcp.json")
-  assert_equals "$(gws "$root" claude-config --docs)" "$docs" "the --docs file is what claude-config --docs prints"
-  out=$(python3 -c 'import json, sys
-d = json.load(sys.stdin)["mcpServers"]
-print(" ".join(sorted(d)))
-print(" ".join(d["gws-ops"]["args"]))
-print(d["gws-ops"]["env"]["WORKSPACE_MCP_CREDENTIALS_DIR"])' <<<"$docs")
-  assert_contains "$out" "gws-alpha gws-bravo gws-ops" "the --docs file names the same servers as user scope, so they replace them"
-  assert_contains "$out" "${permissions#--permissions } --disabled-tools manage_out_of_office"$'\n' "the --docs servers disable only the off tools"
-  assert_contains "$out" "$root/accounts/ops" "each --docs server keeps its own credentials directory"
-  assert_contains "$(gws "$root" claude-config | tr -d '\n ')" '"manage_out_of_office","get_doc_content","read_sheet_values"]' "claude-config prints the user-scope servers without the docs tools"
-  out=$(gws "$root" claude-config --sheets 2>&1) && code=0 || code=$?
-  expect_code 1 "$code" "an unknown claude-config option refuses"
+  assert_equals "--disabled-tools manage_out_of_office" "${installed##*contacts:full }" \
+    "every session's server disables only the off tools, so Docs and Sheets stay on"
+  [ ! -e "$root/claude-docs.mcp.json" ] || fail "claude-install left the retired --docs opt-in file behind"
+  assert_contains "$out" "removed: $root/claude-docs.mcp.json (retired --docs opt-in)" "claude-install names the retired file it removed"
+  CLAUDE_STUB_LOG="$log" gws "$root" claude-install >/dev/null || fail "claude-install is not repeatable without the retired file"
+  out=$(gws "$root" claude-config --docs 2>&1) && code=0 || code=$?
+  expect_code 1 "$code" "claude-config --docs refuses now that the opt-in is retired"
+  assert_contains "$out" "the --docs opt-in was retired" "the refusal says why"
+  printf '{"mcpServers": {}}\n' > "$root/claude-docs.mcp.json"
   out=$(CLAUDE_STUB_LOG="$log" gws "$root" claude-uninstall)
-  assert_contains "$out" "removed: $root/claude-docs.mcp.json" "claude-uninstall reports the --docs config it removed"
-  [ ! -e "$root/claude-docs.mcp.json" ] || fail "claude-uninstall left the --docs opt-in config behind"
+  assert_contains "$out" "removed: $root/claude-docs.mcp.json" "claude-uninstall removes a leftover opt-in file too"
+  [ ! -e "$root/claude-docs.mcp.json" ] || fail "claude-uninstall left the retired --docs opt-in file behind"
+  printf '%s\n' "$(printf 'tool\tclaude')" "$(printf 'get_doc_content\tdocs')" > "$list"
+  : > "$log"
+  out=$(CLAUDE_STUB_LOG="$log" gws "$root" claude-install 2>&1) && code=0 || code=$?
+  expect_code 1 "$code" "a tool list that still says docs refuses claude-install"
+  assert_contains "$out" "claude value must be on or off" "the refusal names the accepted values"
+  assert_no_grep "mcp " "$log" "a refused docs value leaves every server as it was"
   write_config
-  pass "Claude Code loads Docs, Sheets, and Contacts only on opt-in"
+  pass "claude-install retires the --docs opt-in"
 }
 
 test_attachment_directory_survives_a_reinstall() {
@@ -388,12 +387,11 @@ test_the_claude_tool_list_disables_its_off_tools_on_claude_code_only() {
 account ops   $WORKSPACE_ACCOUNT
 claude_tool_list $list"
   argv=$(gws "$root" argv | tail -n +2 | tr '\n' ' ')
-  claude=$(gws "$root" claude-config --docs | python3 -c 'import json, sys; print(" ".join(json.load(sys.stdin)["mcpServers"]["gws-ops"]["args"]) + " ")')
-  assert_equals "${argv}--disabled-tools manage_out_of_office manage_focus_time " "$claude" "Claude Code --docs args are the invocation plus the off tools, in file order"
+  claude=$(gws "$root" claude-config | python3 -c 'import json, sys; print(" ".join(json.load(sys.stdin)["mcpServers"]["gws-ops"]["args"]) + " ")')
+  assert_equals "${argv}--disabled-tools manage_out_of_office manage_focus_time " "$claude" "Claude Code args are the invocation plus the off tools, in file order"
   : > "$log"
   CLAUDE_STUB_LOG="$log" gws "$root" claude-install >/dev/null || fail "claude-install failed with a tool list"
   expect_code 2 "$(grep -cF -- "contacts:full --disabled-tools manage_out_of_office manage_focus_time" "$log")" "claude-install registers every server with the off tools"
-  assert_contains "$(tr -d '\n ' < "$root/claude-docs.mcp.json")" '"contacts:full","--disabled-tools","manage_out_of_office","manage_focus_time"' "the --docs file carries the same off tools"
   assert_no_grep "search_gmail_messages" "$log" "an on tool is never disabled"
   assert_not_contains "$(gws "$root" argv)" "--disabled-tools" "the shared invocation carries no Claude Code subtraction"
   hermes=$(gws "$root" hermes-config)
@@ -404,8 +402,8 @@ claude_tool_list $list"
 
   printf 'tool\tclaude\nget_events\tmaybe\n' > "$list"
   out=$(gws "$root" claude-config 2>&1) && code=0 || code=$?
-  expect_code 1 "$code" "a claude value other than on, docs, or off refuses claude-config"
-  assert_contains "$out" "claude value must be on, docs, or off" "the refusal names the bad value"
+  expect_code 1 "$code" "a claude value other than on or off refuses claude-config"
+  assert_contains "$out" "claude value must be on or off" "the refusal names the bad value"
   printf 'tool\tclaude\nget_events\toff\nget_events\ton\n' > "$list"
   out=$(gws "$root" claude-config 2>&1) && code=0 || code=$?
   expect_code 1 "$code" "a duplicate tool refuses claude-config"
@@ -444,9 +442,10 @@ claude_tool_list $list"
 }
 
 # write_listener_table <path> [<extra row>] writes a listener table in fleet's shape:
-# a claude and a claude-docs row per configured account on distinct ports, plus
-# decoys that must never be read - another profile's rows for the same account, one
-# under the same server name, and a row for an account the config does not list.
+# a claude row per configured account on distinct ports, plus decoys that must never
+# be read - another profile's rows for the same account, one under the same server
+# name, a claude-docs row left from before the 2026-11-30 retirement, and a row for an
+# account the config does not list.
 write_listener_table() {
   local extra="${2:+,
     $2}"
@@ -460,31 +459,29 @@ write_listener_table() {
     { "name": "claude-ops", "port": 4162, "profile": "claude", "account": "ops", "server": "gws-ops" },
     { "name": "claude-bravo", "port": 4163, "profile": "claude", "account": "bravo", "server": "gws-bravo" },
     { "name": "claude-other", "port": 4164, "profile": "claude", "account": "other", "server": "gws-other" },
-    { "name": "claude-docs-alpha", "port": 4165, "profile": "claude-docs", "account": "alpha", "server": "gws-alpha" },
-    { "name": "claude-docs-ops", "port": 4166, "profile": "claude-docs", "account": "ops", "server": "gws-ops" },
-    { "name": "claude-docs-bravo", "port": 4167, "profile": "claude-docs", "account": "bravo", "server": "gws-bravo" }$extra
+    { "name": "claude-docs-alpha", "port": 4165, "profile": "claude-docs", "account": "alpha", "server": "gws-alpha" }$extra
   ]
 }
 EOF
 }
 
-# expect_listener_refusal <root> <log> <message> <why> [--docs]: claude-install and
-# claude-config (with --docs when the bad row is a claude-docs one) both refuse the
-# current table, naming <message>, and no server is removed or added.
+# expect_listener_refusal <root> <log> <message> <why>: claude-install and
+# claude-config both refuse the current table, naming <message>, and no server is
+# removed or added.
 expect_listener_refusal() {
-  local root=$1 log=$2 message=$3 why=$4 tier=${5:-} out code
+  local root=$1 log=$2 message=$3 why=$4 out code
   : > "$log"
   out=$(CLAUDE_STUB_LOG="$log" gws "$root" claude-install 2>&1) && code=0 || code=$?
   expect_code 1 "$code" "$why refuses claude-install"
   assert_contains "$out" "$message" "the refusal names it: $why"
   assert_no_grep "mcp " "$log" "$why leaves every server as it was"
-  out=$(gws "$root" claude-config ${tier:+"$tier"} 2>&1) && code=0 || code=$?
-  expect_code 1 "$code" "$why refuses claude-config $tier"
-  assert_contains "$out" "$message" "claude-config $tier names it too: $why"
+  out=$(gws "$root" claude-config 2>&1) && code=0 || code=$?
+  expect_code 1 "$code" "$why refuses claude-config"
+  assert_contains "$out" "$message" "claude-config names it too: $why"
 }
 
 test_claude_code_reaches_the_shared_listeners_by_url() {
-  local root log table list out code docs
+  local root log table list out code
   root=$(new_root listeners)
   log="$TMP_ROOT/listeners.log"
   table="$TMP_ROOT/workspace-mcp.json"
@@ -507,11 +504,7 @@ mcp remove -s user gws-bravo
 mcp add -s user --transport http gws-bravo http://127.0.0.1:4163/mcp" "$(cat "$log")" \
     "each account is its claude listener's URL, with no command, env, or --disabled-tools of its own"
   assert_contains "$out" "registered: gws-ops -> $WORKSPACE_ACCOUNT at http://127.0.0.1:4162/mcp" "the install names the URL each server now reaches"
-  docs=$(cat "$root/claude-docs.mcp.json")
-  assert_equals "$(gws "$root" claude-config --docs)" "$docs" "the --docs file is what claude-config --docs prints"
-  assert_equals '{"gws-alpha": {"type": "http", "url": "http://127.0.0.1:4165/mcp"}, "gws-bravo": {"type": "http", "url": "http://127.0.0.1:4167/mcp"}, "gws-ops": {"type": "http", "url": "http://127.0.0.1:4166/mcp"}}' \
-    "$(python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["mcpServers"], sort_keys=True))' <<<"$docs")" \
-    "the --docs file names the same servers at their claude-docs listeners, so they replace the user-scope ones"
+  [ ! -e "$root/claude-docs.mcp.json" ] || fail "claude-install wrote a --docs file from the leftover claude-docs row"
   assert_equals '{"gws-alpha": {"type": "http", "url": "http://127.0.0.1:4161/mcp"}, "gws-bravo": {"type": "http", "url": "http://127.0.0.1:4163/mcp"}, "gws-ops": {"type": "http", "url": "http://127.0.0.1:4162/mcp"}}' \
     "$(gws "$root" claude-config | python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["mcpServers"], sort_keys=True))')" \
     "claude-config prints the user-scope servers at their claude listeners"
@@ -520,13 +513,11 @@ mcp add -s user --transport http gws-bravo http://127.0.0.1:4163/mcp" "$(cat "$l
   write_listener_table "$table"
   python3 -c 'import json, sys
 t = json.load(open(sys.argv[1]))
-t["listeners"] = [r for r in t["listeners"] if r["name"] != "claude-docs-bravo"]
+t["listeners"] = [r for r in t["listeners"] if r["name"] != "claude-bravo"]
 json.dump(t, open(sys.argv[1], "w"))' "$table"
-  expect_listener_refusal "$root" "$log" "no claude-docs row for account bravo" "a configured account with no claude-docs row" --docs
+  expect_listener_refusal "$root" "$log" "no claude row for account bravo" "a configured account with no claude row"
   write_listener_table "$table" '{ "name": "claude-alpha-2", "port": 4169, "profile": "claude", "account": "alpha", "server": "gws-alpha" }'
   expect_listener_refusal "$root" "$log" "two claude rows for account alpha" "two claude rows for one account"
-  write_listener_table "$table" '{ "name": "claude-docs-bravo", "port": 4168, "profile": "claude-docs", "account": "bravo", "server": "gws-bravo" }'
-  expect_listener_refusal "$root" "$log" "two claude-docs rows for account bravo" "two claude-docs rows for one account" --docs
   write_listener_table "$table.base"
   sed 's/"server": "gws-ops" },/"server": "gws-ops-send" },/' "$table.base" > "$table"
   expect_listener_refusal "$root" "$log" "names server 'gws-ops-send', not gws-ops" "a row whose server is not gws-<slug>"
@@ -537,7 +528,7 @@ json.dump(t, open(sys.argv[1], "w"))' "$table"
   sed 's/"port": 4162,/"port": 4161,/' "$table.base" > "$table"
   expect_listener_refusal "$root" "$log" "shares port 4161 with another listener" "two accounts on one port"
   sed 's/"port": 4165,/"port": 4161,/' "$table.base" > "$table"
-  expect_listener_refusal "$root" "$log" "shares port 4161 with another listener" "a claude-docs row on a claude port" --docs
+  expect_listener_refusal "$root" "$log" "shares port 4161 with another listener" "a leftover claude-docs row on a claude port"
   sed 's/"port": 4161,/"port": 4174,/' "$table.base" > "$table"
   expect_listener_refusal "$root" "$log" "shares port 4174 with another listener" "a claude row on a cade-send port"
   printf '{"listeners": {}}\n' > "$table"
@@ -678,7 +669,7 @@ test_reauthorizing_never_clears_another_accounts_credential
 test_revoke_without_confirmation_deletes_nothing
 test_revoke_deletes_only_that_accounts_own_credentials
 test_registering_with_claude_code_keeps_the_accounts_apart
-test_claude_code_loads_docs_sheets_and_contacts_only_on_opt_in
+test_claude_install_retires_the_docs_opt_in
 test_attachment_directory_survives_a_reinstall
 test_the_claude_tool_list_disables_its_off_tools_on_claude_code_only
 test_claude_code_reaches_the_shared_listeners_by_url

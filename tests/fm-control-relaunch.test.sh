@@ -1574,31 +1574,33 @@ test_content_task_keeps_its_mcp_config_across_relaunch() {
   pass "fm-control relaunch: a content task keeps --mcp-config and content=on, refuses another harness or a denied sign-in tool first, and --no-content recovers it"
 }
 
-# A docs task (bin/fm-spawn.sh --docs) follows the same relaunch rules.
-test_docs_task_keeps_its_mcp_config_across_relaunch() {
-  local dir out rc id=rl-docs meta config
+# A task recorded docs=on before the 2026-11-30 --docs retirement: its relaunch
+# loads no docs MCP config, even with the retired opt-in file still at its old
+# path, drops docs=on, and moves to another harness without --no-docs, which is
+# now accepted and ignored.
+test_legacy_docs_task_relaunches_without_an_mcp_config() {
+  local dir out rc id=rl-docs meta
   dir=$(new_case docs "$id")
   add_ship_task "$dir" "$id" claude
   meta="$dir/home/state/$id.meta"
   printf 'docs=on\n' >> "$meta"
-  config="$(cd "$ROOT/tests/fixtures" && pwd -P)/docs.mcp.json"
-  out=$(run_control "$dir" "$id" relaunch --note "keep docs"); rc=$?
-  expect_code 0 "$rc" "a Claude relaunch of a docs task should succeed"$'\n'"$out"
-  assert_contains "$(cat "$dir/fake/literal")" "--mcp-config '$config' --append-system-prompt " \
-    "the relaunched docs worker must load the docs MCP config"
-  [ "$(meta_field "$dir" "$id" docs)" = on ] \
-    || fail "the relaunch must keep docs=on, got '$(meta_field "$dir" "$id" docs)'"
-  out=$(run_control "$dir" "$id" relaunch --harness codex --note "switch runtime"); rc=$?
-  expect_code 1 "$rc" "a docs task relaunch onto codex must refuse"
-  assert_contains "$out" "--docs loads the docs MCP servers through Claude Code's --mcp-config, so it needs --harness claude" \
-    "the harness refusal must say why"
-  [ "$(cat "$dir/fake/command")" = claude ] || fail "a refused docs relaunch stopped the running agent"
+  mkdir -p "$dir/gws"
+  printf '{"mcpServers": {"gws-fixture": {"type": "http", "url": "http://127.0.0.1:9/mcp"}}}\n' > "$dir/gws/claude-docs.mcp.json"
+  out=$(FM_GWS_ROOT="$dir/gws" run_control "$dir" "$id" relaunch --note "legacy docs"); rc=$?
+  expect_code 0 "$rc" "a Claude relaunch of a legacy docs task should succeed"$'\n'"$out"
+  assert_not_contains "$(cat "$dir/fake/literal")" "--mcp-config" \
+    "the relaunched worker must not load the retired docs MCP config"
+  [ -z "$(meta_field "$dir" "$id" docs)" ] || fail "the relaunch must drop the legacy docs=on"
+  printf 'docs=on\n' >> "$meta"
   : > "$dir/fake/literal"
-  out=$(run_control "$dir" "$id" relaunch --harness codex --no-docs --note "recover off docs"); rc=$?
-  expect_code 0 "$rc" "a --no-docs relaunch onto codex should succeed"$'\n'"$out"
-  assert_not_contains "$(cat "$dir/fake/literal")" "--mcp-config" "a --no-docs replacement must not load the docs MCP config"
-  [ -z "$(meta_field "$dir" "$id" docs)" ] || fail "--no-docs must drop docs=on from the record"
-  pass "fm-control relaunch: a docs task keeps --mcp-config and docs=on, refuses another harness first, and --no-docs recovers it"
+  out=$(FM_GWS_ROOT="$dir/gws" run_control "$dir" "$id" relaunch --harness codex --note "switch runtime"); rc=$?
+  expect_code 0 "$rc" "a legacy docs task relaunch onto codex should succeed"$'\n'"$out"
+  [ "$(meta_field "$dir" "$id" harness)" = codex ] || fail "the legacy docs task did not move to codex"
+  [ -z "$(meta_field "$dir" "$id" docs)" ] || fail "the codex relaunch must drop the legacy docs=on"
+  out=$(run_control "$dir" "$id" relaunch --no-docs --note "retired flag"); rc=$?
+  expect_code 0 "$rc" "a --no-docs relaunch should still succeed"$'\n'"$out"
+  assert_contains "$out" "notice: --no-docs is retired and ignored" "the retired flag must say it is ignored"
+  pass "fm-control relaunch: a legacy docs=on task relaunches without a docs MCP config and drops docs=on, and --no-docs is a no-op"
 }
 
 test_secondmate_relaunch_refuses_an_advisor() {
@@ -3966,7 +3968,7 @@ test_claude_denied_mcp_servers_follow_the_relaunch
 test_claude_compact_window_follows_the_relaunch
 test_claude_advisor_follows_the_relaunch
 test_content_task_keeps_its_mcp_config_across_relaunch
-test_docs_task_keeps_its_mcp_config_across_relaunch
+test_legacy_docs_task_relaunches_without_an_mcp_config
 test_secondmate_relaunch_refuses_an_advisor
 test_explicit_model_wins_over_the_recorded_one
 test_relaunch_onto_an_unverified_harness_is_refused
