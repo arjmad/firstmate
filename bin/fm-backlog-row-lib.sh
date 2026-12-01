@@ -80,9 +80,10 @@
 #
 #   Handoff failed: <the mate's note>
 #
-# That line is the row's failed verdict, for this home and for a requester
-# that follows the row (Jade's my_handoffs reads it through its
-# `jade-request:` line); a recovered child's later merge removes it.
+# That line is the row's failed verdict: this home reads it, and it is the
+# field a requester that follows the row reads for a failure (Jade's
+# my_handoffs, through the row's `jade-request:` line, once its reader takes
+# this line over the header word); a recovered child's later merge removes it.
 # fm_backlog_forwarding_failure reads it, and bin/fm-tasks-axi.sh
 # `handoff-failed` writes and clears it.
 #
