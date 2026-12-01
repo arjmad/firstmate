@@ -2055,8 +2055,18 @@ board_end_session() {  # <source-id> <artifact>
     tried=0
   elif ! command -v lavish-axi >/dev/null 2>&1; then
     line="board-end-failed: $1 reason=lavish-axi-missing"
+  elif ! fm_procevent_source_lock_acquire "$1"; then
+    line="board-end-failed: $1 reason=cannot take the source lock"
   else
+    # Under the source lock an arm waits for the end, so a board armed again
+    # on its still-open session is never ended under it.
+    if [ -e "$(source_file "$1")" ]; then
+      fm_procevent_source_lock_release "$1"
+      rm -f -- "$pending"
+      return 0
+    fi
     out=$(fm_run_timed "$bound" "$(adapter_script lavish)" end "$2" 2>&1 </dev/null) || rc=$?
+    fm_procevent_source_lock_release "$1"
     if [ "$rc" -eq 0 ]; then
       rm -f -- "$pending"
       line="board-ended: $1"
