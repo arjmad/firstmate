@@ -326,8 +326,30 @@ test_teardown_does_not_chmod_unvalidated_tasktmp() {
   pass "fm-teardown leaves permissions alone under a tasktmp that is not fm-<id>"
 }
 
+test_teardown_does_not_chmod_through_a_symlinked_tasktmp() {
+  # A tasktmp= root that is itself a symlink, even one named fm-<id>, is not a
+  # validated scratch root, so teardown must not widen what it points at.
+  local id=td-symroot-z7
+  local task_tmp="$TMP_ROOT/fm-$id"
+  local outside="$TMP_ROOT/outside-$id"
+  mkdir -p "$outside/locked"
+  printf 'precious\n' > "$outside/locked/file"
+  chmod 500 "$outside/locked"
+  ln -s "$outside" "$task_tmp"
+  local fake
+  fake=$(make_fake_root "$id" "$task_tmp")
+  FM_HOME="$fake" bash "$fake/bin/fm-teardown.sh" "$id" >/dev/null 2>&1 || true
+  local mode
+  mode=$(stat -c %a "$outside/locked" 2>/dev/null || stat -f %Lp "$outside/locked")
+  chmod 700 "$outside/locked"
+  [ "$mode" = 500 ] || fail "teardown widened permissions through a symlinked tasktmp (mode $mode)"
+  [ "$(cat "$outside/locked/file")" = precious ] || fail "teardown touched a file through a symlinked tasktmp"
+  pass "fm-teardown never widens permissions through a symlinked fm-<id> tasktmp"
+}
+
 test_teardown_removes_tasktmp_dir
 test_teardown_removes_read_only_tasktmp_without_following_symlinks
+test_teardown_does_not_chmod_through_a_symlinked_tasktmp
 test_teardown_does_not_chmod_unvalidated_tasktmp
 test_teardown_skips_gracefully_without_tasktmp
 test_teardown_skips_gracefully_when_dir_missing
