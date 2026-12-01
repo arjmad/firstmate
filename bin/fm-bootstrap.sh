@@ -452,7 +452,7 @@ secondmate_posture_drift() {  # <id> <secondmate-data-dir>
     function shown(s) { return (s == "") ? "no bracket" : "[" substr(s, 1, 120) "]" }
     NR == FNR { mine[$1] = $2; have[$1] = 1; next }
     $1 != "" && ($1 in have) && mine[$1] != $2 {
-      printf "SECONDMATE_SYNC: secondmate %s: posture drift: %s is %s in this home'"'"'s data/projects.md but %s in the secondmate home; correct the stale line so both homes brief that project alike\n", id, substr($1, 1, 80), shown(mine[$1]), shown($2)
+      printf "SECONDMATE_SYNC: secondmate %s: posture drift: %s is %s in this home'"'"'s data/projects.md but %s in the secondmate home; ask the captain which bracket is current\n", id, substr($1, 1, 80), shown(mine[$1]), shown($2)
     }
   ' <(printf '%s\n' "$ours") <(printf '%s\n' "$theirs" | LC_ALL=C tr -d '\000-\010\013-\037\177')
 }
