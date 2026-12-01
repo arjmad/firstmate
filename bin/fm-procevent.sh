@@ -2068,7 +2068,6 @@ board_end_session() {  # <source-id> <artifact>
     line="board-end-failed: $1 reason=$(printf '%s' "$out" | tr '\n' ' ' | sed 's/ *$//')"
   fi
   attempts=$((attempts + tried))
-  case "$2" in *$'\n'*) attempts=$BOARD_END_ATTEMPTS ;; esac
   if [ "$attempts" -ge "$BOARD_END_ATTEMPTS" ]; then
     rm -f -- "$pending"
     line="$line retry=none attempts=$attempts"
@@ -2980,6 +2979,9 @@ cmd_retire() {
   rm -f -- "$(launch_failed_file "$id")"
   rm -f -- "$REG/.$id.cleanup-failed"
   rm -f -- "$REG/.$id.reply."*
+  # An end kept from an earlier generation of this board never ends a later
+  # one; the sweep and teardown record their own failed end after this retire.
+  rm -f -- "$(board_end_pending "$id")"
   fm_procevent_launch_floor_remove_all_locked "$STATE" "$id" || true
   fm_procevent_source_lock_release "$id"
   # A retired source produces no further answer, so drop any decision binding it
