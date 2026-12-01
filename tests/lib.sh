@@ -1328,6 +1328,20 @@ assert_no_grep() {
   ! grep -F -- "$1" "$2" >/dev/null || fail "$3"
 }
 
+# assert_forwarding_row <markdown-backlog> <key> <secondmate-id> <msg>: the
+# source home keeps <key> only as the forwarding row bin/fm-backlog-handoff.sh
+# leaves: open, held external, naming the secondmate, and never ready work.
+# Reads through tasks-axi, the backlog format's owner.
+assert_forwarding_row() {
+  local file=$1 key=$2 mate=$3 msg=$4 show ready
+  show=$(tasks-axi show "$key" --file "$file" --backend markdown 2>&1) || fail "$msg: no row $key ($show)"
+  case "$show" in *"state: queued"*) ;; *) fail "$msg: $key is not an open queued row: $show" ;; esac
+  case "$show" in *"hold_kind: external"*) ;; *) fail "$msg: $key is not held external: $show" ;; esac
+  case "$show" in *"Handed off to: $mate"*) ;; *) fail "$msg: $key does not name secondmate $mate: $show" ;; esac
+  ready=$(tasks-axi ready --file "$file" --backend markdown 2>&1) || fail "$msg: ready failed ($ready)"
+  case "$ready" in *"  $key,"*) fail "$msg: forwarding row $key is dispatchable: $ready" ;; esac
+}
+
 # assert_no_regex <pattern> <file> <msg>: extended-regex must NOT match.
 # assert_*_grep are fixed-string, so an anchored pattern given to them searches
 # for a literal caret and can never match - an absence assertion written that

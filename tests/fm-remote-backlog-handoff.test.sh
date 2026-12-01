@@ -226,8 +226,8 @@ FM_FAKE_SSH_MODE=after-receive handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios
 rc=$?
 set -e
 [ "$rc" -ne 0 ] || fail "handoff claimed success after ambiguous remote receipt"
-assert_no_grep 'ios-a' "$PARENT/data/backlog.md" "ambiguous handoff left ios-a dispatchable in the primary backlog"
-assert_no_grep 'ios-b' "$PARENT/data/backlog.md" "ambiguous handoff left ios-b dispatchable in the primary backlog"
+assert_forwarding_row "$PARENT/data/backlog.md" ios-a ios "ambiguous handoff left ios-a dispatchable in the primary backlog"
+assert_forwarding_row "$PARENT/data/backlog.md" ios-b ios "ambiguous handoff left ios-b dispatchable in the primary backlog"
 assert_present "$PARENT/data/handoff/ios.outbox.md" "ambiguous handoff lost its durable outbox"
 if [ ! -f "$REMOTE/data/backlog.md" ]; then
   printf 'handoff output:\n%s\n' "$(cat "$TMP_ROOT/ambiguous.out")" >&2
@@ -264,7 +264,7 @@ FM_FAKE_SSH_MODE=after-put handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios tra
 rc=$?
 set -e
 [ "$rc" -ne 0 ] || fail "handoff claimed success after a dropped transfer acknowledgement"
-assert_no_grep 'transfer-cut' "$PARENT/data/backlog.md" "dropped transfer left the item dispatchable"
+assert_forwarding_row "$PARENT/data/backlog.md" transfer-cut ios "dropped transfer left the item dispatchable"
 assert_present "$PARENT/data/handoff/ios.outbox.md" "dropped transfer lost the local outbox"
 assert_present "$REMOTE/state/handoff/ios.outbox.md" "dropped transfer did not atomically publish its remote scratch copy"
 assert_absent "$REMOTE/data/backlog.md" "dropped transfer applied a destination mutation"
@@ -287,7 +287,10 @@ while [ ! -f "$TMP_ROOT/serialize.entered" ]; do
   [ "$wait_for_serialization" -le 250 ] || fail "first serialized handoff never reached receipt"
   sleep 0.02
 done
-write_backlog '- [ ] serialized-b - second concurrent handoff (repo: alpha)'
+# Filed beside the forwarding row the first handoff already wrote.
+tasks-axi add serialized-b "second concurrent handoff" --repo alpha \
+  --file "$PARENT/data/backlog.md" --backend markdown >/dev/null \
+  || fail "could not file the second concurrent handoff's row"
 FM_FAKE_SSH_MODE=serialize handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios serialized-b \
   > "$TMP_ROOT/serialized-b.out" 2>&1 &
 handoff_b=$!
@@ -297,14 +300,52 @@ assert_no_grep 'serialized-b' "$PARENT/data/handoff/ios.outbox.md" "concurrent h
 touch "$TMP_ROOT/serialize.release"
 wait "$handoff_a" || fail "first serialized handoff failed"
 wait "$handoff_b" || fail "second serialized handoff failed"
-assert_no_grep 'serialized-a' "$PARENT/data/backlog.md" "first serialized handoff remained dispatchable"
-assert_no_grep 'serialized-b' "$PARENT/data/backlog.md" "second serialized handoff remained dispatchable"
+assert_forwarding_row "$PARENT/data/backlog.md" serialized-a ios "first serialized handoff remained dispatchable"
+assert_forwarding_row "$PARENT/data/backlog.md" serialized-b ios "second serialized handoff remained dispatchable"
 [ "$(grep -cF serialized-a "$REMOTE/data/backlog.md")" -eq 1 ] \
   || fail "first serialized handoff was lost or duplicated"
 [ "$(grep -cF serialized-b "$REMOTE/data/backlog.md")" -eq 1 ] \
   || fail "second serialized handoff was lost or duplicated"
 assert_absent "$PARENT/data/handoff/ios.outbox.md" "serialized handoffs left a pending outbox"
 pass "concurrent handoffs serialize staging through confirmed cleanup"
+
+# The route of the Jade incident: a row Jade follows by its `jade-request:` line
+# goes to a remote secondmate. This home keeps a forwarding row her request id
+# still finds, a rerun after delivery changes nothing on either side, and the
+# mate's merged line on this home's copy of its channel closes the row with
+# the PR, its header ending in the verdict her reader parses.
+rm -f "$REMOTE/data/backlog.md"
+write_backlog $'- [ ] jade-remote - Jade asks for a report (repo: business) (kind: ship)\n  jade-request: handoff-R-1127-01\n  The full spec stays with the mate.'
+fm_test_tasks_toml "$PARENT/.tasks.toml"
+handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios jade-remote > "$TMP_ROOT/jade-remote.out" 2>&1 \
+  || fail "remote handoff of a Jade row failed: $(cat "$TMP_ROOT/jade-remote.out")"
+assert_forwarding_row "$PARENT/data/backlog.md" jade-remote ios "a remote handoff left no forwarding row"
+assert_grep '  jade-request: handoff-R-1127-01' "$PARENT/data/backlog.md" \
+  "the forwarding row lost the request id its follower reads"
+assert_grep 'Handed off to secondmate ios: Jade asks for a report' "$PARENT/data/backlog.md" \
+  "the forwarding row's title does not name the secondmate"
+assert_no_grep 'The full spec stays with the mate.' "$PARENT/data/backlog.md" \
+  "the forwarding row copied the work's body"
+assert_grep 'The full spec stays with the mate.' "$REMOTE/data/backlog.md" "the work did not reach the remote mate"
+before=$(cat "$PARENT/data/backlog.md")
+: > "$SSH_COUNT"
+out=$(handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios jade-remote 2>&1) \
+  || fail "a repeat remote handoff of a delivered row failed: $out"
+assert_contains "$out" 'already handed off to ios' "a repeat remote handoff did not report the forwarding row"
+[ "$before" = "$(cat "$PARENT/data/backlog.md")" ] || fail "a repeat remote handoff changed this home's backlog"
+[ ! -s "$SSH_COUNT" ] || fail "a repeat remote handoff of a delivered row reached the remote host"
+[ "$(grep -cF -- '- [ ] jade-remote - ' "$REMOTE/data/backlog.md")" -eq 1 ] \
+  || fail "a repeat remote handoff duplicated the remote row"
+printf 'done [key=merged-jade-remote] [at=1794600200]: merged jade-remote https://github.com/o/business/pull/1002\n' \
+  >> "$PARENT/state/ios.status"
+FM_HOME="$PARENT" FM_STATE_OVERRIDE="$PARENT/state" FM_DATA_OVERRIDE="$PARENT/data" \
+  "$ROOT/bin/fm-inbox.sh" close-handed-off > "$TMP_ROOT/jade-remote-close.out" 2>&1 \
+  || fail "close-handed-off failed: $(cat "$TMP_ROOT/jade-remote-close.out")"
+grep -Eq '^- \[x\] jade-remote - Handed off to secondmate ios: .*https://github\.com/o/business/pull/1002.* \(merged [0-9-]+\)$' \
+  "$PARENT/data/backlog.md" \
+  || fail "the merged line did not close the forwarding row with its PR and a trailing verdict: $(grep -F jade-remote "$PARENT/data/backlog.md")"
+assert_absent "$PARENT/state/inbox/.handed-off/jade-remote" "a closed forwarding row kept its handed-off record"
+pass "a remote handoff keeps a forwarding row that closes with the mate's merged PR"
 
 # A stale tasks-axi lock is removed only on the destination host after the first
 # move refusal proves a retry is needed. The dead pid and age satisfy the same
