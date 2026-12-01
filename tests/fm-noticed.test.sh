@@ -144,6 +144,56 @@ test_refusals() {
   pass "Nova items, unknown kinds, bad slugs, empty reasons and bad --call uses are refused"
 }
 
+test_a_kind_prefixed_slug_is_refused() {
+  local home before
+  home=$(make_home prefixed)
+  noticed "$home" file noticed refund-reads-paid --title "Refund reads paid" --why "b" --from t1 >/dev/null \
+    || fail "the first filing failed"
+  before=$(tasks "$home" show noticed-refund-reads-paid --full)
+  noticed "$home" file noticed noticed-refund-reads-paid --title "Refund reads paid" --why "b" --from t2 \
+    >/dev/null 2> "$home/prefixed.err" && fail "a slug carrying its kind prefix was filed"
+  assert_grep "file noticed refund-reads-paid" "$home/prefixed.err" "the refusal does not show the slug to file"
+  noticed "$home" file idea idea-faster-sweep --title "Faster sweep" --why "b" --from t2 \
+    >/dev/null 2>&1 && fail "an idea slug carrying its kind prefix was filed"
+  noticed "$home" file noticed idea-faster-sweep --title "Faster sweep" --why "b" --from t2 \
+    >/dev/null 2>&1 && fail "a slug carrying the other kind's prefix was filed"
+  tasks "$home" show noticed-noticed-refund-reads-paid >/dev/null 2>&1 && fail "a doubled id was written"
+  tasks "$home" show idea-idea-faster-sweep >/dev/null 2>&1 && fail "a doubled idea id was written"
+  assert_equals "$before" "$(tasks "$home" show noticed-refund-reads-paid --full)" "a refused filing changed the row"
+  # A row doubled before the guard still takes its sightings while open.
+  tasks "$home" add noticed-noticed-old-double "Old doubled row" --kind noticed >/dev/null \
+    || fail "the doubled fixture row could not be added"
+  assert_equals "matched: noticed-noticed-old-double" \
+    "$(noticed "$home" file noticed noticed-old-double --title "Old doubled row" --why "b" --from t3 2>&1)" \
+    "an open doubled row did not take its new sighting"
+  pass "a slug that already carries a kind prefix is refused with the slug to use, and no row changes"
+}
+
+test_a_firstmate_ship_on_the_nova_repo_files_under_its_own_id() {
+  local home out
+  home=$(make_home nova-ship)
+  # A firstmate worker's launch brief marks the id as this home's own task.
+  mkdir -p "$home/data/audit-1126-nova-3"
+  printf '# brief\n' > "$home/data/audit-1126-nova-3/launch-brief.md"
+  out=$(noticed "$home" file noticed reach-checks --title "Reach checks copy scripts" --why "b" \
+    --from audit-1126-nova-3 2>&1) || fail "a firstmate ship on the nova repo was refused: $out"
+  assert_equals "filed: noticed-reach-checks" "$out" "the ship's item was not filed"
+  assert_contains "$(tasks "$home" show noticed-reach-checks --full)" "by audit-1126-nova-3" \
+    "the item lost its true source"
+  # A task id need not be lowercase kebab.
+  mkdir -p "$home/data/Audit_nova.4"
+  printf '# brief\n' > "$home/data/Audit_nova.4/launch-brief.md"
+  out=$(noticed "$home" file noticed reach-two --title "Reach two" --why "b" --from Audit_nova.4 2>&1) \
+    || fail "a firstmate ship with a non-kebab id was refused: $out"
+  # The id alone, with no launch brief of this home behind it, is still Sapna's side.
+  mkdir -p "$home/data/sapna-mail-1027"
+  noticed "$home" file noticed mail-x --title a --why b --from sapna-mail-1027 >/dev/null 2>&1 \
+    && fail "a Sapna task with no firstmate launch brief was filed"
+  noticed "$home" file noticed nova-x --title a --why b --from nova >/dev/null 2>&1 \
+    && fail "Nova itself was let file"
+  pass "a firstmate ship whose id names nova files under its own id, and Sapna's agents are still refused"
+}
+
 test_collect_reads_the_report_then_notes() {
   local home out
   home=$(make_home collect)
@@ -639,6 +689,8 @@ test_a_secondmate_hands_ideas_and_calls_to_the_main_home
 test_a_duplicate_attaches_evidence
 test_closed_items_come_back_or_stay_answered
 test_refusals
+test_a_kind_prefixed_slug_is_refused
+test_a_firstmate_ship_on_the_nova_repo_files_under_its_own_id
 test_collect_reads_the_report_then_notes
 test_close_settles_an_item_and_list_keeps_answered_ones
 test_now_marks_an_item_urgent

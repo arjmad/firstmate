@@ -170,7 +170,12 @@
 #            or a captured result its adapter does not call silent. A board's
 #            rows are those carrying the `Board handed over from <task-id> at`
 #            line board-link wrote at adoption, read in full; with no such row
-#            the quiet rule alone applies. A worker-owned board, an adopted
+#            the quiet rule alone applies. Rows closing retire the board only
+#            once every card its Lavish artifact keys with data-lavish-question
+#            names a done row too (in the backlog or the Done archive) or an
+#            unheld row the captain answered with --release,
+#            so a card handed over with no row of its own keeps the board open
+#            when the call it was handed into closes. A worker-owned board, an adopted
 #            board whose task has a record or status log again, and a board
 #            registered again during the sweep are never retired; a captured
 #            round stays captured and announced until handled. Each
@@ -1953,6 +1958,49 @@ EOF
   [ "$found" -eq 1 ]
 }
 
+# Whether every card a board's artifact declares has a settled call. A card is
+# a form keyed with data-lavish-question (fleet-html's decision-board
+# contract), and its key is the captain call it answers. A key is settled when
+# its row is done, in the backlog or as a checked row of the Done archive. A
+# key that names no row, a row still open (an open captain call, or a row never
+# answered), or a state that cannot be read is a card still waiting on the
+# captain, so the board must not retire under it; an artifact that cannot be
+# read keeps it too. An artifact that declares no card adds no condition.
+board_cards_settled() {  # <artifact>
+  local keys key rc archive shown
+  [ -f "$1" ] && [ -r "$1" ] || return 1
+  rc=0
+  keys=$(grep -o 'data-lavish-question="[^"]*"' "$1" 2>/dev/null) || rc=$?
+  case "$rc" in 0) ;; 1) return 0 ;; *) return 1 ;; esac
+  archive=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-tasks-axi.sh" archive-path 2>/dev/null) || return 1
+  while IFS= read -r key; do
+    key=${key#data-lavish-question=\"}
+    key=${key%\"}
+    [[ $key =~ ^[A-Za-z0-9._-]{1,128}$ ]] || return 1
+    rc=0
+    FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-captain-hold.sh" open "$key" --distinguish-absent >/dev/null 2>&1 || rc=$?
+    case "$rc" in
+      1)
+        # Done, or answered with --release: the unheld row opens with its resolution block.
+        shown=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-tasks-axi.sh" show "$key" 2>/dev/null) || return 1
+        printf '%s\n' "$shown" | awk '
+          $1 == "state:" && $2 == "done" { settled = 1 }
+          $1 == "body:" && index($0, "body: \"Resolution recorded by fm-captain-hold.\\n") { settled = 1 }
+          END { exit !settled }' || return 1
+        ;;
+      3)
+        # A top-level row only: an indented checklist line belongs to another row.
+        [ -n "$archive" ] && [ -f "$archive" ] && [ -r "$archive" ] || return 1
+        LC_ALL=C awk -v key="$key" '/^- \[[xX]\] / && $3 == key { found = 1 } END { exit !found }' \
+          "$archive" || return 1
+        ;;
+      *) return 1 ;;
+    esac
+  done <<EOF
+$(printf '%s\n' "$keys" | sort -u)
+EOF
+}
+
 board_retire_log() {  # <line>
   printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" >> "$REG/board-retirements.log" 2>/dev/null || true
 }
@@ -2041,7 +2089,8 @@ cmd_retire_quiet_boards() {
           backlog_state=unreadable
         fi
       fi
-      if [ "$backlog_state" = loaded ] && board_rows_closed "$adopted" "$backlog"; then
+      if [ "$backlog_state" = loaded ] && board_rows_closed "$adopted" "$backlog" \
+        && { ! artifact=$(board_artifact "$adapter") || board_cards_settled "$artifact"; }; then
         reason="row-closed"
       fi
     fi

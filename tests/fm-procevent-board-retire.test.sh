@@ -234,6 +234,73 @@ test_adopted_board_retires_when_its_rows_are_archived() {
   pass "an adopted board retires once its carrying rows are closed in the backlog or the archive"
 }
 
+# A board's cards are the forms its artifact keys with data-lavish-question
+# (fleet-html's decision-board contract). A card whose key names no settled
+# call is still waiting on the captain, so closing the parent hold the board
+# was handed into must not retire the board under it.
+test_adopted_board_keeps_an_unanswered_card() {
+  local home out artifact archive
+  home=$(new_home unanswered-card)
+  artifact="$home/board.html"
+  printf '%s\n' '<form data-lavish-question="call-h1"></form>' \
+    '<form class="ds-form" data-lavish-question="call-h1-capabilities"></form>' > "$artifact"
+  printf 'adapter=lavish\nadopted_from=scout-h\nargc=3\nargv:\n%s\npoll\n%s\n' "$BLOCKER" "$artifact" \
+    > "$home/state/procevent/lavish-cards.source"
+  chmod 600 "$home/state/procevent/lavish-cards.source"
+  fm_touch_epoch "$RECENT" "$home/state/procevent/lavish-cards.source"
+  axi "$home" add call-h1 "parent call" --body "Board handed over from scout-h at 2026-11-01T00:00:00Z."
+  axi "$home" "done" call-h1
+
+  out=$(pe "$home" retire-quiet-boards) || fail "retire-quiet-boards failed: $out"
+  registered "$home" lavish-cards || fail "an adopted board was retired while one of its cards names no answered call"
+  assert_not_contains "$out" "board-retired: lavish-cards" "a board with an unanswered card"
+
+  # A checklist line naming the card under another archived row is not its row.
+  axi "$home" add other-row "unrelated" --body "notes"
+  axi "$home" "done" other-row --keep 0
+  archive=$(FM_HOME="$home" "$ROOT/bin/fm-tasks-axi.sh" archive-path)
+  printf '  - [x] call-h1-capabilities mentioned in passing\n' >> "$archive"
+  out=$(pe "$home" retire-quiet-boards) || fail "retire-quiet-boards failed: $out"
+  registered "$home" lavish-cards || fail "an indented archive checklist line counted as the card's done row"
+
+  # A row for the card that is still open is not an answer either.
+  axi "$home" add call-h1-capabilities "second card" --body "The capabilities card."
+  out=$(pe "$home" retire-quiet-boards) || fail "retire-quiet-boards failed: $out"
+  registered "$home" lavish-cards || fail "an adopted board was retired while a card's row was still open"
+
+  axi "$home" "done" call-h1-capabilities --keep 0
+  out=$(pe "$home" retire-quiet-boards) || fail "retire-quiet-boards failed: $out"
+  registered "$home" lavish-cards && fail "an adopted board whose every card is answered stayed registered"
+  assert_contains "$out" "board-retired: lavish-cards reason=row-closed quiet_days=2 adopted_from=scout-h" \
+    "the retirement once the second card's call is answered and archived"
+
+  # A card answered with --release hands its row back open, and that is an answer.
+  printf '%s\n' '<form data-lavish-question="call-r"></form>' > "$home/released.html"
+  printf 'adapter=lavish\nadopted_from=scout-h\nargc=3\nargv:\n%s\npoll\n%s\n' "$BLOCKER" "$home/released.html" \
+    > "$home/state/procevent/lavish-released.source"
+  chmod 600 "$home/state/procevent/lavish-released.source"
+  fm_touch_epoch "$RECENT" "$home/state/procevent/lavish-released.source"
+  axi "$home" add call-r "released card" --body "The card."
+  FM_HOME="$home" "$ROOT/bin/fm-captain-hold.sh" hold call-r --reason "Pick" --kind reversible \
+    --options "Go|Stop" --recommend Go >/dev/null 2>&1 || fail "holding the released card's row failed"
+  out=$(pe "$home" retire-quiet-boards) || fail "retire-quiet-boards failed: $out"
+  registered "$home" lavish-released || fail "an adopted board was retired while its card's call was still held"
+  printf 'Arjun: Go, let the fleet do it\n' > "$home/release.txt"
+  FM_HOME="$home" "$ROOT/bin/fm-captain-hold.sh" answer call-r --decision-file "$home/release.txt" --release \
+    >/dev/null 2>&1 || fail "the released answer failed"
+  out=$(pe "$home" retire-quiet-boards) || fail "retire-quiet-boards failed: $out"
+  registered "$home" lavish-released && fail "an adopted board whose card was answered with --release stayed registered"
+
+  # An artifact that cannot be read cannot show its cards are answered.
+  printf 'adapter=lavish\nadopted_from=scout-h\nargc=3\nargv:\n%s\npoll\n%s\n' "$BLOCKER" "$home/gone.html" \
+    > "$home/state/procevent/lavish-gone.source"
+  chmod 600 "$home/state/procevent/lavish-gone.source"
+  fm_touch_epoch "$RECENT" "$home/state/procevent/lavish-gone.source"
+  out=$(pe "$home" retire-quiet-boards) || fail "retire-quiet-boards failed: $out"
+  registered "$home" lavish-gone || fail "an adopted board whose artifact cannot be read was retired on its rows"
+  pass "an adopted board stays while any of its cards is unanswered, and retires once every card is"
+}
+
 test_reconcile_runs_the_sweep_on_its_cadence() {
   local home out
   home=$(new_home cadence)
@@ -418,6 +485,7 @@ test_quiet_rule_and_kept_boards
 test_retired_board_session_is_ended
 test_adopted_board_retires_when_its_rows_close
 test_adopted_board_retires_when_its_rows_are_archived
+test_adopted_board_keeps_an_unanswered_card
 test_conditional_retire_matches_owned_boards
 test_sweep_leaves_a_board_rearmed_mid_sweep
 test_argv_lines_are_not_header_fields

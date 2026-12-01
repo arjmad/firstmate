@@ -1521,6 +1521,47 @@ EOF
   pass "tmux endpoint liveness is reported per task: alive for a live window, dead for a gone one"
 }
 
+# A remote secondmate's endpoint lives on its own host, so the digest never
+# reads its recorded remote:<id> window as a local pane, and never calls the
+# host on the blocking path: whatever the host would say (the stubbed ssh,
+# FM_SSH_BIN, also keeps the deferred network stage off a real host), the line
+# names the remote host and the readers that do reach it, and never says dead.
+test_endpoint_liveness_remote_secondmate() {
+  local rec root home fakebin out state
+  for state in alive dead unreachable; do
+    rec=$(new_world "liveness-remote-$state")
+    IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+    make_fake_toolchain "$fakebin"
+    make_fake_ps_claude "$fakebin"
+    make_fake_tmux "$fakebin" "fm-sess:unrelated"
+    # fm-on.sh sends only a command this checkout tracks.
+    mkdir -p "$root/bin"
+    cp "$ROOT/bin/fm-remote-secondmate-control.sh" "$root/bin/"
+    git -C "$root" add bin/fm-remote-secondmate-control.sh
+    git -C "$root" commit -q -m control
+    printf '%s\n' "window=remote:rsm" "endpoint_task_id=rsm" "kind=secondmate" "mode=secondmate" \
+      "remote_host=remote-mac" "remote_root=/remote/root" "remote_backend=herdr" \
+      "remote_target=fm-remote:w1:p1" > "$home/state/rsm.meta"
+    printf '%s\n' "- rsm - remote test domain (host: remote-mac; root: /remote/root; home: /remote/home; scope: remote testing; projects: alpha; added 2026-08-02)" \
+      > "$home/data/secondmates.md"
+    cat > "$fakebin/fake-ssh" <<'SH'
+#!/usr/bin/env bash
+cat > /dev/null
+case "$FAKE_REMOTE_STATE" in unreachable) exit 255 ;; esac
+printf '%s\n' "$FAKE_REMOTE_STATE"
+SH
+    chmod +x "$fakebin/fake-ssh"
+    out=$(FAKE_REMOTE_STATE=$state FM_SSH_BIN="$fakebin/fake-ssh" \
+      run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+    assert_contains "$out" "endpoint: remote (host=remote-mac; not read here: a SECONDMATE_LIVENESS line under NETWORK CHECKS names a problem, and bin/fm-crew-state.sh rsm reads it now)" \
+      "a remote secondmate ($state on its host) was not named remote"
+    assert_not_contains "$out" "endpoint: dead" "a remote secondmate ($state on its host) was reported dead from this host"
+  done
+  pass "a remote secondmate's endpoint is named remote with its readers, never read as a local pane or reported dead"
+}
+
 test_endpoint_liveness_herdr() {
   local rec root home fakebin out
   rec=$(new_world liveness-herdr)
@@ -3728,6 +3769,7 @@ test_status_tail_line_cap
 test_orphan_status_logs_are_printed
 test_endpoint_liveness_tmux
 test_endpoint_liveness_herdr
+test_endpoint_liveness_remote_secondmate
 test_endpoint_read_death_is_isolated_and_reported
 test_endpoint_read_hang_is_bounded_and_reported
 test_endpoint_bound_rejects_padded_zero

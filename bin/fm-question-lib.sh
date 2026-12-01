@@ -42,6 +42,19 @@ fm_question_tool_blocks() {
   return 1
 }
 
+# fm_question_input_links <tool-input-json>: print each distinct http(s) link
+# in the question's text, up to five, one per line. A link in the picker cannot
+# be clicked, so the guard refuses such a question and the keeper stays inert
+# for it. The read covers every string in the input, decoded, so no field name
+# or JSON escape decides it.
+fm_question_input_links() {
+  [ -n "$1" ] || return 0
+  # A control character ends a link like a line break does, and sentence
+  # punctuation after a link is not part of it.
+  printf '%s' "$1" | jq -r '.. | strings | explode | map(if . < 32 or . == 127 then 10 else . end) | implode' 2>/dev/null \
+    | grep -aEo 'https?://[^][[:space:]"<>()`]+' | sed -E "s/[.,;:!?']+\$//" | awk '!seen[$0]++' | head -n 5
+}
+
 fm_question_present_window() {
   case "${FM_QUESTION_PRESENT_SECONDS:-}" in
     ''|0*|*[!0-9]*) printf '1800\n' ;;

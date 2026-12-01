@@ -23,7 +23,17 @@
 #     bin/fm-question-keeper.sh, is the async hook registered beside this one.
 # Otherwise it denies with a reason that names the non-blocking route: ask in
 # the turn's final message and end the turn. An idle home, where nothing can
-# park, keeps the tool.
+# park, keeps the tool. That deny hands back the refused question's text and
+# option labels, read from the payload's tool input, with the captain hold
+# (bin/fm-captain-hold.sh hold --ask --options) that re-offers it, so a refused
+# question is carried forward rather than silently dropped.
+#
+# A link inside the picker cannot be clicked there. So in any genuine primary
+# home, idle or not and present captain or not, a blocking question whose tool
+# input holds an http(s) URL is refused first with a `[question-link]` reason
+# that hands back each link to print as plain text in the turn, then ask again
+# without it. The read is the whole tool input as text, not a field name, so a
+# schema change cannot blind it.
 #
 # Usage:
 #   <PreToolUse JSON on stdin> | bin/fm-question-pretool-check.sh [--claude]
@@ -47,6 +57,7 @@ set -u
 
 TOOL=""
 TRANSCRIPT=""
+TOOL_INPUT=""
 TOOL_SET=0
 CLAUDE_MODE=0
 
@@ -109,6 +120,7 @@ if [ "$TOOL_SET" -eq 0 ]; then
   command -v jq >/dev/null 2>&1 || exit 0
   TOOL=$(printf '%s' "$PAYLOAD" | jq -r '(.tool_name // .toolName // empty)' 2>/dev/null) || exit 0
   TRANSCRIPT=$(printf '%s' "$PAYLOAD" | jq -r '(.transcript_path // empty)' 2>/dev/null) || TRANSCRIPT=
+  TOOL_INPUT=$(printf '%s' "$PAYLOAD" | jq -c '(.tool_input // .toolInput // empty)' 2>/dev/null) || TOOL_INPUT=
 fi
 
 [ -n "$TOOL" ] || exit 0
@@ -134,6 +146,24 @@ CONFIG=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
 . "$SCRIPT_DIR/fm-primary-scope-lib.sh"
 fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
 
+json_escape() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\n' ' '
+}
+
+deny() {  # <reason>
+  local escaped
+  escaped=$(json_escape "$1")
+  printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny"},"systemMessage":"%s"}\n' "$escaped" >&2
+  [ "$CLAUDE_MODE" -eq 1 ] || printf '{"decision":"deny","reason":"%s"}\n' "$escaped"
+  exit 2
+}
+
+LINKS=$(fm_question_input_links "$TOOL_INPUT" | tr '\n' ' ')
+LINKS=${LINKS% }
+if [ -n "$LINKS" ]; then
+  deny "[question-link] A link inside the $TOOL picker cannot be clicked there: $LINKS. Print each link as plain text in this turn's message first, then ask again with the link out of the picker's question and options (blocked tool: $TOOL)."
+fi
+
 # shellcheck source=bin/fm-supervision-lib.sh
 . "$SCRIPT_DIR/fm-supervision-lib.sh"
 fm_supervision_needed "$STATE" || exit 0
@@ -156,13 +186,20 @@ else
   WHY="the captain has sent no message in this session"
 fi
 
-REASON="[question-park] $TOOL holds this turn open until the captain answers, and $WHY, so while it waits fleet work under way could stall behind it. Instead, put the question in this turn's final message (context, options, your recommendation), hold the item it gates for the captain (AGENTS.md section 10), and end the turn: keep working everything else, and only the item that needs the answer waits (blocked tool: $TOOL). Launch the session with FM_ALLOW_QUESTION_TOOL=1 for a deliberate exception."
+# The refused question itself, so none of it is lost when the turn moves on.
+ASKED=
+if [ -n "$TOOL_INPUT" ]; then
+  ASKED=$(printf '%s' "$TOOL_INPUT" | jq -r '
+      [.questions[]? | select(type == "object")
+        | "\"\(.question // "")\" options: \([.options[]? | if type == "object"
+            then (.label // "" | tostring) + (if (.description // "") != "" then " (\(.description))" else "" end)
+            else tostring end] | join(" | "))"]
+      | join("; ") | explode | map(if . < 32 or . == 127 then 32 else . end) | implode | gsub("  +"; " ")' 2>/dev/null) || ASKED=
+fi
+CARRY=
+[ -z "$ASKED" ] \
+  || CARRY=" The refused question, to carry forward whole: $ASKED. Re-offer it as that hold's call: bin/fm-captain-hold.sh hold <task-id> --reason \"<why it waits for him>\" --kind reversible|arjun-only --ask \"<question>\" --options \"<A>|<B>[|<C>]\" --recommend \"<A>\"."
 
-json_escape() {
-  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\n' ' '
-}
+REASON="[question-park] $TOOL holds this turn open until the captain answers, and $WHY, so while it waits fleet work under way could stall behind it. Instead, put the question in this turn's final message (context, options, your recommendation), hold the item it gates for the captain (AGENTS.md section 10), and end the turn: keep working everything else, and only the item that needs the answer waits (blocked tool: $TOOL).$CARRY Launch the session with FM_ALLOW_QUESTION_TOOL=1 for a deliberate exception."
 
-ESCAPED=$(json_escape "$REASON")
-printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny"},"systemMessage":"%s"}\n' "$ESCAPED" >&2
-[ "$CLAUDE_MODE" -eq 1 ] || printf '{"decision":"deny","reason":"%s"}\n' "$ESCAPED"
-exit 2
+deny "$REASON"

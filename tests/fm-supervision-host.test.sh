@@ -1023,11 +1023,12 @@ test_handover_during_an_engine_turn_waits_for_the_turn() {
 # One Claude session that asks a question: the keeper runs as the session's
 # asyncRewake PreToolUse hook. With "parked" the session first parks a host as
 # its previous turn's Stop hook would have.
-start_question() {  # <home> <tool-use-id> [parked]
+start_question() {  # <home> <tool-use-id> [parked] [tool-input-json]
   local home=$1
   : > "$home/transcript.jsonl"
-  printf '{"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_use_id":"%s","transcript_path":"%s"}\n' \
-    "$2" "$home/transcript.jsonl" > "$home/keeper.stdin"
+  jq -cn --arg id "$2" --arg t "$home/transcript.jsonl" --argjson input "${4:-null}" \
+    '{hook_event_name: "PreToolUse", tool_name: "AskUserQuestion", tool_use_id: $id, transcript_path: $t}
+      + (if $input == null then {} else {tool_input: $input} end)' > "$home/keeper.stdin"
   [ "${3:-}" != parked ] || : > "$home/parked"
   FM_HOME="$home" FM_ROOT_OVERRIDE="$home" FM_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh" \
     PATH="$home/fakebin:$PATH" FM_QUESTION_KEEPER_POLL=1 "$FAKE_CLAUDE" -c '
@@ -1133,7 +1134,15 @@ test_keeper_without_a_held_close_exits_silently_and_inert_when_absent() {
   expect_code 0 "$(cat "$home/keeper.rc")" "an inert keeper exits 0"
   [ ! -e "$home/state/.question-open" ] || fail "keeper absent: an inert keeper recorded an open question"
   [ ! -e "$home/state/.supervision-host" ] || fail "keeper absent: an inert keeper started a host"
-  pass "keeper: nothing held ends silently, and without a present captain the keeper is inert"
+  stop_registered_homes
+
+  # A present captain, but the picker carries a link the guard refuses.
+  home=$(make_primary_home keeper-link)
+  start_question "$home" toolu_q5 '' '{"questions":[{"question":"Open https://lavish.example.test/b/x ?","options":[{"label":"Yes"},{"label":"No"}]}]}'
+  wait_until 100 keeper_exited "$home" || fail "keeper link: the keeper kept running for a question the guard refuses"
+  expect_code 0 "$(cat "$home/keeper.rc")" "an inert keeper exits 0"
+  [ ! -e "$home/state/.question-open" ] || fail "keeper link: an inert keeper recorded an open question"
+  pass "keeper: nothing held ends silently, and without a present captain or for a linked picker the keeper is inert"
 }
 
 fm_test_run \

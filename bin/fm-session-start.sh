@@ -1381,7 +1381,16 @@ print_backlog_compact "$DATA/backlog.md" "data/backlog.md"
 
 # print_endpoint_line <meta> <id>: one bounded endpoint-liveness line.
 print_endpoint_line() {
-  local meta=$1 id=$2 window target backend endpoint_rc
+  local meta=$1 id=$2 window target backend endpoint_rc remote_host
+  # A remote secondmate's endpoint lives on its own host, so its recorded
+  # remote:<id> window is no local pane, and reading its host here would put
+  # the network on the blocking path. The deferred network stage probes it.
+  remote_host=$(fm_meta_get "$meta" remote_host)
+  if [ -n "$remote_host" ]; then
+    printf 'endpoint: remote (host=%s; not read here: a SECONDMATE_LIVENESS line under NETWORK CHECKS names a problem, and bin/fm-crew-state.sh %s reads it now)\n' \
+      "$remote_host" "$id"
+    return 0
+  fi
   window=$(fm_meta_get "$meta" window)
   target=$(fm_backend_target_of_meta "$meta")
   if [ -n "$window" ]; then

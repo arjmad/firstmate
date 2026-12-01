@@ -20,7 +20,10 @@
 #
 # AN ITEM IS ITS SLUG. The task id is noticed-<slug> or idea-<slug>, and the
 # backlog kind is noticed or idea, so `fm-tasks-axi.sh list --kind noticed`
-# finds them. A noticed item is routine by default: the fleet's own work,
+# finds them. A slug that itself starts noticed- or idea- is refused (exit 2,
+# nothing written), naming the slug to file, so no id is ever doubled into
+# noticed-noticed-<slug>; an open row already doubled before that guard still
+# takes its sightings under its doubled slug. A noticed item is routine by default: the fleet's own work,
 # held for no one. An idea, and a noticed item filed --call, is an ordinary
 # captain hold through bin/fm-captain-hold.sh (kind reversible), which keeps
 # it out of dispatch (fork patches,
@@ -86,7 +89,9 @@
 #          it when it is not held yet.
 #          --from names who saw it (a
 #          task id or an agent); one naming nova or sapna is refused, because
-#          Sapna's agents never file into this backlog. A body rewrite takes
+#          Sapna's agents never file into this backlog, unless it is the id of
+#          a worker this home launched (its data/<id>/launch-brief.md), such
+#          as a firstmate ship on the nova repo. A body rewrite takes
 #          bin/fm-captain-hold.sh's per-task control lock, so it never replays
 #          a body a hold or answer just changed.
 # collect  Print the last `Noticed:` and the last `Idea:` line a finished task
@@ -180,6 +185,15 @@ one_line() {  # <name> <value>
 
 valid_slug() {
   [[ $1 =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]
+}
+
+# own_task <id>: the id is a worker firstmate launched from this home. Every
+# ship or scout spawn renders data/<id>/launch-brief.md, which outlives the
+# task's backlog row. The id must be a safe path name, the rule
+# fm_task_id_path_safe (bin/fm-pr-lib.sh) gives every task id.
+own_task() {
+  case "$1" in '' | .* | *[!A-Za-z0-9._-]*) return 1 ;; esac
+  [ -f "$DATA/$1/launch-brief.md" ]
 }
 
 # One writer at a time, for the rest of the command.
@@ -424,11 +438,20 @@ cmd_file() {
   # A noticed item is routine unless --call names the call it needs from him.
   [ "$kind" = noticed ] && [ -z "$call" ] && routine=1
   valid_slug "$slug" || refuse "slug must be lowercase-kebab (got $slug)"
+  # A row doubled before this guard keeps taking its sightings while open.
+  case "$slug" in
+    noticed-* | idea-*)
+      case "$(shown_field "$("$TASKS" show "$kind-$slug" 2>/dev/null)" state)" in
+        '' | done) refuse "the slug is the id without its kind prefix: file $kind ${slug#*-}, not $slug" ;;
+      esac
+      ;;
+  esac
   one_line --title "$title"
   one_line --why "$why"
   one_line --from "$from"
   [ -z "$evidence" ] || one_line --evidence "$evidence"
-  if [[ $(printf '%s' "$from" | tr '[:upper:]' '[:lower:]') =~ (^|[^a-z])(nova|sapna)([^a-z]|$) ]]; then
+  if ! own_task "$from" \
+    && [[ $(printf '%s' "$from" | tr '[:upper:]' '[:lower:]') =~ (^|[^a-z])(nova|sapna)([^a-z]|$) ]]; then
     refuse "Sapna's agents never file into this backlog (--from $from)"
   fi
   id="$kind-$slug"

@@ -337,8 +337,96 @@ test_present_claude_payload_on_stdin_is_allowed() {
   pass "the Claude payload's transcript path lets a present captain keep the selector"
 }
 
+# A question payload the way Claude sends it, with <url> in one option's
+# description when given.
+question_payload() {  # [url]
+  jq -cn --arg transcript "$TRANSCRIPT" --arg url "${1:-}" '{
+    tool_name: "AskUserQuestion", transcript_path: $transcript,
+    tool_input: {questions: [{
+      question: "Ship the PRODUCT.md board answers?", header: "Board",
+      options: [
+        {label: "Ship them (Recommended)", description: (if $url == "" then "all six cards" else "see " + $url end)},
+        {label: "Hold for Monday", description: "keep the cards open"}
+      ], multiSelect: false}]}}'
+}
+
+run_payload() {  # <payload> [env assignments...]
+  local payload=$1 rc=0
+  shift
+  : > "$OUT"; : > "$ERR"
+  printf '%s' "$payload" \
+    | env FM_ROOT_OVERRIDE="$PRIMARY" FM_HOME="$PRIMARY" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" "$@" \
+      "$CHECK" --claude > "$OUT" 2> "$ERR" || rc=$?
+  return "$rc"
+}
+
+test_a_link_in_the_picker_is_moved_outside_it() {
+  local rc url="https://lavish.example.test/b/product-md" message
+  for state in work idle; do
+    if [ "$state" = work ]; then give_work "$STATE"; else clear_work "$STATE"; fi
+    captain_said 30
+    rc=0
+    run_payload "$(question_payload "$url")" || rc=$?
+    [ "$rc" -eq 2 ] || fail "a picker carrying a link must be refused ($state home), got exit $rc"
+    [ ! -s "$OUT" ] || fail "the link refusal wrote stdout: $(cat "$OUT")"
+    message=$(jq -r '.systemMessage' "$ERR")
+    assert_contains "$message" "[question-link]" "the link refusal must carry its own code"
+    assert_contains "$message" "$url" "the link refusal must hand back the exact link"
+    assert_contains "$message" "plain text" "the link refusal must say to print the link outside the picker"
+  done
+  # A link at the end of a line comes back exact, without the escaped newline.
+  rc=0
+  run_payload "$(question_payload | jq -c --arg url "$url" '.tool_input.questions[0].question = "See " + $url + "\nthen pick"')" || rc=$?
+  [ "$rc" -eq 2 ] || fail "a question with a link before a line break must be refused, got exit $rc"
+  message=$(jq -r '.systemMessage' "$ERR")
+  assert_contains "$message" "there: $url." "the link before a line break was not handed back exactly"
+  # A control character after a link ends it and keeps the deny valid JSON.
+  rc=0
+  run_payload "$(question_payload | jq -c --arg url "$url" '.tool_input.questions[0].question = "See " + $url + "\u0001\u0000 now"')" || rc=$?
+  [ "$rc" -eq 2 ] || fail "a question with a link before a control character must be refused, got exit $rc"
+  message=$(jq -r '.systemMessage' "$ERR") || fail "a control character after a link broke the deny JSON: $(cat "$ERR")"
+  assert_contains "$message" "there: $url." "the link before a control character was not handed back exactly"
+  # Sentence punctuation after a link is not part of it.
+  rc=0
+  run_payload "$(question_payload | jq -c --arg url "$url" '.tool_input.questions[0].question = "Merge " + $url + "?"')" || rc=$?
+  [ "$rc" -eq 2 ] || fail "a question ending in a link must be refused, got exit $rc"
+  message=$(jq -r '.systemMessage' "$ERR")
+  assert_contains "$message" "there: $url." "a link before a question mark was not handed back exactly"
+  assert_not_contains "$message" "$url?" "the question mark was handed back as part of the link"
+  give_work "$STATE"
+  captain_said 30
+  run_payload "$(question_payload)" || fail "the same picker without a link must still be allowed: $(cat "$ERR")"
+  run_payload "$(question_payload "$url")" FM_ALLOW_QUESTION_TOOL=1 \
+    || fail "the escape hatch must still allow a picker with a link"
+  pass "a link inside the picker, where it cannot be clicked, is handed back to be printed outside it"
+}
+
+test_a_parked_question_keeps_its_content() {
+  local rc=0 message
+  give_work "$STATE"
+  captain_silent
+  run_payload "$(question_payload)" || rc=$?
+  [ "$rc" -eq 2 ] || fail "an absent captain's question must still be refused, got exit $rc"
+  message=$(jq -r '.systemMessage' "$ERR")
+  assert_contains "$message" "[question-park]" "the presence gate's deny is unchanged"
+  assert_contains "$message" "Ship the PRODUCT.md board answers?" "the refused question's text must come back with the deny"
+  assert_contains "$message" "Ship them (Recommended)" "each refused option must come back with the deny"
+  assert_contains "$message" "Hold for Monday" "each refused option must come back with the deny"
+  assert_contains "$message" "bin/fm-captain-hold.sh hold" "the deny must name the hold that re-offers the question"
+  assert_contains "$message" "--reason" "the hold command must carry the reason hold requires"
+  assert_contains "$message" "Hold for Monday (keep the cards open)" "an option's description must come back with its label"
+  rc=0
+  run_payload "$(question_payload | jq -c '.tool_input.questions[0].question = "Ship\tthe \u0001board?"')" || rc=$?
+  [ "$rc" -eq 2 ] || fail "a question with control characters must still be refused, got exit $rc"
+  message=$(jq -r '.systemMessage' "$ERR") || fail "a question with control characters broke the deny JSON: $(cat "$ERR")"
+  assert_contains "$message" "Ship the board?" "a control character in the question must not break its carried text"
+  pass "a question the presence gate refuses comes back whole, with the hold that re-offers it"
+}
+
 test_denies_blocking_question_while_work_is_under_way
 test_deny_names_the_non_blocking_route
+test_a_link_in_the_picker_is_moved_outside_it
+test_a_parked_question_keeps_its_content
 test_present_captain_keeps_the_question_tool
 test_absent_captain_is_denied
 test_presence_window_defaults_to_thirty_minutes
