@@ -5240,8 +5240,9 @@ backlog_refresh_reminder
 # patch, docs/fork-decisions/2026-12-01-lane-freed-wake.md). A branch teardown
 # of a ship or scout therefore queues one durable `check: lane freed:` wake,
 # which is main's while attended, when ready lane work waits (a ship or scout
-# row, or one filed with no kind, which tasks-axi lists as task) and bin/fm-capacity.sh does not report its
-# lane cap full. A full cap means another lane is still running, and its own
+# row, or one filed with no kind, which tasks-axi lists as task) and the fixed
+# lane cap in bin/fm-capacity.sh's report is not full (lanes below target). A
+# full cap means another lane is still running, and its own
 # teardown wakes main later; a headroom constraint may pass within seconds, so
 # it is main's to re-check rather than a reason to drop the wake. Each freed
 # lane keeps its own row, keyed by task, because a row main has already read
@@ -5265,9 +5266,14 @@ teardown_lane_freed_wake() {
     { rows = 0 }
     END { print c + 0 }')
   [ "$count" -gt 0 ] || return 0
+  # The cap's own count, not the report's reason: a host constraint replaces
+  # reason=full even while the cap is full.
   capacity=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
     "$SCRIPT_DIR/fm-capacity.sh" </dev/null 2>/dev/null | head -1) || capacity=
-  case " $capacity " in *" reason=full "*) return 0 ;; esac
+  printf '%s\n' "$capacity" | awk '{
+    for (i = 1; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = kv[2] }
+    exit !(v["target"] ~ /^[0-9]+$/ && v["lanes"] ~ /^[0-9]+$/ && v["lanes"] + 0 >= v["target"] + 0)
+  }' && return 0
   fm_wake_append check "lane-freed-$ID" \
     "check: lane freed: $ID was torn down by the supervision branch and $count ready lane item(s) wait; run bin/fm-tasks-axi.sh ready and dispatch what has cleared" \
     || echo "warning: teardown $ID freed a lane but could not queue main's lane-freed wake; run bin/fm-tasks-axi.sh ready yourself" >&2

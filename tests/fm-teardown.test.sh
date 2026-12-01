@@ -956,10 +956,15 @@ test_branch_teardown_without_a_free_lane_stays_silent() {
   printf '%s\n' 'pr=https://github.com/example/repo/pull/7' >> "$case_dir/state/task-x1.meta"
   seed_backlog_in_flight "$case_dir"
   tasks-axi add next-work "queued work" --kind ship --file "$case_dir/data/backlog.md" >/dev/null
-  # A cap of one with another lane still running leaves no lane to fill.
+  # A cap of one with another lane still running leaves no lane to fill. An
+  # impossible disk floor makes the report name a host constraint instead of
+  # full on every host, so the verdict rests on the cap's own count.
   mkdir -p "$case_dir/config"
-  printf '1\n' > "$case_dir/config/lane-capacity"
+  printf '1\nmin-disk-gb 999999999\n' > "$case_dir/config/lane-capacity"
   fm_write_meta "$case_dir/state/other-task.meta" "kind=ship" "mode=no-mistakes"
+  FM_HOME="$case_dir" FM_STATE_OVERRIDE="$case_dir/state" FM_CONFIG_OVERRIDE="$case_dir/config" \
+    "$ROOT/bin/fm-capacity.sh" 2>/dev/null | head -1 | grep -q ' reason=full ' \
+    && fail "lane-freed-full: the fixture did not replace reason=full with a host constraint"
   FM_SUPERVISION_ACTOR=branch run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" \
     || fail "lane-freed-full: teardown failed: $(cat "$case_dir/stderr")"
   [ "$(lane_freed_rows "$case_dir")" = 0 ] \
@@ -980,7 +985,7 @@ test_branch_teardown_wakes_main_through_a_headroom_constraint() {
   : > "$case_dir/reserve.flag"
   printf '4\nreserve-flag %s\n' "$case_dir/reserve.flag" > "$case_dir/config/lane-capacity"
   FM_HOME="$case_dir" FM_STATE_OVERRIDE="$case_dir/state" FM_CONFIG_OVERRIDE="$case_dir/config" \
-    "$ROOT/bin/fm-capacity.sh" 2>/dev/null | head -1 | grep -q ' reason=reserve ' \
+    "$ROOT/bin/fm-capacity.sh" 2>/dev/null | head -1 | grep -qE ' reason=([a-z-]+,)*reserve(,[a-z-]+)* ' \
     || fail "lane-freed-reserve: the fixture did not produce a reserve constraint"
   FM_SUPERVISION_ACTOR=branch run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" \
     || fail "lane-freed-reserve: teardown failed: $(cat "$case_dir/stderr")"
