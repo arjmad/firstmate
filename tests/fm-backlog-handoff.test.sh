@@ -151,8 +151,15 @@ test_forwarding_row_closes_with_the_mates_merged_pr() {
 
 ## Queued
 - [ ] jade-item - build the Jade ask (repo: business) (kind: ship) (since 2026-11-27)
-  jade-request: handoff-R-1127-01
   Spec detail for the mate.
+  Spec filler one, long enough that the request line sits past a short read.
+  Spec filler two, long enough that the request line sits past a short read.
+  Spec filler three, long enough that the request line sits past a short read.
+  Spec filler four, long enough that the request line sits past a short read.
+  Spec filler five, long enough that the request line sits past a short read.
+  Spec filler six, long enough that the request line sits past a short read.
+  Spec filler seven, long enough that the request line sits past a short read.
+  jade-request: handoff-R-1127-01
   Batch: place:office
 
   Owner: fleet
@@ -203,7 +210,7 @@ test_forwarding_row_closes_as_failed() {
 ## In flight
 
 ## Queued
-- [ ] fail-item - try the risky fix (repo: alpha) (kind: ship) (since 2026-11-27)
+- [ ] fail-item - try the risky fix on the long-titled path that runs well past eighty characters of title text (repo: alpha) (kind: ship) (since 2026-11-27)
   The detail.
 
 ## Done
@@ -216,7 +223,7 @@ EOF
   assert_forwarding_row "$home/data/backlog.md" fail-item design "the handoff left no forwarding row"
   printf 'failed [key=fail-item] [at=1794600200]: the API refused the token\n' >> "$home/state/design.status"
   out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed: $out"
-  grep -Eq '^- \[x\] fail-item - Failed at secondmate design: try the risky fix .*\(done [0-9-]+\)$' \
+  grep -Eq '^- \[x\] fail-item - Failed at secondmate design: try the risky fix on the long-titled path that runs well past eighty characters of title text .*\(done [0-9-]+\)$' \
     "$home/data/backlog.md" \
     || fail "the failed line did not close the row as failed: $(grep -F fail-item "$home/data/backlog.md")"
   receipts=$(run_home_inbox "$home" receipts --all-replies)
@@ -224,6 +231,26 @@ EOF
     "the owed handoff note was not answered as removed with the failure"
   [ ! -e "$home/state/inbox/.handed-off/fail-item" ] || fail "an answered, closed handoff kept its record"
   pass "a failed outcome closes the forwarding row as failed and answers the note once"
+}
+
+# A GitLab merge request is a URL tasks-axi will not link, so the merged line
+# still closes the forwarding row, with the URL on its note.
+test_forwarding_row_closes_with_a_gitlab_merge_request() {
+  local home="$TMP_ROOT/fwd-gitlab-main" sub="$TMP_ROOT/fwd-gitlab-sub" out
+  setup_homes "$home" "$sub"
+  fm_test_tasks_toml "$home/.tasks.toml"
+  printf '## In flight\n\n## Queued\n- [ ] lab-item - ship on GitLab (repo: alpha)\n\n## Done\n' \
+    > "$home/data/backlog.md"
+  FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design lab-item >/dev/null 2>&1 || fail "handoff failed"
+  printf 'done [key=merged-lab-item] [at=1794600200]: merged lab-item https://gitlab.com/o/r/-/merge_requests/3\n' \
+    >> "$home/state/design.status"
+  out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed: $out"
+  grep -Eq '^- \[x\] lab-item - .*\(done [0-9-]+\)$' "$home/data/backlog.md" \
+    || fail "a GitLab merge did not close the forwarding row: $(grep -F lab-item "$home/data/backlog.md")"
+  assert_grep 'https://gitlab.com/o/r/-/merge_requests/3' "$home/data/backlog.md" \
+    "the closed row lost the merge request URL"
+  [ ! -e "$home/state/inbox/.handed-off/lab-item" ] || fail "a closed forwarding row kept its handed-off record"
+  pass "a GitLab merge closes the forwarding row with the URL on its note"
 }
 
 # A later handoff of the same id stays idempotent: after the mate's copy has
@@ -1564,6 +1591,7 @@ EOF
 test_handoff_wakes_live_local_receiver
 test_forwarding_row_closes_with_the_mates_merged_pr
 test_forwarding_row_closes_as_failed
+test_forwarding_row_closes_with_a_gitlab_merge_request
 test_rehandoff_of_a_forwarded_row_is_idempotent
 test_cwd_tasks_toml_does_not_redirect_handoff
 test_failed_wake_retries_when_the_item_is_already_present

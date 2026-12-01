@@ -1242,22 +1242,33 @@ forwarding_tasks_axi() {
 # Close <item>'s forwarding row from the mate's outcome, as the
 # cmd_close_handed_off header says. <state> is forwarding_row_state's.
 close_forwarding_row() {  # <item> <mate> <state> <done|removed> <pr> <report> <text>
-  local item=$1 mate=$2 state=$3 how=$4 pr=$5 report=$6 text=$7 title note
+  local item=$1 mate=$2 state=$3 how=$4 pr=$5 report=$6 text=$7 title note label
+  local prefix="Handed off to secondmate $mate: "
   local -a args
   if [ "$state" = open ]; then
     if [ "$how" = "done" ]; then
       note="secondmate $mate reported it done${text:+: $text}${report:+; report: $report in its home}"
+      # tasks-axi links only GitHub and Forgejo PRs; bin/fm-backlog-transition-lib.sh
+      # owns which other URLs go on the row as a note instead.
+      if [ -n "$pr" ] && label=$(. "$FM_ROOT/bin/fm-backlog-transition-lib.sh" && fm_backlog_pr_note_label "$pr"); then
+        note="$note; $label $pr"
+        pr=''
+      fi
       args=("done" "$item" --no-prune --note "$note")
       [ -z "$pr" ] || args+=(--pr "$pr")
       forwarding_tasks_axi "${args[@]}" || return 1
     else
-      title=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA"           FM_CONFIG_OVERRIDE="$CONFIG" "$FM_ROOT/bin/fm-tasks-axi.sh" show "$item" 2>/dev/null </dev/null \
+      title=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
+          FM_CONFIG_OVERRIDE="$CONFIG" "$FM_ROOT/bin/fm-tasks-axi.sh" show "$item" --full 2>/dev/null </dev/null \
         | sed -n 's/^  title: //p' | head -n 1)
       case "$title" in '"'*) title=$(printf '%s' "$title" | jq -r . 2>/dev/null) || title='' ;; esac
-      if [ -n "$title" ]; then
-        title="Failed at secondmate $mate: ${title#"Handed off to secondmate $mate: "}"
-        forwarding_tasks_axi update "$item" --title "$title" || true
-      fi
+      # Retitle before the close, and only a title still carrying the handoff
+      # prefix, so a retry after a failed close never stacks a second prefix.
+      case "$title" in
+        "$prefix"*)
+          forwarding_tasks_axi update "$item" --title "Failed at secondmate $mate: ${title#"$prefix"}" || return 1
+          ;;
+      esac
       (
         export FM_HANDOFF_CLOSE_REPLY=removed
         forwarding_tasks_axi "done" "$item" --no-prune --note "secondmate $mate reported it failed${text:+: $text}"

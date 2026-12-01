@@ -802,13 +802,13 @@ show_field() { # <show-output> <field>
 # Leave the forwarding row the script header describes for one handed-off key,
 # built from the moved copy in <moved-file>, then record the key as handed off.
 # Converges: an existing forwarding row for the same secondmate is only re-held
-# when an interrupted run left it open and unheld (a closed one is left as it
-# is), a key whose moved copy is already
+# when it is found open and unheld (a closed one is left as it is), a key whose
+# moved copy is already
 # closed gets none, and a key this home still holds as ordinary work (an
 # interrupted remote move the duplicate cleanup has not removed) gets none,
 # with a warning, because that row still stands for the work here.
 ensure_forwarding_row() { # <secondmate-id> <moved-file> <key>
-  local id=$1 moved=$2 key=$3 fwd mate show title kind repo body requests body_file
+  local id=$1 moved=$2 key=$3 fwd mate show title kind repo body requests stage
   local -a add_flags
   if fwd=$(fm_backlog_forwarding_row "$MAIN_BACKLOG" "$key"); then
     read -r mate _ <<<"$fwd"
@@ -833,7 +833,7 @@ ensure_forwarding_row() { # <secondmate-id> <moved-file> <key>
     echo "warning: $key is still ordinary work in $MAIN_BACKLOG; no forwarding row was written" >&2
     return 0
   fi
-  show=$(tasks-axi show "$key" --file "$moved" --backend markdown 2>/dev/null) || {
+  show=$(tasks-axi show "$key" --full --file "$moved" --backend markdown 2>/dev/null) || {
     echo "error: the moved copy of $key could not be read from $moved; no forwarding row was written" >&2
     return 1
   }
@@ -843,30 +843,31 @@ ensure_forwarding_row() { # <secondmate-id> <moved-file> <key>
   repo=$(show_field "$show" repo) || return 1
   body=$(show_field "$show" body) || return 1
   requests=$(printf '%s\n' "$body" | grep -E '^`?[a-z][a-z0-9-]*-request: ' || true)
-  body_file=$(
+  # Build the row already held in a scratch backlog, then move it in whole, so
+  # this home never holds it unheld.
+  stage=$(
     umask 077
-    mktemp "${TMPDIR:-/tmp}/fm-handoff-forward.XXXXXX"
+    mktemp -d "${TMPDIR:-/tmp}/fm-handoff-forward.XXXXXX"
   ) || return 1
+  seed_backlog_scaffold "$stage/backlog.md"
   {
     printf 'Handed off to: %s\n' "$id"
     [ -z "$requests" ] || printf '%s\n' "$requests"
     printf '\nOwner: fleet\n'
-  } >"$body_file"
-  add_flags=(--body-file "$body_file")
+  } >"$stage/body"
+  add_flags=(--body-file "$stage/body")
   [ -z "$kind" ] || add_flags+=(--kind "$kind")
   [ -z "$repo" ] || add_flags+=(--repo "$repo")
   if ! tasks-axi add "$key" "Handed off to secondmate $id: $title" "${add_flags[@]}" \
-    --file "$MAIN_BACKLOG" --backend markdown >/dev/null 2>&1; then
-    rm -f -- "$body_file"
+    --file "$stage/backlog.md" --backend markdown >/dev/null 2>&1 ||
+    ! tasks-axi hold "$key" --kind external --reason "handed off to secondmate $id, closes when it reports the outcome" \
+      --file "$stage/backlog.md" --backend markdown >/dev/null 2>&1 ||
+    ! tasks-axi mv "$key" --file "$stage/backlog.md" --to "$MAIN_BACKLOG" --backend markdown >/dev/null 2>&1; then
+    rm -rf -- "$stage"
     echo "error: forwarding row $key could not be written to $MAIN_BACKLOG" >&2
     return 1
   fi
-  rm -f -- "$body_file"
-  tasks-axi hold "$key" --kind external --reason "handed off to secondmate $id, closes when it reports the outcome" \
-    --file "$MAIN_BACKLOG" --backend markdown >/dev/null 2>&1 || {
-    echo "error: forwarding row $key was written but could not be held; rerun the handoff to hold it" >&2
-    return 1
-  }
+  rm -rf -- "$stage"
   mark_handed_off "$id" "$key"
 }
 
@@ -1187,10 +1188,11 @@ if [ "${#TO_MOVE[@]}" -eq 0 ]; then
   esac
   [ "${#ALREADY[@]}" -eq 0 ] || echo "nothing to move: ${ALREADY[*]} already present in $SUB_BACKLOG"
   [ "${#FORWARDED[@]}" -eq 0 ] || echo "nothing to move: ${FORWARDED[*]} already handed off to $ID (forwarding row present)"
-  wake_pending_secondmate_receiver "$ID" || exit 1
   # Rebuild a forwarding row an interrupted run did not finish.
-  ensure_forwarding_rows "$ID" "$SUB_BACKLOG" "$@" || exit 1
-  exit 0
+  FORWARD_FAILED=0
+  ensure_forwarding_rows "$ID" "$SUB_BACKLOG" "$@" || FORWARD_FAILED=1
+  wake_pending_secondmate_receiver "$ID" || exit 1
+  exit "$FORWARD_FAILED"
 fi
 
 FAILED=0
