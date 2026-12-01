@@ -3,7 +3,7 @@ A Jade request handed to a secondmate left the source home, so Jade's `my_handof
 Decision: a handoff keeps a forwarding row under the same id in the source home, held `external` with no back-on date so it is never ready work, naming the secondmate and carrying the moved row's request lines.
 The secondmate's terminal line on its parent channel closes that row through the existing `close-handed-off` scan, with the PR link on a merge, and the close answers an owed handoff note as before; a note still keeps one reply.
 A failed row stays watched while it is in the backlog, so a recovered child's later merge still adds its PR.
-Every close reads done in the row's header, because tasks-axi closes a row only as merged, reported or done, so a failed row also carries a `Handoff failed: <the mate's note>` body line, the one failed verdict this home and Jade's `my_handoffs` read; a recovered child's later merge keeps its PR and clears that line (idea-jade-failed-handoff-shows-done, the same day).
+Every close reads done in the row's header, because tasks-axi closes a row only as merged, reported or done, so a failed row also carries a `Handoff failed: <the mate's note>` body line, the one failed verdict this home reads and the field it exposes for Jade's `my_handoffs` (whose reader still takes the header word until it reads the line); a recovered child's later merge, even after an interrupted failed close, keeps its PR and clears that line (idea-jade-failed-handoff-shows-done, the same day).
 A later handoff of the same id to the same secondmate is a no-op, and another secondmate cannot take a forwarding row.
 No upstream proposal: the handoff reply path, `jade-request:` and the forwarding row are this fleet's.
 

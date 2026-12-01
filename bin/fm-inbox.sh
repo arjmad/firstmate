@@ -1290,13 +1290,13 @@ close_forwarding_done() {  # <item> <mate> <pr> <report> <text>
 close_forwarding_row() {  # <item> <mate> <state> <done|removed> <pr> <report> <text>
   local item=$1 mate=$2 state=$3 how=$4 pr=$5 report=$6 text=$7 title failure
   local prefix="Handed off to secondmate $mate: " failed_prefix="Failed at secondmate $mate: "
-  if [ "$state" = failed ]; then
-    # A merge after a failure (a recovered child): done on the closed row adds
-    # its PR and note without reopening it, then the handoff title comes back,
-    # read after the merge so it keeps the PR link, and the failure line goes.
-    # That line goes last, so a failure in any step leaves the row failed and
-    # retried; a header already merged is not closed twice.
-    [ "$how" = "done" ] || return 0
+  if [ "$how" = "done" ] && fm_backlog_forwarding_failure "$DATA/backlog.md" "$item" >/dev/null; then
+    # A merge after a failure (a recovered child), whether or not the failed
+    # close landed: done adds its PR and note, closing the row or backfilling
+    # a closed one, then the handoff title comes back, read after the merge so
+    # it keeps the PR link, and the failure line goes. That line goes last, so
+    # a failure in any step leaves the row failed and retried; a header already
+    # merged is not closed twice.
     if ! grep -qE -- "^- \[x\] $item - .*\(merged [^()]*\)[[:space:]]*$" "$DATA/backlog.md"; then
       close_forwarding_done "$item" "$mate" "$pr" "$report" "$text" || return 1
     fi
@@ -1307,9 +1307,7 @@ close_forwarding_row() {  # <item> <mate> <state> <done|removed> <pr> <report> <
         ;;
     esac
     forwarding_tasks_axi handoff-failed "$item" - || return 1
-    return 0
-  fi
-  if [ "$state" = open ]; then
+  elif [ "$state" = open ]; then
     if [ "$how" = "done" ]; then
       close_forwarding_done "$item" "$mate" "$pr" "$report" "$text" || return 1
     else
@@ -1333,6 +1331,7 @@ close_forwarding_row() {  # <item> <mate> <state> <done|removed> <pr> <report> <
       ) || return 1
     fi
   fi
+  [ "$state" != failed ] || return 0
   forwarding_tasks_axi unhold "$item"
 }
 
