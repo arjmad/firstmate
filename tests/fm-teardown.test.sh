@@ -827,6 +827,16 @@ test_teardown_logs_the_task_placement() {
   run_teardown "$case_dir" >/dev/null 2>&1 || fail "placement-log-none: teardown failed"
   assert_absent "$case_dir/state/placement.log" "placement-log-none: a task with no placement was logged"
 
+  case_dir=$(make_case placement-log-unwritable)
+  write_meta "$case_dir" local-only ship
+  printf '%s\n' 'placement_override=captain asked for this home' >> "$case_dir/state/task-x1.meta"
+  mkdir "$case_dir/state/placement.log"
+  wt_commit "$case_dir" "fix the thing"
+  add_fork_with_pushed_branch "$case_dir"
+  run_teardown "$case_dir" >/dev/null 2>"$case_dir/stderr" || fail "placement-log-unwritable: a failed append blocked teardown: $(cat "$case_dir/stderr")"
+  assert_grep "could not record task-x1's placement" "$case_dir/stderr" "placement-log-unwritable: a failed append did not warn"
+  assert_absent "$case_dir/state/task-x1.meta" "placement-log-unwritable: the task record survived teardown"
+
   case_dir=$(make_case placement-log-again)
   write_meta "$case_dir" local-only ship
   printf '%s\n' 'placement=live' 'placement_reason=Seller Central Chrome' >> "$case_dir/state/task-x1.meta"

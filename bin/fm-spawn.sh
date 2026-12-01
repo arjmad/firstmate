@@ -2939,23 +2939,13 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ "$PLACEMENT_OVERRIDE_
   SPAWN_PLACEMENT_PROJECT=${SPAWN_PLACEMENT_PROJECT:+$(basename "$SPAWN_PLACEMENT_PROJECT")}
   # A rule names projects as plain words, so no other name can be in one.
   case "$SPAWN_PLACEMENT_PROJECT" in -* | *[!A-Za-z0-9._-]*) SPAWN_PLACEMENT_PROJECT= ;; esac
-  # The harness this launch will run, for the rule's harness exception: the
-  # harness argument, the first command word of a raw launch, or the crew
-  # default the launch resolves below when no dispatch profile file is active.
+  # The named harness this launch will run, for the rule's harness exception:
+  # the harness argument, or the crew default the launch resolves below when
+  # no dispatch profile file is active. A raw launch command names none.
   SPAWN_PLACEMENT_HARNESS=${HARNESS_ARG:-${POS[2]:-}}
-  case "$SPAWN_PLACEMENT_HARNESS" in
-  *' '*)
-    for word in $SPAWN_PLACEMENT_HARNESS; do
-      case "$word" in [A-Za-z_]*=*) continue ;; esac
-      SPAWN_PLACEMENT_HARNESS=$(basename "$word")
-      break
-    done
-    ;;
-  '')
-    [ -f "$CONFIG/crew-dispatch.json" ] ||
-      SPAWN_PLACEMENT_HARNESS=$("$FM_ROOT/bin/fm-harness.sh" crew 2>/dev/null) || SPAWN_PLACEMENT_HARNESS=
-    ;;
-  esac
+  if [ -z "$SPAWN_PLACEMENT_HARNESS" ] && [ ! -f "$CONFIG/crew-dispatch.json" ]; then
+    SPAWN_PLACEMENT_HARNESS=$("$FM_ROOT/bin/fm-harness.sh" crew 2>/dev/null) || SPAWN_PLACEMENT_HARNESS=
+  fi
   case "$SPAWN_PLACEMENT_HARNESS" in -* | *[!A-Za-z0-9._-]*) SPAWN_PLACEMENT_HARNESS= ;; esac
 fi
 if [ -n "$SPAWN_PLACEMENT_PROJECT" ]; then
