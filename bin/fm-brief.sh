@@ -14,7 +14,7 @@
 # charters still use a single `{TASK}` charter fill. Firstmate may adjust other
 # sections when the task genuinely deviates (e.g. working an existing external
 # PR instead of shipping a new one).
-# Usage: fm-brief.sh <task-id> <repo-name> --mode <no-mistakes|direct-PR|local-only> [--branch-prefix <prefix>] [--base-branch <branch>] [--forge <none|gerrit|forgejo|external> [--shape squash]] [--pr <auto|manual>] [--closes <issue>] [--also <repo>]... [--live <reason>] [--herdr-lab]
+# Usage: fm-brief.sh <task-id> <repo-name> --mode <no-mistakes|direct-PR|local-only> [--branch-prefix <prefix>] [--base-branch <branch>] [--forge <none|gerrit|forgejo|external> [--shape squash]] [--pr <auto|manual>] [--closes <issue>] [--also <repo>]... [--live <reason>] [--herdr-lab] [--home-patch]
 #        fm-brief.sh <task-id> <repo-name> --scout [--read-only] [--base-branch <branch>] [--live <reason>] [--herdr-lab]
 #        fm-brief.sh <task-id> --secondmate {<project>...|--no-projects}
 #   --also <repo> (repeatable, ship briefs only; fork patch, docs/fork-decisions.md
@@ -54,6 +54,12 @@
 #   after scaffolding and the caller-supplied repo string cannot reliably
 #   identify this repo. Briefs made without it carry a loud declaration so an
 #   omitted contract cannot be silent.
+#   --home-patch (ship briefs only) adds the Definition of done's rule that a
+#   change to a file in this home's data/ or config/ is recorded through
+#   bin/fm-home-patch.sh instead of edited. Pass it when the spec names such a
+#   file; the scaffold cannot tell, because the spec is filled after it. Without
+#   it the rule is left out, and a worker that finds it needs a home file
+#   stops on its rule against writing outside its worktree.
 # For ship tasks, --mode is REQUIRED and shapes the definition of done. Firstmate
 # resolves it per task at intake (AGENTS.md section 7); data/projects.md holds the
 # captain's standing posture as context, and this script never reads it for a
@@ -274,6 +280,7 @@ IFS= read -r -d '' CREWMATE_PAUSE_INSTRUCTIONS <<EOF || true
 EOF
 KIND=ship
 HERDR_LAB=0
+HOME_PATCH=0
 NO_PROJECTS=0
 MODE=
 MODE_SET=0
@@ -329,6 +336,7 @@ for a in "$@"; do
     --read-only) READ_ONLY=1 ;;
     --secondmate) KIND=secondmate ;;
     --herdr-lab) HERDR_LAB=1 ;;
+    --home-patch) HOME_PATCH=1 ;;
     --no-projects) NO_PROJECTS=1 ;;
     --mode) want_value=mode ;;
     --mode=*) MODE=${a#--mode=}; MODE_SET=1 ;;
@@ -496,6 +504,11 @@ printf -v BRANCH_Q '%q' "$BRANCH"
 
 if [ "$KIND" = secondmate ] && [ "$HERDR_LAB" -eq 1 ]; then
   echo "error: --herdr-lab applies only to crewmate ship or scout briefs" >&2
+  exit 1
+fi
+
+if [ "$HOME_PATCH" -eq 1 ] && [ "$KIND" != ship ]; then
+  echo "error: --home-patch applies only to ship briefs, whose Definition of done carries the home-patch rule" >&2
   exit 1
 fi
 
@@ -1060,7 +1073,7 @@ else
 fi
 # shellcheck disable=SC2086 # REPO is one validated name and ALSO_LIST splits on purpose.
 DOD=$(printf '%s\n' "$DOD" | fm_dod_with_business_push_rule "$MODE" $REPO $ALSO_LIST)
-DOD=$(printf '%s\n' "$DOD" | fm_dod_with_home_patch_rule "$DATA" "$ID")
+[ "$HOME_PATCH" -eq 0 ] || DOD=$(printf '%s\n' "$DOD" | fm_dod_with_home_patch_rule "$DATA" "$ID")
 [ -z "$SHORT_LOOP_BLOCK" ] || DOD=$(printf '%s\n' "$DOD" | fm_dod_with_short_loop_floor) || exit 1
 
 cat > "$BRIEF" <<EOF

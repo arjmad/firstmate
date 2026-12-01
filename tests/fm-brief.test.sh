@@ -228,13 +228,36 @@ test_ship_modes_generate_clean_briefs() {
   # Every ship pays for its Definition of done, so its size is pinned: a change
   # that grows or trims it updates this number, and the diff shows by how much.
   # Paths are normalized so the count does not depend on where the test runs.
-  local dod_bytes want_dod_bytes=4214
+  local dod_bytes want_dod_bytes=3813
   dod_bytes=$(fm_brief_heading_body "$home/data/brief-directpr-a2/brief.md" "# Definition of done" \
     | sed -e "s#$(cd "$ROOT" && pwd -P)#<root>#g" -e "s#$ROOT#<root>#g" \
       -e "s#$(cd "$home" && pwd -P)#<home>#g" -e "s#$home#<home>#g" | wc -c | tr -d ' ')
   [ "$dod_bytes" = "$want_dod_bytes" ] \
     || fail "the direct-PR Definition of done is $dod_bytes bytes, not $want_dod_bytes; if the change is meant, update want_dod_bytes"
   pass "fm-brief.sh: no-mistakes/direct-PR/local-only briefs generate cleanly"
+}
+
+# The home-patch rule reaches a ship's Definition of done only under
+# --home-patch, which firstmate passes when the spec names a home data/ or
+# config/ file; a scout or charter refuses the flag.
+test_home_patch_rule_only_with_the_flag() {
+  local home brief rc out mode
+  home="$TMP_ROOT/home-patch-home"
+  for mode in direct-PR no-mistakes local-only; do
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "hp-off-$mode" some-proj --mode "$mode" >/dev/null 2>&1 \
+      || fail "fm-brief.sh --mode $mode without --home-patch failed"
+    assert_no_grep "fm-home-patch.sh" "$home/data/hp-off-$mode/brief.md" "a $mode brief without --home-patch carries the home-patch rule"
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "hp-on-$mode" some-proj --mode "$mode" --home-patch >/dev/null 2>&1 \
+      || fail "fm-brief.sh --mode $mode --home-patch failed"
+    brief="$home/data/hp-on-$mode/brief.md"
+    fm_brief_heading_body "$brief" "# Definition of done" | grep -q "fm-home-patch.sh add hp-on-$mode <home-relative path> <edited copy>" \
+      || fail "a $mode brief with --home-patch lacks the home-patch rule in its Definition of done"
+  done
+  rc=0
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" hp-scout some-proj --scout --home-patch 2>&1) || rc=$?
+  expect_code 1 "$rc" "--home-patch on a scout brief"
+  assert_contains "$out" "--home-patch applies only to ship briefs" "the scout refusal"
+  pass "fm-brief.sh: the home-patch rule appears only with --home-patch, on ship briefs"
 }
 
 # --forge forgejo is the Forgejo value of the project's registered forge binding
@@ -2339,3 +2362,4 @@ test_method_is_validated_and_refused_where_it_does_not_apply
 test_method_warning_flags_a_standing_class_id_without_refusing
 test_pidfile_recipe_runs_from_zsh
 test_scout_gate_runs_without_status_post
+test_home_patch_rule_only_with_the_flag
