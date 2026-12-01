@@ -20,7 +20,9 @@
 #
 # AN ITEM IS ITS SLUG. The task id is noticed-<slug> or idea-<slug>, and the
 # backlog kind is noticed or idea, so `fm-tasks-axi.sh list --kind noticed`
-# finds them. A noticed item is routine by default: the fleet's own work,
+# finds them. A slug that itself starts noticed- or idea- is refused (exit 2,
+# nothing written), naming the slug to file, so no id is ever doubled into
+# noticed-noticed-<slug>. A noticed item is routine by default: the fleet's own work,
 # held for no one. An idea, and a noticed item filed --call, is an ordinary
 # captain hold through bin/fm-captain-hold.sh (kind reversible), which keeps
 # it out of dispatch (fork patches,
@@ -424,6 +426,9 @@ cmd_file() {
   # A noticed item is routine unless --call names the call it needs from him.
   [ "$kind" = noticed ] && [ -z "$call" ] && routine=1
   valid_slug "$slug" || refuse "slug must be lowercase-kebab (got $slug)"
+  case "$slug" in
+    noticed-* | idea-*) refuse "the slug is the id without its kind prefix: file $kind ${slug#*-}, not $slug" ;;
+  esac
   one_line --title "$title"
   one_line --why "$why"
   one_line --from "$from"
