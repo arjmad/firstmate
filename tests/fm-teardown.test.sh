@@ -801,6 +801,45 @@ test_teardown_closes_the_backlog_item_itself() {
   pass "teardown closes its own backlog item before reporting success"
 }
 
+# Where a task ran outlives its record: a placement the spawn recorded becomes
+# one state/placement.log line at teardown, a task with none writes nothing,
+# and a line already logged for the same incarnation is not written twice.
+test_teardown_logs_the_task_placement() {
+  local case_dir log tab
+  tab=$(printf '\t')
+  case_dir=$(make_case placement-log)
+  write_meta "$case_dir" local-only ship
+  printf '%s\n' 'placement=fallback' 'placement_reason=faf does not answer on its host faf-ssh' \
+    'placement_override=captain asked for this home' >> "$case_dir/state/task-x1.meta"
+  wt_commit "$case_dir" "fix the thing"
+  add_fork_with_pushed_branch "$case_dir"
+  run_teardown "$case_dir" >/dev/null 2>&1 || fail "placement-log: teardown failed"
+  log="$case_dir/state/placement.log"
+  [ "$(wc -l < "$log" | tr -d ' ')" = 1 ] || fail "placement-log: expected one line, got: $(cat "$log")"
+  assert_grep "${tab}task-x1${tab}teardown-test-task-x1${tab}ship${tab}project${tab}fallback${tab}faf does not answer on its host faf-ssh${tab}captain asked for this home" \
+    "$log" "placement-log: the line does not carry the task's placement"
+  [ "$(cut -f6 "$log")" = fallback ] || fail "placement-log: the placement is not the sixth field"
+
+  case_dir=$(make_case placement-log-none)
+  write_meta "$case_dir" local-only ship
+  wt_commit "$case_dir" "fix the thing"
+  add_fork_with_pushed_branch "$case_dir"
+  run_teardown "$case_dir" >/dev/null 2>&1 || fail "placement-log-none: teardown failed"
+  assert_absent "$case_dir/state/placement.log" "placement-log-none: a task with no placement was logged"
+
+  case_dir=$(make_case placement-log-again)
+  write_meta "$case_dir" local-only ship
+  printf '%s\n' 'placement=live' 'placement_reason=Seller Central Chrome' >> "$case_dir/state/task-x1.meta"
+  printf '1\ttask-x1\tteardown-test-task-x1\tship\tproject\tlive\tSeller Central Chrome\t-\n' \
+    > "$case_dir/state/placement.log"
+  wt_commit "$case_dir" "fix the thing"
+  add_fork_with_pushed_branch "$case_dir"
+  run_teardown "$case_dir" >/dev/null 2>&1 || fail "placement-log-again: teardown failed"
+  [ "$(wc -l < "$case_dir/state/placement.log" | tr -d ' ')" = 1 ] \
+    || fail "placement-log-again: a retried teardown logged the same incarnation twice: $(cat "$case_dir/state/placement.log")"
+  pass "teardown keeps a recorded placement in state/placement.log once per incarnation, and logs nothing without one"
+}
+
 # A ship's row names the open rows its work carries on a `Covers:` line, and its
 # close names each one still open, read before the close because retention may
 # archive the row at once; it never closes one (docs/task-lifecycle.md).
@@ -8094,6 +8133,7 @@ test_forced_secondmate_own_missing_adapter_sibling_refuses_before_child_cleanup
 test_retained_sources_still_reach_the_ordinary_refusal
 test_local_only_fork_remote_allows
 test_teardown_closes_the_backlog_item_itself
+test_teardown_logs_the_task_placement
 test_teardown_names_open_rows_its_row_covers
 test_teardown_names_covered_rows_when_its_close_fails
 test_teardown_force_names_no_covered_row

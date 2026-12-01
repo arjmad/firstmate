@@ -12,6 +12,14 @@
 # the one site where --force overrides it, and bin/fm-backend.sh's
 # fm_backend_kill owns what each backend can prove about its own close - an
 # already-exited endpoint is not a failure and stays silent.
+# A ship or scout whose record carries a placement (bin/fm-spawn.sh's
+# placement= and placement_override= fields) keeps it after its record goes:
+# teardown appends one tab-separated line to state/placement.log - epoch, task
+# id, spawn_gen, kind, project, placement (fallback, live, harness, or - for an
+# override alone), placement reason, and override reason (- when absent) - and
+# skips a line its task id and spawn_gen already hold, so a retried teardown
+# writes it once. `cut -f6 state/placement.log | sort | uniq -c` counts them. A
+# failed append warns and never blocks the teardown.
 # Once a Claude task's endpoint is closed, including each Claude child of a
 # retired secondmate, its Claude Remote Control entries are archived so they
 # leave the Claude app's session list; bin/fm-claude-rc-archive.sh owns that,
@@ -5009,6 +5017,22 @@ if [ -n "$LAUNCH_HOME_TOKEN" ]; then
 fi
 remove_pr_poll_artifacts "$STATE" "$ID" || exit 1
 retire_busy_state "$STATE" "$ID" "$BUSY_GEN" || exit 1
+# The placement log line (header), while the record still holds the fields.
+teardown_log_placement() {
+  local placement reason override gen log="$STATE/placement.log"
+  placement=$(fm_meta_get "$META" placement)
+  override=$(fm_meta_get "$META" placement_override)
+  [ -n "$placement$override" ] || return 0
+  reason=$(fm_meta_get "$META" placement_reason)
+  gen=$(fm_meta_get "$META" spawn_gen)
+  if [ -f "$log" ] && awk -F '\t' -v id="$ID" -v gen="${gen:--}" \
+    '$2 == id && $3 == gen { found = 1 } END { exit !found }' "$log" 2>/dev/null; then
+    return 0
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$ID" "${gen:--}" "${KIND:--}" \
+    "$(basename "${PROJ:--}")" "${placement:--}" "${reason:--}" "${override:--}" >>"$log"
+}
+teardown_log_placement 2>/dev/null || echo "warning: could not record $ID's placement in $STATE/placement.log" >&2
 # Opt-in fleet activity ledger (docs/fleet-ledger.md), before the status log is
 # retired so its last lines are captured; off costs one file test.
 [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" cleaned_up "$ID" || true

@@ -174,6 +174,7 @@ state/               runtime records and signals; gitignored
   public-followup/   generated private transport for promised public replies: retained open-loop registrations, typed terminal-result inbox, results staged for an owning home on another machine, accepted/rejected ledgers, and retirement receipts (section 14; bin/fm-public-followup.sh)
   x-poll.error x-poll.claim-error  generated Relay and offer-claim diagnostic dedupe markers
   .intake-first-told  marks that the captain was told about this home's first placement fallback, so later fallbacks stay quiet; created only by bin/fm-intake-spill.sh; remove it to re-arm the notice
+  placement.log      one line per torn-down task whose record carried a placement or a --placement-override, so fallbacks and overrides stay countable; appended only by bin/fm-teardown.sh, whose header owns the fields
   .startup-network.*  status, report, per-step elapsed timings, inline-print claim, and lock for the deferred startup stage that runs network checks and the inactive-outcome scan off the digest's blocking path; bin/fm-startup-network.sh
   .wake-queue        durable queued wakes retained until post-handling acknowledgement: epoch<TAB>seq<TAB>kind<TAB>key<TAB>payload
   .watcher-down      private generation-bound recovery state coupling watcher downtime, durable wake presentation, and post-handling acknowledgement; never touch

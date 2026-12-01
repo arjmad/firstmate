@@ -191,6 +191,24 @@ assert_contains "$out" "sends only firstmate skills offline-business to offbox" 
 [ ! -s "$SSH_LOG" ] || fail "a project outside the rule reached the remote host"
 pass "a first rule sends its projects to a running secondmate with free slots"
 
+for h in pi pi-signed; do
+  first_run code out err --project firstmate --harness "$h"
+  expect_code 0 "$code" "a $h harness on a first-rule project exits 0"
+  assert_contains "$out" "first: home" "a $h launch stays in this home"
+  assert_contains "$out" "first-reason: harness $h work stays in this home; the first rule never sends Pi work to offbox" "the reason names the harness exception"
+  assert_not_contains "$out" "first-notice:" "the harness exception is not a fallback"
+  [ ! -s "$SSH_LOG" ] || fail "a $h launch reached the remote host: $(cat "$SSH_LOG")"
+done
+first_run code out err --project firstmate --harness codex
+assert_contains "$out" "first: offbox" "another harness still follows the rule"
+first_run code out err --project alpha --harness pi
+assert_contains "$out" "first: none" "the harness exception places no project outside the rule"
+first_run code out err --project firstmate --harness 'p i'
+expect_code 2 "$code" "a harness that is not a name is a usage error"
+first_run code out err --harness pi
+expect_code 2 "$code" "--harness without --project is a usage error"
+pass "a Pi harness keeps a first-rule project in this home with no probe and no notice"
+
 auto_doc 2 null
 first_run code out err --project skills
 assert_contains "$out" "first: offbox" "cpu load, a reserve flag, and captain presence never close the rule"

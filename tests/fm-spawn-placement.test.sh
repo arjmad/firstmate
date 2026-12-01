@@ -181,6 +181,54 @@ test_override_skips_the_probe_and_is_recorded() {
   pass "--placement-override records the captain's redirect and skips the probe"
 }
 
+# The rule never sends Pi work: a first-rule secondmate carries no Pi sign-in or
+# packages, so a Pi launch stays here whether it names its harness or takes the
+# crew default, with no probe and no captain notice.
+test_pi_harness_stays_here_without_a_probe() {
+  local case_dir out rc=0
+  case_dir=$(make_case pi task-a task-b task-c)
+  out=$(spawn_ship "$case_dir" task-a --harness pi) || rc=$?
+  expect_code 0 "$rc" "a Pi spawn the rule names was refused: $out"
+  assert_contains "$out" "spawned task-a" "a Pi spawn did not launch"
+  assert_contains "$out" "placement: task task-a runs here: harness pi work stays in this home" "the harness exception is announced"
+  assert_not_contains "$out" "placement-notice:" "a harness exception told the captain about a fallback"
+  [ ! -s "$case_dir/ssh.log" ] || fail "a Pi spawn probed the remote host: $(cat "$case_dir/ssh.log")"
+  assert_grep "placement=harness" "$case_dir/home/state/task-a.meta" "the task record marks the harness exception"
+  assert_grep "placement_reason=harness pi work stays in this home" "$case_dir/home/state/task-a.meta" "the task record keeps the harness reason"
+  rc=0
+  printf '%s\n' pi > "$case_dir/home/config/crew-harness"
+  out=$(spawn_ship "$case_dir" task-b) || rc=$?
+  expect_code 0 "$rc" "a Pi spawn from the crew default was refused: $out"
+  [ ! -s "$case_dir/ssh.log" ] || fail "a crew-default Pi spawn probed the remote host: $(cat "$case_dir/ssh.log")"
+  assert_grep "placement=harness" "$case_dir/home/state/task-b.meta" "the crew-default Pi spawn records the harness exception"
+  rc=0
+  : > "$case_dir/calls.log"
+  out=$(spawn_ship "$case_dir" task-c --harness codex) || rc=$?
+  expect_code 1 "$rc" "a non-Pi spawn slipped past the rule: $out"
+  assert_contains "$out" "sends project work to secondmate faf first" "the rule still applies to other harnesses"
+  assert_nothing_created "$case_dir" task-c
+  pass "a Pi launch, named or by crew default, stays here with no probe and records placement=harness; other harnesses still follow the rule"
+}
+
+# An override skips the probe, so it shows the home's worker cap it may pass,
+# as a warning that refuses nothing.
+test_override_shows_the_worker_cap() {
+  local case_dir out rc=0
+  case_dir=$(make_case override-cap task-a task-b)
+  printf '%s\n' 'to faf' 'workers 1' 'first faf project' > "$case_dir/home/config/intake-spill"
+  out=$(spawn_ship "$case_dir" task-a --placement-override "captain asked for this home") || rc=$?
+  expect_code 0 "$rc" "an overridden spawn under the cap was refused: $out"
+  assert_contains "$out" "placement: --placement-override keeps task task-a here: 0 live workers before it, cap 1" "the override names the count under the cap"
+  assert_not_contains "$out" "placement-warning:" "an override under the cap warned"
+  rc=0
+  out=$(spawn_ship "$case_dir" task-b --placement-override "captain asked again") || rc=$?
+  expect_code 0 "$rc" "an overridden spawn at the cap was refused: $out"
+  assert_contains "$out" "spawned task-b" "an override past the cap did not launch"
+  assert_contains "$out" "placement-warning: --placement-override puts task task-b over this home's worker cap: 1 live workers already, cap 1" "an override past the cap is a visible choice"
+  [ ! -s "$case_dir/ssh.log" ] || fail "an overridden spawn probed the remote host: $(cat "$case_dir/ssh.log")"
+  pass "--placement-override prints the live worker count against the workers cap and warns past it without refusing"
+}
+
 add_live_line() {  # <case-dir> <id> <reason>
   printf '\n# Setup\nPlacement: live - %s\n' "$3" >> "$1/home/data/$2/brief.md"
 }
@@ -273,6 +321,8 @@ test_free_secondmate_refuses_the_local_spawn
 test_spill_only_declaration_never_gates
 test_fallback_launches_here_and_records_the_reason
 test_override_skips_the_probe_and_is_recorded
+test_pi_harness_stays_here_without_a_probe
+test_override_shows_the_worker_cap
 test_live_brief_line_skips_the_probe_and_is_recorded
 test_live_line_outside_setup_does_not_place
 test_fenced_or_duplicate_live_lines
