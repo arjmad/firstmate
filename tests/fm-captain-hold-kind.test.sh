@@ -294,20 +294,20 @@ test_choices_set_choices_on_an_active_hold() {
   assert_contains "$show" 'options: build|wait; recommended: build; ask: Build it?]' \
     "replacing the choices did not keep the recorded question"
   run_captain "$home" hold sample-dated --title "Dated call" --reason "Later call" \
-    --kind arjun-only --until 2026-12-01 >/dev/null || fail "the dated hold failed"
+    --kind arjun-only --until 2099-12-01 >/dev/null || fail "the dated hold failed"
   run_captain "$home" choices sample-dated --options "Go|Stop" --recommend Go >/dev/null \
     || fail "choices on a dated hold failed"
   show=$(show_task "$home" sample-dated)
   assert_contains "$show" '[arjun-only; options: Go|Stop; recommended: Go] Later call' "choices on a dated hold were not recorded"
-  assert_contains "$show" 'hold_until: 2026-12-01' "choices dropped the hold date"
+  assert_contains "$show" 'hold_until: 2099-12-01' "choices dropped the hold date"
   printf 'Arjun: later\n' > "$home/defer.txt"
-  run_captain "$home" defer sample-dated --until 2026-12-09 --decision-file "$home/defer.txt" >/dev/null \
+  run_captain "$home" defer sample-dated --until 2099-12-09 --decision-file "$home/defer.txt" >/dev/null \
     || fail "the deferral failed"
   show=$(show_task "$home" sample-dated)
   assert_contains "$show" '[arjun-only; options: Go|Stop; recommended: Go] Later call' "a deferral dropped the choices"
   # A re-hold between choices' read and its write is never overwritten.
   if FM_CAPTAIN_HOLD_EXPECT_REASON="[arjun-only] an older reason" run_captain "$home" hold sample-dated \
-    --reason "Later call" --kind arjun-only --until 2026-12-09 --options "Go|Stop" --recommend Stop \
+    --reason "Later call" --kind arjun-only --until 2099-12-09 --options "Go|Stop" --recommend Stop \
     > "$home/out" 2> "$home/err"; then
     fail "a re-hold whose reason changed since it was read was not refused"
   fi
@@ -348,12 +348,12 @@ test_ask_alone_and_keep_choices_keep_recorded_choices() {
     || fail "the ask-only hold failed"
   run_captain "$home" choices sample-ask --ask "Go now?" >/dev/null || fail "choices --ask on a call with no options failed"
   assert_contains "$(show_task "$home" sample-ask)" '[reversible; ask: Go now?] a question' "an ask-only call's question was not replaced"
-  run_captain "$home" hold sample-pay --reason "after the SMITE test" --until 2026-12-02 --keep-choices >/dev/null \
+  run_captain "$home" hold sample-pay --reason "after the SMITE test" --until 2099-12-02 --keep-choices >/dev/null \
     || fail "hold --keep-choices failed"
   show=$(show_task "$home" sample-pay)
   assert_contains "$show" '[arjun-only; options: Paid|Not yet; recommended: Paid; ask: Paid Q2 and Q3?] after the SMITE test' \
     "hold --keep-choices dropped the recorded kind, choices or question"
-  assert_contains "$show" 'hold_until: 2026-12-02' "hold --keep-choices did not record the date"
+  assert_contains "$show" 'hold_until: 2099-12-02' "hold --keep-choices did not record the date"
   run_captain "$home" hold sample-pay --reason "new question" --keep-choices --ask "Paid all?" >/dev/null \
     || fail "hold --keep-choices with a new --ask failed"
   assert_contains "$(show_task "$home" sample-pay)" 'recommended: Paid; ask: Paid all?] new question' \
