@@ -424,7 +424,10 @@ closed_rows() {  # <kind> <repo> <since>
     | awk -v since="$3" '/^  "?[A-Za-z0-9]/ {
         n = split($0, f, ","); d = f[n]; id = f[1]; sub(/^  /, "", id); gsub(/"/, "", id)
         if (d ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ && d >= since) {
-          t = $0; sub(/^[^,]*,/, "", t); gsub(/\\n/, " ", t); gsub(/\\"/, "\"", t); print "  closed " d "|" id "," t
+          # Undo the listing quoting as row_keys csv does.
+          t = $0; sub(/^[^,]*,/, "", t); gsub(/\\n/, " ", t)
+          gsub(/\\"/, "\001", t); gsub(/"/, " ", t); gsub(/\001/, "\"", t)
+          print "  closed " d "|" id "," t
         }
       }'
   archive=$("$TASKS" archive-path 2>/dev/null) || return 0
