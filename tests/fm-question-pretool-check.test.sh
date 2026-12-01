@@ -380,6 +380,12 @@ test_a_link_in_the_picker_is_moved_outside_it() {
   [ "$rc" -eq 2 ] || fail "a question with a link before a line break must be refused, got exit $rc"
   message=$(jq -r '.systemMessage' "$ERR")
   assert_contains "$message" "there: $url." "the link before a line break was not handed back exactly"
+  # A control character after a link ends it and keeps the deny valid JSON.
+  rc=0
+  run_payload "$(question_payload | jq -c --arg url "$url" '.tool_input.questions[0].question = "See " + $url + "\u0001\u0000 now"')" || rc=$?
+  [ "$rc" -eq 2 ] || fail "a question with a link before a control character must be refused, got exit $rc"
+  message=$(jq -r '.systemMessage' "$ERR") || fail "a control character after a link broke the deny JSON: $(cat "$ERR")"
+  assert_contains "$message" "there: $url." "the link before a control character was not handed back exactly"
   give_work "$STATE"
   captain_said 30
   run_payload "$(question_payload)" || fail "the same picker without a link must still be allowed: $(cat "$ERR")"

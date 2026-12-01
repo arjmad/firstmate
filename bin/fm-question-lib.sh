@@ -49,8 +49,9 @@ fm_question_tool_blocks() {
 # or JSON escape decides it.
 fm_question_input_links() {
   [ -n "$1" ] || return 0
-  printf '%s' "$1" | jq -r '.. | strings' 2>/dev/null \
-    | grep -Eo 'https?://[^][[:space:]"<>()`]+' | awk '!seen[$0]++' | head -n 5
+  # A control character ends a link like a line break does.
+  printf '%s' "$1" | jq -r '.. | strings | explode | map(if . < 32 or . == 127 then 10 else . end) | implode' 2>/dev/null \
+    | grep -aEo 'https?://[^][[:space:]"<>()`]+' | awk '!seen[$0]++' | head -n 5
 }
 
 fm_question_present_window() {
