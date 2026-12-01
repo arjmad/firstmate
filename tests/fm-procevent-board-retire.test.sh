@@ -481,8 +481,85 @@ SH
   pass "a retired board's Lavish session is ended, and a failed or impossible end only warns"
 }
 
+# The end budget opens at the first end, so a slow scan before it cannot spend
+# it. A `date` that jumps an hour once the sweep logs its first retirement
+# stands in for a scan and retire slower than the whole budget.
+test_end_budget_starts_at_the_first_end() {
+  local home bin real out
+  home=$(new_home end-budget)
+  bin=$(fm_fakebin "$TMP_ROOT/end-budget-bin")
+  real=$(command -v date) || fail "no date on PATH"
+  cat > "$bin/date" <<SH
+#!/usr/bin/env bash
+if [ "\$*" = +%s ] && [ -e "${bin%/*}/jumped" ]; then
+  printf '%s\n' "\$(( \$('$real' +%s) + 3600 ))"
+  exit 0
+fi
+[ "\${1-}" != -u ] || : > "${bin%/*}/jumped"
+exec '$real' "\$@"
+SH
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$bin/lavish-axi"
+  chmod +x "$bin/date" "$bin/lavish-axi"
+  lavish_board "$home" lavish-slow-scan "$home/slow.html"
+  out=$(PATH="$bin:$PATH" pe "$home" retire-quiet-boards 2>&1) || fail "retire-quiet-boards failed: $out"
+  [ -e "$TMP_ROOT/end-budget-bin/jumped" ] || fail "the clock never jumped, so this case proves nothing"
+  assert_contains "$out" "board-ended: lavish-slow-scan" "an end after a scan longer than the budget"
+  assert_not_contains "$out" "budget" "an end after a scan longer than the budget"
+  pass "the end budget opens at the first end, not at the start of the sweep"
+}
+
+# A failed end is kept and retried by the next sweep before it scans: a later
+# success, a board armed again since, and a failure that keeps failing each
+# clear it, the last after a bounded number of attempts.
+test_failed_end_is_retried_by_the_next_sweep() {
+  local home bin out pending calls
+  home=$(new_home end-retry)
+  bin=$(fm_fakebin "$TMP_ROOT/end-retry-bin")
+  cat > "$bin/lavish-axi" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${0%/*}/calls"
+case "${2-}" in *always.html) echo "still down" >&2; exit 1 ;; esac
+[ ! -e "${0%/*}/down" ] || { echo "server down" >&2; exit 1; }
+SH
+  chmod +x "$bin/lavish-axi"
+  : > "$bin/down"
+  pending="$home/state/procevent/board-pending-ends"
+  lavish_board "$home" lavish-retry-ok "$home/retry.html"
+  lavish_board "$home" lavish-retry-rearmed "$home/rearmed.html"
+  lavish_board "$home" lavish-retry-always "$home/always.html"
+  out=$(PATH="$bin:$PATH" pe "$home" retire-quiet-boards 2>&1) || fail "retire-quiet-boards failed: $out"
+  assert_contains "$out" "warning: board-end-failed: lavish-retry-ok reason=server down retry=next-sweep" "a failed end's warning"
+  [ -f "$pending/lavish-retry-ok" ] || fail "a failed end was not kept for the next sweep"
+  [ -f "$pending/lavish-retry-rearmed" ] || fail "a failed end was not kept for the next sweep"
+
+  # The server is back, and one board was armed again on a new session.
+  rm -f "$bin/down"
+  lavish_board "$home" lavish-retry-rearmed "$home/rearmed.html"
+  fm_touch_epoch "$RECENT" "$home/state/procevent/lavish-retry-rearmed.source"
+  : > "$bin/calls"
+  out=$(PATH="$bin:$PATH" pe "$home" retire-quiet-boards 2>&1) || fail "retire-quiet-boards failed: $out"
+  assert_contains "$out" "board-ended: lavish-retry-ok" "the next sweep's retry"
+  [ ! -e "$pending/lavish-retry-ok" ] || fail "an ended board stayed pending"
+  [ ! -e "$pending/lavish-retry-rearmed" ] || fail "a board armed again stayed pending"
+  assert_not_contains "$(cat "$bin/calls")" "rearmed.html" "a board armed again was ended"
+  registered "$home" lavish-retry-rearmed || fail "the retry dropped a board armed again"
+  assert_contains "$out" "warning: board-end-failed: lavish-retry-always reason=still down retry=next-sweep" "a second failed attempt"
+
+  out=$(PATH="$bin:$PATH" pe "$home" retire-quiet-boards 2>&1) || fail "retire-quiet-boards failed: $out"
+  assert_contains "$out" "warning: board-end-failed: lavish-retry-always reason=still down retry=none attempts=3" "the last attempt's warning"
+  [ ! -e "$pending/lavish-retry-always" ] || fail "an end that kept failing stayed pending past its last attempt"
+  : > "$bin/calls"
+  out=$(PATH="$bin:$PATH" pe "$home" retire-quiet-boards 2>&1) || fail "retire-quiet-boards failed: $out"
+  [ ! -s "$bin/calls" ] || fail "a sweep after the last attempt ended something: $(cat "$bin/calls")"
+  calls=$(grep -c 'board-end-failed: lavish-retry-always' "$home/state/procevent/board-retirements.log")
+  [ "$calls" -eq 3 ] || fail "expected 3 logged attempts for an end that kept failing, got $calls"
+  pass "a failed end is retried by the next sweep until it ends, is armed again, or runs out of attempts"
+}
+
 test_quiet_rule_and_kept_boards
 test_retired_board_session_is_ended
+test_end_budget_starts_at_the_first_end
+test_failed_end_is_retried_by_the_next_sweep
 test_adopted_board_retires_when_its_rows_close
 test_adopted_board_retires_when_its_rows_are_archived
 test_adopted_board_keeps_an_unanswered_card

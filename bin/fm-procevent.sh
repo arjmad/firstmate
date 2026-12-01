@@ -182,6 +182,8 @@
 #            retirement prints one `board-retired:` line, and each retirement,
 #            or refused retirement of a board not registered again during the
 #            sweep, is appended, timestamped, to procevent/board-retirements.log.
+#            Before it scans, it retries each Lavish session end an earlier
+#            sweep or teardown failed (board_end_session owns that record).
 #            Reconcile runs this at most once per
 #            FM_PROCEVENT_BOARD_SWEEP_SECONDS (default 3600; 0 runs it every
 #            cycle), and an unusable setting skips it.
@@ -2020,24 +2022,43 @@ board_artifact() {  # <adapter>
 # retirement itself has already succeeded.
 # A board armed again since its retire has a new session that must stay open.
 # BOARD_END_BUDGET_SECONDS caps the ends of one sweep or teardown, so a stalled server
-# costs reconcile at most that much rather than BOARD_END_SECONDS per board.
+# costs reconcile at most that much rather than BOARD_END_SECONDS per board. The
+# budget opens at the first end, so a slow scan before it spends none of it.
+# A failed end is kept as board-pending-ends/<source-id> (line 1 the attempts
+# made, line 2 the artifact), one file per board so a teardown's failure never
+# races the sweep's retry, and the next sweep retries it before it scans, until
+# it ends, the board is armed again, or BOARD_END_ATTEMPTS attempts have failed.
+# An end the spent budget never tried costs no attempt.
 BOARD_END_SECONDS=30
 BOARD_END_BUDGET_SECONDS=60
+BOARD_END_ATTEMPTS=3
 BOARD_END_DEADLINE=
+board_end_pending() { printf '%s/board-pending-ends/%s\n' "$REG" "$1"; }
+
 board_end_session() {  # <source-id> <artifact>
-  local out line rc=0 bound=$BOARD_END_SECONDS left
-  [ ! -e "$(source_file "$1")" ] || return 0
-  if [ -n "$BOARD_END_DEADLINE" ]; then
-    left=$((BOARD_END_DEADLINE - $(date +%s)))
-    [ "$left" -ge "$bound" ] || bound=$left
+  local out line rc=0 bound=$BOARD_END_SECONDS left now pending attempts=0 tried=1 tmp
+  pending=$(board_end_pending "$1")
+  if [ -e "$(source_file "$1")" ]; then
+    rm -f -- "$pending"
+    return 0
+  fi
+  now=$(date +%s)
+  [ -n "$BOARD_END_DEADLINE" ] || BOARD_END_DEADLINE=$((now + BOARD_END_BUDGET_SECONDS))
+  left=$((BOARD_END_DEADLINE - now))
+  [ "$left" -ge "$bound" ] || bound=$left
+  if [ -f "$pending" ] && [ ! -L "$pending" ]; then
+    attempts=$(head -1 "$pending" 2>/dev/null)
+    case "$attempts" in ''|*[!0-9]*) attempts=0 ;; esac
   fi
   if [ "$bound" -le 0 ]; then
     line="board-end-failed: $1 reason=sweep end budget of ${BOARD_END_BUDGET_SECONDS}s spent"
+    tried=0
   elif ! command -v lavish-axi >/dev/null 2>&1; then
     line="board-end-failed: $1 reason=lavish-axi-missing"
   else
     out=$(fm_run_timed "$bound" "$(adapter_script lavish)" end "$2" 2>&1 </dev/null) || rc=$?
     if [ "$rc" -eq 0 ]; then
+      rm -f -- "$pending"
       line="board-ended: $1"
       board_retire_log "$line"
       printf '%s\n' "$line"
@@ -2046,8 +2067,35 @@ board_end_session() {  # <source-id> <artifact>
     [ "$rc" -ne 124 ] || out="timed out after ${bound}s"
     line="board-end-failed: $1 reason=$(printf '%s' "$out" | tr '\n' ' ' | sed 's/ *$//')"
   fi
+  attempts=$((attempts + tried))
+  case "$2" in *$'\n'*) attempts=$BOARD_END_ATTEMPTS ;; esac
+  if [ "$attempts" -ge "$BOARD_END_ATTEMPTS" ]; then
+    rm -f -- "$pending"
+    line="$line retry=none attempts=$attempts"
+  else
+    line="$line retry=next-sweep"
+    tmp="${pending%/*}/.$1.$$"
+    if ! { mkdir -p -- "${pending%/*}" && printf '%s\n%s\n' "$attempts" "$2" > "$tmp" && mv -f -- "$tmp" "$pending"; } 2>/dev/null; then
+      rm -f -- "$tmp"
+      line="$line (not kept: cannot write ${pending%/*})"
+    fi
+  fi
   board_retire_log "$line"
   printf 'warning: %s\n' "$line" >&2
+}
+
+# Retry every end an earlier sweep or teardown kept, before the sweep scans.
+board_end_retry_pending() {
+  local file id artifact
+  for file in "$REG"/board-pending-ends/*; do
+    [ -f "$file" ] && [ ! -L "$file" ] || continue
+    id=${file##*/}
+    if ! fm_procevent_source_id_valid "$id" || ! artifact=$(sed -n 2p "$file" 2>/dev/null) || [ -z "$artifact" ]; then
+      rm -f -- "$file"
+      continue
+    fi
+    board_end_session "$id" "$artifact"
+  done
 }
 
 cmd_retire_quiet_boards() {
@@ -2057,8 +2105,9 @@ cmd_retire_quiet_boards() {
   quiet=$(board_seconds_setting FM_PROCEVENT_BOARD_QUIET_SECONDS 1209600 1) \
     || die "FM_PROCEVENT_BOARD_QUIET_SECONDS must be whole seconds of at least 1"
   [ -d "$REG" ] || return 0
+  BOARD_END_DEADLINE=
+  board_end_retry_pending
   now=$(date +%s)
-  BOARD_END_DEADLINE=$((now + BOARD_END_BUDGET_SECONDS))
   for rec in "$REG"/*.source; do
     [ -f "$rec" ] && [ ! -L "$rec" ] || continue
     id=${rec##*/}; id=${id%.source}
@@ -2976,7 +3025,7 @@ cmd_retire_task() {
   local task=${1-} rec id any_kept=0 failed=0 out pending artifact
   [ "$#" -eq 1 ] || usage
   fm_pr_task_id_valid "$task" || die "task id is invalid: $task"
-  BOARD_END_DEADLINE=$(( $(date +%s) + BOARD_END_BUDGET_SECONDS ))
+  BOARD_END_DEADLINE=
   # One read of the captured rounds serves every board this task owns.
   pending=$(fm_procevent_pending "$STATE")
   for rec in "$REG"/*.source; do
