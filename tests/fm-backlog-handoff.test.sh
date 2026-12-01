@@ -290,6 +290,12 @@ EOF
   assert_contains "$show" 'Handoff failed: the API refused the token' \
     "the failed row does not say it failed, with the mate's note, where its follower reads it"
   assert_contains "$show" 'jade-request: handoff-R-1201-02' "the failed row lost its request line"
+  printf 'Handed off to: design\njade-request: handoff-R-1201-02\n\nOwner: fleet\n' > "$TMP_ROOT/fwd-fail-line-body"
+  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-tasks-axi.sh" update jade-fail --body-file "$TMP_ROOT/fwd-fail-line-body" 2>&1) \
+    || fail "a body update of the failed row failed: $out"
+  assert_contains "$(tasks-axi show jade-fail --full --file "$home/data/backlog.md" --backend markdown)" \
+    'Handoff failed: the API refused the token' "a body update dropped the failure line"
   before=$(cat "$home/data/backlog.md")
   run_home_inbox "$home" close-handed-off >/dev/null 2>&1 || fail "a re-read of the failure failed"
   [ "$before" = "$(cat "$home/data/backlog.md")" ] || fail "a re-read of the failed line changed the row"
@@ -340,6 +346,34 @@ test_merge_after_an_interrupted_failed_close_clears_the_failure() {
   assert_contains "$show" 'held: no' "the merged row kept its hold"
   [ ! -e "$home/state/inbox/.handed-off/cut-item" ] || fail "a merged forwarding row kept its handed-off record"
   pass "a merge after an interrupted failed close leaves the row merged and clears the failure"
+}
+
+# A row closed as failed before the failure line existed carries only its
+# `Failed at secondmate` title; it stays watched, and a later merge still
+# lands its PR and restores the handoff title.
+test_merge_after_a_title_only_failed_row_still_lands() {
+  local home="$TMP_ROOT/fwd-fail-old-main" sub="$TMP_ROOT/fwd-fail-old-sub" out
+  setup_homes "$home" "$sub"
+  fm_test_tasks_toml "$home/.tasks.toml"
+  printf '## In flight\n\n## Queued\n- [ ] old-item - try the old fix (repo: alpha) (kind: ship)\n\n## Done\n' \
+    > "$home/data/backlog.md"
+  FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design old-item >/dev/null 2>&1 || fail "handoff failed"
+  printf 'failed [key=old-item] [at=1794600200]: the API refused the token\n' >> "$home/state/design.status"
+  out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed: $out"
+  # The row as an older close left it: the failed title and no failure line.
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-tasks-axi.sh" handoff-failed old-item - >/dev/null || fail "could not clear the failure line"
+  assert_grep '- [x] old-item - Failed at secondmate design: ' "$home/data/backlog.md" "the row lost its failed title"
+  run_home_inbox "$home" close-handed-off >/dev/null 2>&1 || fail "a re-read of a title-only failed row failed"
+  [ -e "$home/state/inbox/.handed-off/old-item" ] || fail "a title-only failed row stopped being watched"
+  printf 'done [key=merged-old-item] [at=1794600400]: merged old-item https://github.com/o/r/pull/14\n' \
+    >> "$home/state/design.status"
+  out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed on the merge: $out"
+  grep -Eq '^- \[x\] old-item - Handed off to secondmate design: try the old fix .*https://github\.com/o/r/pull/14.* \(merged [0-9-]+\)$' \
+    "$home/data/backlog.md" \
+    || fail "a merge after a title-only failed row did not land: $(grep -F old-item "$home/data/backlog.md")"
+  [ ! -e "$home/state/inbox/.handed-off/old-item" ] || fail "a merged forwarding row kept its handed-off record"
+  pass "a merge after a title-only failed row still lands its PR"
 }
 
 # A GitLab merge request is a URL tasks-axi will not link, so the merged line
@@ -1709,6 +1743,7 @@ test_forwarding_row_closes_with_the_mates_merged_pr
 test_forwarding_row_closes_as_failed
 test_failed_forwarding_row_carries_the_failure_until_a_merge
 test_merge_after_an_interrupted_failed_close_clears_the_failure
+test_merge_after_a_title_only_failed_row_still_lands
 test_forwarding_row_closes_with_a_gitlab_merge_request
 test_rehandoff_of_a_forwarded_row_is_idempotent
 test_cwd_tasks_toml_does_not_redirect_handoff

@@ -84,9 +84,9 @@
 #
 # The wrapper-only `handoff-failed <id>` prints a forwarding row's
 # `Handoff failed:` note (`-` when none), and `handoff-failed <id> <note>|-`
-# records or clears that line under the same control lock as `due`;
-# bin/fm-backlog-row-lib.sh owns the line and bin/fm-inbox.sh close-handed-off
-# is its writer.
+# records or clears that line under the same control lock as `due`, and
+# `update` carries it like the due date; bin/fm-backlog-row-lib.sh owns the line
+# and bin/fm-inbox.sh close-handed-off is its writer.
 #
 # Handoff replies: after `done` (or `close`) and `rm` (or `delete`) succeed, the
 # wrapper runs bin/fm-inbox.sh close-reply, which answers the row's handoff note
@@ -574,7 +574,7 @@ prepare_update_owner() {
   [ "$named" != fleet ] || ! shown_captain_hold || refuse_fleet_on_captain_hold "$id"
   refuse_body_batch "$body" "$(fm_backlog_row_field_of_body batch "$SHOWN_BODY")"
   [ -n "$named" ] || recorded=$(fm_backlog_owner_of_body "$SHOWN_BODY")
-  for field in due batch asked; do
+  for field in due batch asked handoff-failed; do
     [ -z "$(fm_backlog_row_field_of_body "$field" "$body")" ] || continue
     value=$(fm_backlog_row_field_of_body "$field" "$SHOWN_BODY")
     [ -n "$value" ] || continue

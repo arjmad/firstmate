@@ -1232,8 +1232,9 @@ handed_off_answered() {  # <note-id-or-empty>
 
 # `open` when <item>'s forwarding row for <mate> is open in this home's
 # backlog, `held` when it is closed but still carries its hold, `failed` when
-# it closed carrying its `Handoff failed:` line and is still in the backlog,
-# else nothing.
+# it closed carrying its `Handoff failed:` line (or, closed before that line
+# existed, its `Failed at secondmate <mate>: ` title) and is still in the
+# backlog, else nothing.
 forwarding_row_state() {  # <item> <mate>
   local row
   row=$(fm_backlog_forwarding_row "$DATA/backlog.md" "$1") || return 0
@@ -1242,7 +1243,10 @@ forwarding_row_state() {  # <item> <mate>
     *' open '*) printf 'open' ;;
     *' done held') printf 'held' ;;
     *' done unheld')
-      ! fm_backlog_forwarding_failure "$DATA/backlog.md" "$1" >/dev/null || printf 'failed'
+      if fm_backlog_forwarding_failure "$DATA/backlog.md" "$1" >/dev/null \
+        || grep -qF -- "- [x] $1 - Failed at secondmate $2: " "$DATA/backlog.md"; then
+        printf 'failed'
+      fi
       ;;
   esac
 }
@@ -1290,7 +1294,7 @@ close_forwarding_done() {  # <item> <mate> <pr> <report> <text>
 close_forwarding_row() {  # <item> <mate> <state> <done|removed> <pr> <report> <text>
   local item=$1 mate=$2 state=$3 how=$4 pr=$5 report=$6 text=$7 title failure
   local prefix="Handed off to secondmate $mate: " failed_prefix="Failed at secondmate $mate: "
-  if [ "$how" = "done" ] && fm_backlog_forwarding_failure "$DATA/backlog.md" "$item" >/dev/null; then
+  if [ "$how" = "done" ] && { [ "$state" = failed ] || fm_backlog_forwarding_failure "$DATA/backlog.md" "$item" >/dev/null; }; then
     # A merge after a failure (a recovered child), whether or not the failed
     # close landed: done adds its PR and note, closing the row or backfilling
     # a closed one, then the handoff title comes back, read after the merge so
