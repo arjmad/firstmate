@@ -102,6 +102,10 @@
 # --request-id or --json, a saved-but-unannounced note exits 3 so a caller can
 # tell it from a genuine failure (exit 1, nothing saved) and repair rather than
 # enqueue again.
+# Announcing waits at most FM_INBOX_ANNOUNCE_LOCK_TIMEOUT seconds (default 20,
+# under a 30-second caller timeout) for the wake-queue lock, so a live but
+# stalled holder leaves the note saved but unannounced, naming that holder,
+# instead of holding the caller; a dead holder is reclaimed as usual.
 # `receipts` is the bounded JSON view of pending and handled notes, their
 # acknowledgement, announcement, and any recorded reply. Default bounds omit
 # rather than implying the first page is everything; omitted[] names the
@@ -432,7 +436,16 @@ announce_note() {  # <id> <summary>
     return 1
   fi
   load_wake_lib || return 1
-  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+  local bound=${FM_INBOX_ANNOUNCE_LOCK_TIMEOUT:-20} lock_rc=0
+  case "$bound" in ''|*[!0-9]*|0) bound=20 ;; esac
+  fm_lock_acquire_wait_bounded "$FM_WAKE_QUEUE_LOCK" "$bound" || lock_rc=$?
+  if [ "$lock_rc" -ne 0 ]; then
+    if [ "$lock_rc" -eq 124 ]; then
+      printf 'fm-inbox: note %s saved but NOT announced: the wake-queue lock stayed held for %ss (holder pid %s); retry with: fm-inbox.sh announce %s\n' \
+        "$id" "$bound" "${FM_LOCK_HELD_PID:-unknown}" "$id" >&2
+    fi
+    return 1
+  fi
   if note_announced "$id"; then
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
     return 0
