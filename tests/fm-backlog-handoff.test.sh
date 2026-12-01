@@ -203,7 +203,7 @@ EOF
 # A failed outcome closes the forwarding row as failed, not as delivered work,
 # and the owed handoff note still gets its one reply through the close.
 test_forwarding_row_closes_as_failed() {
-  local home="$TMP_ROOT/fwd-failed-main" sub="$TMP_ROOT/fwd-failed-sub" out nid receipts before
+  local home="$TMP_ROOT/fwd-failed-main" sub="$TMP_ROOT/fwd-failed-sub" out nid receipts before stub
   setup_homes "$home" "$sub"
   fm_test_tasks_toml "$home/.tasks.toml"
   cat > "$home/data/backlog.md" <<'EOF'
@@ -237,7 +237,22 @@ EOF
   # The mate recovers the child, and its PR merges after all.
   printf 'done [key=merged-fail-item] [at=1794600400]: merged fail-item https://github.com/o/r/pull/11\n' \
     >> "$home/state/design.status"
+  # The title restore fails once: the merge still lands, the row stays watched,
+  # and the retry restores the title without closing it twice.
+  stub="$TMP_ROOT/fwd-failed-stub"
+  mkdir -p "$stub"
+  printf '#!/usr/bin/env bash\n[ "${1:-}" != update ] || exit 1\nexec %q "$@"\n' "$(command -v tasks-axi)" > "$stub/tasks-axi"
+  chmod +x "$stub/tasks-axi"
+  if PATH="$stub:$PATH" run_home_inbox "$home" close-handed-off >/dev/null 2>&1; then
+    fail "a failed title restore was not reported"
+  fi
+  grep -Eq '^- \[x\] fail-item - Failed at secondmate design: .*https://github\.com/o/r/pull/11.* \(merged [0-9-]+\)$' \
+    "$home/data/backlog.md" \
+    || fail "the merge did not land before the title restore: $(grep -F fail-item "$home/data/backlog.md")"
+  [ -e "$home/state/inbox/.handed-off/fail-item" ] || fail "a failed title restore stopped the watch"
   out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed on the later merge: $out"
+  [ "$(grep -c 'secondmate design reported it done' "$home/data/backlog.md")" -eq 1 ] \
+    || fail "the retry closed the merged row twice"
   grep -Eq '^- \[x\] fail-item - Handed off to secondmate design: try the risky fix .*https://github\.com/o/r/pull/11.* \(merged [0-9-]+\)$' \
     "$home/data/backlog.md" \
     || fail "a merge after the failure did not update the row: $(grep -F fail-item "$home/data/backlog.md")"

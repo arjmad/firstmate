@@ -1266,36 +1266,47 @@ forwarding_row_title() {  # <item>
   printf '%s\n' "$title"
 }
 
+# Close <item>'s forwarding row as done, with the mate's PR as its link.
+close_forwarding_done() {  # <item> <mate> <pr> <report> <text>
+  local item=$1 mate=$2 pr=$3 report=$4 text=$5 note label
+  local -a args
+  note="secondmate $mate reported it done${text:+: $text}${report:+; report: $report in its home}"
+  # tasks-axi links only GitHub and Forgejo PRs; bin/fm-backlog-transition-lib.sh
+  # owns which other URLs go on the row as a note instead.
+  if [ -n "$pr" ] && label=$(. "$FM_ROOT/bin/fm-backlog-transition-lib.sh" && fm_backlog_pr_note_label "$pr"); then
+    note="$note; $label $pr"
+    pr=''
+  fi
+  args=("done" "$item" --no-prune --note "$note")
+  [ -z "$pr" ] || args+=(--pr "$pr")
+  forwarding_tasks_axi "${args[@]}"
+}
+
 # Close <item>'s forwarding row from the mate's outcome, as the
 # cmd_close_handed_off header says. <state> is forwarding_row_state's.
 close_forwarding_row() {  # <item> <mate> <state> <done|removed> <pr> <report> <text>
-  local item=$1 mate=$2 state=$3 how=$4 pr=$5 report=$6 text=$7 title note label
+  local item=$1 mate=$2 state=$3 how=$4 pr=$5 report=$6 text=$7 title
   local prefix="Handed off to secondmate $mate: " failed_prefix="Failed at secondmate $mate: "
-  local -a args
   if [ "$state" = failed ]; then
-    # A merge after a failure (a recovered child) restores the handoff title;
-    # done on a closed row then adds its PR and note without reopening it.
+    # A merge after a failure (a recovered child): done on the closed row adds
+    # its PR and note without reopening it, then the handoff title comes back.
+    # The title goes last, so a failure in either step leaves the row failed
+    # and retried; a header already merged is not closed twice.
     [ "$how" = "done" ] || return 0
     title=$(forwarding_row_title "$item") || return 1
+    if ! grep -qE -- "^- \[x\] $item - .*\(merged [^()]*\)[[:space:]]*$" "$DATA/backlog.md"; then
+      close_forwarding_done "$item" "$mate" "$pr" "$report" "$text" || return 1
+    fi
     case "$title" in
       "$failed_prefix"*)
         forwarding_tasks_axi update "$item" --title "$prefix${title#"$failed_prefix"}" || return 1
         ;;
     esac
-    state=open
+    return 0
   fi
   if [ "$state" = open ]; then
     if [ "$how" = "done" ]; then
-      note="secondmate $mate reported it done${text:+: $text}${report:+; report: $report in its home}"
-      # tasks-axi links only GitHub and Forgejo PRs; bin/fm-backlog-transition-lib.sh
-      # owns which other URLs go on the row as a note instead.
-      if [ -n "$pr" ] && label=$(. "$FM_ROOT/bin/fm-backlog-transition-lib.sh" && fm_backlog_pr_note_label "$pr"); then
-        note="$note; $label $pr"
-        pr=''
-      fi
-      args=("done" "$item" --no-prune --note "$note")
-      [ -z "$pr" ] || args+=(--pr "$pr")
-      forwarding_tasks_axi "${args[@]}" || return 1
+      close_forwarding_done "$item" "$mate" "$pr" "$report" "$text" || return 1
     else
       title=$(forwarding_row_title "$item") || return 1
       # Retitle before the close, and only a title still carrying the handoff
