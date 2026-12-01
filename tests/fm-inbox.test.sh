@@ -216,21 +216,25 @@ pass "saved-but-unannounced notes are repairable without creating a second note"
 # caller past its own timeout: the note stays saved and unannounced, and once
 # the holder is killed the ordinary repair announces it exactly once.
 
+start_stalled_holder() {  # <home>: hold its wake-queue lock alive; sets stalled_holder
+  FM_STATE_OVERRIDE="$1/state" bash -c '
+    . "$1"
+    fm_lock_acquire_wait "$2"
+    printf "ready\n" > "$3"
+    exec sleep 60
+  ' _ "$ROOT/bin/fm-wake-lib.sh" "$1/state/.wake-queue.lock" "$1/holder.ready" &
+  stalled_holder=$!
+  local i=0
+  while [ "$i" -lt 100 ] && [ ! -s "$1/holder.ready" ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  [ -s "$1/holder.ready" ] \
+    || { kill "$stalled_holder" 2>/dev/null || true; fail "stalled holder never acquired the wake-queue lock"; }
+}
+
 home=$(make_home announce-stalled-holder)
-FM_STATE_OVERRIDE="$home/state" bash -c '
-  . "$1"
-  fm_lock_acquire_wait "$2"
-  printf "ready\n" > "$3"
-  exec sleep 60
-' _ "$ROOT/bin/fm-wake-lib.sh" "$home/state/.wake-queue.lock" "$home/holder.ready" &
-stalled_holder=$!
-i=0
-while [ "$i" -lt 100 ] && [ ! -s "$home/holder.ready" ]; do
-  sleep 0.05
-  i=$((i + 1))
-done
-[ -s "$home/holder.ready" ] \
-  || { kill "$stalled_holder" 2>/dev/null || true; fail "stalled holder never acquired the wake-queue lock"; }
+start_stalled_holder "$home"
 start=$(date +%s)
 set +e
 stalled_out=$(FM_INBOX_ANNOUNCE_LOCK_TIMEOUT=1 run_inbox "$home" note --json "held queue" 2>"$home/stalled.err")
@@ -256,6 +260,27 @@ run_inbox "$home" announce "$stalled_id" >/dev/null \
   || fail "a second announce should be a replay"
 assert_equals "1" "$(count_wakes "$home")" "a repeated announce adds no second wake"
 pass "a stalled wake-queue holder bounds the announce wait without dropping or duplicating the note"
+
+# The alert clear and the silent acknowledgement take the same lock before the
+# announce, so every note path shares the one bound.
+for flags in "--no-action" "--alert-key stalled.key" "--alert-key stalled.key --alert-clear"; do
+  home=$(make_home "announce-stalled-${flags//[^a-z]/-}")
+  start_stalled_holder "$home"
+  start=$(date +%s)
+  set +e
+  # shellcheck disable=SC2086 # The flag set splits into its words on purpose.
+  FM_INBOX_ANNOUNCE_LOCK_TIMEOUT=1 run_inbox "$home" note --json $flags -- "held queue" >/dev/null 2>&1
+  stalled_code=$?
+  set -e
+  elapsed=$(( $(date +%s) - start ))
+  kill -KILL "$stalled_holder" 2>/dev/null || true
+  wait "$stalled_holder" 2>/dev/null || true
+  [ "$elapsed" -le 6 ] || fail "a stalled queue holder delayed a note with $flags for ${elapsed}s"
+  expect_code 3 "$stalled_code" "a note with $flags behind a stalled holder exits 3 (saved, not announced)"
+  assert_equals "1" "$(count_notes "$home")" "the note with $flags was saved"
+  assert_equals "0" "$(count_wakes "$home")" "the note with $flags appended no wake"
+done
+pass "the alert clear and silent acknowledgement share the bounded wait"
 
 # A note firstmate already acknowledged needs no wake, so neither the repair
 # path nor a request-id replay appends one.
