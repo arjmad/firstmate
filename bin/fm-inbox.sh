@@ -1138,12 +1138,14 @@ handed_off_outcome() {  # <item> <status-line>
 # row reads `(merged <date>)`; a GitLab or Gerrit URL, which tasks-axi does not
 # link, goes on the note and the row reads `(done <date>)`, as every close of
 # one does) and the mate's note; a failed one first retitled
-# `Failed at secondmate <id>: ...` and answered as removed with the note as the
-# reason. A failed row stays watched while it is still in the backlog: its
-# record moves past the lines read, and a later merged or done line for the
-# item (a recovered child) restores the handoff title and adds the PR to the
-# closed row. Its external hold is lifted after the close, so the row is never
-# ready work and its header ends in the close's verdict. Without a forwarding
+# `Failed at secondmate <id>: ...`, given the `Handoff failed:` line with the
+# mate's note (bin/fm-backlog-row-lib.sh), which is its failed verdict, and
+# answered as removed with the note as the reason. A failed row stays watched
+# while it carries that line: its record moves past the lines read, and a
+# later merged or done line for the item (a recovered child) adds the PR to the
+# closed row, restores the handoff title and clears the line. Its external
+# hold is lifted after the close, so the row is never ready work and its header
+# ends in the close's verdict. Without a forwarding
 # row (a move made before them) the outcome answers the note through
 # close-reply. A note keeps one reply, so a requester that spent it at filing
 # follows the forwarding row instead. The marker goes once no forwarding row is
@@ -1230,7 +1232,8 @@ handed_off_answered() {  # <note-id-or-empty>
 
 # `open` when <item>'s forwarding row for <mate> is open in this home's
 # backlog, `held` when it is closed but still carries its hold, `failed` when
-# it closed as failed and is still in the backlog, else nothing.
+# it closed carrying its `Handoff failed:` line and is still in the backlog,
+# else nothing.
 forwarding_row_state() {  # <item> <mate>
   local row
   row=$(fm_backlog_forwarding_row "$DATA/backlog.md" "$1") || return 0
@@ -1239,7 +1242,7 @@ forwarding_row_state() {  # <item> <mate>
     *' open '*) printf 'open' ;;
     *' done held') printf 'held' ;;
     *' done unheld')
-      ! grep -qF -- "- [x] $1 - Failed at secondmate $2: " "$DATA/backlog.md" || printf 'failed'
+      ! fm_backlog_forwarding_failure "$DATA/backlog.md" "$1" >/dev/null || printf 'failed'
       ;;
   esac
 }
@@ -1285,23 +1288,25 @@ close_forwarding_done() {  # <item> <mate> <pr> <report> <text>
 # Close <item>'s forwarding row from the mate's outcome, as the
 # cmd_close_handed_off header says. <state> is forwarding_row_state's.
 close_forwarding_row() {  # <item> <mate> <state> <done|removed> <pr> <report> <text>
-  local item=$1 mate=$2 state=$3 how=$4 pr=$5 report=$6 text=$7 title
+  local item=$1 mate=$2 state=$3 how=$4 pr=$5 report=$6 text=$7 title failure
   local prefix="Handed off to secondmate $mate: " failed_prefix="Failed at secondmate $mate: "
   if [ "$state" = failed ]; then
     # A merge after a failure (a recovered child): done on the closed row adds
-    # its PR and note without reopening it, then the handoff title comes back.
-    # The title goes last, so a failure in either step leaves the row failed
-    # and retried; a header already merged is not closed twice.
+    # its PR and note without reopening it, then the handoff title comes back,
+    # read after the merge so it keeps the PR link, and the failure line goes.
+    # That line goes last, so a failure in any step leaves the row failed and
+    # retried; a header already merged is not closed twice.
     [ "$how" = "done" ] || return 0
-    title=$(forwarding_row_title "$item") || return 1
     if ! grep -qE -- "^- \[x\] $item - .*\(merged [^()]*\)[[:space:]]*$" "$DATA/backlog.md"; then
       close_forwarding_done "$item" "$mate" "$pr" "$report" "$text" || return 1
     fi
+    title=$(forwarding_row_title "$item") || return 1
     case "$title" in
       "$failed_prefix"*)
         forwarding_tasks_axi update "$item" --title "$prefix${title#"$failed_prefix"}" || return 1
         ;;
     esac
+    forwarding_tasks_axi handoff-failed "$item" - || return 1
     return 0
   fi
   if [ "$state" = open ]; then
@@ -1316,6 +1321,12 @@ close_forwarding_row() {  # <item> <mate> <state> <done|removed> <pr> <report> <
           forwarding_tasks_axi update "$item" --title "$failed_prefix${title#"$prefix"}" || return 1
           ;;
       esac
+      # The failed verdict a follower reads (bin/fm-backlog-row-lib.sh), also
+      # before the close: a close that lands first resumes as held, which only
+      # lifts the hold. A bare `-` would clear the line, so it reads as no note.
+      failure=$text
+      case "$failure" in ''|-) failure="secondmate $mate gave no reason" ;; esac
+      forwarding_tasks_axi handoff-failed "$item" "$failure" || return 1
       (
         export FM_HANDOFF_CLOSE_REPLY=removed
         forwarding_tasks_axi "done" "$item" --no-prune --note "secondmate $mate reported it failed${text:+: $text}"
