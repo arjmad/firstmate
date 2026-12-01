@@ -1139,12 +1139,15 @@ handed_off_outcome() {  # <item> <status-line>
 # link, goes on the note and the row reads `(done <date>)`, as every close of
 # one does) and the mate's note; a failed one first retitled
 # `Failed at secondmate <id>: ...` and answered as removed with the note as the
-# reason. Its external hold is lifted after the close, so the row is never
+# reason. A failed row stays watched while it is still in the backlog: its
+# record moves past the lines read, and a later merged or done line for the
+# item (a recovered child) restores the handoff title and adds the PR to the
+# closed row. Its external hold is lifted after the close, so the row is never
 # ready work and its header ends in the close's verdict. Without a forwarding
 # row (a move made before them) the outcome answers the note through
 # close-reply. A note keeps one reply, so a requester that spent it at filing
 # follows the forwarding row instead. The marker goes once no forwarding row is
-# left open or held and the note, if any, has a reply, so a re-read or a
+# left open, held or failed and the note, if any, has a reply, so a re-read or a
 # duplicate mirrored line closes and answers nothing twice. Only lines appended
 # after the move (the marker's second line, a byte offset) and ending in a
 # newline are read. The watcher runs this on every poll.
@@ -1184,6 +1187,12 @@ cmd_close_handed_off() {
     IFS=$'\037' read -r how pr report text <<<"$pick"
     if [ -n "$fwd" ]; then
       close_forwarding_row "$item" "$mate" "$fwd" "$how" "$pr" "$report" "$text" || { failed=1; continue; }
+      # A failed row stays watched past the lines just read, so a later merge
+      # (a recovered child) can still update it.
+      if [ "$(forwarding_row_state "$item" "$mate")" = failed ]; then
+        printf '%s\n%s\n' "$mate" "$((offset + $(printf '%s' "$chunk" | wc -c)))" >"$marker" || failed=1
+        continue
+      fi
     else
       flags=()
       if [ "$how" = "done" ]; then
@@ -1220,7 +1229,8 @@ handed_off_answered() {  # <note-id-or-empty>
 }
 
 # `open` when <item>'s forwarding row for <mate> is open in this home's
-# backlog, `held` when it is closed but still carries its hold, else nothing.
+# backlog, `held` when it is closed but still carries its hold, `failed` when
+# it closed as failed and is still in the backlog, else nothing.
 forwarding_row_state() {  # <item> <mate>
   local row
   row=$(fm_backlog_forwarding_row "$DATA/backlog.md" "$1") || return 0
@@ -1228,6 +1238,9 @@ forwarding_row_state() {  # <item> <mate>
   case "$row" in
     *' open '*) printf 'open' ;;
     *' done held') printf 'held' ;;
+    *' done unheld')
+      ! grep -qF -- "- [x] $1 - Failed at secondmate $2: " "$DATA/backlog.md" || printf 'failed'
+      ;;
   esac
 }
 
@@ -1241,12 +1254,36 @@ forwarding_tasks_axi() {
   return 1
 }
 
+# <item>'s full title, decoded; fails when it cannot be read, so a caller
+# retries on the next poll rather than closing a row it could not retitle.
+forwarding_row_title() {  # <item>
+  local title
+  title=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
+      FM_CONFIG_OVERRIDE="$CONFIG" "$FM_ROOT/bin/fm-tasks-axi.sh" show "$1" --full 2>/dev/null </dev/null \
+    | sed -n 's/^  title: //p' | head -n 1)
+  case "$title" in '"'*) title=$(printf '%s' "$title" | jq -r . 2>/dev/null) || title='' ;; esac
+  [ -n "$title" ] || return 1
+  printf '%s\n' "$title"
+}
+
 # Close <item>'s forwarding row from the mate's outcome, as the
 # cmd_close_handed_off header says. <state> is forwarding_row_state's.
 close_forwarding_row() {  # <item> <mate> <state> <done|removed> <pr> <report> <text>
   local item=$1 mate=$2 state=$3 how=$4 pr=$5 report=$6 text=$7 title note label
-  local prefix="Handed off to secondmate $mate: "
+  local prefix="Handed off to secondmate $mate: " failed_prefix="Failed at secondmate $mate: "
   local -a args
+  if [ "$state" = failed ]; then
+    # A merge after a failure (a recovered child) restores the handoff title;
+    # done on a closed row then adds its PR and note without reopening it.
+    [ "$how" = "done" ] || return 0
+    title=$(forwarding_row_title "$item") || return 1
+    case "$title" in
+      "$failed_prefix"*)
+        forwarding_tasks_axi update "$item" --title "$prefix${title#"$failed_prefix"}" || return 1
+        ;;
+    esac
+    state=open
+  fi
   if [ "$state" = open ]; then
     if [ "$how" = "done" ]; then
       note="secondmate $mate reported it done${text:+: $text}${report:+; report: $report in its home}"
@@ -1260,17 +1297,12 @@ close_forwarding_row() {  # <item> <mate> <state> <done|removed> <pr> <report> <
       [ -z "$pr" ] || args+=(--pr "$pr")
       forwarding_tasks_axi "${args[@]}" || return 1
     else
-      title=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
-          FM_CONFIG_OVERRIDE="$CONFIG" "$FM_ROOT/bin/fm-tasks-axi.sh" show "$item" --full 2>/dev/null </dev/null \
-        | sed -n 's/^  title: //p' | head -n 1)
-      case "$title" in '"'*) title=$(printf '%s' "$title" | jq -r . 2>/dev/null) || title='' ;; esac
-      # An unread title is retried on the next poll, never closed unretitled.
-      [ -n "$title" ] || return 1
+      title=$(forwarding_row_title "$item") || return 1
       # Retitle before the close, and only a title still carrying the handoff
       # prefix, so a retry after a failed close never stacks a second prefix.
       case "$title" in
         "$prefix"*)
-          forwarding_tasks_axi update "$item" --title "Failed at secondmate $mate: ${title#"$prefix"}" || return 1
+          forwarding_tasks_axi update "$item" --title "$failed_prefix${title#"$prefix"}" || return 1
           ;;
       esac
       (

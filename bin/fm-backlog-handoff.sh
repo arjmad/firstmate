@@ -775,13 +775,16 @@ remote_deliver_outbox() { # <secondmate-id> <outbox-path>
 # mate's terminal line, and so fm-inbox.sh unread does not report the row as
 # closed with its sender unanswered. The second line is the size of this home's
 # copy of the mate's channel at the move, so a line an earlier task with the
-# same key left there answers nothing; a rerun keeps the first record.
-mark_handed_off() { # <secondmate-id> <keys...>
-  local id=$1 key offset=0
-  shift
+# same key left there answers nothing. A rerun keeps a record that already
+# names this secondmate; a new forwarding row passes `new` and always gets a
+# fresh one, so an older task's record with the same key never tracks it.
+mark_handed_off() { # <secondmate-id> <new|keep> <keys...>
+  local id=$1 mode=$2 key offset=0 marker
+  shift 2
   [ ! -f "$STATE/$id.status" ] || offset=$(wc -c < "$STATE/$id.status" | tr -d ' ') || offset=0
   for key in "$@"; do
-    [ ! -f "$STATE/inbox/.handed-off/$key" ] || continue
+    marker="$STATE/inbox/.handed-off/$key"
+    [ "$mode" = new ] || [ ! -f "$marker" ] || [ "$(sed -n 1p "$marker" 2>/dev/null)" != "$id" ] || continue
     mkdir -p "$STATE/inbox/.handed-off" 2>/dev/null \
       && printf '%s\n%s\n' "$id" "${offset:-0}" > "$STATE/inbox/.handed-off/$key" 2>/dev/null \
       || echo "warning: could not record that $key moved to $id; its forwarding row will not close on its own" >&2
@@ -826,7 +829,7 @@ ensure_forwarding_row() { # <secondmate-id> <moved-file> <key>
       }
       ;;
     esac
-    mark_handed_off "$id" "$key"
+    mark_handed_off "$id" keep "$key"
     return 0
   fi
   if backlog_key_section "$MAIN_BACKLOG" "$key" >/dev/null 2>&1; then
@@ -868,7 +871,7 @@ ensure_forwarding_row() { # <secondmate-id> <moved-file> <key>
     return 1
   fi
   rm -rf -- "$stage"
-  mark_handed_off "$id" "$key"
+  mark_handed_off "$id" new "$key"
 }
 
 ensure_forwarding_rows() { # <secondmate-id> <moved-file> <keys...>
@@ -1003,7 +1006,8 @@ remote_handoff() { # <secondmate-id> <keys...>
   # deleting only duplicates that tasks-axi itself confirms are dependency-safe.
   remove_interrupted_source_duplicates "$outbox" "${requested[@]}" || return 1
   remote_deliver_outbox "$id" "$outbox" || return 1
-  echo "handed off ${#requested[@]} item(s) to remote secondmate $id: ${requested[*]}"
+  local -a delivered=(${to_move[@]+"${to_move[@]}"} ${already[@]+"${already[@]}"})
+  echo "handed off ${#delivered[@]} item(s) to remote secondmate $id: ${delivered[*]}"
   [ "${#already[@]}" -eq 0 ] || echo "  already staged (recovered): ${already[*]}"
   [ "${#forwarded[@]}" -eq 0 ] || echo "  already handed off (forwarding row present): ${forwarded[*]}"
   warn_stale_public_commitments "$id" "${requested[@]}"

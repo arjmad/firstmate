@@ -203,7 +203,7 @@ EOF
 # A failed outcome closes the forwarding row as failed, not as delivered work,
 # and the owed handoff note still gets its one reply through the close.
 test_forwarding_row_closes_as_failed() {
-  local home="$TMP_ROOT/fwd-failed-main" sub="$TMP_ROOT/fwd-failed-sub" out nid receipts
+  local home="$TMP_ROOT/fwd-failed-main" sub="$TMP_ROOT/fwd-failed-sub" out nid receipts before
   setup_homes "$home" "$sub"
   fm_test_tasks_toml "$home/.tasks.toml"
   cat > "$home/data/backlog.md" <<'EOF'
@@ -229,8 +229,22 @@ EOF
   receipts=$(run_home_inbox "$home" receipts --all-replies)
   assert_contains "$receipts" 'Reason: secondmate design reported it failed: the API refused the token' \
     "the owed handoff note was not answered as removed with the failure"
-  [ ! -e "$home/state/inbox/.handed-off/fail-item" ] || fail "an answered, closed handoff kept its record"
-  pass "a failed outcome closes the forwarding row as failed and answers the note once"
+  [ -e "$home/state/inbox/.handed-off/fail-item" ] || fail "a failed row stopped being watched"
+  before=$(cat "$home/data/backlog.md")
+  run_home_inbox "$home" close-handed-off >/dev/null 2>&1 || fail "a re-read of the failure failed"
+  [ "$before" = "$(cat "$home/data/backlog.md")" ] || fail "a re-read of the failed line changed the row"
+
+  # The mate recovers the child, and its PR merges after all.
+  printf 'done [key=merged-fail-item] [at=1794600400]: merged fail-item https://github.com/o/r/pull/11\n' \
+    >> "$home/state/design.status"
+  out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed on the later merge: $out"
+  grep -Eq '^- \[x\] fail-item - Handed off to secondmate design: try the risky fix .*https://github\.com/o/r/pull/11.* \(merged [0-9-]+\)$' \
+    "$home/data/backlog.md" \
+    || fail "a merge after the failure did not update the row: $(grep -F fail-item "$home/data/backlog.md")"
+  [ "$(run_home_inbox "$home" receipts --all-replies | grep -c 'Reason: secondmate design reported it failed')" -eq 1 ] \
+    || fail "the note's one reply changed"
+  [ ! -e "$home/state/inbox/.handed-off/fail-item" ] || fail "a merged, answered handoff kept its record"
+  pass "a failed outcome closes the row as failed, answers the note once, and a later merge still lands"
 }
 
 # A GitLab merge request is a URL tasks-axi will not link, so the merged line
@@ -315,7 +329,14 @@ EOF
 
 ## Done
 EOF
+  # An older task with the same key left a record behind; the new row's record replaces it.
+  mkdir -p "$home/state/inbox/.handed-off"
+  printf 'ops\n0\n' > "$home/state/inbox/.handed-off/lost-item"
   FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design lost-item >/dev/null 2>&1 || fail "handoff failed"
+  [ "$(head -n 1 "$home/state/inbox/.handed-off/lost-item")" = design ] \
+    || fail "a new forwarding row kept an older task's handed-off record"
+  [ "$(sed -n 2p "$home/state/inbox/.handed-off/lost-item")" = "$(wc -c < "$home/state/design.status" | tr -d ' ')" ] \
+    || fail "a new forwarding row kept an older task's channel offset"
   tasks-axi unhold lost-item --file "$home/data/backlog.md" --backend markdown >/dev/null || fail "could not unhold"
   tasks-axi rm lost-item --file "$home/data/backlog.md" --backend markdown >/dev/null || fail "could not drop the row"
   out=$(FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design lost-item 2>&1) \
