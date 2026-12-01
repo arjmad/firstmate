@@ -351,9 +351,10 @@
 #   task stays queued for routing there. On a fallback the spawn continues and
 #   records placement=fallback and placement_reason=<why> in the task record,
 #   and the first fallback in this home also prints `placement-notice:` for the
-#   captain. A Pi or pi-signed launch (the harness argument, or config/crew-harness
-#   when none is given) stays here with no probe and records placement=harness
-#   (fm-intake-spill.sh --harness owns that exception). A brief's `Placement: live - <reason>` line under # Setup
+#   captain. A Pi or pi-signed launch (the harness argument, or
+#   config/crew-harness when none is given) stays here with no probe and
+#   records placement=harness (fm-intake-spill.sh --harness owns that
+#   exception). A brief's `Placement: live - <reason>` line under # Setup
 #   (bin/fm-brief.sh --live) places the task here with no probe and records
 #   placement=live and placement_reason=<reason>; a secondmate spawn refuses
 #   it, a relaunch keeps the recorded placement, and it cannot be combined with
@@ -363,8 +364,9 @@
 #   worker count against config/intake-spill's `workers` cap, so an override
 #   past the cap is a visible choice (a warning only; it refuses nothing); it
 #   is refused on secondmates and relaunches. Teardown appends the recorded
-#   placement to state/placement.log (bin/fm-teardown.sh owns that line). A declaration with a first rule that cannot be read refuses the
-#   spawn with exit 1; one without a first rule never gates a spawn.
+#   placement to state/placement.log (bin/fm-teardown.sh owns that line). A
+#   declaration with a first rule that cannot be read refuses the spawn with
+#   exit 1; one without a first rule never gates a spawn.
 #   A batch reports such a pair as `batch: DEFERRED` and exits 75 when nothing
 #   else failed. A relaunch and a --secondmate spawn are never counted against
 #   either capacity.
