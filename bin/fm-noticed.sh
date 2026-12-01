@@ -56,9 +56,9 @@
 #          as a test's 'a removed request did not stop the owner'), and how to
 #          fold the new row into one. It reads this home's open rows, then its
 #          rows closed in the last 7 days (backlog and Done archive), then the
-#          queued rows of each secondmate summary this home cached (titles
-#          only; a secondmate home has no copy of its main home's queue), and
-#          each line says which. Nothing merges, and stdout and the exit
+#          queued rows of each remote secondmate summary this home cached
+#          (titles only, as of the summary's date; no home caches a mate on
+#          its own host or its main home's queue), and each line says which. Nothing merges, and stdout and the exit
 #          status are unchanged; without --repo there is no hint.
 #          In a secondmate home (a .fm-secondmate-home marker) an idea or a
 #          --call item is not filed here: it is appended to the parent channel
@@ -450,15 +450,17 @@ closed_rows() {  # <kind> <repo> <since>
   ' "$archive" 2>/dev/null
 }
 
-# other_home_rows <kind> <repo>: one `  home <name>|<id>,<title>` line per
-# queued row of that kind and repo in each secondmate summary this home cached
-# (bin/fm-fleet-snapshot.sh writes them under FM_SNAPSHOT_CACHE_DIR, default
-# state/secondmate-summary-cache), <name> being the last part of the summary's
-# home path. A copy generated more than 7 days ago is skipped. A summary
-# marked invalid still counts: its invalidity names in-flight or child
+# other_home_rows <kind> <repo>: one `  home <name> <date>|<id>,<title>` line
+# per queued row of that kind and repo in each secondmate summary this home
+# cached (bin/fm-fleet-snapshot.sh writes them under FM_SNAPSHOT_CACHE_DIR,
+# default state/secondmate-summary-cache), <name> being the last part of the
+# summary's home path and <date> the day it was generated, because the row may
+# have closed there since. A copy generated more than 7 days ago is skipped. A
+# summary marked invalid still counts: its invalidity names in-flight or child
 # inventory, never its queued rows, and a live mate summary is often invalid
-# for a child that just finished. Only a home with secondmates caches
-# summaries, and a summary row carries its title, not its body.
+# for a child that just finished. The snapshot caches only a remote mate's
+# summary, so a mate on this host is not read, and a summary row carries its
+# title, not its body.
 other_home_rows() {  # <kind> <repo>
   local dir=${FM_SNAPSHOT_CACHE_DIR:-$STATE/secondmate-summary-cache} file now
   [ -d "$dir" ] || return 0
@@ -468,10 +470,11 @@ other_home_rows() {  # <kind> <repo>
     jq -r --arg kind "$1" --arg repo "$2" --argjson now "$now" '
       select(.schema == "fm-secondmate-home-summary.v1"
              and ((.generated_epoch // 0) >= $now - 604800))
-      | ((.home // "") | sub("/+$"; "") | split("/") | last // "") as $home
+      | ((.home // "") | sub("/+$"; "") | split("/") | last // "" | gsub("[ |,]"; "-")) as $home
+      | (.generated_epoch | strftime("%Y-%m-%d")) as $date
       | (.queued // [])[]
       | select(.kind == $kind and .repo == $repo and (.id | type) == "string")
-      | "  home \($home)|\(.id),\(.title // "" | gsub("[\n\r]"; " "))"' "$file" 2>/dev/null
+      | "  home \($home) \($date)|\(.id),\(.title // "" | gsub("[\n\r]"; " "))"' "$file" 2>/dev/null
   done
 }
 
@@ -484,8 +487,8 @@ other_home_rows() {  # <kind> <repo>
 # merges, never changes the exit status or stdout, and a failed read prints
 # nothing. It reads each open row as `tasks-axi list` shows it, so a key cited
 # only past the listing's body cut is missed, and a secondmate's row by its
-# title alone. A secondmate home caches no summary of its main home, so its
-# hint never sees the main home's rows.
+# title alone. A secondmate home caches no summary of its main home, and a
+# main home caches none for a mate on its own host, so neither is read.
 similar_hint() {
   local kind=$1 id=$2 repo=$3 keys listing hits state since
   [ -n "$repo" ] || return 0
@@ -517,7 +520,7 @@ similar_hint() {
       if ($1 == "open") printf "fm-noticed: similar: %s also names %s (to add to it: file %s %s)\n", $2, named($3), kind, slug
       else if ($1 ~ /^closed / && kind == "idea") printf "fm-noticed: similar: %s, closed %s, also names %s (answered earlier; an idea is never re-asked)\n", $2, substr($1, 8), named($3)
       else if ($1 ~ /^closed /) printf "fm-noticed: similar: %s, closed %s, also names %s (if it is back, file %s %s to reopen it)\n", $2, substr($1, 8), named($3), kind, slug
-      else printf "fm-noticed: similar: %s, open in the %s home, also names %s (that home keeps it; filing here cannot add to it)\n", $2, substr($1, 6), named($3)
+      else { split($1, h, " "); printf "fm-noticed: similar: %s, queued in the %s home as of %s, also names %s (if still open there, that home keeps it; filing here cannot add to it)\n", $2, h[2], h[3], named($3) }
     }
     END {
       if (n > 3) printf "fm-noticed: similar: and %d more\n", n - 3

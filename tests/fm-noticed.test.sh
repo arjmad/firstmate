@@ -753,7 +753,7 @@ EOF
     "$home/wide.err" || fail "a row closed in the backlog this week was not hinted"
   assert_grep "similar: noticed-recent-race, closed 2026-10-21, also names the case 'the clock ran out of patience'" \
     "$home/wide.err" "an archived row closed within 7 days was not hinted"
-  assert_grep "similar: noticed-mate-race, open in the secondmate home, also names the case 'the clock ran out of patience' (that home keeps it; filing here cannot add to it)" \
+  assert_grep "similar: noticed-mate-race, queued in the secondmate home as of $(date -u +%Y-%m-%d), also names the case 'the clock ran out of patience' (if still open there, that home keeps it; filing here cannot add to it)" \
     "$home/wide.err" "a secondmate's cached queued row was not hinted"
   for stale in noticed-old-race noticed-merged-old noticed-nested-race other-repo-roll-up noticed-mate-business noticed-stale-race; do
     ! grep -q "$stale" "$home/wide.err" || fail "$stale was hinted: $(cat "$home/wide.err")"

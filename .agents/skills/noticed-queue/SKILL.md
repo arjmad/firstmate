@@ -27,7 +27,7 @@ Each task yields at most one noticed and one idea; `none` and an empty section a
 
 1. Run `bin/fm-noticed.sh list` and look for an open item about the same broken thing or the same idea.
    Reuse its slug when one matches, so `file` attaches the new evidence instead of filing a duplicate.
-   A `similar:` hint after a new `filed:` line names rows citing the same file path or quoted case: open here, closed here in the last 7 days, or open in a secondmate's cached summary, and each line says how to fold into it; when one is the same problem, fold the new row as the hint says.
+   A `similar:` hint after a new `filed:` line names rows citing the same file path or quoted case: open here, closed here in the last 7 days, or queued in a remote secondmate's cached summary, and each line says how to fold into it; when one is the same problem, fold the new row as the hint says.
 2. File with `bin/fm-noticed.sh file noticed|idea <slug> --title <one line> --why <why it may matter> --from <task or agent> [--repo <repo>] [--evidence <pointer>] [--now] [--call ask-first|ruling|retire|machinery]`.
    A noticed item files as routine; add `--call` with its kind only to one Acting first holds for him, and filing an open routine item's slug again with `--call` holds it.
    A `reopened` line that says it lifted an earlier captain hold means the item was his call before it closed; if it still needs him, file it again with `--call`.
@@ -73,10 +73,10 @@ Add eight duties to that scout's brief:
   Firstmate closes one fixed elsewhere with `bin/fm-noticed.sh close <id> --evidence <what fixed it>`, fixes a routine one under Acting first, and carries to the triage any item still broken 7 days or more after its `created` date that needs his call, with the recommended fix.
 - **Mate queues.** The main home owns the triage of every secondmate's routine noticed rows, which the mate files locally and no other sweep reads (Arjun, 2026-12-01, audit item a7-45).
   Read each mate's queued noticed rows from the `secondmate_current` records of `bin/fm-fleet-snapshot.sh --json` (a local mate's own summary, a remote mate's live or cached copy; a summary carries up to 100 queued rows since cap-49), and re-check them as the noticed re-check does, against both homes' rows.
-  Return one list per mate of `fold <id> into <id>` (the same problem, in either home), `close <id> --evidence <what fixed it>`, and `hand <id>` (it needs his call, so the main home files it with `--call`).
+  Return one list per mate of `fold <id> into <id>` (the same problem, in either home), `close <id> --evidence <what fixed it>`, and `hand <id>` (it needs his call, so the main home files it with `--call` under the same slug and the mate closes its row with `--evidence "handed to the main home as <id>"`).
   A fold keeps the older row: the home that keeps it files the sighting under its slug, and the other home closes its duplicate with `--evidence "same as <id> in <home>"`.
   Firstmate does the main home's half and sends each mate its half with `bin/fm-send.sh <mate-id>`, which the mate runs with its own `bin/fm-noticed.sh`.
-  Name in one line a registered mate with no summary, or one more than 7 days old or with a non-empty `omitted`, instead of treating its queue as whole.
+  Name in one line a registered mate with no summary, or one more than 7 days old or whose `omitted` has a `queued` entry, instead of treating its queue as whole.
 - **Dependabot.** List the open Dependabot alerts of each repository with alerts on (`gh api --paginate "repos/arjmad/<repo>/dependabot/alerts?state=open&per_page=100"`; on 2026-12-01 apps, sites, jobs, firstmate, skills, fleet, sapna, nova and cade; an HTTP 403 "disabled" answer means alerts are off there).
   Return one noticed line per repository and package with a runtime-scope alert (`dependency.scope` is `runtime`), slug `dependabot-<repo>-<package>` with the package name lowercased, each run of other characters turned into one `-`, and a leading or trailing `-` dropped, naming the package as written, its alert numbers, advisories and highest severity, so next week's run matches the open row; list each development-scope alert in one line only.
   This only reads the alerts Arjun turned on on 2026-11-27 (audit item a4-20); it builds nothing new and does not reopen his 2026-11-12 "drop these followups".
