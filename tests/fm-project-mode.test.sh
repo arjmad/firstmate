@@ -9,6 +9,7 @@
 # plain (no --forge/--raw) output stays exactly two words, because tests/fm-secondmate-safety.test.sh and
 # tests/fm-secondmate-lifecycle-e2e.test.sh assert that shape with strict
 # string equality.
+# It also pins the --postures listing session start compares across homes.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -207,5 +208,24 @@ mkdir -p "$TMP_ROOT/typo" "$TMP_ROOT/empty" && mv "$TMP_ROOT/typo.md" "$TMP_ROOT
 printf '%s\n' '## Projects' '- typo [no-mistake pr=manual] - a mistyped mode (added 2026-01-01)' > "$TMP_ROOT/typo/projects.md"
 [ "$(FM_DATA_OVERRIDE="$TMP_ROOT/typo" "$PROJECT_MODE" typo 2>/dev/null)" = "direct-PR off" ] || fail "an unknown mode with pr=manual was refused instead of falling back"
 pass "fm-project-mode: unlisted project, unknown mode, and missing registry fall back to direct-PR off"
+
+# --postures lists every registered row's bracket as a sorted, deduplicated
+# token set, so two homes' registries compare whatever the token order.
+mkdir -p "$TMP_ROOT/postures"
+cat > "$TMP_ROOT/postures/projects.md" <<'EOF'
+## Projects
+- legacy - no bracket at all (added 2026-01-01)
+- two words [+yolo direct-PR +yolo] - a spaced name and a repeated token (added 2026-01-01)
+- drafted [direct-PR +yolo +draft-until-ready branch=] - the a1-59 token (added 2026-01-01)
+- drafted [no-mistakes] - a repeated name keeps its first row (added 2026-01-01)
+- bare
+not a row [direct-PR]
+EOF
+out=$(FM_DATA_OVERRIDE="$TMP_ROOT/postures" "$PROJECT_MODE" --postures 2>&1)
+expected=$(printf '%s\t%s\n' legacy '' 'two words' '+yolo direct-PR' drafted '+draft-until-ready +yolo branch= direct-PR' bare '')
+[ "$out" = "$expected" ] || fail "--postures listing is wrong: got '$out', expected '$expected'"
+out=$(FM_DATA_OVERRIDE="$TMP_ROOT/empty" "$PROJECT_MODE" --postures 2>&1)
+[ -z "$out" ] || fail "--postures with no registry printed something: '$out'"
+pass "fm-project-mode: --postures lists each registered project's sorted bracket tokens"
 
 echo "# fm-project-mode.test.sh: all assertions passed"

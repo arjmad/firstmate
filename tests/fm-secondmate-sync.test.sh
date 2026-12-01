@@ -26,6 +26,8 @@
 #     the same ff guards, skipping with an actionable reason when it cannot. The
 #     host's own copy is never moved, /updatefirstmate's code-root-relative sync
 #     is unchanged, and a launch never re-targets that copy.
+#   - Session start reports each project whose data/projects.md bracket differs
+#     between this home and a local or remote secondmate home, and nothing else.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -977,6 +979,11 @@ if [ "${FM_TEST_REMOTE_LEG_REJECT_SYNC:-0}" = 1 ] \
   printf 'Host-local lifecycle control for the remote secondmate home selected by fm-on.\n'
   exit 2
 fi
+if [ "${FM_TEST_REMOTE_LEG_REJECT_PROJECTS:-0}" = 1 ] \
+  && [ "$cmd" = fm-remote-secondmate-control.sh ] && [ "${rargs[1]:-}" = projects ]; then
+  printf 'Host-local lifecycle control for the remote secondmate home selected by fm-on.\n'
+  exit 2
+fi
 rc=0
 env FM_HOME="$remote_home" FM_ROOT_OVERRIDE="$FM_REMOTE_CODE_ROOT" \
   "$FM_TEST_REPO_ROOT/bin/$cmd" "${rargs[@]:1}" || rc=$?
@@ -1386,6 +1393,80 @@ test_bootstrap_nudges_remote_home_only_when_owed() {
   pass "R11 a remote home is nudged only for an owed reread or a real instruction change, never for a cut-off attempt that changed nothing"
 }
 
+# --- R12/T15: a project both homes register with different brackets is reported ---
+# Each home keeps its own data/projects.md, so a posture token set on one home
+# (audit a1-69: +draft-until-ready reached only the primary for four days) used to
+# drift silently while the other home briefed its ships from the old line. Session
+# start compares the bracket of every project both homes register and prints one
+# SECONDMATE_SYNC drift line per difference; token order, a project only one home
+# registers, and a home with no registry stay silent, and the check never edits
+# either registry.
+write_posture_registries() {  # <primary-data-dir> <secondmate-data-dir>
+  mkdir -p "$1" "$2"
+  cat > "$1/projects.md" <<'EOF'
+## Projects
+- firstmate [direct-PR +yolo +draft-until-ready] - drifted posture (added 2026-08-25)
+- skills [direct-PR +yolo] - same tokens, other order on the far side (added 2026-08-25)
+- here-only [local-only] - registered on the primary alone (added 2026-08-25)
+EOF
+  cat > "$2/projects.md" <<'EOF'
+## Projects
+- skills [+yolo direct-PR] - same tokens, other order (added 2026-08-25)
+- firstmate [direct-PR +yolo] - the stale copy (added 2026-08-25)
+- there-only [no-mistakes] - registered on the secondmate alone (added 2026-08-25)
+EOF
+}
+
+assert_one_posture_drift_line() {  # <out> <id> <label>
+  local out=$1 id=$2 label=$3 drift
+  drift=$(printf '%s\n' "$out" | grep "^SECONDMATE_SYNC: secondmate $id: posture drift:" || true)
+  [ "$(printf '%s\n' "$drift" | grep -c 'posture drift')" -eq 1 ] \
+    || fail "$label: expected exactly one posture drift line (out: $out)"
+  assert_contains "$drift" "firstmate" "$label: the drift line does not name the project"
+  assert_contains "$drift" "[+draft-until-ready +yolo direct-PR]" "$label: the drift line does not show this home's bracket"
+  assert_contains "$drift" "[+yolo direct-PR]" "$label: the drift line does not show the secondmate home's bracket"
+  assert_not_contains "$out" "skills" "$label: a reordered but equal bracket was reported"
+  assert_not_contains "$out" "here-only" "$label: a project only this home registers was reported"
+  assert_not_contains "$out" "there-only" "$label: a project only the secondmate home registers was reported"
+}
+
+test_bootstrap_reports_local_posture_drift() {
+  local w c1 fakebin out before_primary before_sm
+  w=$(new_world posture-local)
+  c1=$(head_of "$w/main")
+  add_sm_worktree "$w" sm "$c1"
+  write_posture_registries "$w/home/data" "$w/sm/data"
+  before_primary=$(cat "$w/home/data/projects.md")
+  before_sm=$(cat "$w/sm/data/projects.md")
+  fakebin=$(make_fake_toolchain "$w")
+
+  out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$w/home" FM_ROOT_OVERRIDE="$w/main" \
+    "$ROOT/bin/fm-bootstrap.sh" 2>&1)
+  assert_one_posture_drift_line "$out" sm "local home"
+  [ "$(cat "$w/home/data/projects.md")" = "$before_primary" ] || fail "the drift check edited this home's registry"
+  [ "$(cat "$w/sm/data/projects.md")" = "$before_sm" ] || fail "the drift check edited the secondmate home's registry"
+
+  rm "$w/sm/data/projects.md"
+  out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$w/home" FM_ROOT_OVERRIDE="$w/main" \
+    "$ROOT/bin/fm-bootstrap.sh" 2>&1)
+  assert_not_contains "$out" "posture drift" "a secondmate home with no registry was reported as drift"
+  assert_not_contains "$out" "registry" "a secondmate home with no registry produced a registry warning (out: $out)"
+  pass "T15 session start reports a project whose bracket differs between this home and a local secondmate home"
+}
+
+test_bootstrap_reports_remote_posture_drift() {
+  local w out
+  w=$(remote_nudge_world posture-remote)
+  write_posture_registries "$w/home/data" "$w/sm/data"
+  out=$(remote_nudge_bootstrap "$w")
+  assert_one_posture_drift_line "$out" sm "remote home"
+
+  out=$(FM_TEST_REMOTE_LEG_REJECT_PROJECTS=1 remote_nudge_bootstrap "$w")
+  assert_not_contains "$out" "posture drift" "a host too old to list its registry was reported as drift"
+  assert_not_contains "$out" "projects" "a host too old to list its registry produced a second complaint (out: $out)"
+  pass "R12 session start reports a project whose bracket differs between this home and a remote secondmate home"
+}
+
 # --- R9: a remote launch never re-targets the host's own Firstmate copy --------
 # The launch leg runs a host-local spawn whose FM_ROOT is that host's Firstmate
 # copy. Once the parent has synced the home to ITS commit, that spawn must leave
@@ -1465,6 +1546,8 @@ test_remote_sync_without_target_follows_host_copy
 test_bootstrap_syncs_remote_home_to_primary_commit
 test_bootstrap_reports_outdated_host_actionably
 test_bootstrap_nudges_remote_home_only_when_owed
+test_bootstrap_reports_local_posture_drift
+test_bootstrap_reports_remote_posture_drift
 test_remote_launch_does_not_retarget_host_copy
 
 echo "# all fm-secondmate-sync tests passed"
