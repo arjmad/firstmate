@@ -16,10 +16,11 @@
 # placement= and placement_override= fields) keeps it after its record goes:
 # teardown appends one tab-separated line to state/placement.log - epoch, task
 # id, spawn_gen, kind, project, placement (fallback, live, harness, or - for an
-# override alone), placement reason, and override reason (- when absent) - and
-# skips a line its task id and spawn_gen already hold, so a retried teardown
-# writes it once. `cut -f6 state/placement.log | sort | uniq -c` counts them. A
-# failed append warns and never blocks the teardown.
+# override alone), placement reason, and override reason (- when absent), as
+# the fresh spawn recorded them, since a relaunch keeps the recorded placement
+# even on another harness - and skips a line its task id and spawn_gen already
+# hold, so a retried teardown writes it once. `cut -f6 state/placement.log |
+# sort | uniq -c` counts them. A failed append warns and never blocks teardown.
 # Once a Claude task's endpoint is closed, including each Claude child of a
 # retired secondmate, its Claude Remote Control entries are archived so they
 # leave the Claude app's session list; bin/fm-claude-rc-archive.sh owns that,
