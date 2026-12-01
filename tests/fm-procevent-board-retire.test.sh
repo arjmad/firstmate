@@ -255,12 +255,24 @@ test_adopted_board_keeps_an_unanswered_card() {
   registered "$home" lavish-cards || fail "an adopted board was retired while one of its cards names no answered call"
   assert_not_contains "$out" "board-retired: lavish-cards" "a board with an unanswered card"
 
+  # A row for the card that is still open is not an answer either.
   axi "$home" add call-h1-capabilities "second card" --body "The capabilities card."
+  out=$(pe "$home" retire-quiet-boards) || fail "retire-quiet-boards failed: $out"
+  registered "$home" lavish-cards || fail "an adopted board was retired while a card's row was still open"
+
   axi "$home" "done" call-h1-capabilities --keep 0
   out=$(pe "$home" retire-quiet-boards) || fail "retire-quiet-boards failed: $out"
   registered "$home" lavish-cards && fail "an adopted board whose every card is answered stayed registered"
   assert_contains "$out" "board-retired: lavish-cards reason=row-closed quiet_days=2 adopted_from=scout-h" \
     "the retirement once the second card's call is answered and archived"
+
+  # An artifact that cannot be read cannot show its cards are answered.
+  printf 'adapter=lavish\nadopted_from=scout-h\nargc=3\nargv:\n%s\npoll\n%s\n' "$BLOCKER" "$home/gone.html" \
+    > "$home/state/procevent/lavish-gone.source"
+  chmod 600 "$home/state/procevent/lavish-gone.source"
+  fm_touch_epoch "$RECENT" "$home/state/procevent/lavish-gone.source"
+  out=$(pe "$home" retire-quiet-boards) || fail "retire-quiet-boards failed: $out"
+  registered "$home" lavish-gone || fail "an adopted board whose artifact cannot be read was retired on its rows"
   pass "an adopted board stays while any of its cards is unanswered, and retires once every card is"
 }
 

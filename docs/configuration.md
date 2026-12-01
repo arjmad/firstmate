@@ -3696,7 +3696,7 @@ A ship's inventory is the same attestation, which `captain-hold-lifecycle` has f
 **Retire quiet and concluded boards**
 
 A board firstmate owns or adopted is not listened to forever: `bin/fm-procevent.sh retire-quiet-boards` retires it after `FM_PROCEVENT_BOARD_QUIET_SECONDS` (default 1209600, 14 days) with no round, and retires an adopted board as soon as every backlog row carrying its adoption is closed.
-Rows closing retire it only once every card its artifact keys with `data-lavish-question` also names a settled call, so a card handed over with no row of its own keeps the board open after the call it was handed into closes.
+Rows closing retire it only once every card its artifact keys with `data-lavish-question` also names a done row, so a card handed over with no row of its own, or one whose row is still open, keeps the board open after the call it was handed into closes; an artifact that cannot be read keeps it too.
 
 - A round is the board's registration, its decision binding being written again (every full bearings board build does this), or a captured result its adapter does not call silent, so a closed browser or a Lavish server restart never keeps a board alive.
 - An adopted board's rows are the ones carrying the `Board handed over from <task-id> at` line that `board-link` wrote at adoption, in the live backlog or in the Done archive that retention moved them to (`bin/fm-tasks-axi.sh archive-path` names it from the backend's own configuration); with no such row in either, only the quiet rule applies, and a backlog or archive that cannot be read never retires a board early.
