@@ -144,6 +144,25 @@ test_refusals() {
   pass "Nova items, unknown kinds, bad slugs, empty reasons and bad --call uses are refused"
 }
 
+test_a_kind_prefixed_slug_is_refused() {
+  local home err before
+  home=$(make_home prefixed)
+  noticed "$home" file noticed refund-reads-paid --title "Refund reads paid" --why "b" --from t1 >/dev/null \
+    || fail "the first filing failed"
+  before=$(tasks "$home" show noticed-refund-reads-paid --full)
+  noticed "$home" file noticed noticed-refund-reads-paid --title "Refund reads paid" --why "b" --from t2 \
+    >/dev/null 2> "$home/prefixed.err" && fail "a slug carrying its kind prefix was filed"
+  assert_grep "file noticed refund-reads-paid" "$home/prefixed.err" "the refusal does not show the slug to file"
+  noticed "$home" file idea idea-faster-sweep --title "Faster sweep" --why "b" --from t2 \
+    >/dev/null 2>&1 && fail "an idea slug carrying its kind prefix was filed"
+  noticed "$home" file noticed idea-faster-sweep --title "Faster sweep" --why "b" --from t2 \
+    >/dev/null 2>&1 && fail "a slug carrying the other kind's prefix was filed"
+  tasks "$home" show noticed-noticed-refund-reads-paid >/dev/null 2>&1 && fail "a doubled id was written"
+  tasks "$home" show idea-idea-faster-sweep >/dev/null 2>&1 && fail "a doubled idea id was written"
+  assert_equals "$before" "$(tasks "$home" show noticed-refund-reads-paid --full)" "a refused filing changed the row"
+  pass "a slug that already carries a kind prefix is refused with the slug to use, and no row changes"
+}
+
 test_collect_reads_the_report_then_notes() {
   local home out
   home=$(make_home collect)
@@ -639,6 +658,7 @@ test_a_secondmate_hands_ideas_and_calls_to_the_main_home
 test_a_duplicate_attaches_evidence
 test_closed_items_come_back_or_stay_answered
 test_refusals
+test_a_kind_prefixed_slug_is_refused
 test_collect_reads_the_report_then_notes
 test_close_settles_an_item_and_list_keeps_answered_ones
 test_now_marks_an_item_urgent
