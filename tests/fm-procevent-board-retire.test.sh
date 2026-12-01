@@ -531,6 +531,8 @@ SH
   out=$(PATH="$bin:$PATH" pe "$home" retire-quiet-boards 2>&1) || fail "retire-quiet-boards failed: $out"
   assert_contains "$out" "warning: board-end-failed: lavish-retry-ok reason=server down retry=next-sweep" "a failed end's warning"
   [ -f "$pending/lavish-retry-ok" ] || fail "a failed end was not kept for the next sweep"
+  pe "$home" retire lavish-retry-ok >/dev/null 2>&1 || true
+  [ -f "$pending/lavish-retry-ok" ] || fail "retiring a board already retired dropped its owed end"
   [ -f "$pending/lavish-retry-rearmed" ] || fail "a failed end was not kept for the next sweep"
 
   # The server is back, and one board was armed again on a new session.

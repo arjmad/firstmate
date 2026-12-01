@@ -2973,15 +2973,16 @@ cmd_retire() {
     fm_procevent_source_lock_release "$id"
     die "$CLAIM_RELEASE_ERROR"
   fi
+  # An end kept from an earlier generation of this board never ends a later
+  # one; the sweep and teardown record their own failed end after this retire.
+  # Retiring a source already gone keeps its end, which is still owed.
+  [ ! -e "$(source_file "$id")" ] || rm -f -- "$(board_end_pending "$id")"
   rm -f -- "$(source_file "$id")"
   rm -f -- "$(runner_file "$id")"
   rm -f -- "$(stranded_file "$id")"
   rm -f -- "$(launch_failed_file "$id")"
   rm -f -- "$REG/.$id.cleanup-failed"
   rm -f -- "$REG/.$id.reply."*
-  # An end kept from an earlier generation of this board never ends a later
-  # one; the sweep and teardown record their own failed end after this retire.
-  rm -f -- "$(board_end_pending "$id")"
   fm_procevent_launch_floor_remove_all_locked "$STATE" "$id" || true
   fm_procevent_source_lock_release "$id"
   # A retired source produces no further answer, so drop any decision binding it
