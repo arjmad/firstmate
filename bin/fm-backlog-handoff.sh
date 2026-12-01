@@ -802,7 +802,8 @@ show_field() { # <show-output> <field>
 # Leave the forwarding row the script header describes for one handed-off key,
 # built from the moved copy in <moved-file>, then record the key as handed off.
 # Converges: an existing forwarding row for the same secondmate is only re-held
-# when an interrupted run left it unheld, a key whose moved copy is already
+# when an interrupted run left it open and unheld (a closed one is left as it
+# is), a key whose moved copy is already
 # closed gets none, and a key this home still holds as ordinary work (an
 # interrupted remote move the duplicate cleanup has not removed) gets none,
 # with a warning, because that row still stands for the work here.
@@ -816,6 +817,7 @@ ensure_forwarding_row() { # <secondmate-id> <moved-file> <key>
       return 1
     }
     case "$fwd" in
+    *' done unheld') return 0 ;;
     *' open unheld')
       tasks-axi hold "$key" --kind external --reason "handed off to secondmate $id, closes when it reports the outcome" \
         --file "$MAIN_BACKLOG" --backend markdown >/dev/null 2>&1 || {

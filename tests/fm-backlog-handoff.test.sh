@@ -276,6 +276,7 @@ EOF
   out=$(FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design again-item 2>&1) \
     || fail "a repeat handoff of a closed forwarding row failed: $out"
   [ "$before" = "$(cat "$home/data/backlog.md")" ] || fail "a repeat handoff reopened a closed forwarding row"
+  [ ! -e "$home/state/inbox/.handed-off/again-item" ] || fail "a repeat handoff re-recorded a closed forwarding row"
 
   # An interrupted run: the work moved, but its forwarding row was never written.
   cat > "$home/data/backlog.md" <<'EOF'
