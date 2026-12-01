@@ -241,6 +241,7 @@ EOF
   # and the retry restores the title without closing it twice.
   stub="$TMP_ROOT/fwd-failed-stub"
   mkdir -p "$stub"
+  # shellcheck disable=SC2016 # the stub's own shell expands these
   printf '#!/usr/bin/env bash\n[ "${1:-}" != update ] || exit 1\nexec %q "$@"\n' "$(command -v tasks-axi)" > "$stub/tasks-axi"
   chmod +x "$stub/tasks-axi"
   if PATH="$stub:$PATH" run_home_inbox "$home" close-handed-off >/dev/null 2>&1; then
