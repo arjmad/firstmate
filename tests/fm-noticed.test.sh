@@ -728,6 +728,7 @@ test_a_new_row_naming_a_known_case_closed_or_mate_row_gets_a_similar_hint() {
   Old body
 - [x] noticed-recent-race - y (repo: firstmate) (kind: noticed) (done 2026-10-21)
   Evidence: 'the clock ran out of patience' on shard 3
+- [x] noticed-merged-old - m 'the clock ran out of patience' (repo: firstmate) (kind: noticed) (merged 2026-10-10)
 - [x] other-repo-roll-up - z (repo: business) (kind: noticed) (done 2026-10-24)
   - noticed-nested-race: 'the clock ran out of patience'
 EOF
@@ -752,9 +753,9 @@ EOF
     "$home/wide.err" || fail "a row closed in the backlog this week was not hinted"
   assert_grep "similar: noticed-recent-race, closed 2026-10-21, also names the case 'the clock ran out of patience'" \
     "$home/wide.err" "an archived row closed within 7 days was not hinted"
-  assert_grep "similar: noticed-mate-race, open in the secondmate home, also names the case 'the clock ran out of patience' (fold the two in one home; filing here cannot add to it)" \
+  assert_grep "similar: noticed-mate-race, open in the secondmate home, also names the case 'the clock ran out of patience' (that home keeps it; filing here cannot add to it)" \
     "$home/wide.err" "a secondmate's cached queued row was not hinted"
-  for stale in noticed-old-race noticed-nested-race other-repo-roll-up noticed-mate-business noticed-stale-race; do
+  for stale in noticed-old-race noticed-merged-old noticed-nested-race other-repo-roll-up noticed-mate-business noticed-stale-race; do
     ! grep -q "$stale" "$home/wide.err" || fail "$stale was hinted: $(cat "$home/wide.err")"
   done
   pass "a new row meets a row naming the same quoted case, a row closed this week, and a secondmate's cached row"

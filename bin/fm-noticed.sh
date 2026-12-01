@@ -416,8 +416,8 @@ date_days_before() {
 # closed_rows <kind> <repo> <since>: one `  closed <date>|<id>,<text>` line per
 # row of that kind and repo closed on or after <since>, from the backlog's own
 # done rows (tasks-axi's `closed`) and from the Done archive, which tasks-axi
-# never reads back (each `- [x]` row's `(done <date>)`, else its
-# `## Archived <date>` heading).
+# never reads back (each `- [x]` row's `(done|merged|reported|closed <date>)`,
+# else its `## Archived <date>` heading).
 closed_rows() {  # <kind> <repo> <since>
   local archive
   "$TASKS" list --state "done" --kind "$1" --repo "$2" --fields body,closed --limit 1000000 2>/dev/null \
@@ -441,7 +441,7 @@ closed_rows() {  # <kind> <repo> <since>
     /^- \[x\] [^ ]+ / {
       flush()
       id = $0; sub(/^- \[x\] /, "", id); sub(/ .*/, "", id); text = $0; d = heading
-      if (match($0, /\(done [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\)/)) d = substr($0, RSTART + 6, 10)
+      if (match($0, /\((done|merged|reported|closed) [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\)/)) d = substr($0, RSTART + RLENGTH - 11, 10)
       next
     }
     /^[^[:space:]]/ { flush(); next }
@@ -515,12 +515,13 @@ similar_hint() {
       slug = $2; sub("^" kind "-", "", slug)
       if (n > 3) next
       if ($1 == "open") printf "fm-noticed: similar: %s also names %s (to add to it: file %s %s)\n", $2, named($3), kind, slug
+      else if ($1 ~ /^closed / && kind == "idea") printf "fm-noticed: similar: %s, closed %s, also names %s (answered earlier; an idea is never re-asked)\n", $2, substr($1, 8), named($3)
       else if ($1 ~ /^closed /) printf "fm-noticed: similar: %s, closed %s, also names %s (if it is back, file %s %s to reopen it)\n", $2, substr($1, 8), named($3), kind, slug
-      else printf "fm-noticed: similar: %s, open in the %s home, also names %s (fold the two in one home; filing here cannot add to it)\n", $2, substr($1, 6), named($3)
+      else printf "fm-noticed: similar: %s, open in the %s home, also names %s (that home keeps it; filing here cannot add to it)\n", $2, substr($1, 6), named($3)
     }
     END {
       if (n > 3) printf "fm-noticed: similar: and %d more\n", n - 3
-      if (n > 0) printf "fm-noticed: nothing was merged; if one is the same problem, file this sighting with the slug shown and close %s --evidence \"same as <that id>\"\n", id
+      if (n > 0) printf "fm-noticed: nothing was merged; if one is the same problem, act as its line says and close %s --evidence \"same as <that id>\"\n", id
     }' >&2
   return 0
 }
