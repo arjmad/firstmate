@@ -434,7 +434,9 @@ PY
 # Past the deadline only a non-blocking try remains. A live holder past it is
 # named on stderr.
 INBOX_QUEUE_LOCK_BOUND=${FM_INBOX_ANNOUNCE_LOCK_TIMEOUT:-20}
-case "$INBOX_QUEUE_LOCK_BOUND" in ''|*[!0-9]*|0) INBOX_QUEUE_LOCK_BOUND=20 ;; esac
+case "$INBOX_QUEUE_LOCK_BOUND" in ''|*[!0-9]*) INBOX_QUEUE_LOCK_BOUND=20 ;; esac
+INBOX_QUEUE_LOCK_BOUND=$((10#$INBOX_QUEUE_LOCK_BOUND))
+[ "$INBOX_QUEUE_LOCK_BOUND" -gt 0 ] || INBOX_QUEUE_LOCK_BOUND=20
 INBOX_QUEUE_LOCK_DEADLINE=
 inbox_queue_lock_start() {
   [ -n "$INBOX_QUEUE_LOCK_DEADLINE" ] || INBOX_QUEUE_LOCK_DEADLINE=$(( $(date +%s) + INBOX_QUEUE_LOCK_BOUND ))
@@ -545,11 +547,22 @@ open_alert_for_note() {  # <path> <id>
 # lock, as drain --ack's opening and a repeat's final check do. Returns 1 when
 # the clear could not be recorded, so the clear itself is announced.
 close_alert_for_note() {  # <path> <id>
+  local rc=0
+  [ "$(note_header_value "$1" alert_clear)" = 1 ] || return 0
+  inbox_queue_lock || return 1
+  close_alert_for_note_locked "$1" "$2" || rc=$?
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  return "$rc"
+}
+
+# The same clear under an already-held wake-queue lock. drain --ack also runs it
+# for each clear it acknowledges, so a clear whose own wait expired still closes
+# its key once firstmate has it.
+close_alert_for_note_locked() {  # <path> <id>
   local key cleared at first raised rc=0
   [ "$(note_header_value "$1" alert_clear)" = 1 ] || return 0
   key=$(note_header_value "$1" alert_key)
   valid_alert_key "$key" && cleared=$(note_epoch "$2") || return 0
-  inbox_queue_lock || return 1
   if [ "$cleared" -gt "$(alert_cleared_epoch "$key")" ]; then
     if ! { mkdir -p "$ALERTS_DIR/.cleared" && printf '%s\n' "$cleared" >"$ALERTS_DIR/.cleared/$key"; } 2>/dev/null; then
       printf 'fm-inbox: could not record the clear of alert %s\n' "$key" >&2
@@ -563,7 +576,6 @@ close_alert_for_note() {  # <path> <id>
       fi
     fi
   fi
-  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
   return "$rc"
 }
 
@@ -834,8 +846,6 @@ cmd_announce() {
       exit 1
       ;;
   esac
-  # A clear whose own lock wait expired when it was saved is applied here.
-  [ "$state" = acknowledged ] || close_alert_for_note "$path" "$id" || :
   announce_note "$id" "$summary" || rc=$?
   if [ "$rc" -eq 0 ]; then
     if [ "$json" -eq 1 ]; then
@@ -1647,6 +1657,7 @@ cmd_drain() {
         ! valid_note_id "$id" || rm -f -- "$REWOKEN_DIR/$id"
         if [ "$locked" -eq 1 ] && valid_note_id "$id"; then
           open_alert_for_note "$INBOX/handled/$id.note" "$id"
+          close_alert_for_note_locked "$INBOX/handled/$id.note" "$id" || :
         fi
         printf 'acked %s\n' "$id"
       else

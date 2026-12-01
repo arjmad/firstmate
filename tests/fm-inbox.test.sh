@@ -1090,8 +1090,8 @@ assert_equals "1" "$(wakes_for "$home" "$fresh")" "a silent clear still closes t
 pass "a repeat alert is silent only while its key is acknowledged, open, and less than a day old"
 
 # A stalled wake-queue holder bounds the silent acknowledgement's own wait, and
-# a clear whose wait expired is applied by its repair announce, so the next
-# incident on that key still wakes firstmate.
+# a clear whose wait expired is applied when firstmate acknowledges it, so the
+# next incident on that key still wakes firstmate.
 home=$(primary_home no-action-stalled)
 start_stalled_holder "$home"
 start=$(date +%s)
@@ -1121,9 +1121,10 @@ wait "$stalled_holder" 2>/dev/null || true
 expect_code 3 "$stalled_code" "a clear behind a stalled holder exits 3 (saved, not announced)"
 clear=$(printf '%s' "$clear_out" | json_get id)
 run_inbox "$home" announce "$clear" >/dev/null || fail "the repair announce of a clear should succeed"
+run_inbox "$home" drain --ack "$clear" >/dev/null
 fresh=$(note_id_of "$(run_inbox "$home" note --alert-key "$key" -- "canary: check failing")")
-assert_equals "1" "$(wakes_for "$home" "$fresh")" "a clear repaired by announce still closes its key"
-pass "a stalled holder bounds the silent acknowledgement, and a repaired clear closes its key"
+assert_equals "1" "$(wakes_for "$home" "$fresh")" "an acknowledged clear closes its key even when its own wait expired"
+pass "a stalled holder bounds the silent acknowledgement, and an acknowledged clear closes its key"
 
 home=$(primary_home alert-clear-order)
 key=canary:order
