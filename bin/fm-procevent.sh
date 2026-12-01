@@ -1981,7 +1981,7 @@ board_cards_settled() {  # <artifact>
     case "$rc" in
       1)
         [ "$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-tasks-axi.sh" show "$key" 2>/dev/null \
-          | awk '$1 == "state:" { print $2; exit }')" = done ] || return 1
+          | awk '$1 == "state:" { print $2; exit }')" = "done" ] || return 1
         ;;
       3)
         [ -n "$archive" ] && [ -f "$archive" ] && [ -r "$archive" ] || return 1
