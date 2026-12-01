@@ -430,18 +430,27 @@ PY
 # Take the wake-queue lock for note and announce, waiting at most
 # FM_INBOX_ANNOUNCE_LOCK_TIMEOUT seconds from the first wait in this run, so
 # the alert clear, silent acknowledgement and announcement of one note share a
-# single bound. A live holder past it is named on stderr.
+# single bound; cmd_note and cmd_announce start the clock before any subshell.
+# Past the deadline only a non-blocking try remains. A live holder past it is
+# named on stderr.
+INBOX_QUEUE_LOCK_BOUND=${FM_INBOX_ANNOUNCE_LOCK_TIMEOUT:-20}
+case "$INBOX_QUEUE_LOCK_BOUND" in ''|*[!0-9]*|0) INBOX_QUEUE_LOCK_BOUND=20 ;; esac
 INBOX_QUEUE_LOCK_DEADLINE=
+inbox_queue_lock_start() {
+  [ -n "$INBOX_QUEUE_LOCK_DEADLINE" ] || INBOX_QUEUE_LOCK_DEADLINE=$(( $(date +%s) + INBOX_QUEUE_LOCK_BOUND ))
+}
 inbox_queue_lock() {
-  local bound=${FM_INBOX_ANNOUNCE_LOCK_TIMEOUT:-20} left rc=0
-  case "$bound" in ''|*[!0-9]*|0) bound=20 ;; esac
+  local left rc=0
   load_wake_lib || return 1
-  [ -n "$INBOX_QUEUE_LOCK_DEADLINE" ] || INBOX_QUEUE_LOCK_DEADLINE=$(( $(date +%s) + bound ))
+  inbox_queue_lock_start
   left=$(( INBOX_QUEUE_LOCK_DEADLINE - $(date +%s) ))
-  [ "$left" -ge 1 ] || left=1
-  fm_lock_acquire_wait_bounded "$FM_WAKE_QUEUE_LOCK" "$left" || rc=$?
+  if [ "$left" -ge 1 ]; then
+    fm_lock_acquire_wait_bounded "$FM_WAKE_QUEUE_LOCK" "$left" || rc=$?
+  else
+    fm_lock_try_acquire "$FM_WAKE_QUEUE_LOCK" || { rc=124; FM_LOCK_HELD_PID=$(cat "$FM_WAKE_QUEUE_LOCK/pid" 2>/dev/null || true); }
+  fi
   [ "$rc" -ne 124 ] \
-    || printf 'fm-inbox: the wake-queue lock stayed held past %ss (holder pid %s)\n' "$bound" "${FM_LOCK_HELD_PID:-unknown}" >&2
+    || printf 'fm-inbox: the wake-queue lock stayed held past %ss (holder pid %s)\n' "$INBOX_QUEUE_LOCK_BOUND" "${FM_LOCK_HELD_PID:-unknown}" >&2
   return "$rc"
 }
 
@@ -825,6 +834,8 @@ cmd_announce() {
       exit 1
       ;;
   esac
+  # A clear whose own lock wait expired when it was saved is applied here.
+  [ "$state" = acknowledged ] || close_alert_for_note "$path" "$id" || :
   announce_note "$id" "$summary" || rc=$?
   if [ "$rc" -eq 0 ]; then
     if [ "$json" -eq 1 ]; then
@@ -1810,8 +1821,8 @@ cmd_rewake_due() {
 # ---------------------------------------------------------------- dispatch
 
 case "${1:-}" in
-  note)     shift; cmd_note "$@" ;;
-  announce) shift; cmd_announce "$@" ;;
+  note)     shift; inbox_queue_lock_start; cmd_note "$@" ;;
+  announce) shift; inbox_queue_lock_start; cmd_announce "$@" ;;
   reply)    shift; cmd_reply "$@" ;;
   close-reply) shift; cmd_close_reply "$@" ;;
   close-handed-off) shift; cmd_close_handed_off "$@" ;;

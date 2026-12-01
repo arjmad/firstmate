@@ -275,7 +275,7 @@ for flags in "--no-action" "--alert-key stalled.key" "--alert-key stalled.key --
   elapsed=$(( $(date +%s) - start ))
   kill -KILL "$stalled_holder" 2>/dev/null || true
   wait "$stalled_holder" 2>/dev/null || true
-  [ "$elapsed" -le 6 ] || fail "a stalled queue holder delayed a note with $flags for ${elapsed}s"
+  [ "$elapsed" -le 4 ] || fail "a stalled queue holder delayed a note with $flags for ${elapsed}s"
   expect_code 3 "$stalled_code" "a note with $flags behind a stalled holder exits 3 (saved, not announced)"
   assert_equals "1" "$(count_notes "$home")" "the note with $flags was saved"
   assert_equals "0" "$(count_wakes "$home")" "the note with $flags appended no wake"
@@ -1088,6 +1088,42 @@ assert_equals "0" "$(wakes_for "$home" "$quiet_clear")" "a no-action clear is ac
 fresh=$(note_id_of "$(run_inbox "$home" note --alert-key "$key" -- "canary: walmart sync failing")")
 assert_equals "1" "$(wakes_for "$home" "$fresh")" "a silent clear still closes the key"
 pass "a repeat alert is silent only while its key is acknowledged, open, and less than a day old"
+
+# A stalled wake-queue holder bounds the silent acknowledgement's own wait, and
+# a clear whose wait expired is applied by its repair announce, so the next
+# incident on that key still wakes firstmate.
+home=$(primary_home no-action-stalled)
+start_stalled_holder "$home"
+start=$(date +%s)
+set +e
+FM_INBOX_ANNOUNCE_LOCK_TIMEOUT=1 run_inbox "$home" note --json --no-action -- "digest" >/dev/null 2>&1
+stalled_code=$?
+set -e
+elapsed=$(( $(date +%s) - start ))
+kill -KILL "$stalled_holder" 2>/dev/null || true
+wait "$stalled_holder" 2>/dev/null || true
+[ "$elapsed" -le 4 ] || fail "a stalled queue holder delayed a silent acknowledgement for ${elapsed}s"
+expect_code 3 "$stalled_code" "a no-action note behind a stalled holder exits 3 (saved, not announced)"
+assert_equals "1" "$(count_notes "$home")" "the no-action note stays pending"
+assert_equals "0" "$(count_wakes "$home")" "the no-action note appended no wake"
+
+home=$(primary_home alert-clear-stalled)
+key=canary:stalled-clear
+first=$(note_id_of "$(run_inbox "$home" note --alert-key "$key" -- "canary: check failing")")
+run_inbox "$home" drain --ack "$first" >/dev/null
+start_stalled_holder "$home"
+set +e
+clear_out=$(FM_INBOX_ANNOUNCE_LOCK_TIMEOUT=1 run_inbox "$home" note --json --alert-key "$key" --alert-clear -- "recovered" 2>/dev/null)
+stalled_code=$?
+set -e
+kill -KILL "$stalled_holder" 2>/dev/null || true
+wait "$stalled_holder" 2>/dev/null || true
+expect_code 3 "$stalled_code" "a clear behind a stalled holder exits 3 (saved, not announced)"
+clear=$(printf '%s' "$clear_out" | json_get id)
+run_inbox "$home" announce "$clear" >/dev/null || fail "the repair announce of a clear should succeed"
+fresh=$(note_id_of "$(run_inbox "$home" note --alert-key "$key" -- "canary: check failing")")
+assert_equals "1" "$(wakes_for "$home" "$fresh")" "a clear repaired by announce still closes its key"
+pass "a stalled holder bounds the silent acknowledgement, and a repaired clear closes its key"
 
 home=$(primary_home alert-clear-order)
 key=canary:order
