@@ -394,6 +394,11 @@ test_a_parked_question_keeps_its_content() {
   assert_contains "$message" "Ship them (Recommended)" "each refused option must come back with the deny"
   assert_contains "$message" "Hold for Monday" "each refused option must come back with the deny"
   assert_contains "$message" "bin/fm-captain-hold.sh hold" "the deny must name the hold that re-offers the question"
+  rc=0
+  run_payload "$(question_payload | jq -c '.tool_input.questions[0].question = "Ship\tthe \u0001board?"')" || rc=$?
+  [ "$rc" -eq 2 ] || fail "a question with control characters must still be refused, got exit $rc"
+  message=$(jq -r '.systemMessage' "$ERR") || fail "a question with control characters broke the deny JSON: $(cat "$ERR")"
+  assert_contains "$message" "Ship the board?" "a control character in the question must not break its carried text"
   pass "a question the presence gate refuses comes back whole, with the hold that re-offers it"
 }
 

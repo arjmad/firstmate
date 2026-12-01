@@ -196,7 +196,7 @@ if [ -n "$TOOL_INPUT" ]; then
   ASKED=$(printf '%s' "$TOOL_INPUT" | jq -r '
       [.questions[]? | select(type == "object")
         | "\"\(.question // "")\" options: \([.options[]? | .label? // . | tostring] | join(" | "))"]
-      | join("; ")' 2>/dev/null) || ASKED=
+      | join("; ") | explode | map(if . < 32 or . == 127 then 32 else . end) | implode | gsub("  +"; " ")' 2>/dev/null) || ASKED=
 fi
 CARRY=
 [ -z "$ASKED" ] \
