@@ -225,6 +225,15 @@ test_ship_modes_generate_clean_briefs() {
       "$id: brief missing nonterminal working:/setup-complete gate protection"
     assert_no_grep "EOF" "$brief" "$id: brief leaked a heredoc EOF marker (unterminated heredoc)"
   done
+  # Every ship pays for its Definition of done, so its size is pinned: a change
+  # that grows or trims it updates this number, and the diff shows by how much.
+  # Paths are normalized so the count does not depend on where the test runs.
+  local dod_bytes want_dod_bytes=4214
+  dod_bytes=$(fm_brief_heading_body "$home/data/brief-directpr-a2/brief.md" "# Definition of done" \
+    | sed -e "s#$(cd "$ROOT" && pwd -P)#<root>#g" -e "s#$ROOT#<root>#g" \
+      -e "s#$(cd "$home" && pwd -P)#<home>#g" -e "s#$home#<home>#g" | wc -c | tr -d ' ')
+  [ "$dod_bytes" = "$want_dod_bytes" ] \
+    || fail "the direct-PR Definition of done is $dod_bytes bytes, not $want_dod_bytes; if the change is meant, update want_dod_bytes"
   pass "fm-brief.sh: no-mistakes/direct-PR/local-only briefs generate cleanly"
 }
 

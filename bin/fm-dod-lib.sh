@@ -646,6 +646,14 @@ fm_dod_delivery_protocol() {
   printf '%s/.agents/skills/crewmate-delivery-protocol/SKILL.md\n' "$(cd "${d:-/}/.." && pwd)"
 }
 
+# The doc whose "Effort class" table defines each Class word, by absolute path
+# because the worker reads it from another repository's worktree.
+fm_dod_class_table() {
+  local d=${BASH_SOURCE[0]%/*}
+  [ "$d" != "${BASH_SOURCE[0]}" ] || d=.
+  printf '%s/docs/task-lifecycle.md\n' "$(cd "${d:-/}/.." && pwd)"
+}
+
 fm_dod_code_review_block() {  # <direct-PR|no-mistakes>
   local cli last_push model protocol
   model=$(fm_dod_code_review_model)
@@ -897,8 +905,7 @@ EOF
       # an upstream under recorded consent never carries it.
       if [ -z "$consent" ]; then
         cat <<EOF
-$FM_PR_CLASS_BRIEF_MARKER put one line \`Class: <word>\` in the PR body, and in each companion PR's body, naming the kind of work it is with one of these words; a PR with no Class line, or another word, is refused at merge:
-$(fm_pr_class_glossary | sed 's/^/- /')
+$FM_PR_CLASS_BRIEF_MARKER put one line \`Class: <word>\` in the PR body, and in each companion PR's body, with the word for the kind of work it is: $(printf '%s' "$FM_PR_CLASS_WORDS" | sed 's/ /, /g') (the "Effort class" table in \`$(fm_dod_class_table)\` says what each covers); a PR with no Class line, or another word, is refused at merge.
 EOF
       fi
       cat <<EOF

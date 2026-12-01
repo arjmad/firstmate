@@ -10,7 +10,7 @@ No upstream proposal: the class words and the targets are this fleet's.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| The `Class:` line contract: words, glossary, reading, and the brief marker | `bin/fm-pr-class-lib.sh` (whole file) | none | carried | f6e4915f |
+| The `Class:` line contract: words, reading, the brief marker, and the table of what each word covers | `bin/fm-pr-class-lib.sh` (whole file), `docs/task-lifecycle.md` ("Effort class" table) | `docs/task-lifecycle.md` | carried | f6e4915f |
 | The ship brief's direct-PR Definition of done tells the worker to write the line, on the marker line, except under recorded upstream consent, where the fleet's own record stays off the upstream PR | `bin/fm-dod-lib.sh` (header, sources, `fm_dod_block` direct-PR block), `tests/fm-gotmp.test.sh` (fake root sources), `tests/fm-self-repo-role.test.sh` (`test_dod_block_renders_and_bounds_consent`) | `bin/fm-dod-lib.sh`, `tests/fm-gotmp.test.sh`, `tests/fm-self-repo-role.test.sh` | carried | f6e4915f |
 | Refuse a PR whose brief asks for the line and whose body lacks a known word, before the door gate on every forge | `bin/fm-pr-merge.sh` (header, `DATA`, sources, `require_pr_class`, GitHub, GitLab and Forgejo merge paths), `tests/fm-pr-merge.test.sh` (`class_brief`, `test_pr_class_*`) | `bin/fm-pr-merge.sh`, `tests/fm-pr-merge.test.sh` | carried | f6e4915f |
 | The weekly reader | `bin/fm-effort-split.sh` (whole file), `tests/fm-effort-split.test.sh` (whole file) | none | carried | f6e4915f |
