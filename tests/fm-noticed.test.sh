@@ -163,6 +163,26 @@ test_a_kind_prefixed_slug_is_refused() {
   pass "a slug that already carries a kind prefix is refused with the slug to use, and no row changes"
 }
 
+test_a_firstmate_ship_on_the_nova_repo_files_under_its_own_id() {
+  local home out
+  home=$(make_home nova-ship)
+  # A firstmate worker's launch brief marks the id as this home's own task.
+  mkdir -p "$home/data/audit-1126-nova-3"
+  printf '# brief\n' > "$home/data/audit-1126-nova-3/launch-brief.md"
+  out=$(noticed "$home" file noticed reach-checks --title "Reach checks copy scripts" --why "b" \
+    --from audit-1126-nova-3 2>&1) || fail "a firstmate ship on the nova repo was refused: $out"
+  assert_equals "filed: noticed-reach-checks" "$out" "the ship's item was not filed"
+  assert_contains "$(tasks "$home" show noticed-reach-checks --full)" "by audit-1126-nova-3" \
+    "the item lost its true source"
+  # The id alone, with no launch brief of this home behind it, is still Sapna's side.
+  mkdir -p "$home/data/sapna-mail-1027"
+  noticed "$home" file noticed mail-x --title a --why b --from sapna-mail-1027 >/dev/null 2>&1 \
+    && fail "a Sapna task with no firstmate launch brief was filed"
+  noticed "$home" file noticed nova-x --title a --why b --from nova >/dev/null 2>&1 \
+    && fail "Nova itself was let file"
+  pass "a firstmate ship whose id names nova files under its own id, and Sapna's agents are still refused"
+}
+
 test_collect_reads_the_report_then_notes() {
   local home out
   home=$(make_home collect)
@@ -659,6 +679,7 @@ test_a_duplicate_attaches_evidence
 test_closed_items_come_back_or_stay_answered
 test_refusals
 test_a_kind_prefixed_slug_is_refused
+test_a_firstmate_ship_on_the_nova_repo_files_under_its_own_id
 test_collect_reads_the_report_then_notes
 test_close_settles_an_item_and_list_keeps_answered_ones
 test_now_marks_an_item_urgent
