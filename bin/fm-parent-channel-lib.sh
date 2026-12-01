@@ -187,6 +187,29 @@ _fm_parent_channel_latest_for_key() {  # <path> <key> <out-var>
   printf -v "$3" '%s' "$__fm_pc_last"
 }
 
+# Every request the mate tied to task <id>, as " [corr=<id>]" tags ready to sit
+# after a line's key: each whole corr=<16 hex> token, lower-cased, first-seen
+# order, no repeats, on the lines of <path> that state decision key <id>. The
+# channel is the only place a mate home records which request a child serves,
+# so a scripted outcome for that child answers the same requests; with none
+# recorded it prints nothing and the caller's line is unchanged.
+fm_parent_channel_task_corrs() {  # <path> <id>
+  local __fm_pc_line __fm_pc_corr __fm_pc_seen=' ' __fm_pc_out=''
+  [ -f "$1" ] && [ -n "$2" ] || return 0
+  while IFS= read -r __fm_pc_line || [ -n "$__fm_pc_line" ]; do
+    [ "$(_fm_decision_key "$__fm_pc_line" '')" = "$2" ] || continue
+    while IFS= read -r __fm_pc_corr; do
+      [ -n "$__fm_pc_corr" ] || continue
+      case "$__fm_pc_seen" in *" $__fm_pc_corr "*) continue ;; esac
+      __fm_pc_seen="$__fm_pc_seen$__fm_pc_corr "
+      __fm_pc_out="$__fm_pc_out [corr=$__fm_pc_corr]"
+    done < <(printf '%s\n' "$__fm_pc_line" \
+      | grep -oE '(^|[^[:alnum:]_])corr=[A-Fa-f0-9]{16}([^[:alnum:]_]|$)' \
+      | grep -oE 'corr=[A-Fa-f0-9]{16}' | cut -d= -f2 | LC_ALL=C tr 'A-F' 'a-f' || true)
+  done < <(grep -F "[key=$2]" "$1" || true)
+  printf '%s' "$__fm_pc_out"
+}
+
 # Publish one parent-facing line from <home>. See the return codes above.
 # With <key>, the line is a keyed state update: it is suppressed only when it
 # repeats that key's latest line, so a state that returns to an earlier value

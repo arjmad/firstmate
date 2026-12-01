@@ -91,7 +91,9 @@ fm_merge_outcome_report() {  # <home> <state> <task-id> <pr-url> <origin> [autho
   [ -d "$state" ] && [ ! -L "$state" ] || return 1
 
   if destination=$(fm_parent_channel_destination "$home" "$state"); then
-    line="done [key=merged-$id]: merged $id $FM_PR_URL$suffix"
+    # The line answers every request the mate tied to this task, so a merge
+    # the supervision host lands needs no hand-written correlated done line.
+    line="done [key=merged-$id]$(fm_parent_channel_task_corrs "$destination" "$id"): merged $id $FM_PR_URL$suffix"
   else
     self_rc=$?
     [ "$self_rc" -eq 1 ] || return 3
