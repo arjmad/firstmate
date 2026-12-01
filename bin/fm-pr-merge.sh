@@ -73,7 +73,9 @@
 # state is recorded. An attended --allow-red <check-name>, with the name as a
 # separate argument, waives only checks with that exact name, still requires
 # every other check green, and still binds the head. It may be repeated, once
-# per distinct name the captain waived (a repeated name is refused); a red
+# per distinct name the captain waived (a repeated name, and the
+# `(unnamed check)` label a check with no name is reported under, are
+# refused); a red
 # roll-up such as a Full suite check is waived only when it is itself named,
 # never because the shards it mirrors were. Its
 # twin, an attended --allow-missing <check-name>, follows the same rules for one
@@ -577,6 +579,8 @@ while [ "$#" -gt 0 ]; do
       ;;
     --allow-red)
       [ -n "${2:-}" ] || { echo "error: --allow-red requires a check name" >&2; exit 2; }
+      # The label a red check with no name is reported under is no name.
+      [ "$2" != "(unnamed check)" ] || { echo "error: --allow-red cannot waive an unnamed check" >&2; exit 2; }
       for check in ${ALLOW_RED[@]+"${ALLOW_RED[@]}"}; do
         [ "$check" != "$2" ] || { printf "error: --allow-red names '%s' twice\n" "$2" >&2; exit 2; }
       done

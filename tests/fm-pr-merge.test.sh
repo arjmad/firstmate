@@ -5292,6 +5292,19 @@ test_allow_red_waives_each_named_check_and_nothing_else() {
     "github-allow-red-unnamed-rollup: a named waiver was not applied"
   assert_no_grep 'pr merge' "$case_dir/gh.log" \
     "github-allow-red-unnamed-rollup: gh pr merge ran with an unwaived red check"
+
+  case_dir=$(make_case github-allow-red-nameless)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  write_github_rollup_json "$case_dir" "$head" "$(check_run '' COMPLETED FAILURE)"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/91 \
+    --allow-red '(unnamed check)' > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 2 "$rc" "github-allow-red-nameless: the unnamed check's label must not waive it"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-allow-red-nameless: gh pr merge ran with a nameless red check"
   pass "fm-pr-merge waives each red check named by its own --allow-red and no other"
 }
 
