@@ -73,7 +73,7 @@ answer_trust_dialog() {  # <screen text>
 
 PROMPT="Use the TaskCreate tool to create exactly three tasks with subjects 'Alpha step', 'Beta step', and 'Gamma step'. Then use TaskUpdate to mark 'Alpha step' completed and 'Beta step' in_progress. Do nothing else, then reply DONE."
 tmux -L "$SOCKET" new-session -d -s "$SESSION" -x 160 -y 44 -c "$PROJECT" \
-  "env $(unset_inherited) CLAUDE_CONFIG_DIR='$CLAUDE_DIR' CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 CLAUDE_CODE_ENABLE_TODO_TOOLS=1 claude --model haiku --dangerously-skip-permissions --settings '{\"feedbackDrafts\":\"off\"}' --name '$ID' \"$PROMPT\"; printf '\nCLAUDE_EXIT=%s\n' \"\$?\"; sleep 30"
+  "env $(unset_inherited) CLAUDE_CONFIG_DIR='$CLAUDE_DIR' CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 CLAUDE_CODE_ENABLE_TODO_TOOLS=1 claude --model haiku --dangerously-skip-permissions --settings '{\"feedbackDrafts\":\"off\",\"remoteControlAtStartup\":false}' --name '$ID' \"$PROMPT\"; printf '\nCLAUDE_EXIT=%s\n' \"\$?\"; sleep 30"
 
 # Poll the reader, answering the trust dialog, until the projection shows the
 # list or the iteration budget (about 3 minutes) runs out.

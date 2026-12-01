@@ -102,6 +102,12 @@
 # --request-id or --json, a saved-but-unannounced note exits 3 so a caller can
 # tell it from a genuine failure (exit 1, nothing saved) and repair rather than
 # enqueue again.
+# note and announce wait at most FM_INBOX_ANNOUNCE_LOCK_TIMEOUT seconds in all
+# (default 20, under a 30-second caller timeout) for the wake-queue lock, so a
+# live but stalled holder leaves the note saved but unannounced, naming that
+# holder, instead of holding the caller; a dead holder is reclaimed as usual.
+# Such a note is repaired by `announce` or a request-id replay, and otherwise
+# re-woken by `rewake-due` like any unacknowledged note.
 # `receipts` is the bounded JSON view of pending and handled notes, their
 # acknowledgement, announcement, and any recorded reply. Default bounds omit
 # rather than implying the first page is everything; omitted[] names the
@@ -421,6 +427,35 @@ PY
 #
 # Returns 2 without waking when the note is no longer pending: firstmate has
 # already acknowledged it, so a wake would only spend a turn on an empty inbox.
+# Take the wake-queue lock for note and announce, waiting at most
+# FM_INBOX_ANNOUNCE_LOCK_TIMEOUT seconds from the first wait in this run, so
+# the alert clear, silent acknowledgement and announcement of one note share a
+# single bound; cmd_note and cmd_announce start the clock before any subshell.
+# Past the deadline only a non-blocking try remains. A live holder past it is
+# named on stderr.
+INBOX_QUEUE_LOCK_BOUND=${FM_INBOX_ANNOUNCE_LOCK_TIMEOUT:-20}
+case "$INBOX_QUEUE_LOCK_BOUND" in ''|*[!0-9]*) INBOX_QUEUE_LOCK_BOUND=20 ;; esac
+INBOX_QUEUE_LOCK_BOUND=$((10#$INBOX_QUEUE_LOCK_BOUND))
+[ "$INBOX_QUEUE_LOCK_BOUND" -gt 0 ] || INBOX_QUEUE_LOCK_BOUND=20
+INBOX_QUEUE_LOCK_DEADLINE=
+inbox_queue_lock_start() {
+  [ -n "$INBOX_QUEUE_LOCK_DEADLINE" ] || INBOX_QUEUE_LOCK_DEADLINE=$(( $(date +%s) + INBOX_QUEUE_LOCK_BOUND ))
+}
+inbox_queue_lock() {
+  local left rc=0
+  load_wake_lib || return 1
+  inbox_queue_lock_start
+  left=$(( INBOX_QUEUE_LOCK_DEADLINE - $(date +%s) ))
+  if [ "$left" -ge 1 ]; then
+    fm_lock_acquire_wait_bounded "$FM_WAKE_QUEUE_LOCK" "$left" || rc=$?
+  else
+    fm_lock_try_acquire "$FM_WAKE_QUEUE_LOCK" || { rc=124; FM_LOCK_HELD_PID=$(cat "$FM_WAKE_QUEUE_LOCK/pid" 2>/dev/null || true); }
+  fi
+  [ "$rc" -ne 124 ] \
+    || printf 'fm-inbox: the wake-queue lock stayed held past %ss (holder pid %s)\n' "$INBOX_QUEUE_LOCK_BOUND" "${FM_LOCK_HELD_PID:-unknown}" >&2
+  return "$rc"
+}
+
 announce_note() {  # <id> <summary>
   local id=$1 summary=$2 lib="$FM_ROOT/bin/fm-wake-lib.sh" status=0
   if note_announced "$id"; then
@@ -431,8 +466,10 @@ announce_note() {  # <id> <summary>
     printf 'fm-inbox: note saved but NOT announced (missing %s)\n' "$lib" >&2
     return 1
   fi
-  load_wake_lib || return 1
-  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+  if ! inbox_queue_lock; then
+    printf 'fm-inbox: note %s saved but NOT announced; retry with: fm-inbox.sh announce %s\n' "$id" "$id" >&2
+    return 1
+  fi
   if note_announced "$id"; then
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
     return 0
@@ -478,14 +515,23 @@ alert_cleared_epoch() {  # <key>
 }
 
 # Print the note id that opened <key> and return 0 while the key is open: it
-# was opened under a day ago by a note raised after the newest clear.
+# was opened under a day ago by a note raised after the newest clear. A clear
+# note still pending counts as a clear, because its own record can be missing
+# when its bounded lock wait expired; drain --ack records it.
 alert_open_note() {  # <key>
-  local record="$ALERTS_DIR/$1" at first raised now
+  local record="$ALERTS_DIR/$1" at first raised now pending pending_at
   valid_alert_key "$1" && [ -f "$record" ] || return 1
   read -r at first <"$record" || [ -n "${at:-}" ] || return 1
   case "$at" in ''|*[!0-9]*) return 1 ;; esac
   valid_note_id "${first:-}" && raised=$(note_epoch "$first") || return 1
   [ "$raised" -gt "$(alert_cleared_epoch "$1")" ] || return 1
+  for pending in "$INBOX"/*.note; do
+    [ -f "$pending" ] && [ "$(note_header_value "$pending" alert_clear)" = 1 ] \
+      && [ "$(note_header_value "$pending" alert_key)" = "$1" ] || continue
+    pending=${pending##*/}
+    pending_at=$(note_epoch "${pending%.note}") || continue
+    [ "$raised" -gt "$pending_at" ] || return 1
+  done
   now=${FM_INBOX_NOW:-$(date +%s)}
   [ $((now - at)) -lt "$ALERT_OPEN_SECONDS" ] || return 1
   printf '%s\n' "$first"
@@ -510,11 +556,22 @@ open_alert_for_note() {  # <path> <id>
 # lock, as drain --ack's opening and a repeat's final check do. Returns 1 when
 # the clear could not be recorded, so the clear itself is announced.
 close_alert_for_note() {  # <path> <id>
+  local rc=0
+  [ "$(note_header_value "$1" alert_clear)" = 1 ] || return 0
+  inbox_queue_lock || return 1
+  close_alert_for_note_locked "$1" "$2" || rc=$?
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  return "$rc"
+}
+
+# The same clear under an already-held wake-queue lock. drain --ack also runs it
+# for each clear it acknowledges, so a clear whose own wait expired still closes
+# its key once firstmate has it.
+close_alert_for_note_locked() {  # <path> <id>
   local key cleared at first raised rc=0
   [ "$(note_header_value "$1" alert_clear)" = 1 ] || return 0
   key=$(note_header_value "$1" alert_key)
   valid_alert_key "$key" && cleared=$(note_epoch "$2") || return 0
-  load_wake_lib && fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
   if [ "$cleared" -gt "$(alert_cleared_epoch "$key")" ]; then
     if ! { mkdir -p "$ALERTS_DIR/.cleared" && printf '%s\n' "$cleared" >"$ALERTS_DIR/.cleared/$key"; } 2>/dev/null; then
       printf 'fm-inbox: could not record the clear of alert %s\n' "$key" >&2
@@ -528,7 +585,6 @@ close_alert_for_note() {  # <path> <id>
       fi
     fi
   fi
-  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
   return "$rc"
 }
 
@@ -571,7 +627,7 @@ silent_ack_note() {  # <id> <summary>
   # Under the wake-queue lock, taken before the outcome store's own lock as the
   # drain takes them, so a concurrent retry or announce of the same note either
   # finds it still pending and unannounced or sees it acknowledged.
-  load_wake_lib && fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+  inbox_queue_lock || return 1
   if [ -f "$INBOX/handled/$id.note" ]; then
     rc=0
   elif [ -f "$path" ] && ! note_announced "$id" \
@@ -1610,6 +1666,7 @@ cmd_drain() {
         ! valid_note_id "$id" || rm -f -- "$REWOKEN_DIR/$id"
         if [ "$locked" -eq 1 ] && valid_note_id "$id"; then
           open_alert_for_note "$INBOX/handled/$id.note" "$id"
+          close_alert_for_note_locked "$INBOX/handled/$id.note" "$id" || :
         fi
         printf 'acked %s\n' "$id"
       else
@@ -1784,8 +1841,8 @@ cmd_rewake_due() {
 # ---------------------------------------------------------------- dispatch
 
 case "${1:-}" in
-  note)     shift; cmd_note "$@" ;;
-  announce) shift; cmd_announce "$@" ;;
+  note)     shift; inbox_queue_lock_start; cmd_note "$@" ;;
+  announce) shift; inbox_queue_lock_start; cmd_announce "$@" ;;
   reply)    shift; cmd_reply "$@" ;;
   close-reply) shift; cmd_close_reply "$@" ;;
   close-handed-off) shift; cmd_close_handed_off "$@" ;;

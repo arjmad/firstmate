@@ -138,6 +138,11 @@ real_harness_stays_up() {  # <harness> <version> <case> <id> <bin>
         || fail "$harness $version: could not start the real binary"
       ;;
     claude)
+      # Keep this unnamed fixture session out of the Claude app's Remote Control list.
+      if ! { jq '. + {remoteControlAtStartup: false}' "$state/$id.claude-settings.json" > "$state/$id.claude-settings.json.tmp" \
+        && mv -f "$state/$id.claude-settings.json.tmp" "$state/$id.claude-settings.json"; }; then
+        fail "$harness $version: could not turn Remote Control off in the fixture settings"
+      fi
       "$REAL_TMUX" -L "$SOCKET" new-window -d -t firstmate: -n "live-$harness" -c "$sm" -- \
         "$bin" --settings "$state/$id.claude-settings.json" \
         || fail "$harness $version: could not start the real binary"
