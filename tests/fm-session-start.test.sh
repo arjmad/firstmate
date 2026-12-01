@@ -1521,10 +1521,11 @@ EOF
   pass "tmux endpoint liveness is reported per task: alive for a live window, dead for a gone one"
 }
 
-# A remote secondmate's endpoint lives on its own host, so the digest asks that
-# host over fm-on.sh, as fm-crew-state.sh does, rather than reading the
-# recorded remote:<id> window as a local pane. The stubbed ssh (FM_SSH_BIN)
-# prints the remote state; an unreachable host is unknown, never dead.
+# A remote secondmate's endpoint lives on its own host, so the digest never
+# reads its recorded remote:<id> window as a local pane, and never calls the
+# host on the blocking path: whatever the host would say (the stubbed ssh,
+# FM_SSH_BIN, also keeps the deferred network stage off a real host), the line
+# names the remote host and the readers that do reach it, and never says dead.
 test_endpoint_liveness_remote_secondmate() {
   local rec root home fakebin out state
   for state in alive dead unreachable; do
@@ -1554,15 +1555,11 @@ SH
     chmod +x "$fakebin/fake-ssh"
     out=$(FAKE_REMOTE_STATE=$state FM_SSH_BIN="$fakebin/fake-ssh" \
       run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
-    case "$state" in
-      alive) assert_contains "$out" "endpoint: alive (remote host=remote-mac)" "a live remote secondmate was not reported alive" ;;
-      dead) assert_contains "$out" "endpoint: dead (remote host=remote-mac reports dead)" "a dead remote secondmate was not reported dead" ;;
-      unreachable) assert_contains "$out" "endpoint: unknown-remote (remote host=remote-mac unreachable or endpoint unreadable; not proof of death)" \
-        "an unreachable remote host was not reported unknown" ;;
-    esac
-    assert_not_contains "$out" "endpoint: dead (backend=" "a remote secondmate was read as a local pane"
+    assert_contains "$out" "endpoint: remote (host=remote-mac; not read here: a SECONDMATE_LIVENESS line under NETWORK CHECKS names a problem, and bin/fm-crew-state.sh rsm reads it now)" \
+      "a remote secondmate ($state on its host) was not named remote"
+    assert_not_contains "$out" "endpoint: dead" "a remote secondmate ($state on its host) was reported dead from this host"
   done
-  pass "a remote secondmate's endpoint is read from its host: alive, dead and unreachable are told apart"
+  pass "a remote secondmate's endpoint is named remote with its readers, never read as a local pane or reported dead"
 }
 
 test_endpoint_liveness_herdr() {

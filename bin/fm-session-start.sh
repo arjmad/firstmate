@@ -1379,28 +1379,16 @@ stage fleet-state
 section "FLEET STATE"
 print_backlog_compact "$DATA/backlog.md" "data/backlog.md"
 
-# print_remote_endpoint_line <id> <host>: a remote secondmate's endpoint lives
-# on its own host, so its recorded remote:<id> window is no local pane. Ask that
-# host over fm-on.sh, the reader bin/fm-crew-state.sh uses, bounded like a local
-# read; an unreachable host or unreadable answer is unknown, never dead.
-print_remote_endpoint_line() {
-  local id=$1 host=$2 remote_state
-  remote_state=$(fm_run_timed "$ENDPOINT_TIMEOUT" env FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-on.sh" "$id" \
-    fm-remote-secondmate-control.sh state "$id" < /dev/null 2>/dev/null) || remote_state=
-  remote_state=$(printf '%s\n' "$remote_state" | tail -n 1)
-  case "$remote_state" in
-    alive) printf 'endpoint: alive (remote host=%s)\n' "$host" ;;
-    dead|missing) printf 'endpoint: dead (remote host=%s reports %s)\n' "$host" "$remote_state" ;;
-    *) printf 'endpoint: unknown-remote (remote host=%s unreachable or endpoint unreadable; not proof of death)\n' "$host" ;;
-  esac
-}
-
 # print_endpoint_line <meta> <id>: one bounded endpoint-liveness line.
 print_endpoint_line() {
   local meta=$1 id=$2 window target backend endpoint_rc remote_host
+  # A remote secondmate's endpoint lives on its own host, so its recorded
+  # remote:<id> window is no local pane, and reading its host here would put
+  # the network on the blocking path. The deferred network stage probes it.
   remote_host=$(fm_meta_get "$meta" remote_host)
   if [ -n "$remote_host" ]; then
-    print_remote_endpoint_line "$id" "$remote_host"
+    printf 'endpoint: remote (host=%s; not read here: a SECONDMATE_LIVENESS line under NETWORK CHECKS names a problem, and bin/fm-crew-state.sh %s reads it now)\n' \
+      "$remote_host" "$id"
     return 0
   fi
   window=$(fm_meta_get "$meta" window)
