@@ -174,6 +174,11 @@ test_a_firstmate_ship_on_the_nova_repo_files_under_its_own_id() {
   assert_equals "filed: noticed-reach-checks" "$out" "the ship's item was not filed"
   assert_contains "$(tasks "$home" show noticed-reach-checks --full)" "by audit-1126-nova-3" \
     "the item lost its true source"
+  # A task id need not be lowercase kebab.
+  mkdir -p "$home/data/Audit_nova.4"
+  printf '# brief\n' > "$home/data/Audit_nova.4/launch-brief.md"
+  out=$(noticed "$home" file noticed reach-two --title "Reach two" --why "b" --from Audit_nova.4 2>&1) \
+    || fail "a firstmate ship with a non-kebab id was refused: $out"
   # The id alone, with no launch brief of this home behind it, is still Sapna's side.
   mkdir -p "$home/data/sapna-mail-1027"
   noticed "$home" file noticed mail-x --title a --why b --from sapna-mail-1027 >/dev/null 2>&1 \

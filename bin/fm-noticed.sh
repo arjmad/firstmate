@@ -188,9 +188,11 @@ valid_slug() {
 
 # own_task <id>: the id is a worker firstmate launched from this home. Every
 # ship or scout spawn renders data/<id>/launch-brief.md, which outlives the
-# task's backlog row.
+# task's backlog row. The id must be a safe path name, the rule
+# fm_task_id_path_safe (bin/fm-pr-lib.sh) gives every task id.
 own_task() {
-  valid_slug "$1" && [ -f "$DATA/$1/launch-brief.md" ]
+  case "$1" in '' | .* | *[!A-Za-z0-9._-]*) return 1 ;; esac
+  [ -f "$DATA/$1/launch-brief.md" ]
 }
 
 # One writer at a time, for the rest of the command.
