@@ -86,7 +86,7 @@ TARGET="$SESSION:$PANE"
 VERSION=$(PATH="$ORIGINAL_PATH" claude --version 2>/dev/null | head -1 || printf 'version-unknown')
 HERDR_VER=$(PATH="$ORIGINAL_PATH" herdr --version 2>/dev/null | head -1 || printf 'herdr-unknown')
 
-lab pane run "$PANE" "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude --name 'ship: submitlive' --dangerously-skip-permissions --settings '{\"feedbackDrafts\":\"off\"}'" >/dev/null \
+lab pane run "$PANE" "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude --name 'ship: submitlive' --dangerously-skip-permissions --settings '{\"feedbackDrafts\":\"off\",\"remoteControlAtStartup\":false}'" >/dev/null \
   || fail "could not launch Claude Code ($VERSION) in the isolated Herdr pane"
 
 idle=0
@@ -322,7 +322,7 @@ if command -v systemd-run >/dev/null 2>&1 \
   PANE2=$(printf '%s' "$WS2_JSON" | jq -er '.result.root_pane.pane_id') \
     || fail "starved workspace create did not return a pane id"
   TARGET2="$SESSION:$PANE2"
-  lab pane run "$PANE2" "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 systemd-run --user --scope --collect --quiet -p CPUQuota=8% claude --name 'ship: submitstarved' --dangerously-skip-permissions --settings '{\"feedbackDrafts\":\"off\"}'" >/dev/null \
+  lab pane run "$PANE2" "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 systemd-run --user --scope --collect --quiet -p CPUQuota=8% claude --name 'ship: submitstarved' --dangerously-skip-permissions --settings '{\"feedbackDrafts\":\"off\",\"remoteControlAtStartup\":false}'" >/dev/null \
     || fail "could not launch a CPU-starved Claude Code ($VERSION) in the lab"
   n=1
   while [ "$n" -le 3 ]; do
