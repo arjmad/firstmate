@@ -1262,6 +1262,8 @@ close_forwarding_row() {  # <item> <mate> <state> <done|removed> <pr> <report> <
           FM_CONFIG_OVERRIDE="$CONFIG" "$FM_ROOT/bin/fm-tasks-axi.sh" show "$item" --full 2>/dev/null </dev/null \
         | sed -n 's/^  title: //p' | head -n 1)
       case "$title" in '"'*) title=$(printf '%s' "$title" | jq -r . 2>/dev/null) || title='' ;; esac
+      # An unread title is retried on the next poll, never closed unretitled.
+      [ -n "$title" ] || return 1
       # Retitle before the close, and only a title still carrying the handoff
       # prefix, so a retry after a failed close never stacks a second prefix.
       case "$title" in
