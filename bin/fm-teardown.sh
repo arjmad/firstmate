@@ -5239,14 +5239,17 @@ backlog_refresh_reminder
 # would stay empty until main next takes a turn for some other reason (fork
 # patch, docs/fork-decisions/2026-12-01-lane-freed-wake.md). A branch teardown
 # of a ship or scout therefore queues one durable `check: lane freed:` wake,
-# which is main's while attended, when ready ship or scout rows wait and
-# bin/fm-capacity.sh --admit admits. Each freed lane keeps its own row, keyed
-# by task, because a row main has already read stays queued until its
-# acknowledgement, so folding a new lane into it could lose that lane. A
-# backlog that cannot be read queues nothing. Best-effort: the teardown itself
-# already succeeded.
+# which is main's while attended, when ready lane work waits (a ship or scout
+# row, or one filed with no kind, which tasks-axi lists as task) and bin/fm-capacity.sh does not report its
+# lane cap full. A full cap means another lane is still running, and its own
+# teardown wakes main later; a headroom constraint may pass within seconds, so
+# it is main's to re-check rather than a reason to drop the wake. Each freed
+# lane keeps its own row, keyed by task, because a row main has already read
+# stays queued until its acknowledgement, so folding a new lane into it could
+# lose that lane. A backlog that cannot be read queues nothing. Best-effort:
+# the teardown itself already succeeded.
 teardown_lane_freed_wake() {
-  local ready count
+  local ready count capacity
   [ "$(fm_lease_actor 2>/dev/null)" = branch ] || return 0
   case "$KIND" in ship|scout) ;; *) return 0 ;; esac
   [ -d "$STATE" ] || return 0
@@ -5258,14 +5261,15 @@ teardown_lane_freed_wake() {
       k = 0; n = split(hdr, h, ","); for (i = 1; i <= n; i++) if (h[i] == "kind") k = i
       rows = k > 0; next
     }
-    rows && /^  / { if ($k == "ship" || $k == "scout") c++; next }
+    rows && /^  / { if ($k == "ship" || $k == "scout" || $k == "task" || $k == "-" || $k == "") c++; next }
     { rows = 0 }
     END { print c + 0 }')
   [ "$count" -gt 0 ] || return 0
-  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
-    "$SCRIPT_DIR/fm-capacity.sh" --admit </dev/null >/dev/null 2>&1 || return 0
+  capacity=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$SCRIPT_DIR/fm-capacity.sh" </dev/null 2>/dev/null | head -1) || capacity=
+  case " $capacity " in *" reason=full "*) return 0 ;; esac
   fm_wake_append check "lane-freed-$ID" \
-    "check: lane freed: $ID was torn down by the supervision branch and $count ready ship or scout item(s) wait; run bin/fm-tasks-axi.sh ready and dispatch what has cleared" \
+    "check: lane freed: $ID was torn down by the supervision branch and $count ready lane item(s) wait; run bin/fm-tasks-axi.sh ready and dispatch what has cleared" \
     || echo "warning: teardown $ID freed a lane but could not queue main's lane-freed wake; run bin/fm-tasks-axi.sh ready yourself" >&2
 }
 teardown_lane_freed_wake || true
