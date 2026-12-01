@@ -174,6 +174,10 @@
 # Source bodies are data, never commands.
 # All mutations serialize on this home's .contributions.lock. Writes refuse
 # symlinks and publish by rename. No forge writes are performed.
+# poll waits for that lock and for the wake-queue lock only until the per-check
+# bound less its margin: a live holder past it ends the poll quietly with exit
+# 0 and nothing changed, or leaves a saved signal unnotified for the next
+# poll's replay, so contention never runs the check into the watcher's kill.
 #
 # arm registers the existing authenticated custom-check path. Startup and PR
 # registration call it; when filing a linked upstream issue, call arm as well.
@@ -311,7 +315,8 @@ project() {
     | . + (if $all == "--all" then {rows:$rows} else {} end)'
 }
 
-acquire() {
+acquire() { # [--within-check]: poll's bounded wait, see the header
+  local rc=0 remaining
   [ -d "$STATE" ] && [ ! -L "$STATE" ] || fail 'state directory unavailable'
   [ -d "$DATA" ] && [ ! -L "$DATA" ] || fail 'data directory unavailable'
   # Keep the wake library's source-time state initialization off read-only paths.
@@ -319,7 +324,15 @@ acquire() {
   FM_WAKE_QUEUE_LOCK="$STATE/.wake-queue.lock"
   # shellcheck source=bin/fm-wake-lib.sh
   . "$SCRIPT_DIR/fm-wake-lib.sh"
-  fm_lock_acquire_wait "$STATE/.contributions.lock" || fail 'observation lock unavailable'
+  if [ "${1:-}" = --within-check ]; then
+    remaining=$((CHECK_CUTOFF - $(date +%s)))
+    [ "$remaining" -ge 1 ] || remaining=1
+    fm_lock_acquire_wait_bounded "$STATE/.contributions.lock" "$remaining" || rc=$?
+    [ "$rc" -ne 124 ] || exit 0
+    [ "$rc" -eq 0 ] || fail 'observation lock unavailable'
+  else
+    fm_lock_acquire_wait "$STATE/.contributions.lock" || fail 'observation lock unavailable'
+  fi
   LOCK_HELD=1
 }
 
@@ -560,8 +573,10 @@ observe() { # canonical GitHub URL -> normalized JSON
     | valid_record' >/dev/null || unobserved 'observation failed validation'
 }
 
+WAKES_DEFERRED=0
 publish_pending() { # task canonical-url record-file
-  local task=$1 url=$2 record=$3 token key count emitted status type source age reason
+  local task=$1 url=$2 record=$3 token key count emitted status type source age reason lock_rc remaining
+  [ "$WAKES_DEFERRED" -eq 0 ] || return 0
   count=$(jq '.pending | length' "$record")
   [ "$count" -gt 0 ] || return 0
   while IFS=$'\t' read -r token type source age; do
@@ -573,7 +588,16 @@ publish_pending() { # task canonical-url record-file
     case "$type:$source" in
       unanswered:https://github.com/*) reason="$reason unanswered $source $age" ;;
     esac
-    fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+    remaining=$((CHECK_CUTOFF - $(date +%s)))
+    [ "$remaining" -ge 1 ] || remaining=1
+    lock_rc=0
+    fm_lock_acquire_wait_bounded "$FM_WAKE_QUEUE_LOCK" "$remaining" || lock_rc=$?
+    if [ "$lock_rc" -eq 124 ]; then
+      # The signal stays saved and unnotified; the next poll's replay announces it.
+      WAKES_DEFERRED=1
+      return 0
+    fi
+    [ "$lock_rc" -eq 0 ] || return 1
     if ! fm_wake_queued_keys_locked check | grep -Fx "contribution-$key" >/dev/null; then
       fm_wake_append_locked check "contribution-$key" "$reason" || status=1
       [ "$status" -ne 0 ] || emitted=1
@@ -676,7 +700,7 @@ replay_unnotified() { # announce saved signals whose wake a crash left unqueued,
 poll() {
   local task url old kind error observed why now unreported=$'\n'
   local -a row
-  acquire
+  acquire --within-check
   get_input
   read_saved
   [ "$ERRORS" -eq 0 ] || printf 'contributions: %s unreadable durable record(s)\n' "$ERRORS"
