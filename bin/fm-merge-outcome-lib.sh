@@ -116,7 +116,8 @@ fm_merge_outcome_report() {  # <home> <state> <task-id> <pr-url> <origin> [autho
     return 0
   fi
 
-  if [ -n "$destination" ]; then
+  if [ -n "$destination" ] \
+    && ! fm_parent_channel_note_recorded "$destination" "merged-$id" "merged $id $FM_PR_URL$suffix"; then
     fm_parent_channel_append_once "$destination" "$(status_stamp_line "$line")" || status=1
   fi
   # Only the branch's own merge run is silent: the branch is there to close

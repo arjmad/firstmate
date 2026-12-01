@@ -5253,6 +5253,8 @@ teardown_lane_freed_wake() {
   local ready count capacity
   [ "$(fm_lease_actor 2>/dev/null)" = branch ] || return 0
   case "$KIND" in ship|scout) ;; *) return 0 ;; esac
+  # A cleanup-recovery record held no launched worker's lane.
+  [ "$CLEANUP_RECOVERY" != orca ] || return 0
   [ -d "$STATE" ] || return 0
   ready=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
     "$SCRIPT_DIR/fm-tasks-axi.sh" ready </dev/null 2>/dev/null) || return 0

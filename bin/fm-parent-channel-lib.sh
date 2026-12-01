@@ -212,6 +212,20 @@ fm_parent_channel_task_corrs() {  # <path> <id>
   printf '%s' "$__fm_pc_out"
 }
 
+# 0 when <path> already holds a line stating decision key <key> with note
+# <note>, whatever tags sit before its colon: a retried scripted outcome whose
+# corr tags changed between attempts is still the same event.
+fm_parent_channel_note_recorded() {  # <path> <key> <note>
+  local __fm_pc_line __fm_pc_note
+  [ -f "$1" ] && [ -n "$2" ] || return 1
+  while IFS= read -r __fm_pc_line || [ -n "$__fm_pc_line" ]; do
+    [ "$(_fm_decision_key "$__fm_pc_line" '')" = "$2" ] || continue
+    status_line_note "$__fm_pc_line" __fm_pc_note
+    [ "$__fm_pc_note" != "$3" ] || return 0
+  done < <(grep -F "[key=$2]" "$1" || true)
+  return 1
+}
+
 # Publish one parent-facing line from <home>. See the return codes above.
 # With <key>, the line is a keyed state update: it is suppressed only when it
 # repeats that key's latest line, so a state that returns to an earlier value
