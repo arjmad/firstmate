@@ -145,7 +145,7 @@ test_refusals() {
 }
 
 test_a_kind_prefixed_slug_is_refused() {
-  local home err before
+  local home before
   home=$(make_home prefixed)
   noticed "$home" file noticed refund-reads-paid --title "Refund reads paid" --why "b" --from t1 >/dev/null \
     || fail "the first filing failed"
