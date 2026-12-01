@@ -177,7 +177,8 @@
 # poll waits for that lock and for the wake-queue lock only until the per-check
 # bound less its margin: a live holder past it ends the poll quietly with exit
 # 0 and nothing changed, or leaves a saved signal unnotified for the next
-# poll's replay, so contention never runs the check into the watcher's kill.
+# poll's replay (an unanswered re-raise waits for its URL's next observation),
+# so contention never runs the check into the watcher's kill.
 #
 # arm registers the existing authenticated custom-check path. Startup and PR
 # registration call it; when filing a linked upstream issue, call arm as well.
@@ -599,7 +600,7 @@ publish_pending() { # task canonical-url record-file
       fm_lock_try_acquire "$FM_WAKE_QUEUE_LOCK" || lock_rc=124
     fi
     if [ "$lock_rc" -eq 124 ]; then
-      # The signal stays saved and unnotified; the next poll's replay announces it.
+      # The signal stays saved and unnotified for the next poll's replay (see the header).
       WAKES_DEFERRED=1
       return 0
     fi
