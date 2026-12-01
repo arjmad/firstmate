@@ -10,8 +10,9 @@
 # declare a spill: past a load or worker threshold, work that needs nothing only
 # this home can reach goes to a named secondmate even outside its scope. This
 # script measures the home against that declaration and prints the verdict;
-# firstmate still judges which work needs this home, and records where the task
-# runs and why in its backlog note. It never spawns.
+# firstmate still judges which work needs this home. It never spawns and
+# records nothing: bin/fm-spawn.sh records a placement it gates on the task
+# record, and bin/fm-teardown.sh keeps it in state/placement.log.
 #
 # A home can also declare a first rule: fresh ships and scouts for the named
 # projects go to one remote secondmate first, and fall back to this home only
@@ -22,7 +23,12 @@
 # `Placement: live - <reason>` line (bin/fm-brief.sh --live) is placed in this
 # home with no probe and no --placement-override.
 #
-# Usage: fm-intake-spill.sh [--project <name>]
+# Harness exception: with --harness pi or --harness pi-signed, a project the
+# first rule names stays in this home with no probe (`first: home`), because a
+# first-rule secondmate carries no Pi sign-in or Pi packages; the rule never
+# sends Pi work.
+#
+# Usage: fm-intake-spill.sh [--project <name> [--harness <name>]]
 #
 # Declaration: config/intake-spill in this home (FM_CONFIG_OVERRIDE selects the
 # config directory). It is home-local and not inherited by secondmate homes,
@@ -50,15 +56,16 @@
 #
 # Output, one `key: value` line each, in this order:
 #   spill: yes | no | off     off: no spill declared, so placement is scope alone
-#   reason: <one line>        what decided the verdict, for the backlog note
+#   reason: <one line>        what decided the verdict
 #   to: <secondmate-id>       absent when off
 #   load: <value> (above <n> spills) | <value> (not declared) | unknown (...)
 #   workers: <count> (at <n> spills) | <count> (not declared)
 #   short: <minutes> | none   absent when off, except a short declared beside
 #                             a first rule alone
 # With --project, three more lines follow (first-notice only on a fallback):
-#   first: <secondmate-id> | fallback | none
-#   first-reason: <one line>  for the backlog note and the task record
+#   first: <secondmate-id> | fallback | home | none
+#                             home: the harness exception above
+#   first-reason: <one line>  for the task record
 #   first-notice: tell the captain | already told
 # A load this script cannot measure is printed as unknown and never spills by
 # itself; the worker threshold still applies.
@@ -105,19 +112,26 @@ die() {
 }
 
 project=
+harness=
 case "${1:-}" in
   -h | --help)
     sed -n '2,/^set -u$/{/^set -u$/d;s/^# \{0,1\}//;p;}' "${BASH_SOURCE[0]}"
     exit 0
     ;;
   --project)
-    [ "$#" -eq 2 ] || die "--project takes one project name (see --help)"
+    [ "$#" -ge 2 ] || die "--project takes one project name (see --help)"
     project=$2
     case "$project" in '' | -* | *[!A-Za-z0-9._-]*) die "project name '$project' is not a clone name" ;; esac
     shift 2
+    if [ "${1:-}" = --harness ]; then
+      [ "$#" -ge 2 ] || die "--harness takes one harness name (see --help)"
+      harness=$2
+      case "$harness" in '' | -* | *[!A-Za-z0-9._-]*) die "harness name '$harness' is not a harness name" ;; esac
+      shift 2
+    fi
     ;;
 esac
-[ "$#" -eq 0 ] || die "takes no arguments other than --project <name> (see --help)"
+[ "$#" -eq 0 ] || die "takes no arguments other than --project <name> [--harness <name>] (see --help)"
 
 # first_none <reason>: the --project lines when no first rule covers it.
 first_none() {
@@ -263,6 +277,15 @@ case "$first_projects" in
   *" $project "*) ;;
   *)
     first_none "the first rule sends only$(printf '%s' "${first_projects% }") to $first_id"
+    exit 0
+    ;;
+esac
+
+# The harness exception (header): no probe, and no captain notice, because
+# nothing fell back.
+case "$harness" in
+  pi | pi-signed)
+    printf 'first: home\nfirst-reason: harness %s work stays in this home; the first rule never sends Pi work to %s\n' "$harness" "$first_id"
     exit 0
     ;;
 esac

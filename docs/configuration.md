@@ -136,6 +136,7 @@ In every other home, everything else under `data/` follows one retention rule on
 - Live-checkout post-update and capture records under `state/live-checkouts/`, and the scheduled sync's log, pending `fleet-sync-stuck` lines, and surfaced set (`bin/fm-fleet-sync.sh`).
 - Per-gate overdue markers under `state/backlog-overdue/` (the gate date, the time the re-fire week starts - the first scan after the wake was handled - and a `queued` flag while the wake waits), pending `backlog-overdue-woke` lines, and the `.last-backlog-overdue` cadence marker of the watcher's overdue backlog scan (`bin/fm-backlog-overdue.sh`).
 - The log of captain-waived code reviews, `state/code-review-waivers.log` (`bin/fm-pr-merge.sh`).
+- The log of where torn-down tasks ran by the placement rule, `state/placement.log` (`bin/fm-teardown.sh`).
 
 Two `state/` record kinds have a retention rule, and neither deletes text:
 
@@ -1712,6 +1713,10 @@ The work falls back to the main home only when the secondmate does not answer ov
 Free slots come from the secondmate home's own lane capacity, read live over the remote route, so that home needs a `config/lane-capacity` (`auto` measures its memory); without one every placement falls back and says why.
 CPU load, GPU use, a reserve flag, and the machine's owner being at it never count, so a machine its owner is gaming on stays available.
 `bin/fm-spawn.sh` judges the rule before every fresh ship or scout: it refuses a local spawn the rule sends to an available secondmate, and on a fallback it launches here and records the reason in the task record.
+The rule never sends Pi work: a ship or scout launched on `pi` or `pi-signed` stays in the main home with no probe and records `placement=harness`, because a first-rule secondmate carries no Pi sign-in or Pi packages.
+Projects the `first` line does not name never meet the rule, so their spawns need no `--placement-override`.
+`--placement-override <reason>` skips the probe and prints the home's live worker count against `workers`, with a `placement-warning:` line when the spawn goes past it; it warns only and refuses nothing.
+At teardown, a task whose record carries a placement or an override keeps it as one line in `state/placement.log`, so fallbacks and overrides can be counted after the record is gone; [`bin/fm-teardown.sh`](../bin/fm-teardown.sh)'s header owns the line's fields.
 A brief scaffolded with `bin/fm-brief.sh --live <reason>`, for a live business op or one that needs state only this home reaches, places its task here with no probe and no override, and the task record says `placement=live`.
 A file may hold a spill, a first rule, or both.
 `bin/fm-intake-spill.sh` measures the home against the file and prints the verdict that [the intake rule](task-lifecycle.md#intake-and-authority) applies; its header owns the format, the counting, and why a malformed file exits 2 instead of reading as absent.

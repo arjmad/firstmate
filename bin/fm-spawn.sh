@@ -351,15 +351,22 @@
 #   task stays queued for routing there. On a fallback the spawn continues and
 #   records placement=fallback and placement_reason=<why> in the task record,
 #   and the first fallback in this home also prints `placement-notice:` for the
-#   captain. A brief's `Placement: live - <reason>` line under # Setup
+#   captain. A Pi or pi-signed launch (the harness argument, or
+#   config/crew-harness when none is given) stays here with no probe and
+#   records placement=harness (fm-intake-spill.sh --harness owns that
+#   exception). A brief's `Placement: live - <reason>` line under # Setup
 #   (bin/fm-brief.sh --live) places the task here with no probe and records
 #   placement=live and placement_reason=<reason>; a secondmate spawn refuses
 #   it, a relaunch keeps the recorded placement, and it cannot be combined with
 #   --placement-override. --placement-override <reason> records a reason this
 #   task must run here (a captain redirect or a Heimdall-only need) as
-#   placement_override= and skips the probe; it is refused on secondmates and
-#   relaunches. A declaration with a first rule that cannot be read refuses the
-#   spawn with exit 1; one without a first rule never gates a spawn.
+#   placement_override= and skips the probe, and prints this home's live
+#   worker count against config/intake-spill's `workers` cap, so an override
+#   past the cap is a visible choice (a warning only; it refuses nothing); it
+#   is refused on secondmates and relaunches. Teardown appends the recorded
+#   placement to state/placement.log (bin/fm-teardown.sh owns that line). A
+#   declaration with a first rule that cannot be read refuses the spawn with
+#   exit 1; one without a first rule never gates a spawn.
 #   A batch reports such a pair as `batch: DEFERRED` and exits 75 when nothing
 #   else failed. A relaunch and a --secondmate spawn are never counted against
 #   either capacity.
@@ -2885,7 +2892,9 @@ fi
 # queued. The project is named the way the clone check below resolves it; a
 # path that does not resolve is refused by that check.
 PLACEMENT_FALLBACK_REASON=
+PLACEMENT_HARNESS_REASON=
 SPAWN_PLACEMENT_PROJECT=
+SPAWN_PLACEMENT_HARNESS=
 # A brief's live line (bin/fm-brief.sh --live) places a fresh ship or scout
 # here without the probe. Read before the probe: the scaffold exists already.
 PLACEMENT_LIVE_REASON=
@@ -2930,11 +2939,20 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ "$PLACEMENT_OVERRIDE_
   SPAWN_PLACEMENT_PROJECT=${SPAWN_PLACEMENT_PROJECT:+$(basename "$SPAWN_PLACEMENT_PROJECT")}
   # A rule names projects as plain words, so no other name can be in one.
   case "$SPAWN_PLACEMENT_PROJECT" in -* | *[!A-Za-z0-9._-]*) SPAWN_PLACEMENT_PROJECT= ;; esac
+  # The named harness this launch will run, for the rule's harness exception:
+  # the harness argument, or the crew default the launch resolves below when
+  # no dispatch profile file is active. A raw launch command names none.
+  SPAWN_PLACEMENT_HARNESS=${HARNESS_ARG:-${POS[2]:-}}
+  if [ -z "$SPAWN_PLACEMENT_HARNESS" ] && [ ! -f "$CONFIG/crew-dispatch.json" ]; then
+    SPAWN_PLACEMENT_HARNESS=$("$FM_ROOT/bin/fm-harness.sh" crew 2>/dev/null) || SPAWN_PLACEMENT_HARNESS=
+  fi
+  case "$SPAWN_PLACEMENT_HARNESS" in -* | *[!A-Za-z0-9._-]*) SPAWN_PLACEMENT_HARNESS= ;; esac
 fi
 if [ -n "$SPAWN_PLACEMENT_PROJECT" ]; then
   SPAWN_PLACEMENT_RC=0
   SPAWN_PLACEMENT_OUT=$(FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG FM_DATA_OVERRIDE=$DATA \
-    "$SCRIPT_DIR/fm-intake-spill.sh" --project "$SPAWN_PLACEMENT_PROJECT" </dev/null) || SPAWN_PLACEMENT_RC=$?
+    "$SCRIPT_DIR/fm-intake-spill.sh" --project "$SPAWN_PLACEMENT_PROJECT" \
+    ${SPAWN_PLACEMENT_HARNESS:+--harness "$SPAWN_PLACEMENT_HARNESS"} </dev/null) || SPAWN_PLACEMENT_RC=$?
   if [ "$SPAWN_PLACEMENT_RC" -ne 0 ]; then
     echo "error: spawn refused: this home's placement rule cannot be read (bin/fm-intake-spill.sh exited $SPAWN_PLACEMENT_RC); fix config/intake-spill so the captain's placement is known (docs/configuration.md \"Intake spill\")" >&2
     exit 1
@@ -2943,6 +2961,10 @@ if [ -n "$SPAWN_PLACEMENT_PROJECT" ]; then
   SPAWN_PLACEMENT_REASON=$(printf '%s\n' "$SPAWN_PLACEMENT_OUT" | sed -n 's/^first-reason: //p' | tail -1)
   case "$SPAWN_PLACEMENT_FIRST" in
   none | '') ;;
+  home)
+    PLACEMENT_HARNESS_REASON=${SPAWN_PLACEMENT_REASON:-harness $SPAWN_PLACEMENT_HARNESS stays in this home}
+    echo "placement: task $ID runs here: $PLACEMENT_HARNESS_REASON" >&2
+    ;;
   fallback)
     PLACEMENT_FALLBACK_REASON=${SPAWN_PLACEMENT_REASON:-the placement probe gave no reason}
     echo "placement: $SPAWN_PLACEMENT_PROJECT work falls back to this home: $PLACEMENT_FALLBACK_REASON" >&2
@@ -2955,6 +2977,22 @@ if [ -n "$SPAWN_PLACEMENT_PROJECT" ]; then
     exit 1
     ;;
   esac
+fi
+# An override skips the probe, so show the home's worker cap it may pass. A
+# warning only: a declaration without `workers`, or one that cannot be read,
+# prints nothing here and changes nothing.
+if [ "$PLACEMENT_OVERRIDE_SET" -eq 1 ] && [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] &&
+  [ -f "$CONFIG/intake-spill" ]; then
+  PLACEMENT_WORKERS_LINE=$(FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG FM_DATA_OVERRIDE=$DATA \
+    "$SCRIPT_DIR/fm-intake-spill.sh" </dev/null 2>/dev/null | sed -n 's/^workers: \([0-9][0-9]*\) (at \([0-9][0-9]*\) spills)$/\1 \2/p' | tail -1) || PLACEMENT_WORKERS_LINE=
+  if [ -n "$PLACEMENT_WORKERS_LINE" ]; then
+    read -r PLACEMENT_WORKERS_NOW PLACEMENT_WORKERS_CAP <<<"$PLACEMENT_WORKERS_LINE"
+    if [ "$PLACEMENT_WORKERS_NOW" -ge "$PLACEMENT_WORKERS_CAP" ]; then
+      echo "placement-warning: --placement-override puts task $ID over this home's worker cap: $PLACEMENT_WORKERS_NOW live workers already, cap $PLACEMENT_WORKERS_CAP (config/intake-spill workers)" >&2
+    else
+      echo "placement: --placement-override keeps task $ID here: $PLACEMENT_WORKERS_NOW live workers before it, cap $PLACEMENT_WORKERS_CAP (config/intake-spill workers)" >&2
+    fi
+  fi
 fi
 ORCA_LAUNCH_ENV_ENABLED=0
 ORCA_LAUNCH_ENV_ARGS=
@@ -8503,6 +8541,9 @@ preserve_relaunch_meta() {
   elif [ -n "$PLACEMENT_LIVE_REASON" ]; then
     echo "placement=live"
     printf 'placement_reason=%s\n' "$PLACEMENT_LIVE_REASON"
+  elif [ -n "$PLACEMENT_HARNESS_REASON" ]; then
+    echo "placement=harness"
+    printf 'placement_reason=%s\n' "$PLACEMENT_HARNESS_REASON"
   fi
   [ "$PLACEMENT_OVERRIDE_SET" -eq 0 ] || printf 'placement_override=%s\n' "$PLACEMENT_OVERRIDE"
   # The detected OpenCode major, recorded so fm-control sends the exit key this
