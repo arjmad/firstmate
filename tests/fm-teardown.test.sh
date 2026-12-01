@@ -872,7 +872,7 @@ lane_freed_case() {
 }
 
 lane_freed_rows() {  # <case-dir>
-  awk -F '\t' '$3 == "check" && $4 == "lane-freed"' "$1/state/.wake-queue" 2>/dev/null | wc -l | tr -d ' '
+  awk -F '\t' '$3 == "check" && $4 ~ /^lane-freed-/' "$1/state/.wake-queue" 2>/dev/null | wc -l | tr -d ' '
 }
 
 test_branch_teardown_wakes_main_for_the_freed_lane() {
@@ -880,7 +880,7 @@ test_branch_teardown_wakes_main_for_the_freed_lane() {
   case_dir=$(lane_freed_case lane-freed-branch branch ship)
   [ "$(lane_freed_rows "$case_dir")" = 1 ] \
     || fail "lane-freed-branch: a branch teardown with ready ship work queued $(lane_freed_rows "$case_dir") lane-freed wakes: $(cat "$case_dir/state/.wake-queue" 2>/dev/null)"
-  payload=$(awk -F '\t' '$4 == "lane-freed" { print $5 }' "$case_dir/state/.wake-queue")
+  payload=$(awk -F '\t' '$4 == "lane-freed-task-x1" { print $5 }' "$case_dir/state/.wake-queue")
   case "$payload" in
     "check: lane freed: task-x1 "*"1 ready ship or scout item"*) ;;
     *) fail "lane-freed-branch: unexpected wake payload: $payload" ;;
@@ -916,21 +916,25 @@ test_branch_teardown_without_ready_lane_work_stays_silent() {
   pass "a branch teardown with only non-lane rows ready queues no wake"
 }
 
-test_branch_teardown_coalesces_into_a_queued_lane_freed_wake() {
+test_branch_teardown_keeps_its_own_lane_freed_wake() {
   local case_dir
-  case_dir=$(make_case lane-freed-coalesce)
+  case_dir=$(make_case lane-freed-second)
   write_meta "$case_dir" no-mistakes ship
   printf '%s\n' 'pr=https://github.com/example/repo/pull/7' >> "$case_dir/state/task-x1.meta"
   seed_backlog_in_flight "$case_dir"
   tasks-axi add next-work "queued work" --kind ship --file "$case_dir/data/backlog.md" >/dev/null
-  printf '%s\t%s\t%s\t%s\t%s\n' 1 1 check lane-freed 'check: lane freed: task-x0 earlier' \
+  # An earlier lane's row main may already have read: acknowledging it must
+  # not also consume this lane's wake.
+  printf '%s\t%s\t%s\t%s\t%s\n' 1 1 check lane-freed-task-x0 'check: lane freed: task-x0 earlier' \
     > "$case_dir/state/.wake-queue"
   printf '1\n' > "$case_dir/state/.wake-queue.seq"
   FM_SUPERVISION_ACTOR=branch run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" \
-    || fail "lane-freed-coalesce: teardown failed: $(cat "$case_dir/stderr")"
-  [ "$(lane_freed_rows "$case_dir")" = 1 ] \
-    || fail "lane-freed-coalesce: a second freed lane added a second unread wake"
-  pass "a freed lane joins a lane-freed wake main has not read yet"
+    || fail "lane-freed-second: teardown failed: $(cat "$case_dir/stderr")"
+  [ "$(lane_freed_rows "$case_dir")" = 2 ] \
+    || fail "lane-freed-second: a second freed lane did not get its own wake: $(cat "$case_dir/state/.wake-queue")"
+  awk -F '\t' '$4 == "lane-freed-task-x1" && $2 > 1 { found = 1 } END { exit !found }' "$case_dir/state/.wake-queue" \
+    || fail "lane-freed-second: the new wake did not take a sequence after the earlier row"
+  pass "each freed lane gets its own wake, after any earlier one main may have read"
 }
 
 test_branch_teardown_without_a_free_lane_stays_silent() {
@@ -8249,7 +8253,7 @@ test_branch_teardown_wakes_main_for_the_freed_lane
 test_branch_teardown_wakes_main_for_ready_scout_work
 test_main_teardown_queues_no_lane_freed_wake
 test_branch_teardown_without_ready_lane_work_stays_silent
-test_branch_teardown_coalesces_into_a_queued_lane_freed_wake
+test_branch_teardown_keeps_its_own_lane_freed_wake
 test_branch_teardown_without_a_free_lane_stays_silent
 test_teardown_names_open_rows_its_row_covers
 test_teardown_names_covered_rows_when_its_close_fails

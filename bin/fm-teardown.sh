@@ -5240,9 +5240,11 @@ backlog_refresh_reminder
 # patch, docs/fork-decisions/2026-12-01-lane-freed-wake.md). A branch teardown
 # of a ship or scout therefore queues one durable `check: lane freed:` wake,
 # which is main's while attended, when ready ship or scout rows wait and
-# bin/fm-capacity.sh --admit admits; a lane-freed wake main has not read yet
-# absorbs it. A backlog that cannot be read queues nothing. Best-effort: the
-# teardown itself already succeeded.
+# bin/fm-capacity.sh --admit admits. Each freed lane keeps its own row, keyed
+# by task, because a row main has already read stays queued until its
+# acknowledgement, so folding a new lane into it could lose that lane. A
+# backlog that cannot be read queues nothing. Best-effort: the teardown itself
+# already succeeded.
 teardown_lane_freed_wake() {
   local ready count
   [ "$(fm_lease_actor 2>/dev/null)" = branch ] || return 0
@@ -5262,13 +5264,9 @@ teardown_lane_freed_wake() {
   [ "$count" -gt 0 ] || return 0
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
     "$SCRIPT_DIR/fm-capacity.sh" --admit </dev/null >/dev/null 2>&1 || return 0
-  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 0
-  if ! fm_wake_queued_keys_locked check | grep -qx lane-freed; then
-    fm_wake_append_locked check lane-freed \
-      "check: lane freed: $ID was torn down by the supervision branch and $count ready ship or scout item(s) wait; run bin/fm-tasks-axi.sh ready and dispatch what has cleared" \
-      || echo "warning: teardown $ID freed a lane but could not queue main's lane-freed wake; run bin/fm-tasks-axi.sh ready yourself" >&2
-  fi
-  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  fm_wake_append check "lane-freed-$ID" \
+    "check: lane freed: $ID was torn down by the supervision branch and $count ready ship or scout item(s) wait; run bin/fm-tasks-axi.sh ready and dispatch what has cleared" \
+    || echo "warning: teardown $ID freed a lane but could not queue main's lane-freed wake; run bin/fm-tasks-axi.sh ready yourself" >&2
 }
 teardown_lane_freed_wake || true
 # Whatever the finished task noticed outside its work, or an idea it had,

@@ -203,9 +203,11 @@ fm_parent_channel_task_corrs() {  # <path> <id>
       case "$__fm_pc_seen" in *" $__fm_pc_corr "*) continue ;; esac
       __fm_pc_seen="$__fm_pc_seen$__fm_pc_corr "
       __fm_pc_out="$__fm_pc_out [corr=$__fm_pc_corr]"
+    # Each word-character run around corr= is taken whole, so xcorr=... or a
+    # 17-digit value is not a token, and no delimiter is shared between two.
     done < <(printf '%s\n' "$__fm_pc_line" \
-      | grep -oE '(^|[^[:alnum:]_])corr=[A-Fa-f0-9]{16}([^[:alnum:]_]|$)' \
-      | grep -oE 'corr=[A-Fa-f0-9]{16}' | cut -d= -f2 | LC_ALL=C tr 'A-F' 'a-f' || true)
+      | grep -oE '[[:alnum:]_]*corr=[[:alnum:]_]*' \
+      | grep -E '^corr=[A-Fa-f0-9]{16}$' | cut -d= -f2 | LC_ALL=C tr 'A-F' 'a-f' || true)
   done < <(grep -F "[key=$2]" "$1" || true)
   printf '%s' "$__fm_pc_out"
 }

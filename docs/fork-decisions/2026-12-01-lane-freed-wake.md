@@ -6,5 +6,5 @@ No upstream proposal yet: the second mate's routed-work answers are this fleet's
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| A branch-actor teardown queues one coalesced `check: lane freed:` wake for main when ready ship or scout rows wait and `fm-capacity.sh --admit` admits | `bin/fm-teardown.sh` (`teardown_lane_freed_wake`), `tests/fm-teardown.test.sh`, `docs/task-lifecycle.md`, `docs/supervision-host.md` | same files | carried | f6e4915f |
+| A branch-actor teardown queues one `check: lane freed:` wake, keyed by task, for main when ready ship or scout rows wait and `fm-capacity.sh --admit` admits | `bin/fm-teardown.sh` (`teardown_lane_freed_wake`), `tests/fm-teardown.test.sh`, `docs/task-lifecycle.md`, `docs/supervision-host.md` | same files | carried | f6e4915f |
 | The merged line on the parent channel carries the task's recorded `corr=` tokens | `bin/fm-parent-channel-lib.sh` (`fm_parent_channel_task_corrs`), `bin/fm-merge-outcome-lib.sh` (`fm_merge_outcome_report`), `tests/fm-pr-merge.test.sh`, `docs/secondmate-parent-channel.md` | same files | carried | f6e4915f |

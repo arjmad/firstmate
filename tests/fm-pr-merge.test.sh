@@ -3766,11 +3766,12 @@ test_secondmate_merge_reports_on_the_local_route() {
 }
 
 test_secondmate_merge_line_carries_the_task_corrs() {
-  local case_dir replies url a b c
+  local case_dir replies url a b c d
   url=https://github.com/example/repo/pull/64
   a=0123456789abcdef
   b=fedcba9876543210
   c=00112233445566aa
+  d=abcdefabcdef0123
   case_dir=$(make_home_case secondmate-merge-corrs remote)
   add_gh_mocks "$case_dir" 7777777777777777777777777777777777777777
   : >"$case_dir/gh-axi.log"
@@ -3785,13 +3786,16 @@ test_secondmate_merge_line_carries_the_task_corrs() {
     printf 'working [key=task-x1-docs] [corr=%s] [at=2]: a different task\n' "$c"
     printf 'done [key=task-x2] [corr=%s] [at=3]: another task\n' "$c"
     printf 'working [at=4]: note naming [key=task-x1] [corr=%s] in prose\n' "$c"
-    printf 'working [key=task-x1] [corr=%s] [corr=%s] [at=5]: reposted\n' "$(printf '%s' "$a" | tr 'a-f' 'A-F')" "$b"
+    printf 'working [key=task-x1] [corr=%s] [at=5]: reposted\n' "$(printf '%s' "$a" | tr 'a-f' 'A-F')"
+    # Bare tokens one space apart, plus a longer value and a prefixed token
+    # that are not corr tokens at all.
+    printf 'working [key=task-x1] [at=6]: corr=%s corr=%s xcorr=%s corr=%s0\n' "$b" "$d" "$c" "$c"
   } >"$replies"
 
   FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" \
     >"$case_dir/stdout" 2>"$case_dir/stderr" || fail "secondmate-merge-corrs: merge failed"
 
-  assert_grep "done [key=merged-task-x1] [corr=$a] [corr=$b]: merged task-x1 $url" \
+  assert_grep "done [key=merged-task-x1] [corr=$a] [corr=$b] [corr=$d]: merged task-x1 $url" \
     <(sed -E 's/ \[at=[0-9]+\]//' "$replies") \
     "secondmate-merge-corrs: the merged line did not carry every corr recorded for the task: $(cat "$replies")"
   [ "$(grep 'merged-task-x1' "$replies" | grep -c "$c")" -eq 0 ] \
