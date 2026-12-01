@@ -4971,7 +4971,21 @@ remove_kimi_turnend_auth "$STATE" "$ID" || exit 1
 fm_backend_clear_transition "$BACKEND" "$STATE" "$T" || true
 # Remove the per-task temp root (/tmp/fm-<id>/, incl. its gotmp/) recorded by spawn.
 # Read before the state-file rm below; empty (pre-fix tasks without tasktmp=) is a no-op.
-[ -n "$TASK_TMP" ] && rm -rf "$TASK_TMP"
+# A worker may leave read-only directories in its scratch, which rm -rf cannot
+# empty, so first restore owner rwx on directories, but only inside a validated
+# root: a real directory (not a symlink) this user owns, named fm-<id> for this
+# task. find runs without -L, so a symlink inside the root is never followed,
+# and -exec ... \; chmods each directory before find descends into it.
+teardown_tasktmp_make_removable() { # <task-tmp> <task-id>
+  local root=$1 id=$2
+  [ "${root##*/}" = "fm-$id" ] || return 0
+  [ -d "$root" ] && [ ! -L "$root" ] && [ -O "$root" ] || return 0
+  find "$root" -xdev -type d ! -perm -700 -exec chmod u+rwx {} \; 2>/dev/null || true
+}
+if [ -n "$TASK_TMP" ]; then
+  teardown_tasktmp_make_removable "$TASK_TMP" "$ID"
+  rm -rf "$TASK_TMP"
+fi
 # Retire only this Firstmate home's launch namespace. Its never-reused per-spawn
 # files leave the equal task-id namespace of every other home untouched.
 teardown_launch_home_token() {
