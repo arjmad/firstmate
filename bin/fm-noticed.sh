@@ -88,7 +88,9 @@
 #          it when it is not held yet.
 #          --from names who saw it (a
 #          task id or an agent); one naming nova or sapna is refused, because
-#          Sapna's agents never file into this backlog. A body rewrite takes
+#          Sapna's agents never file into this backlog, unless it is the id of
+#          a worker this home launched (its data/<id>/launch-brief.md), such
+#          as a firstmate ship on the nova repo. A body rewrite takes
 #          bin/fm-captain-hold.sh's per-task control lock, so it never replays
 #          a body a hold or answer just changed.
 # collect  Print the last `Noticed:` and the last `Idea:` line a finished task
@@ -182,6 +184,13 @@ one_line() {  # <name> <value>
 
 valid_slug() {
   [[ $1 =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]
+}
+
+# own_task <id>: the id is a worker firstmate launched from this home. Every
+# ship or scout spawn renders data/<id>/launch-brief.md, which outlives the
+# task's backlog row.
+own_task() {
+  valid_slug "$1" && [ -f "$DATA/$1/launch-brief.md" ]
 }
 
 # One writer at a time, for the rest of the command.
@@ -433,7 +442,8 @@ cmd_file() {
   one_line --why "$why"
   one_line --from "$from"
   [ -z "$evidence" ] || one_line --evidence "$evidence"
-  if [[ $(printf '%s' "$from" | tr '[:upper:]' '[:lower:]') =~ (^|[^a-z])(nova|sapna)([^a-z]|$) ]]; then
+  if ! own_task "$from" \
+    && [[ $(printf '%s' "$from" | tr '[:upper:]' '[:lower:]') =~ (^|[^a-z])(nova|sapna)([^a-z]|$) ]]; then
     refuse "Sapna's agents never file into this backlog (--from $from)"
   fi
   id="$kind-$slug"
