@@ -1135,7 +1135,9 @@ handed_off_outcome() {  # <item> <status-line>
 # When the item's forwarding row (bin/fm-backlog-handoff.sh) is open here, the
 # outcome closes it through bin/fm-tasks-axi.sh `done`, whose close writes the
 # handoff note's reply when one is owed: a done with the PR as its link (the
-# row reads `(merged <date>)`) and the mate's note; a failed one first retitled
+# row reads `(merged <date>)`; a GitLab or Gerrit URL, which tasks-axi does not
+# link, goes on the note and the row reads `(done <date>)`, as every close of
+# one does) and the mate's note; a failed one first retitled
 # `Failed at secondmate <id>: ...` and answered as removed with the note as the
 # reason. Its external hold is lifted after the close, so the row is never
 # ready work and its header ends in the close's verdict. Without a forwarding
