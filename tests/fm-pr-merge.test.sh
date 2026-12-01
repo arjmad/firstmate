@@ -5242,13 +5242,57 @@ test_allow_red_requires_one_separate_name() {
   write_github_red_json "$case_dir" "$head" lint
   set +e
   run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/88 \
-    --allow-red lint --allow-red unit > "$case_dir/stdout" 2> "$case_dir/stderr"
+    --allow-red lint --allow-red lint > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
   set -e
-  expect_code 2 "$rc" "github-allow-red-duplicate: duplicate waiver must be refused"
+  expect_code 2 "$rc" "github-allow-red-duplicate: the same name twice must be refused"
+  assert_grep "names 'lint' twice" "$case_dir/stderr" \
+    "github-allow-red-duplicate: the refusal did not name the repeated check"
   assert_no_grep 'pr merge' "$case_dir/gh.log" \
     "github-allow-red-duplicate: gh pr merge ran for duplicate waivers"
-  pass "fm-pr-merge accepts exactly one separately named red-check waiver"
+  pass "fm-pr-merge takes each red-check waiver as its own separately named argument"
+}
+
+# The captain may waive several red checks for one merge: each is named, and a
+# red check nobody named, a roll-up of the waived ones included, still refuses.
+test_allow_red_waives_each_named_check_and_nothing_else() {
+  local case_dir rc head
+  head=a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2
+
+  case_dir=$(make_case github-allow-red-two-named)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  write_github_rollup_json "$case_dir" "$head" \
+    "$(check_run 'Behavior portable serial 3' COMPLETED FAILURE)" \
+    "$(check_run 'Full suite' COMPLETED FAILURE)" \
+    "$(check_run lint COMPLETED SUCCESS)"
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/89 \
+    --allow-red 'Behavior portable serial 3' --allow-red 'Full suite' \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "github-allow-red-two-named: two named waivers should merge"$'\n'"$(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 89 example/repo --squash
+
+  case_dir=$(make_case github-allow-red-unnamed-rollup)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  write_github_rollup_json "$case_dir" "$head" \
+    "$(check_run 'Behavior portable serial 3' COMPLETED FAILURE)" \
+    "$(check_run 'Full suite' COMPLETED FAILURE)" \
+    "$(check_run unit COMPLETED FAILURE)"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/90 \
+    --allow-red 'Behavior portable serial 3' --allow-red unit \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-allow-red-unnamed-rollup: an unnamed red roll-up must refuse"
+  assert_grep "check 'Full suite' is not green" "$case_dir/stderr" \
+    "github-allow-red-unnamed-rollup: the unnamed red check was not named"
+  assert_no_grep "check 'unit' is not green" "$case_dir/stderr" \
+    "github-allow-red-unnamed-rollup: a named waiver was not applied"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-allow-red-unnamed-rollup: gh pr merge ran with an unwaived red check"
+  pass "fm-pr-merge waives each red check named by its own --allow-red and no other"
 }
 
 test_away_record_permits_any_green_merge_under_away_authority() {
@@ -7055,6 +7099,7 @@ test_allow_red_still_waives_only_the_current_failure
 test_allow_red_is_refused_while_away
 test_quiet_record_keeps_merges_attended
 test_allow_red_requires_one_separate_name
+test_allow_red_waives_each_named_check_and_nothing_else
 test_away_record_permits_any_green_merge_under_away_authority
 test_away_branch_actor_merges_green_under_the_record
 test_attended_branch_merges_its_standing_class
