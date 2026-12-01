@@ -469,8 +469,10 @@ secondmate_remote_posture_drift() {  # <id> <seconds-left>
     < /dev/null 2>/dev/null) || return 0
   [ -n "$rows" ] || return 0
   dir=$(mktemp -d "${TMPDIR:-/tmp}/fm-posture-drift.XXXXXX") || return 0
-  # A tab would split a field in the --postures listing, so strip it here too.
-  printf '%s\n' "$rows" | LC_ALL=C tr -d '\000-\011\013-\037\177' | head -c 65536 > "$dir/projects.md"
+  # A tab would split a field in the --postures listing, so it becomes the
+  # space that separates bracket tokens; other control characters are dropped.
+  printf '%s\n' "$rows" | LC_ALL=C tr '\t' ' ' | LC_ALL=C tr -d '\000-\010\013-\037\177' \
+    | head -c 65536 > "$dir/projects.md"
   secondmate_posture_drift "$id" "$dir"
   rm -rf "$dir"
 }
@@ -791,7 +793,6 @@ secondmate_sync() {
       echo "SECONDMATE_SYNC: secondmate $id: skipped: remote inheritance failed on $remote_host: $(remote_inherit_failure_reason "$inherit_out")"
       converged=0
     fi
-    secondmate_remote_posture_drift "$id" "$(( deadline - $(date +%s) ))"
     if [ "$converged" -eq 1 ] && [ "$nudge_needed" -eq 1 ]; then
       if out=$(FM_HOME="$FM_HOME" FM_ROOT_OVERRIDE="$FM_ROOT" FM_STATE_OVERRIDE="$STATE" \
         "$SCRIPT_DIR/fm-send.sh" "fm-$id" "$REMOTE_SECOND_MATE_NUDGE_MESSAGE" 2>&1); then
@@ -807,6 +808,9 @@ secondmate_sync() {
       echo "NUDGE_SECONDMATES: secondmate $id: send failed: cannot record remote retry marker"
     fi
     fm_lock_release "$remote_lock" || true
+    # Read-only, so it runs after the nudge and outside the lock, on what is
+    # left of this mate's budget.
+    secondmate_remote_posture_drift "$id" "$(( deadline - $(date +%s) ))"
     return 0
   }
 

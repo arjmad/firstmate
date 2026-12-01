@@ -1409,12 +1409,13 @@ write_posture_registries() {  # <primary-data-dir> <secondmate-data-dir>
 - skills [direct-PR +yolo] - same tokens, other order on the far side (added 2026-08-25)
 - here-only [local-only] - registered on the primary alone (added 2026-08-25)
 EOF
-  cat > "$2/projects.md" <<'EOF'
-## Projects
-- skills [+yolo direct-PR] - same tokens, other order (added 2026-08-25)
-- firstmate [direct-PR +yolo] - the stale copy (added 2026-08-25)
-- there-only [no-mistakes] - registered on the secondmate alone (added 2026-08-25)
-EOF
+  # The skills bracket separates its tokens with a tab, which must still read
+  # as the same token set across the remote leg's sanitizer.
+  printf '%s\n' '## Projects' \
+    $'- skills [+yolo\tdirect-PR] - same tokens, other order (added 2026-08-25)' \
+    '- firstmate [direct-PR +yolo] - the stale copy (added 2026-08-25)' \
+    '- there-only [no-mistakes] - registered on the secondmate alone (added 2026-08-25)' \
+    > "$2/projects.md"
 }
 
 assert_one_posture_drift_line() {  # <out> <id> <label>
