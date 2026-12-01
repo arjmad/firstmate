@@ -1120,6 +1120,8 @@ kill -KILL "$stalled_holder" 2>/dev/null || true
 wait "$stalled_holder" 2>/dev/null || true
 expect_code 3 "$stalled_code" "a clear behind a stalled holder exits 3 (saved, not announced)"
 clear=$(printf '%s' "$clear_out" | json_get id)
+pending_incident=$(note_id_of "$(run_inbox "$home" note --alert-key "$key" -- "canary: check failing again")")
+assert_equals "1" "$(wakes_for "$home" "$pending_incident")" "a pending clear whose wait expired keeps a new incident loud"
 run_inbox "$home" announce "$clear" >/dev/null || fail "the repair announce of a clear should succeed"
 run_inbox "$home" drain --ack "$clear" >/dev/null
 fresh=$(note_id_of "$(run_inbox "$home" note --alert-key "$key" -- "canary: check failing")")

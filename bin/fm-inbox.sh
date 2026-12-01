@@ -515,14 +515,23 @@ alert_cleared_epoch() {  # <key>
 }
 
 # Print the note id that opened <key> and return 0 while the key is open: it
-# was opened under a day ago by a note raised after the newest clear.
+# was opened under a day ago by a note raised after the newest clear. A clear
+# note still pending counts as a clear, because its own record can be missing
+# when its bounded lock wait expired; drain --ack records it.
 alert_open_note() {  # <key>
-  local record="$ALERTS_DIR/$1" at first raised now
+  local record="$ALERTS_DIR/$1" at first raised now pending pending_at
   valid_alert_key "$1" && [ -f "$record" ] || return 1
   read -r at first <"$record" || [ -n "${at:-}" ] || return 1
   case "$at" in ''|*[!0-9]*) return 1 ;; esac
   valid_note_id "${first:-}" && raised=$(note_epoch "$first") || return 1
   [ "$raised" -gt "$(alert_cleared_epoch "$1")" ] || return 1
+  for pending in "$INBOX"/*.note; do
+    [ -f "$pending" ] && [ "$(note_header_value "$pending" alert_clear)" = 1 ] \
+      && [ "$(note_header_value "$pending" alert_key)" = "$1" ] || continue
+    pending=${pending##*/}
+    pending_at=$(note_epoch "${pending%.note}") || continue
+    [ "$raised" -gt "$pending_at" ] || return 1
+  done
   now=${FM_INBOX_NOW:-$(date +%s)}
   [ $((now - at)) -lt "$ALERT_OPEN_SECONDS" ] || return 1
   printf '%s\n' "$first"
