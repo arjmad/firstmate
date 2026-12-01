@@ -154,7 +154,7 @@ Where the home runs the host but the attended host lacks one of its parts, `/qui
 
 Claude's `AskUserQuestion` holds main's turn open until the captain answers, so no turn end re-arms supervision and main cannot take a close.
 The captain's rule is that work keeps moving while only the item that needs his answer waits.
-A picker that carries a link is refused in any primary home, because the link cannot be clicked there, and the keeper stays inert for it.
+Unless the session was launched with `FM_ALLOW_QUESTION_TOOL=1`, a picker that carries a link is refused in any primary home, because the link cannot be clicked there, and the keeper stays inert for it.
 So on a Claude primary that runs the attended host, `bin/fm-question-pretool-check.sh` allows the question only for a present captain, and the question keeper keeps the host parked behind it:
 
 - The keeper is an `asyncRewake` PreToolUse hook on the same matcher, so it runs as a child of the session: a host it runs keeps the ancestry that proves the session holds the fleet lock, and Claude holds its exit-2 rewake until the question closes, then delivers it into the same turn.
