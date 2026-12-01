@@ -211,6 +211,52 @@ assert_contains "$repaired" "announced $unannounced_id" "the repair reports the 
 assert_equals "1" "$(count_wakes "$home")" "repairing appends exactly one wake"
 pass "saved-but-unannounced notes are repairable without creating a second note"
 
+# --- a live but stalled wake-queue holder bounds the announce wait ----------
+# A holder that keeps the queue lock (a host stall) must not hold the note's
+# caller past its own timeout: the note stays saved and unannounced, and once
+# the holder is killed the ordinary repair announces it exactly once.
+
+home=$(make_home announce-stalled-holder)
+FM_STATE_OVERRIDE="$home/state" bash -c '
+  . "$1"
+  fm_lock_acquire_wait "$2"
+  printf "ready\n" > "$3"
+  exec sleep 60
+' _ "$ROOT/bin/fm-wake-lib.sh" "$home/state/.wake-queue.lock" "$home/holder.ready" &
+stalled_holder=$!
+i=0
+while [ "$i" -lt 100 ] && [ ! -s "$home/holder.ready" ]; do
+  sleep 0.05
+  i=$((i + 1))
+done
+[ -s "$home/holder.ready" ] \
+  || { kill "$stalled_holder" 2>/dev/null || true; fail "stalled holder never acquired the wake-queue lock"; }
+start=$(date +%s)
+set +e
+stalled_out=$(FM_INBOX_ANNOUNCE_LOCK_TIMEOUT=1 run_inbox "$home" note --json "held queue" 2>"$home/stalled.err")
+stalled_code=$?
+set -e
+elapsed=$(( $(date +%s) - start ))
+[ "$elapsed" -le 6 ] \
+  || { kill -KILL "$stalled_holder" 2>/dev/null || true; fail "a stalled queue holder delayed the note for ${elapsed}s"; }
+expect_code 3 "$stalled_code" "a note whose announce lock wait expires exits 3 (saved, not announced)"
+assert_equals "False" "$(printf '%s' "$stalled_out" | json_get announced)" \
+  "the bounded wait reports the note unannounced"
+assert_contains "$(cat "$home/stalled.err")" "$stalled_holder" \
+  "the bounded wait names the live holder"
+stalled_id=$(printf '%s' "$stalled_out" | json_get id)
+assert_equals "1" "$(count_notes "$home")" "the bounded wait still saved the note"
+assert_equals "0" "$(count_wakes "$home")" "the bounded wait appended no wake"
+kill -KILL "$stalled_holder" 2>/dev/null || true
+wait "$stalled_holder" 2>/dev/null || true
+run_inbox "$home" announce "$stalled_id" >/dev/null \
+  || fail "announce after the holder was killed should reclaim the lock and announce"
+assert_equals "1" "$(count_wakes "$home")" "the killed holder's note is announced exactly once"
+run_inbox "$home" announce "$stalled_id" >/dev/null \
+  || fail "a second announce should be a replay"
+assert_equals "1" "$(count_wakes "$home")" "a repeated announce adds no second wake"
+pass "a stalled wake-queue holder bounds the announce wait without dropping or duplicating the note"
+
 # A note firstmate already acknowledged needs no wake, so neither the repair
 # path nor a request-id replay appends one.
 home=$(make_home announce-acked)
