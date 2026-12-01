@@ -187,7 +187,7 @@ _fm_parent_channel_latest_for_key() {  # <path> <key> <out-var>
   printf -v "$3" '%s' "$__fm_pc_last"
 }
 
-# Every request the mate tied to task <id>, as " [corr=<id>]" tags ready to sit
+# Every request the mate tied to task <id>, as " [corr=<token>]" tags ready to sit
 # after a line's key: each whole corr=<16 hex> token, lower-cased, first-seen
 # order, no repeats, on the lines of <path> that state decision key <id>. The
 # channel is the only place a mate home records which request a child serves,
