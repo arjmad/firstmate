@@ -239,7 +239,7 @@ test_adopted_board_retires_when_its_rows_are_archived() {
 # call is still waiting on the captain, so closing the parent hold the board
 # was handed into must not retire the board under it.
 test_adopted_board_keeps_an_unanswered_card() {
-  local home out artifact
+  local home out artifact archive
   home=$(new_home unanswered-card)
   artifact="$home/board.html"
   printf '%s\n' '<form data-lavish-question="call-h1"></form>' \
@@ -254,6 +254,14 @@ test_adopted_board_keeps_an_unanswered_card() {
   out=$(pe "$home" retire-quiet-boards) || fail "retire-quiet-boards failed: $out"
   registered "$home" lavish-cards || fail "an adopted board was retired while one of its cards names no answered call"
   assert_not_contains "$out" "board-retired: lavish-cards" "a board with an unanswered card"
+
+  # A checklist line naming the card under another archived row is not its row.
+  axi "$home" add other-row "unrelated" --body "notes"
+  axi "$home" "done" other-row --keep 0
+  archive=$(FM_HOME="$home" "$ROOT/bin/fm-tasks-axi.sh" archive-path)
+  printf '  - [x] call-h1-capabilities mentioned in passing\n' >> "$archive"
+  out=$(pe "$home" retire-quiet-boards) || fail "retire-quiet-boards failed: $out"
+  registered "$home" lavish-cards || fail "an indented archive checklist line counted as the card's done row"
 
   # A row for the card that is still open is not an answer either.
   axi "$home" add call-h1-capabilities "second card" --body "The capabilities card."

@@ -1966,7 +1966,7 @@ EOF
 # captain, so the board must not retire under it; an artifact that cannot be
 # read keeps it too. An artifact that declares no card adds no condition.
 board_cards_settled() {  # <artifact>
-  local keys key rc archive
+  local keys key rc archive shown
   [ -f "$1" ] && [ -r "$1" ] || return 1
   rc=0
   keys=$(grep -o 'data-lavish-question="[^"]*"' "$1" 2>/dev/null) || rc=$?
@@ -1980,12 +1980,13 @@ board_cards_settled() {  # <artifact>
     FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-captain-hold.sh" open "$key" --distinguish-absent >/dev/null 2>&1 || rc=$?
     case "$rc" in
       1)
-        [ "$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-tasks-axi.sh" show "$key" 2>/dev/null \
-          | awk '$1 == "state:" { print $2; exit }')" = "done" ] || return 1
+        shown=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-tasks-axi.sh" show "$key" 2>/dev/null) || return 1
+        [ "$(printf '%s\n' "$shown" | awk '$1 == "state:" { print $2; exit }')" = "done" ] || return 1
         ;;
       3)
+        # A top-level row only: an indented checklist line belongs to another row.
         [ -n "$archive" ] && [ -f "$archive" ] && [ -r "$archive" ] || return 1
-        LC_ALL=C awk -v key="$key" '$1 == "-" && $2 ~ /^\[[xX]\]$/ && $3 == key { found = 1 } END { exit !found }' \
+        LC_ALL=C awk -v key="$key" '/^- \[[xX]\] / && $3 == key { found = 1 } END { exit !found }' \
           "$archive" || return 1
         ;;
       *) return 1 ;;
