@@ -275,6 +275,59 @@ test_teardown_skips_gracefully_when_dir_missing() {
   pass "fm-teardown skips gracefully when tasktmp= points to a nonexistent dir"
 }
 
+test_teardown_removes_read_only_tasktmp_without_following_symlinks() {
+  # A worker's scratch can hold directories it made read-only (a copied skills
+  # tree, a Go module cache). Teardown must remove the whole temp root anyway,
+  # while a symlink inside it to a read-only directory outside the root keeps
+  # that outside directory's mode and contents.
+  local id=td-ro-z5
+  local task_tmp="$TMP_ROOT/fm-$id"
+  local outside="$TMP_ROOT/outside-$id"
+  mkdir -p "$task_tmp/home/skills/deep" "$task_tmp/locked" "$outside/keep"
+  printf 'scratch\n' > "$task_tmp/home/skills/deep/file"
+  printf 'precious\n' > "$outside/keep/file"
+  ln -s "$outside" "$task_tmp/home/escape"
+  ln -s "$outside/keep" "$task_tmp/escape-dir"
+  chmod 500 "$outside/keep" "$outside"
+  chmod 500 "$task_tmp/home/skills/deep" "$task_tmp/home/skills"
+  chmod 000 "$task_tmp/locked"
+  local fake rc=0
+  fake=$(make_fake_root "$id" "$task_tmp")
+  FM_HOME="$fake" bash "$fake/bin/fm-teardown.sh" "$id" >"$TMP_ROOT/$id.out" 2>&1 || rc=$?
+  local outside_mode keep_mode
+  outside_mode=$(stat -c %a "$outside" 2>/dev/null || stat -f %Lp "$outside")
+  keep_mode=$(stat -c %a "$outside/keep" 2>/dev/null || stat -f %Lp "$outside/keep")
+  chmod 700 "$outside" "$outside/keep"
+  [ "$rc" -eq 0 ] || fail "teardown exited $rc on a read-only tasktmp: $(cat "$TMP_ROOT/$id.out")"
+  [ ! -e "$task_tmp" ] && [ ! -L "$task_tmp" ] \
+    || fail "teardown left the read-only tasktmp dir behind"
+  [ "$outside_mode" = 500 ] && [ "$keep_mode" = 500 ] \
+    || fail "teardown changed a directory outside the tasktmp through a symlink (modes $outside_mode $keep_mode)"
+  [ "$(cat "$outside/keep/file")" = precious ] \
+    || fail "teardown touched a file outside the tasktmp through a symlink"
+  pass "fm-teardown removes a read-only tasktmp and never follows its symlinks out"
+}
+
+test_teardown_does_not_chmod_unvalidated_tasktmp() {
+  # A tasktmp= value that is not this task's fm-<id> root is not task-owned
+  # scratch, so teardown must not widen its permissions.
+  local id=td-foreign-z6
+  local task_tmp="$TMP_ROOT/someone-else-$id"
+  mkdir -p "$task_tmp/locked"
+  printf 'theirs\n' > "$task_tmp/locked/file"
+  chmod 500 "$task_tmp/locked"
+  local fake
+  fake=$(make_fake_root "$id" "$task_tmp")
+  FM_HOME="$fake" bash "$fake/bin/fm-teardown.sh" "$id" >/dev/null 2>&1 || true
+  local mode
+  mode=$(stat -c %a "$task_tmp/locked" 2>/dev/null || stat -f %Lp "$task_tmp/locked")
+  chmod 700 "$task_tmp/locked" 2>/dev/null || true
+  [ "$mode" = 500 ] || fail "teardown widened permissions under an unvalidated tasktmp (mode $mode)"
+  pass "fm-teardown leaves permissions alone under a tasktmp that is not fm-<id>"
+}
+
 test_teardown_removes_tasktmp_dir
+test_teardown_removes_read_only_tasktmp_without_following_symlinks
+test_teardown_does_not_chmod_unvalidated_tasktmp
 test_teardown_skips_gracefully_without_tasktmp
 test_teardown_skips_gracefully_when_dir_missing
