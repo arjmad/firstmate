@@ -1521,6 +1521,50 @@ EOF
   pass "tmux endpoint liveness is reported per task: alive for a live window, dead for a gone one"
 }
 
+# A remote secondmate's endpoint lives on its own host, so the digest asks that
+# host over fm-on.sh, as fm-crew-state.sh does, rather than reading the
+# recorded remote:<id> window as a local pane. The stubbed ssh (FM_SSH_BIN)
+# prints the remote state; an unreachable host is unknown, never dead.
+test_endpoint_liveness_remote_secondmate() {
+  local rec root home fakebin out state
+  for state in alive dead unreachable; do
+    rec=$(new_world "liveness-remote-$state")
+    IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+    make_fake_toolchain "$fakebin"
+    make_fake_ps_claude "$fakebin"
+    make_fake_tmux "$fakebin" "fm-sess:unrelated"
+    # fm-on.sh sends only a command this checkout tracks.
+    mkdir -p "$root/bin"
+    cp "$ROOT/bin/fm-remote-secondmate-control.sh" "$root/bin/"
+    git -C "$root" add bin/fm-remote-secondmate-control.sh
+    git -C "$root" commit -q -m control
+    printf '%s\n' "window=remote:rsm" "endpoint_task_id=rsm" "kind=secondmate" "mode=secondmate" \
+      "remote_host=remote-mac" "remote_root=/remote/root" "remote_backend=herdr" \
+      "remote_target=fm-remote:w1:p1" > "$home/state/rsm.meta"
+    printf '%s\n' "- rsm - remote test domain (host: remote-mac; root: /remote/root; home: /remote/home; scope: remote testing; projects: alpha; added 2026-08-02)" \
+      > "$home/data/secondmates.md"
+    cat > "$fakebin/fake-ssh" <<'SH'
+#!/usr/bin/env bash
+cat > /dev/null
+case "$FAKE_REMOTE_STATE" in unreachable) exit 255 ;; esac
+printf '%s\n' "$FAKE_REMOTE_STATE"
+SH
+    chmod +x "$fakebin/fake-ssh"
+    out=$(FAKE_REMOTE_STATE=$state FM_SSH_BIN="$fakebin/fake-ssh" \
+      run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+    case "$state" in
+      alive) assert_contains "$out" "endpoint: alive (remote host=remote-mac)" "a live remote secondmate was not reported alive" ;;
+      dead) assert_contains "$out" "endpoint: dead (remote host=remote-mac reports dead)" "a dead remote secondmate was not reported dead" ;;
+      unreachable) assert_contains "$out" "endpoint: unknown-remote (remote host=remote-mac unreachable or endpoint unreadable; not proof of death)" \
+        "an unreachable remote host was not reported unknown" ;;
+    esac
+    assert_not_contains "$out" "endpoint: dead (backend=" "a remote secondmate was read as a local pane"
+  done
+  pass "a remote secondmate's endpoint is read from its host: alive, dead and unreachable are told apart"
+}
+
 test_endpoint_liveness_herdr() {
   local rec root home fakebin out
   rec=$(new_world liveness-herdr)
@@ -3728,6 +3772,7 @@ test_status_tail_line_cap
 test_orphan_status_logs_are_printed
 test_endpoint_liveness_tmux
 test_endpoint_liveness_herdr
+test_endpoint_liveness_remote_secondmate
 test_endpoint_read_death_is_isolated_and_reported
 test_endpoint_read_hang_is_bounded_and_reported
 test_endpoint_bound_rejects_padded_zero
