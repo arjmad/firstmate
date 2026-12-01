@@ -274,6 +274,23 @@ test_adopted_board_keeps_an_unanswered_card() {
   assert_contains "$out" "board-retired: lavish-cards reason=row-closed quiet_days=2 adopted_from=scout-h" \
     "the retirement once the second card's call is answered and archived"
 
+  # A card answered with --release hands its row back open, and that is an answer.
+  printf '%s\n' '<form data-lavish-question="call-r"></form>' > "$home/released.html"
+  printf 'adapter=lavish\nadopted_from=scout-h\nargc=3\nargv:\n%s\npoll\n%s\n' "$BLOCKER" "$home/released.html" \
+    > "$home/state/procevent/lavish-released.source"
+  chmod 600 "$home/state/procevent/lavish-released.source"
+  fm_touch_epoch "$RECENT" "$home/state/procevent/lavish-released.source"
+  axi "$home" add call-r "released card" --body "The card."
+  FM_HOME="$home" "$ROOT/bin/fm-captain-hold.sh" hold call-r --reason "Pick" --kind reversible \
+    --options "Go|Stop" --recommend Go >/dev/null 2>&1 || fail "holding the released card's row failed"
+  out=$(pe "$home" retire-quiet-boards) || fail "retire-quiet-boards failed: $out"
+  registered "$home" lavish-released || fail "an adopted board was retired while its card's call was still held"
+  printf 'Arjun: Go, let the fleet do it\n' > "$home/release.txt"
+  FM_HOME="$home" "$ROOT/bin/fm-captain-hold.sh" answer call-r --decision-file "$home/release.txt" --release \
+    >/dev/null 2>&1 || fail "the released answer failed"
+  out=$(pe "$home" retire-quiet-boards) || fail "retire-quiet-boards failed: $out"
+  registered "$home" lavish-released && fail "an adopted board whose card was answered with --release stayed registered"
+
   # An artifact that cannot be read cannot show its cards are answered.
   printf 'adapter=lavish\nadopted_from=scout-h\nargc=3\nargv:\n%s\npoll\n%s\n' "$BLOCKER" "$home/gone.html" \
     > "$home/state/procevent/lavish-gone.source"

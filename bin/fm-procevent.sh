@@ -172,7 +172,8 @@
 #            line board-link wrote at adoption, read in full; with no such row
 #            the quiet rule alone applies. Rows closing retire the board only
 #            once every card its Lavish artifact keys with data-lavish-question
-#            names a done row too (in the backlog or the Done archive),
+#            names a done row too (in the backlog or the Done archive) or an
+#            unheld row the captain answered with --release,
 #            so a card handed over with no row of its own keeps the board open
 #            when the call it was handed into closes. A worker-owned board, an adopted
 #            board whose task has a record or status log again, and a board
@@ -1980,8 +1981,12 @@ board_cards_settled() {  # <artifact>
     FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-captain-hold.sh" open "$key" --distinguish-absent >/dev/null 2>&1 || rc=$?
     case "$rc" in
       1)
+        # Done, or answered with --release: the unheld row opens with its resolution block.
         shown=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-tasks-axi.sh" show "$key" 2>/dev/null) || return 1
-        [ "$(printf '%s\n' "$shown" | awk '$1 == "state:" { print $2; exit }')" = "done" ] || return 1
+        printf '%s\n' "$shown" | awk '
+          $1 == "state:" && $2 == "done" { settled = 1 }
+          $1 == "body:" && index($0, "body: \"Resolution recorded by fm-captain-hold.\\n") { settled = 1 }
+          END { exit !settled }' || return 1
         ;;
       3)
         # A top-level row only: an indented checklist line belongs to another row.
