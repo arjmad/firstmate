@@ -184,8 +184,8 @@ EOF
     || fail "handoff failed for in-scope items"
   assert_contains "$out" "handed off 2 item(s) to design" "handoff did not report the moved items"
 
-  assert_no_grep 'feat-x' "$HOME_DIR/data/backlog.md" "feat-x was not removed from the main backlog"
-  assert_no_grep 'feat-y' "$HOME_DIR/data/backlog.md" "feat-y was not removed from the main backlog"
+  assert_forwarding_row "$HOME_DIR/data/backlog.md" feat-x design "feat-x stayed in the main backlog as work"
+  assert_forwarding_row "$HOME_DIR/data/backlog.md" feat-y design "feat-y stayed in the main backlog as work"
   assert_grep 'bug-z' "$HOME_DIR/data/backlog.md" "out-of-scope bug-z was wrongly removed"
   assert_grep 'live-task' "$HOME_DIR/data/backlog.md" "in-flight item was wrongly removed"
 

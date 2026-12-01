@@ -123,9 +123,10 @@
 # links, and when the row has a handoff note (request id handoff:<item-id>) with
 # no reply yet it records "Done ..." with the links, or "Removed ..." with the
 # reason. No handoff note, or one already answered, is a silent no-op.
-# `close-handed-off` writes that same reply for a row bin/fm-backlog-handoff.sh
-# moved to a secondmate, from the terminal line the mate's parent channel
-# carries into this home; the watcher runs it every poll (cmd_close_handed_off).
+# `close-handed-off` closes the forwarding row bin/fm-backlog-handoff.sh left for
+# a row it moved to a secondmate, which writes that same reply, from the
+# terminal line the mate's parent channel carries into this home; the watcher
+# runs it every poll (cmd_close_handed_off).
 # `unread` lists the pending notes nobody has acknowledged, oldest first, capped
 # at 10 with a count of the rest; the session-start digest and the bearings
 # snapshot print it so an unacknowledged note keeps resurfacing. It also lists
@@ -1118,42 +1119,58 @@ handed_off_outcome() {  # <item> <status-line>
   printf '%s\037%s\037%s\037%s\n' "$verb" "$pr" "$report" "${text//$'\037'/ }"
 }
 
-# Answer the handoff notes of rows bin/fm-backlog-handoff.sh moved to a
-# secondmate. Such a row closes in the mate's home, which holds no handoff note,
-# so no close here answers it; the mate's parent channel, which this home holds
-# as state/<mate-id>.status (docs/secondmate-parent-channel.md), is what tells
-# this home it ended. For each state/inbox/.handed-off/<item> (holding the mate
-# id) the latest line there naming the item decides, through close-reply:
+# Close the forwarding rows of, and answer the handoff notes of, rows
+# bin/fm-backlog-handoff.sh moved to a secondmate. Such a row closes in the mate's home, so no close here answers it;
+# the mate's parent channel, which this home holds as state/<mate-id>.status
+# (docs/secondmate-parent-channel.md), is what tells this home it ended. For
+# each state/inbox/.handed-off/<item> (holding the mate id) the latest line
+# there naming the item decides:
 #   done [key=merged-<item>]: merged <item> <url>              done, with the PR
 #   done [key=child-outcome-...]: child <item> done: ...        done, scouts only
 #   failed [key=child-outcome-...]: child <item> failed: ...    removed
 #   failed [key=inactive-outcome-...]: ... child=<item> ...     removed
 #   done|failed [key=<item>]: <note>, with no URL on a done     done, or removed
-# A failed line answers as removed with its note as the reason. A ship child's
-# done is not an answer, because no-mistakes publishes it before validation and
-# a PR may never merge; its merged line is. close-reply writes at most one reply per note and the
-# marker goes once its note has a reply, so a re-read or a duplicate mirrored
-# line answers nothing twice. Only lines appended after the move (the marker's
-# second line, a byte offset) and ending in a newline are read. The watcher runs
-# this on every poll.
+# A ship child's done is not an answer, because no-mistakes publishes it before
+# validation and a PR may never merge; its merged line is.
+# When the item's forwarding row (bin/fm-backlog-handoff.sh) is open here, the
+# outcome closes it through bin/fm-tasks-axi.sh `done`, whose close writes the
+# handoff note's reply when one is owed: a done with the PR as its link (the
+# row reads `(merged <date>)`; a GitLab or Gerrit URL, which tasks-axi does not
+# link, goes on the note and the row reads `(done <date>)`, as every close of
+# one does) and the mate's note; a failed one first retitled
+# `Failed at secondmate <id>: ...` and answered as removed with the note as the
+# reason. A failed row stays watched while it is still in the backlog: its
+# record moves past the lines read, and a later merged or done line for the
+# item (a recovered child) restores the handoff title and adds the PR to the
+# closed row. Its external hold is lifted after the close, so the row is never
+# ready work and its header ends in the close's verdict. Without a forwarding
+# row (a move made before them) the outcome answers the note through
+# close-reply. A note keeps one reply, so a requester that spent it at filing
+# follows the forwarding row instead. The marker goes once no forwarding row is
+# left open, held or failed and the note, if any, has a reply, so a re-read or a
+# duplicate mirrored line closes and answers nothing twice. Only lines appended
+# after the move (the marker's second line, a byte offset) and ending in a
+# newline are read. The watcher runs this on every poll.
 cmd_close_handed_off() {
-  local marker item mate offset status chunk line outcome pick note_id how pr report text out failed=0
+  local marker item mate offset status chunk line outcome pick note_id how pr report text out failed=0 fwd
   local -a flags
   [ "$#" -eq 0 ] || die "usage: fm-inbox.sh close-handed-off"
   [ -d "$INBOX/.handed-off" ] || return 0
   load_classify_lib || die "cannot load the status-line readers"
+  load_row_lib || die "cannot load the backlog row readers"
   for marker in "$INBOX/.handed-off"/*; do
     [ -f "$marker" ] && [ ! -L "$marker" ] || continue
     item=${marker##*/}
-    note_id=$(handoff_note_id "$item") || continue
-    if [ -f "$REPLIES/$note_id" ]; then
-      rm -f "$marker"
-      continue
-    fi
     mate=$(sed -n 1p "$marker" | tr -d '\r')
     offset=$(sed -n 2p "$marker" | tr -d '\r')
     case "$mate" in ''|.*|*/*|*[!A-Za-z0-9._-]*) continue ;; esac
     case "$offset" in ''|*[!0-9]*) offset=0 ;; esac
+    note_id=$(handoff_note_id "$item") || note_id=''
+    fwd=$(forwarding_row_state "$item" "$mate")
+    if [ -z "$fwd" ] && handed_off_answered "$note_id"; then
+      rm -f "$marker"
+      continue
+    fi
     status="$STATE/$mate.status"
     [ -f "$status" ] && [ ! -L "$status" ] || continue
     # A channel smaller than the offset was replaced since the move.
@@ -1168,23 +1185,144 @@ cmd_close_handed_off() {
     done < <(printf '%s' "$chunk" | grep -F -- "$item" || true)
     [ -n "$pick" ] || continue
     IFS=$'\037' read -r how pr report text <<<"$pick"
-    flags=()
-    if [ "$how" = "done" ]; then
-      [ -z "$pr" ] || flags+=(--pr "$pr")
-      [ -z "$report" ] || flags+=(--report "$report (as secondmate $mate reported it)")
-      flags+=(--note "secondmate $mate reported it done${text:+: $text}")
+    if [ -n "$fwd" ]; then
+      close_forwarding_row "$item" "$mate" "$fwd" "$how" "$pr" "$report" "$text" || { failed=1; continue; }
+      # A failed row stays watched past the lines just read, so a later merge
+      # (a recovered child) can still update it.
+      if [ "$(forwarding_row_state "$item" "$mate")" = failed ]; then
+        printf '%s\n%s\n' "$mate" "$((offset + $(printf '%s' "$chunk" | wc -c)))" >"$marker" || failed=1
+        continue
+      fi
     else
-      flags+=(--reason "secondmate $mate reported it failed${text:+: $text}")
+      flags=()
+      if [ "$how" = "done" ]; then
+        [ -z "$pr" ] || flags+=(--pr "$pr")
+        [ -z "$report" ] || flags+=(--report "$report (as secondmate $mate reported it)")
+        flags+=(--note "secondmate $mate reported it done${text:+: $text}")
+      else
+        flags+=(--reason "secondmate $mate reported it failed${text:+: $text}")
+      fi
+      if out=$(cmd_close_reply "$item" "$how" "${flags[@]}"); then
+        [ -z "$out" ] || printf '%s\n' "$out"
+      else
+        failed=1
+        continue
+      fi
     fi
-    if out=$(cmd_close_reply "$item" "$how" "${flags[@]}"); then
-      [ -z "$out" ] || printf '%s\n' "$out"
-    else
-      failed=1
-      continue
-    fi
-    [ ! -f "$REPLIES/$note_id" ] || rm -f "$marker"
+    [ -n "$(forwarding_row_state "$item" "$mate")" ] || ! handed_off_answered "$note_id" || rm -f "$marker"
   done
   return "$failed"
+}
+
+load_row_lib() {
+  local lib="$FM_ROOT/bin/fm-backlog-row-lib.sh"
+  command -v fm_backlog_forwarding_row >/dev/null 2>&1 && return 0
+  [ -r "$lib" ] || return 1
+  # shellcheck source=bin/fm-backlog-row-lib.sh
+  . "$lib"
+}
+
+# Whether a handed-off item's note needs nothing more: it has none, or its
+# reply is written.
+handed_off_answered() {  # <note-id-or-empty>
+  [ -z "$1" ] || [ -f "$REPLIES/$1" ]
+}
+
+# `open` when <item>'s forwarding row for <mate> is open in this home's
+# backlog, `held` when it is closed but still carries its hold, `failed` when
+# it closed as failed and is still in the backlog, else nothing.
+forwarding_row_state() {  # <item> <mate>
+  local row
+  row=$(fm_backlog_forwarding_row "$DATA/backlog.md" "$1") || return 0
+  [ "${row%% *}" = "$2" ] || return 0
+  case "$row" in
+    *' open '*) printf 'open' ;;
+    *' done held') printf 'held' ;;
+    *' done unheld')
+      ! grep -qF -- "- [x] $1 - Failed at secondmate $2: " "$DATA/backlog.md" || printf 'failed'
+      ;;
+  esac
+}
+
+# Run this home's bin/fm-tasks-axi.sh, quietly; stderr comes back on failure.
+forwarding_tasks_axi() {
+  local out
+  if out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA"       FM_CONFIG_OVERRIDE="$CONFIG" "$FM_ROOT/bin/fm-tasks-axi.sh" "$@" 2>&1 </dev/null); then
+    return 0
+  fi
+  printf 'fm-inbox: %s %s: %s\n' "$1" "${2:-}" "$(printf '%s\n' "$out" | head -n 3 | tr '\n' ' ')" >&2
+  return 1
+}
+
+# <item>'s full title, decoded; fails when it cannot be read, so a caller
+# retries on the next poll rather than closing a row it could not retitle.
+forwarding_row_title() {  # <item>
+  local title
+  title=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
+      FM_CONFIG_OVERRIDE="$CONFIG" "$FM_ROOT/bin/fm-tasks-axi.sh" show "$1" --full 2>/dev/null </dev/null \
+    | sed -n 's/^  title: //p' | head -n 1)
+  case "$title" in '"'*) title=$(printf '%s' "$title" | jq -r . 2>/dev/null) || title='' ;; esac
+  [ -n "$title" ] || return 1
+  printf '%s\n' "$title"
+}
+
+# Close <item>'s forwarding row as done, with the mate's PR as its link.
+close_forwarding_done() {  # <item> <mate> <pr> <report> <text>
+  local item=$1 mate=$2 pr=$3 report=$4 text=$5 note label
+  local -a args
+  note="secondmate $mate reported it done${text:+: $text}${report:+; report: $report in its home}"
+  # tasks-axi links only GitHub and Forgejo PRs; bin/fm-backlog-transition-lib.sh
+  # owns which other URLs go on the row as a note instead.
+  if [ -n "$pr" ] && label=$(. "$FM_ROOT/bin/fm-backlog-transition-lib.sh" && fm_backlog_pr_note_label "$pr"); then
+    note="$note; $label $pr"
+    pr=''
+  fi
+  args=("done" "$item" --no-prune --note "$note")
+  [ -z "$pr" ] || args+=(--pr "$pr")
+  forwarding_tasks_axi "${args[@]}"
+}
+
+# Close <item>'s forwarding row from the mate's outcome, as the
+# cmd_close_handed_off header says. <state> is forwarding_row_state's.
+close_forwarding_row() {  # <item> <mate> <state> <done|removed> <pr> <report> <text>
+  local item=$1 mate=$2 state=$3 how=$4 pr=$5 report=$6 text=$7 title
+  local prefix="Handed off to secondmate $mate: " failed_prefix="Failed at secondmate $mate: "
+  if [ "$state" = failed ]; then
+    # A merge after a failure (a recovered child): done on the closed row adds
+    # its PR and note without reopening it, then the handoff title comes back.
+    # The title goes last, so a failure in either step leaves the row failed
+    # and retried; a header already merged is not closed twice.
+    [ "$how" = "done" ] || return 0
+    title=$(forwarding_row_title "$item") || return 1
+    if ! grep -qE -- "^- \[x\] $item - .*\(merged [^()]*\)[[:space:]]*$" "$DATA/backlog.md"; then
+      close_forwarding_done "$item" "$mate" "$pr" "$report" "$text" || return 1
+    fi
+    case "$title" in
+      "$failed_prefix"*)
+        forwarding_tasks_axi update "$item" --title "$prefix${title#"$failed_prefix"}" || return 1
+        ;;
+    esac
+    return 0
+  fi
+  if [ "$state" = open ]; then
+    if [ "$how" = "done" ]; then
+      close_forwarding_done "$item" "$mate" "$pr" "$report" "$text" || return 1
+    else
+      title=$(forwarding_row_title "$item") || return 1
+      # Retitle before the close, and only a title still carrying the handoff
+      # prefix, so a retry after a failed close never stacks a second prefix.
+      case "$title" in
+        "$prefix"*)
+          forwarding_tasks_axi update "$item" --title "$failed_prefix${title#"$prefix"}" || return 1
+          ;;
+      esac
+      (
+        export FM_HANDOFF_CLOSE_REPLY=removed
+        forwarding_tasks_axi "done" "$item" --no-prune --note "secondmate $mate reported it failed${text:+: $text}"
+      ) || return 1
+    fi
+  fi
+  forwarding_tasks_axi unhold "$item"
 }
 
 cmd_receipts() {

@@ -76,6 +76,28 @@
 # or undeletable stale marker is reported and ignored by later resumes and
 # handoffs, so wake-state cleanup neither suppresses a new wake nor fails a
 # completed remote handoff.
+#
+# Forwarding rows (fork patch,
+# docs/fork-decisions/2026-12-01-handoff-forwarding-row.md). A requester that
+# follows the source row, such as Jade's my_handoffs reading the
+# `jade-request: <id>` body line, would lose the row when it moves. So every
+# handed-off row leaves a forwarding row under the same id in this home's
+# backlog: its title opens `Handed off to secondmate <id>: `, its body holds the
+# `Handed off to: <id>` line bin/fm-backlog-row-lib.sh defines, every
+# `<name>-request: <id>` line the moved row carried, and `Owner: fleet`, and it
+# is held `external` with no back-on date, so it is never ready work.
+# The work's own body, deps, and Due, Batch, Asked and Covers lines stay only
+# on the moved row, so closing the forwarding row fires none of their actions.
+# It is built from the moved copy (the secondmate backlog, or the remote
+# outbox before delivery), so a rerun or --resume-pending after an interrupted
+# handoff rebuilds a missing one; a remote outbox is not delivered until its
+# forwarding rows exist. A key whose forwarding row names the same secondmate
+# is reported as already handed off, even after the mate's copy has left its
+# backlog; one naming another secondmate refuses, so a forwarding row is never
+# moved or handed on. Each handed-off key is also recorded under
+# state/inbox/.handed-off/ (mark_handed_off), and bin/fm-inbox.sh
+# close-handed-off closes the forwarding row from the secondmate's terminal
+# line, with its PR link.
 # Usage: fm-backlog-handoff.sh <secondmate-id> <item-key>...
 #        fm-backlog-handoff.sh --resume-pending
 set -eu
@@ -101,6 +123,8 @@ MAIN_BACKLOG="$DATA/backlog.md"
 . "$SCRIPT_DIR/fm-public-followup-lib.sh"
 # shellcheck source=bin/fm-pending-reply-lib.sh
 . "$SCRIPT_DIR/fm-pending-reply-lib.sh"
+# shellcheck source=bin/fm-backlog-row-lib.sh
+. "$SCRIPT_DIR/fm-backlog-row-lib.sh"
 
 RECEIVER_WAKE_MESSAGE='New routed work is in your backlog. Run bin/fm-session-start.sh now, then act on the routed task.'
 
@@ -634,6 +658,13 @@ remote_deliver_outbox() { # <secondmate-id> <outbox-path>
     echo "error: pending outbox is unavailable or unsafe: $outbox" >&2
     return 1
   }
+  # Forwarding rows come first, so no delivery leaves this home without them.
+  local -a outbox_ids
+  mapfile -t outbox_ids < <(backlog_file_ids "$outbox")
+  if [ "${#outbox_ids[@]}" -gt 0 ] && ! ensure_forwarding_rows "$id" "$outbox" "${outbox_ids[@]}"; then
+    echo "error: forwarding rows for the handoff to $id could not be written; outbox preserved at $outbox" >&2
+    return 1
+  fi
   snapshot=$(
     umask 077
     mktemp "${TMPDIR:-/tmp}/fm-handoff-payload.XXXXXX"
@@ -737,23 +768,124 @@ remote_deliver_outbox() { # <secondmate-id> <outbox-path>
   printf '%s\n' "$receive_out"
 }
 
-# A moved row a fleet handoff filed (request id handoff:<key>) closes in the
-# secondmate's home, whose inbox holds no handoff note, so its close writes no
-# reply. Record the move under state/inbox/.handed-off/ so bin/fm-inbox.sh
-# unread does not report the row as closed with its sender unanswered, and so
-# fm-inbox.sh close-handed-off answers it from the mate's terminal line. The
-# second line is the size of this home's copy of the mate's channel at the move,
-# so a line an earlier task with the same key left there answers nothing.
-mark_handed_off() { # <secondmate-id> <keys...>
-  local id=$1 key offset=0
-  shift
+# A moved row closes in the secondmate's home, so neither its forwarding row
+# nor a handoff note (request id handoff:<key>) it answers closes here on its
+# own. Record the move under state/inbox/.handed-off/ so bin/fm-inbox.sh
+# close-handed-off closes the forwarding row and answers the note from the
+# mate's terminal line, and so fm-inbox.sh unread does not report the row as
+# closed with its sender unanswered. The second line is the size of this home's
+# copy of the mate's channel at the move, so a line an earlier task with the
+# same key left there answers nothing. A rerun keeps a record that already
+# names this secondmate; a new forwarding row passes `new` and always gets a
+# fresh one, so an older task's record with the same key never tracks it.
+mark_handed_off() { # <secondmate-id> <new|keep> <keys...>
+  local id=$1 mode=$2 key offset=0 marker
+  shift 2
   [ ! -f "$STATE/$id.status" ] || offset=$(wc -c < "$STATE/$id.status" | tr -d ' ') || offset=0
   for key in "$@"; do
-    [ -f "$STATE/inbox/.requests/handoff:$key" ] || continue
+    marker="$STATE/inbox/.handed-off/$key"
+    [ "$mode" = new ] || [ ! -f "$marker" ] || [ "$(sed -n 1p "$marker" 2>/dev/null)" != "$id" ] || continue
     mkdir -p "$STATE/inbox/.handed-off" 2>/dev/null \
       && printf '%s\n%s\n' "$id" "${offset:-0}" > "$STATE/inbox/.handed-off/$key" 2>/dev/null \
-      || echo "warning: could not record that handoff $key moved to $id; fm-inbox.sh unread may list it as unanswered" >&2
+      || echo "warning: could not record that $key moved to $id; its forwarding row will not close on its own" >&2
   done
+}
+
+# One `<field>: <value>` from `tasks-axi show` output, with a quoted value
+# decoded; `-` (none) prints nothing.
+show_field() { # <show-output> <field>
+  local value
+  value=$(printf '%s\n' "$1" | sed -n "s/^  $2: //p" | head -n 1)
+  case "$value" in
+  '"'*) value=$(printf '%s' "$value" | jq -r . 2>/dev/null) || return 1 ;;
+  esac
+  [ "$value" = - ] || printf '%s' "$value"
+}
+
+# Leave the forwarding row the script header describes for one handed-off key,
+# built from the moved copy in <moved-file>, then record the key as handed off.
+# Converges: an existing forwarding row for the same secondmate is only re-held
+# when it is found open and unheld (a closed one is left as it is), a key whose
+# moved copy is already
+# closed gets none, and a key this home still holds as ordinary work (an
+# interrupted remote move the duplicate cleanup has not removed) gets none,
+# with a warning, because that row still stands for the work here.
+ensure_forwarding_row() { # <secondmate-id> <moved-file> <key>
+  local id=$1 moved=$2 key=$3 fwd mate show title kind repo body requests stage
+  local -a add_flags
+  if fwd=$(fm_backlog_forwarding_row "$MAIN_BACKLOG" "$key"); then
+    read -r mate _ <<<"$fwd"
+    [ "$mate" = "$id" ] || {
+      echo "error: $key is already handed off to secondmate $mate" >&2
+      return 1
+    }
+    case "$fwd" in
+    *' done unheld') return 0 ;;
+    *' open unheld')
+      tasks-axi hold "$key" --kind external --reason "handed off to secondmate $id, closes when it reports the outcome" \
+        --file "$MAIN_BACKLOG" --backend markdown >/dev/null 2>&1 || {
+        echo "error: forwarding row $key could not be held" >&2
+        return 1
+      }
+      ;;
+    esac
+    mark_handed_off "$id" keep "$key"
+    return 0
+  fi
+  if backlog_key_section "$MAIN_BACKLOG" "$key" >/dev/null 2>&1; then
+    echo "warning: $key is still ordinary work in $MAIN_BACKLOG; no forwarding row was written" >&2
+    return 0
+  fi
+  show=$(tasks-axi show "$key" --full --file "$moved" --backend markdown 2>/dev/null) || {
+    echo "error: the moved copy of $key could not be read from $moved; no forwarding row was written" >&2
+    return 1
+  }
+  [ "$(show_field "$show" state)" != "done" ] || return 0
+  title=$(show_field "$show" title) || return 1
+  kind=$(show_field "$show" kind) || return 1
+  repo=$(show_field "$show" repo) || return 1
+  body=$(show_field "$show" body) || return 1
+  requests=$(printf '%s\n' "$body" | grep -E '^`?[a-z][a-z0-9-]*-request: ' || true)
+  # Build the row already held in a scratch backlog, then move it in whole, so
+  # this home never holds it unheld.
+  stage=$(
+    umask 077
+    mktemp -d "${TMPDIR:-/tmp}/fm-handoff-forward.XXXXXX"
+  ) || return 1
+  seed_backlog_scaffold "$stage/backlog.md"
+  {
+    printf 'Handed off to: %s\n' "$id"
+    [ -z "$requests" ] || printf '%s\n' "$requests"
+    printf '\nOwner: fleet\n'
+  } >"$stage/body"
+  add_flags=(--body-file "$stage/body")
+  [ -z "$kind" ] || add_flags+=(--kind "$kind")
+  [ -z "$repo" ] || add_flags+=(--repo "$repo")
+  if ! tasks-axi add "$key" "Handed off to secondmate $id: $title" "${add_flags[@]}" \
+    --file "$stage/backlog.md" --backend markdown >/dev/null 2>&1 ||
+    ! tasks-axi hold "$key" --kind external --reason "handed off to secondmate $id, closes when it reports the outcome" \
+      --file "$stage/backlog.md" --backend markdown >/dev/null 2>&1 ||
+    ! tasks-axi mv "$key" --file "$stage/backlog.md" --to "$MAIN_BACKLOG" --backend markdown >/dev/null 2>&1; then
+    rm -rf -- "$stage"
+    echo "error: forwarding row $key could not be written to $MAIN_BACKLOG" >&2
+    return 1
+  fi
+  rm -rf -- "$stage"
+  mark_handed_off "$id" new "$key"
+}
+
+ensure_forwarding_rows() { # <secondmate-id> <moved-file> <keys...>
+  local id=$1 moved=$2 key failed=0
+  shift 2
+  for key in "$@"; do
+    ensure_forwarding_row "$id" "$moved" "$key" || failed=1
+  done
+  return "$failed"
+}
+
+# The item ids a backlog-format file holds, one per line.
+backlog_file_ids() { # <path>
+  awk '/^- \[[ x]\] / { rest = $0; sub(/^- \[[ x]\] +/, "", rest); sub(/[ \t].*/, "", rest); print rest }' "$1"
 }
 
 remove_interrupted_source_duplicates() { # <outbox> <keys...>
@@ -764,6 +896,8 @@ remove_interrupted_source_duplicates() { # <outbox> <keys...>
     progress=0
     for key in "$@"; do
       backlog_key_section "$outbox" "$key" >/dev/null 2>&1 || continue
+      # A forwarding row is this handoff's own record, never a duplicate.
+      ! fm_backlog_forwarding_row "$MAIN_BACKLOG" "$key" >/dev/null || continue
       if backlog_key_section "$MAIN_BACKLOG" "$key" >/dev/null 2>&1; then
         remaining=$((remaining + 1))
         if tasks-axi rm "$key" --file "$MAIN_BACKLOG" --backend markdown >/dev/null 2>&1; then
@@ -782,8 +916,8 @@ remove_interrupted_source_duplicates() { # <outbox> <keys...>
 }
 
 remote_handoff() { # <secondmate-id> <keys...>
-  local id=$1 outbox section main_section out_section key mv_out
-  local -a requested to_move already missing in_flight done_items not_queued
+  local id=$1 outbox section main_section out_section key mv_out fwd
+  local -a requested to_move already missing in_flight done_items not_queued forwarded other_mate
   shift
   requested=("$@")
   outbox="$DATA/handoff/$id.outbox.md"
@@ -805,8 +939,14 @@ remote_handoff() { # <secondmate-id> <keys...>
   in_flight=()
   done_items=()
   not_queued=()
+  forwarded=()
+  other_mate=()
   for key in "${requested[@]}"; do
     out_section=$(backlog_key_section "$outbox" "$key" 2>/dev/null || true)
+    if [ -z "$out_section" ] && fwd=$(fm_backlog_forwarding_row "$MAIN_BACKLOG" "$key"); then
+      if [ "${fwd%% *}" = "$id" ]; then forwarded+=("$key"); else other_mate+=("$key (${fwd%% *})"); fi
+      continue
+    fi
     main_section=$(backlog_key_section "$MAIN_BACKLOG" "$key" 2>/dev/null || true)
     if [ -n "$out_section" ]; then
       [ "$out_section" = '## Queued' ] || not_queued+=("$key")
@@ -822,13 +962,18 @@ remote_handoff() { # <secondmate-id> <keys...>
     esac
   done
   if [ "${#in_flight[@]}" -gt 0 ] || [ "${#done_items[@]}" -gt 0 ] ||
-    [ "${#not_queued[@]}" -gt 0 ] || [ "${#missing[@]}" -gt 0 ]; then
+    [ "${#not_queued[@]}" -gt 0 ] || [ "${#missing[@]}" -gt 0 ] || [ "${#other_mate[@]}" -gt 0 ]; then
+    [ "${#other_mate[@]}" -eq 0 ] || echo "error: refusing to hand on forwarding rows of another secondmate: ${other_mate[*]}" >&2
     [ "${#in_flight[@]}" -eq 0 ] || echo "error: refusing to hand off in-flight backlog items: ${in_flight[*]}" >&2
     [ "${#done_items[@]}" -eq 0 ] || echo "error: refusing to hand off Done backlog items: ${done_items[*]}" >&2
     [ "${#not_queued[@]}" -eq 0 ] || echo "error: refusing to hand off non-Queued outbox or backlog items: ${not_queued[*]}" >&2
     [ "${#missing[@]}" -eq 0 ] || echo "error: no backlog or pending outbox item matched: ${missing[*]}" >&2
     echo "       nothing new was staged." >&2
     return 1
+  fi
+  if [ "${#to_move[@]}" -eq 0 ] && [ "${#already[@]}" -eq 0 ]; then
+    echo "nothing to move: ${forwarded[*]} already handed off to $id (forwarding row present)"
+    return 0
   fi
   for key in "${to_move[@]+"${to_move[@]}"}"; do
     while IFS= read -r line; do
@@ -861,9 +1006,10 @@ remote_handoff() { # <secondmate-id> <keys...>
   # deleting only duplicates that tasks-axi itself confirms are dependency-safe.
   remove_interrupted_source_duplicates "$outbox" "${requested[@]}" || return 1
   remote_deliver_outbox "$id" "$outbox" || return 1
-  mark_handed_off "$id" "${requested[@]}"
-  echo "handed off ${#requested[@]} item(s) to remote secondmate $id: ${requested[*]}"
+  local -a delivered=(${to_move[@]+"${to_move[@]}"} ${already[@]+"${already[@]}"})
+  echo "handed off ${#delivered[@]} item(s) to remote secondmate $id: ${delivered[*]}"
   [ "${#already[@]}" -eq 0 ] || echo "  already staged (recovered): ${already[*]}"
+  [ "${#forwarded[@]}" -eq 0 ] || echo "  already handed off (forwarding row present): ${forwarded[*]}"
   warn_stale_public_commitments "$id" "${requested[@]}"
 }
 
@@ -985,9 +1131,13 @@ MISSING=()
 IN_FLIGHT=()
 DONE=()
 NOT_QUEUED=()
+FORWARDED=()
+OTHER_MATE=()
 for key in "$@"; do
   if backlog_key_section "$SUB_BACKLOG" "$key" >/dev/null; then
     ALREADY+=("$key")
+  elif FWD=$(fm_backlog_forwarding_row "$MAIN_BACKLOG" "$key"); then
+    if [ "${FWD%% *}" = "$ID" ]; then FORWARDED+=("$key"); else OTHER_MATE+=("$key (${FWD%% *})"); fi
   elif section=$(backlog_key_section "$MAIN_BACKLOG" "$key"); then
     case "$section" in
     "## Queued") TO_MOVE+=("$key") ;;
@@ -1001,6 +1151,10 @@ for key in "$@"; do
 done
 
 FAILED=0
+if [ "${#OTHER_MATE[@]}" -gt 0 ]; then
+  echo "error: refusing to hand on forwarding rows of another secondmate: ${OTHER_MATE[*]}" >&2
+  FAILED=1
+fi
 if [ "${#IN_FLIGHT[@]}" -gt 0 ]; then
   echo "error: refusing to hand off in-flight backlog items: ${IN_FLIGHT[*]}" >&2
   FAILED=1
@@ -1036,9 +1190,13 @@ if [ "${#TO_MOVE[@]}" -eq 0 ]; then
     exit 1
     ;;
   esac
-  echo "nothing to move: ${ALREADY[*]:-no keys} already present in $SUB_BACKLOG"
+  [ "${#ALREADY[@]}" -eq 0 ] || echo "nothing to move: ${ALREADY[*]} already present in $SUB_BACKLOG"
+  [ "${#FORWARDED[@]}" -eq 0 ] || echo "nothing to move: ${FORWARDED[*]} already handed off to $ID (forwarding row present)"
+  # Rebuild a forwarding row an interrupted run did not finish.
+  FORWARD_FAILED=0
+  ensure_forwarding_rows "$ID" "$SUB_BACKLOG" "$@" || FORWARD_FAILED=1
   wake_pending_secondmate_receiver "$ID" || exit 1
-  exit 0
+  exit "$FORWARD_FAILED"
 fi
 
 FAILED=0
@@ -1111,7 +1269,8 @@ if ! MV_OUT=$(tasks-axi mv "${TO_MOVE[@]}" --file "$MAIN_BACKLOG" --to "$SUB_BAC
   exit 1
 fi
 
-mark_handed_off "$ID" "${TO_MOVE[@]}"
+FORWARD_FAILED=0
+ensure_forwarding_rows "$ID" "$SUB_BACKLOG" "$@" || FORWARD_FAILED=1
 echo "handed off ${#TO_MOVE[@]} item(s) to $ID: ${TO_MOVE[*]}"
 echo "  into $SUB_BACKLOG"
 receiver_wake_promote_prepared "$ID" "$REQUESTED_BATCH" || {
@@ -1122,4 +1281,11 @@ wake_pending_secondmate_receiver "$ID" || exit 1
 if [ "${#ALREADY[@]}" -gt 0 ]; then
   echo "  already present (skipped): ${ALREADY[*]}"
 fi
+if [ "${#FORWARDED[@]}" -gt 0 ]; then
+  echo "  already handed off (forwarding row present): ${FORWARDED[*]}"
+fi
 warn_stale_public_commitments "$ID" "${TO_MOVE[@]}"
+if [ "$FORWARD_FAILED" -ne 0 ]; then
+  echo "error: the work moved, but a forwarding row is missing; rerun this handoff to write it" >&2
+  exit 1
+fi

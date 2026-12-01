@@ -130,6 +130,238 @@ EOF
   pass "a routed handoff wakes once and a successful rerun stays idempotent"
 }
 
+# Run this home's fm-inbox.sh against a fixture home.
+run_home_inbox() { # <home> <args...>
+  local home=$1
+  shift
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-inbox.sh" "$@"
+}
+
+# A Jade row: she follows it by its `jade-request:` line, and her one reply was
+# spent at filing, so no handoff:<key> note is owed. Handing it to a secondmate
+# keeps a forwarding row she still finds, and the mate's merged line closes it
+# with the PR, its header ending in the verdict her reader parses.
+test_forwarding_row_closes_with_the_mates_merged_pr() {
+  local home="$TMP_ROOT/fwd-done-main" sub="$TMP_ROOT/fwd-done-sub" out show before
+  setup_homes "$home" "$sub"
+  fm_test_tasks_toml "$home/.tasks.toml"
+  cat > "$home/data/backlog.md" <<'EOF'
+## In flight
+
+## Queued
+- [ ] jade-item - build the Jade ask (repo: business) (kind: ship) (since 2026-11-27)
+  Spec detail for the mate.
+  Spec filler one, long enough that the request line sits past a short read.
+  Spec filler two, long enough that the request line sits past a short read.
+  Spec filler three, long enough that the request line sits past a short read.
+  Spec filler four, long enough that the request line sits past a short read.
+  Spec filler five, long enough that the request line sits past a short read.
+  Spec filler six, long enough that the request line sits past a short read.
+  Spec filler seven, long enough that the request line sits past a short read.
+  jade-request: handoff-R-1127-01
+  Batch: place:office
+
+  Owner: fleet
+
+## Done
+EOF
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design jade-item 2>&1) \
+    || fail "handoff of a Jade row failed: $out"
+  assert_forwarding_row "$home/data/backlog.md" jade-item design "the handoff left no forwarding row"
+  show=$(tasks-axi show jade-item --file "$home/data/backlog.md" --backend markdown)
+  assert_contains "$show" 'jade-request: handoff-R-1127-01' "the forwarding row lost the request id its follower reads"
+  assert_contains "$show" 'Handed off to secondmate design: build the Jade ask' "the forwarding row's title does not name the secondmate"
+  assert_not_contains "$show" 'Spec detail' "the forwarding row copied the work's body"
+  assert_not_contains "$show" 'Batch:' "the forwarding row kept a field whose actions belong to the work"
+  assert_grep 'Spec detail for the mate.' "$sub/data/backlog.md" "the work did not reach the secondmate"
+  [ "$(head -n 1 "$home/state/inbox/.handed-off/jade-item" 2>/dev/null)" = design ] \
+    || fail "the handoff did not record where the row went"
+
+  printf 'working [at=1794600000]: started jade-item\n' >> "$home/state/design.status"
+  before=$(cat "$home/data/backlog.md")
+  run_home_inbox "$home" close-handed-off >/dev/null 2>&1 || fail "close-handed-off failed with no outcome yet"
+  [ "$before" = "$(cat "$home/data/backlog.md")" ] || fail "a nonterminal line changed the forwarding row"
+
+  printf 'done [key=merged-jade-item] [at=1794600200]: merged jade-item https://github.com/o/business/pull/1002\n' \
+    >> "$home/state/design.status"
+  out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed: $out"
+  grep -Eq '^- \[x\] jade-item - Handed off to secondmate design: .*https://github\.com/o/business/pull/1002.* \(merged [0-9-]+\)$' \
+    "$home/data/backlog.md" \
+    || fail "the merged line did not close the forwarding row with its PR and a trailing verdict: $(grep -F jade-item "$home/data/backlog.md")"
+  assert_contains "$(tasks-axi show jade-item --file "$home/data/backlog.md" --backend markdown)" \
+    'secondmate design reported it done' "the closed row does not say who reported it"
+  [ ! -e "$home/state/inbox/.handed-off/jade-item" ] || fail "a closed forwarding row kept its handed-off record"
+  before=$(cat "$home/data/backlog.md")
+  printf 'done [key=merged-jade-item] [at=1794600300]: merged jade-item https://github.com/o/business/pull/1002\n' \
+    >> "$home/state/design.status"
+  run_home_inbox "$home" close-handed-off >/dev/null 2>&1 || fail "a re-read failed"
+  [ "$before" = "$(cat "$home/data/backlog.md")" ] || fail "a duplicate merged line changed the closed row"
+  pass "a forwarding row closes with the secondmate's merged PR"
+}
+
+# A failed outcome closes the forwarding row as failed, not as delivered work,
+# and the owed handoff note still gets its one reply through the close.
+test_forwarding_row_closes_as_failed() {
+  local home="$TMP_ROOT/fwd-failed-main" sub="$TMP_ROOT/fwd-failed-sub" out nid receipts before stub
+  setup_homes "$home" "$sub"
+  fm_test_tasks_toml "$home/.tasks.toml"
+  cat > "$home/data/backlog.md" <<'EOF'
+## In flight
+
+## Queued
+- [ ] fail-item - try the risky fix on the long-titled path that runs well past eighty characters of title text (repo: alpha) (kind: ship) (since 2026-11-27)
+  The detail.
+
+## Done
+EOF
+  nid=$(run_home_inbox "$home" note --request-id handoff:fail-item --json "[claude] handoff fail-item: try it" \
+    | jq -r .id)
+  run_home_inbox "$home" drain --ack "$nid" >/dev/null
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design fail-item 2>&1) \
+    || fail "handoff failed: $out"
+  assert_forwarding_row "$home/data/backlog.md" fail-item design "the handoff left no forwarding row"
+  printf 'failed [key=fail-item] [at=1794600200]: the API refused the token\n' >> "$home/state/design.status"
+  out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed: $out"
+  grep -Eq '^- \[x\] fail-item - Failed at secondmate design: try the risky fix on the long-titled path that runs well past eighty characters of title text .*\(done [0-9-]+\)$' \
+    "$home/data/backlog.md" \
+    || fail "the failed line did not close the row as failed: $(grep -F fail-item "$home/data/backlog.md")"
+  receipts=$(run_home_inbox "$home" receipts --all-replies)
+  assert_contains "$receipts" 'Reason: secondmate design reported it failed: the API refused the token' \
+    "the owed handoff note was not answered as removed with the failure"
+  [ -e "$home/state/inbox/.handed-off/fail-item" ] || fail "a failed row stopped being watched"
+  before=$(cat "$home/data/backlog.md")
+  run_home_inbox "$home" close-handed-off >/dev/null 2>&1 || fail "a re-read of the failure failed"
+  [ "$before" = "$(cat "$home/data/backlog.md")" ] || fail "a re-read of the failed line changed the row"
+
+  # The mate recovers the child, and its PR merges after all.
+  printf 'done [key=merged-fail-item] [at=1794600400]: merged fail-item https://github.com/o/r/pull/11\n' \
+    >> "$home/state/design.status"
+  # The title restore fails once: the merge still lands, the row stays watched,
+  # and the retry restores the title without closing it twice.
+  stub="$TMP_ROOT/fwd-failed-stub"
+  mkdir -p "$stub"
+  # shellcheck disable=SC2016 # the stub's own shell expands these
+  printf '#!/usr/bin/env bash\n[ "${1:-}" != update ] || exit 1\nexec %q "$@"\n' "$(command -v tasks-axi)" > "$stub/tasks-axi"
+  chmod +x "$stub/tasks-axi"
+  if PATH="$stub:$PATH" run_home_inbox "$home" close-handed-off >/dev/null 2>&1; then
+    fail "a failed title restore was not reported"
+  fi
+  grep -Eq '^- \[x\] fail-item - Failed at secondmate design: .*https://github\.com/o/r/pull/11.* \(merged [0-9-]+\)$' \
+    "$home/data/backlog.md" \
+    || fail "the merge did not land before the title restore: $(grep -F fail-item "$home/data/backlog.md")"
+  [ -e "$home/state/inbox/.handed-off/fail-item" ] || fail "a failed title restore stopped the watch"
+  out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed on the later merge: $out"
+  [ "$(grep -c 'secondmate design reported it done' "$home/data/backlog.md")" -eq 1 ] \
+    || fail "the retry closed the merged row twice"
+  grep -Eq '^- \[x\] fail-item - Handed off to secondmate design: try the risky fix .*https://github\.com/o/r/pull/11.* \(merged [0-9-]+\)$' \
+    "$home/data/backlog.md" \
+    || fail "a merge after the failure did not update the row: $(grep -F fail-item "$home/data/backlog.md")"
+  [ "$(run_home_inbox "$home" receipts --all-replies | grep -c 'Reason: secondmate design reported it failed')" -eq 1 ] \
+    || fail "the note's one reply changed"
+  [ ! -e "$home/state/inbox/.handed-off/fail-item" ] || fail "a merged, answered handoff kept its record"
+  pass "a failed outcome closes the row as failed, answers the note once, and a later merge still lands"
+}
+
+# A GitLab merge request is a URL tasks-axi will not link, so the merged line
+# still closes the forwarding row, with the URL on its note.
+test_forwarding_row_closes_with_a_gitlab_merge_request() {
+  local home="$TMP_ROOT/fwd-gitlab-main" sub="$TMP_ROOT/fwd-gitlab-sub" out
+  setup_homes "$home" "$sub"
+  fm_test_tasks_toml "$home/.tasks.toml"
+  printf '## In flight\n\n## Queued\n- [ ] lab-item - ship on GitLab (repo: alpha)\n\n## Done\n' \
+    > "$home/data/backlog.md"
+  FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design lab-item >/dev/null 2>&1 || fail "handoff failed"
+  printf 'done [key=merged-lab-item] [at=1794600200]: merged lab-item https://gitlab.com/o/r/-/merge_requests/3\n' \
+    >> "$home/state/design.status"
+  out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed: $out"
+  grep -Eq '^- \[x\] lab-item - .*\(done [0-9-]+\)$' "$home/data/backlog.md" \
+    || fail "a GitLab merge did not close the forwarding row: $(grep -F lab-item "$home/data/backlog.md")"
+  assert_grep 'https://gitlab.com/o/r/-/merge_requests/3' "$home/data/backlog.md" \
+    "the closed row lost the merge request URL"
+  [ ! -e "$home/state/inbox/.handed-off/lab-item" ] || fail "a closed forwarding row kept its handed-off record"
+  pass "a GitLab merge closes the forwarding row with the URL on its note"
+}
+
+# A later handoff of the same id stays idempotent: after the mate's copy has
+# left its backlog, and after the forwarding row closed, a rerun changes
+# nothing; another secondmate cannot take a forwarding row; and a forwarding
+# row an interrupted run lost is rebuilt from the mate's copy.
+test_rehandoff_of_a_forwarded_row_is_idempotent() {
+  local home="$TMP_ROOT/fwd-again-main" sub="$TMP_ROOT/fwd-again-sub" other="$TMP_ROOT/fwd-again-other"
+  local out rc before sub_before other_abs
+  setup_homes "$home" "$sub"
+  fm_test_tasks_toml "$home/.tasks.toml"
+  seed_secondmate_home_marker "$other" ops
+  other_abs=$(cd "$other" && pwd -P)
+  printf -- '- ops - operations (home: %s; scope: ops; projects: beta; added 2026-07-09)\n' "$other_abs" \
+    >> "$home/data/secondmates.md"
+  cat > "$home/data/backlog.md" <<'EOF'
+## In flight
+
+## Queued
+- [ ] again-item - handed once (repo: alpha)
+  jade-request: R-again
+
+## Done
+EOF
+  FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design again-item >/dev/null 2>&1 || fail "first handoff failed"
+  assert_forwarding_row "$home/data/backlog.md" again-item design "the first handoff left no forwarding row"
+
+  tasks-axi rm again-item --file "$sub/data/backlog.md" --backend markdown >/dev/null \
+    || fail "could not take the mate's copy out of its backlog"
+  before=$(cat "$home/data/backlog.md")
+  sub_before=$(cat "$sub/data/backlog.md")
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design again-item 2>&1) \
+    || fail "a repeat handoff after the mate's copy left failed: $out"
+  assert_contains "$out" 'already handed off to design' "a repeat handoff did not report the forwarding row"
+  [ "$before" = "$(cat "$home/data/backlog.md")" ] || fail "a repeat handoff changed this home's backlog"
+  [ "$sub_before" = "$(cat "$sub/data/backlog.md")" ] || fail "a repeat handoff moved the forwarding row to the mate"
+
+  rc=0
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" ops again-item 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "another secondmate took a forwarding row: $out"
+  assert_contains "$out" 'forwarding rows of another secondmate' "the refusal does not name the forwarding row"
+  [ "$before" = "$(cat "$home/data/backlog.md")" ] || fail "a refused handoff changed this home's backlog"
+  [ ! -f "$other/data/backlog.md" ] \
+    || assert_no_grep 'again-item' "$other/data/backlog.md" "a refused handoff reached the other secondmate"
+
+  printf 'done [key=again-item] [at=1794600200]: answered\n' >> "$home/state/design.status"
+  run_home_inbox "$home" close-handed-off >/dev/null 2>&1 || fail "close-handed-off failed"
+  grep -Eq '^- \[x\] again-item - ' "$home/data/backlog.md" || fail "the done line did not close the forwarding row"
+  before=$(cat "$home/data/backlog.md")
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design again-item 2>&1) \
+    || fail "a repeat handoff of a closed forwarding row failed: $out"
+  [ "$before" = "$(cat "$home/data/backlog.md")" ] || fail "a repeat handoff reopened a closed forwarding row"
+  [ ! -e "$home/state/inbox/.handed-off/again-item" ] || fail "a repeat handoff re-recorded a closed forwarding row"
+
+  # An interrupted run: the work moved, but its forwarding row was never written.
+  cat > "$home/data/backlog.md" <<'EOF'
+## In flight
+
+## Queued
+- [ ] lost-item - moved before a crash (repo: alpha)
+  jade-request: R-lost
+
+## Done
+EOF
+  # An older task with the same key left a record behind; the new row's record replaces it.
+  mkdir -p "$home/state/inbox/.handed-off"
+  printf 'ops\n0\n' > "$home/state/inbox/.handed-off/lost-item"
+  FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design lost-item >/dev/null 2>&1 || fail "handoff failed"
+  [ "$(head -n 1 "$home/state/inbox/.handed-off/lost-item")" = design ] \
+    || fail "a new forwarding row kept an older task's handed-off record"
+  [ "$(sed -n 2p "$home/state/inbox/.handed-off/lost-item")" = "$(wc -c < "$home/state/design.status" | tr -d ' ')" ] \
+    || fail "a new forwarding row kept an older task's channel offset"
+  tasks-axi unhold lost-item --file "$home/data/backlog.md" --backend markdown >/dev/null || fail "could not unhold"
+  tasks-axi rm lost-item --file "$home/data/backlog.md" --backend markdown >/dev/null || fail "could not drop the row"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design lost-item 2>&1) \
+    || fail "a rerun after an interrupted handoff failed: $out"
+  assert_forwarding_row "$home/data/backlog.md" lost-item design "a rerun did not rebuild the lost forwarding row"
+  assert_grep '  jade-request: R-lost' "$home/data/backlog.md" "the rebuilt row lost its request id"
+  pass "re-handing a forwarded row is idempotent and never moves the forwarding row"
+}
+
 test_failed_wake_retries_when_the_item_is_already_present() {
   local home="$TMP_ROOT/retry-wake-main" sub="$TMP_ROOT/retry-wake-sub" out corr rc=0
   setup_homes "$home" "$sub"
@@ -913,7 +1145,7 @@ EOF
   assert_block_equals "destination body block mismatch after item-boundary handoff" \
     "$expected_block" "$dest_block"
 
-  assert_no_grep 'body-item' "$home/data/backlog.md" "body-item header still in source"
+  assert_forwarding_row "$home/data/backlog.md" body-item design "body-item left more than its forwarding row in source"
   assert_no_grep 'Spec detail one' "$home/data/backlog.md" "orphaned body line stayed in source"
   assert_no_grep 'Move the full block' "$home/data/backlog.md" "orphaned body line stayed in source"
   assert_no_grep 'trailing body line' "$home/data/backlog.md" "orphaned trailing body stayed in source"
@@ -963,7 +1195,7 @@ EOF
   assert_block_equals "destination body block mismatch after section-boundary handoff" \
     "$expected_block" "$dest_block"
 
-  assert_no_grep 'section-tail' "$home/data/backlog.md" "section-tail still in source"
+  assert_forwarding_row "$home/data/backlog.md" section-tail design "section-tail left more than its forwarding row in source"
   assert_no_grep 'last queued body' "$home/data/backlog.md" "body orphaned before ## Done"
   assert_no_grep 'still body until' "$home/data/backlog.md" "body after ## Intent orphaned"
   assert_grep 'old-task' "$home/data/backlog.md" "Done section item was disturbed"
@@ -1015,9 +1247,10 @@ test_body_moves_when_last_lines_of_file() {
   cmp -s "$expected_destination" "$sub/data/backlog.md" \
     || fail "EOF item did not land byte-exact under the seeded destination scaffold"
 
-  # Source should have no item residual - only the section heading remains.
-  if grep -E 'eof-item|eof body|## Intent' "$home/data/backlog.md" >/dev/null; then
-    fail "EOF item left residual header or body lines in source"
+  # Source should have no item residual - only its forwarding row remains.
+  assert_forwarding_row "$home/data/backlog.md" eof-item design "EOF item left more than its forwarding row in source"
+  if grep -E 'eof body|## Intent' "$home/data/backlog.md" >/dev/null; then
+    fail "EOF item left residual body lines in source"
   fi
   assert_grep '## Queued' "$home/data/backlog.md" "Queued section heading was lost"
 
@@ -1071,20 +1304,18 @@ test_untouched_eof_line_preserves_terminator() {
     printf '%s\n' '- [ ] keep-item - retain this block (repo: beta)'
     printf '%s' '  keep body without a final newline'
   } > "$home/data/backlog.md"
-  local expected_source="$TMP_ROOT/untouched-eof-expected.md"
-  {
-    printf '%s\n' '## Queued'
-    printf '%s\n' '- [ ] keep-item - retain this block (repo: beta)'
-    printf '%s' '  keep body without a final newline'
-  } > "$expected_source"
-
   FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design move-item >/dev/null \
     || fail "handoff before untouched EOF preservation check failed"
 
-  cmp -s "$expected_source" "$home/data/backlog.md" \
-    || fail "handoff changed an untouched final-record terminator"
+  # The forwarding row tasks-axi writes after the move follows the untouched
+  # final record, so that record keeps its content and gains only a line end.
+  assert_block_equals "handoff changed an untouched final record" \
+    $'- [ ] keep-item - retain this block (repo: beta)\n  keep body without a final newline' \
+    "$(extract_item_block "$home/data/backlog.md" keep-item)"
+  assert_forwarding_row "$home/data/backlog.md" move-item design "the moved item left no forwarding row"
+  assert_no_grep 'move body' "$home/data/backlog.md" "the moved item's body stayed in source"
 
-  pass "untouched EOF line preserves its original terminator"
+  pass "untouched EOF record keeps its content beside the forwarding row"
 }
 
 test_body_handoff_is_idempotent() {
@@ -1207,15 +1438,19 @@ EOF
     "$expected_block" "$dest_block"
 
   # Source must not treat ## Intent / ## Acceptance as new sections that split the file.
-  if grep -E 'ha-codex-fast-default-4e|Deliver the full spec|body survives handoff' \
+  assert_forwarding_row "$home/data/backlog.md" ha-codex-fast-default-4e design \
+    "tokenizer trap left more than the forwarding row in the source backlog"
+  if grep -E 'Deliver the full spec|body survives handoff' \
     "$home/data/backlog.md" >/dev/null; then
     fail "tokenizer trap left item fragments in the source backlog"
   fi
   assert_grep 'next-item' "$home/data/backlog.md" "following item was lost after ## Intent body"
-  # Exactly one real Queued section; no spurious column-0 ## Intent section invented.
+  # No spurious column-0 ## Intent or ## Acceptance section invented; writing
+  # the forwarding row completes the source's own three-section scaffold.
   local heading_count
   heading_count=$(grep -cE '^## ' "$home/data/backlog.md")
-  [ "$heading_count" -eq 1 ] || fail "source gained extra column-0 ## headings (count=$heading_count)"
+  [ "$heading_count" -eq 3 ] || fail "source gained extra column-0 ## headings (count=$heading_count)"
+  assert_no_regex '^## (Intent|Acceptance)' "$home/data/backlog.md" "source promoted a body heading to a section"
   heading_count=$(grep -cE '^## ' "$sub/data/backlog.md")
   # sub scaffold has In flight / Queued / Done
   [ "$heading_count" -eq 3 ] || fail "destination has unexpected ## section count (count=$heading_count)"
@@ -1262,7 +1497,7 @@ EOF
     "$expected_block" "$dest_block"
 
   # Every body line, including the ones after each internal blank, must leave the source.
-  assert_no_grep 'multi-para' "$home/data/backlog.md" "multi-para header still in source"
+  assert_forwarding_row "$home/data/backlog.md" multi-para design "multi-para left more than its forwarding row in source"
   assert_no_grep 'First paragraph line' "$home/data/backlog.md" "first paragraph orphaned in source"
   assert_no_grep 'Second paragraph after a blank' "$home/data/backlog.md" "post-blank paragraph orphaned in source"
   assert_no_grep 'Indented heading then blank then more' "$home/data/backlog.md" "post-blank body orphaned in source"
@@ -1328,8 +1563,8 @@ EOF
 
   assert_grep 'paren-item' "$sub/data/backlog.md" \
     "item did not arrive when registry summary had pre-home parentheses"
-  assert_no_grep 'paren-item' "$home/data/backlog.md" \
-    "item still in source after handoff with pre-home parentheses"
+  assert_forwarding_row "$home/data/backlog.md" paren-item "$id" \
+    "item left more than its forwarding row after handoff with pre-home parentheses"
 
   pass "registry home parses when summary has parentheses before (home: ...)"
 }
@@ -1385,12 +1620,16 @@ EOF
   out=$(cd "$decoy" && FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design decoy-item 2>&1) \
     || fail "handoff from a cwd with a beads .tasks.toml failed: $out"
   assert_grep 'decoy-item' "$sub/data/backlog.md" "item did not reach the secondmate backlog"
-  assert_no_grep 'decoy-item' "$home/data/backlog.md" "item stayed in the main backlog"
+  assert_forwarding_row "$home/data/backlog.md" decoy-item design "item stayed in the main backlog as work"
   assert_grep 'decoy-keep' "$home/data/backlog.md" "unrelated item was disturbed"
   pass "a cwd .tasks.toml for another backend does not redirect a markdown handoff"
 }
 
 test_handoff_wakes_live_local_receiver
+test_forwarding_row_closes_with_the_mates_merged_pr
+test_forwarding_row_closes_as_failed
+test_forwarding_row_closes_with_a_gitlab_merge_request
+test_rehandoff_of_a_forwarded_row_is_idempotent
 test_cwd_tasks_toml_does_not_redirect_handoff
 test_failed_wake_retries_when_the_item_is_already_present
 test_known_receiver_failure_remains_retryable_after_grace

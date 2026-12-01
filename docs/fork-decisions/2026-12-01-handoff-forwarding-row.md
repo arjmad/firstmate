@@ -1,0 +1,13 @@
+2026-12-01: The main firstmate took the recommendation left over from the `ns1201-firstmate-identity` batch for the noticed row `noticed-jade-request-row-invisible-after-secondmate-handoff`.
+A Jade request handed to a secondmate left the source home, so Jade's `my_handoffs`, which finds a request's row by its `jade-request:` body line, lost the row, and her one inbox reply was already spent on "filed".
+Decision: a handoff keeps a forwarding row under the same id in the source home, held `external` with no back-on date so it is never ready work, naming the secondmate and carrying the moved row's request lines.
+The secondmate's terminal line on its parent channel closes that row through the existing `close-handed-off` scan, with the PR link on a merge, and the close answers an owed handoff note as before; a note still keeps one reply.
+A failed row stays watched while it is in the backlog, so a recovered child's later merge still adds its PR.
+A later handoff of the same id to the same secondmate is a no-op, and another secondmate cannot take a forwarding row.
+No upstream proposal: the handoff reply path, `jade-request:` and the forwarding row are this fleet's.
+
+| What | Files or functions | Upstream code touched | Status | Last checked sync |
+| --- | --- | --- | --- | --- |
+| A handoff writes a held forwarding row for each handed-off key, from the moved copy and before a remote delivery, records every key as handed off, and reports a key with a forwarding row as already handed off | `bin/fm-backlog-handoff.sh` (header, `mark_handed_off`, `show_field`, `ensure_forwarding_row`, `ensure_forwarding_rows`, `backlog_file_ids`, `remove_interrupted_source_duplicates`, `remote_deliver_outbox`, `remote_handoff`, local classification and both local exits), `tests/fm-backlog-handoff.test.sh`, `tests/fm-remote-backlog-handoff.test.sh`, `tests/fm-secondmate-lifecycle-e2e.test.sh`, `tests/lib.sh` (`assert_forwarding_row`) | same files | carried | f6e4915f |
+| The `Handed off to:` body line and its one reader | `bin/fm-backlog-row-lib.sh` (header, `fm_backlog_forwarding_row`) | same file | carried | f6e4915f |
+| `close-handed-off` closes an open forwarding row from the mate's terminal line, a failure retitled and still watched for a later merge, and lifts its hold after the close | `bin/fm-inbox.sh` (header, `cmd_close_handed_off`, `load_row_lib`, `handed_off_answered`, `forwarding_row_state`, `forwarding_tasks_axi`, `forwarding_row_title`, `close_forwarding_row`), `bin/fm-watch.sh` (`handed_off_reply_tick` comment), `docs/secondmate-parent-channel.md` | same files | carried | f6e4915f |

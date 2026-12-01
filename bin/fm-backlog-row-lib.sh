@@ -65,6 +65,17 @@
 # bin/fm-teardown.sh reads it when it closes the ship's row and prints one
 # `covers:` line per named row still open; it never closes one itself.
 #
+# A forwarding row is the row bin/fm-backlog-handoff.sh leaves in the source
+# home when it hands a row to a secondmate, under the same id (fork patch,
+# docs/fork-decisions/2026-12-01-handoff-forwarding-row.md). One body line
+# names the secondmate that now holds the work:
+#
+#   Handed off to: <secondmate-id>
+#
+# The script header owns what else the row carries and when it is written;
+# bin/fm-inbox.sh close-handed-off closes it. fm_backlog_forwarding_row is the
+# one reader of that line.
+#
 # This file defines functions only.
 
 # fm_backlog_hold_kind_valid <kind>: succeed for one of the four hold kinds.
@@ -255,4 +266,38 @@ fm_backlog_row_field_body_append() {
     printf '%s\n\n%s: %s\n' "$kept" "$label" "$value"
   fi
   [ -z "$owner_line" ] || printf '\n%s\n' "$owner_line"
+}
+
+# fm_backlog_forwarding_row <markdown-backlog> <id>: when the row <id> in that
+# file is a forwarding row, print `<secondmate-id> <open|done> <held|unheld>`
+# and succeed; otherwise fail. It reads the file itself, so a caller that pins
+# a markdown backlog (the handoff and its watcher-side close) needs no
+# tasks-axi process to tell a forwarding row from the work it stands for.
+fm_backlog_forwarding_row() {
+  [ -f "${1:-}" ] && [ -n "${2:-}" ] || return 1
+  awk -v key="$2" '
+    /^##[[:space:]]/ { if (capturing) exit; next }
+    /^- \[[ x]\] / {
+      if (capturing) exit
+      rest = $0
+      sub(/^- \[[ x]\] +/, "", rest)
+      id = rest
+      sub(/[ \t].*/, "", id)
+      if (id == key) {
+        capturing = 1
+        closed = ($0 ~ /^- \[x\] /)
+        held = ($0 ~ /\(hold-kind: [^()]*\)/ || $0 ~ /\(hold: [^()]*\)/)
+      }
+      next
+    }
+    capturing && /^[[:space:]]+Handed off to: [A-Za-z0-9._-]+[[:space:]]*$/ {
+      mate = $0
+      sub(/^[[:space:]]+Handed off to: /, "", mate)
+      sub(/[[:space:]]+$/, "", mate)
+    }
+    END {
+      if (mate == "") exit 1
+      print mate, (closed ? "done" : "open"), (held ? "held" : "unheld")
+    }
+  ' "$1"
 }

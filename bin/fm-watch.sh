@@ -4207,10 +4207,10 @@ inbox_rewake_tick() {
   wake "check: captain inbox: $count note(s) still unacknowledged (bin/fm-inbox.sh unread)"
 }
 
-# A handoff row moved to a secondmate closes in that home, so the mate's terminal
-# line on its parent channel answers the row's handoff note here
-# (fm-inbox.sh close-handed-off). The reply belongs to the handoff's sender, so
-# this wakes nobody; it costs one directory read while nothing is handed off.
+# A row moved to a secondmate closes in that home, so the mate's terminal line
+# on its parent channel closes the row's forwarding row and answers its handoff
+# note here (fm-inbox.sh close-handed-off). Both belong to the handoff's sender,
+# so this wakes nobody; it costs one directory read while nothing is handed off.
 handed_off_reply_tick() {
   local marker
   for marker in "$STATE/inbox/.handed-off"/*; do
