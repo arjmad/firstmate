@@ -1469,7 +1469,7 @@ fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state
 # insert, right after its "The task is complete only when committed" line, the
 # rule that a worker records a home-file change as a home patch instead of
 # editing it (audit a1-61); bin/fm-home-patch.sh owns the file and its landing.
-# bin/fm-brief.sh applies it only under --home-patch (audit a1-75).
+# bin/fm-brief.sh and bin/fm-promote.sh apply it only under --home-patch (audit a1-75).
 fm_dod_with_home_patch_rule() {
   local data=$1 id=$2 cli rule line placed=0 landing='the landing step shows that diff and applies it once your work lands.'
   printf -v cli '%q' "$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)/fm-home-patch.sh"

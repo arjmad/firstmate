@@ -58,7 +58,8 @@ test_promotion_carries_the_short_loop_floor() {
 
 # Every delivery mode's contract carries the home-patch rule once, right after
 # its "complete only when committed" line, naming the task's own patch file;
-# a promoted ship gets it too (audit a1-61).
+# a ship promoted with --home-patch gets it too (audit a1-61), and one promoted
+# without it does not (audit a1-75).
 test_every_mode_carries_the_home_patch_rule() {
   local mode out rule_at done_at home id
   for mode in direct-PR:none no-mistakes:none local-only:none direct-PR:gerrit no-mistakes:gerrit; do
@@ -76,16 +77,20 @@ test_every_mode_carries_the_home_patch_rule() {
     esac
   done
   home="$TMP_ROOT/promote-home-patch"
-  id=promote-hp
-  mkdir -p "$home/state" "$home/data/$id"
-  printf 'window=fm-%s\nkind=scout\nworktree=/tmp/wt\n' "$id" > "$home/state/$id.meta"
-  printf '# Task\n## Captain%ss intent\nFix the bug.\n\n## Firstmate spec\nReproduce it first.\n\n# Setup\nThis is a SCOUT task: the deliverable is a written report, not a PR.\n' "'" \
-    > "$home/data/$id/brief.md"
-  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$ROOT/bin/fm-promote.sh" "$id" --mode direct-PR --yolo off 2>&1) \
-    || fail "promoting a scout failed: $out"
-  [ "$(grep -c "fm-home-patch.sh add $id " "$home/data/$id/ship-instructions.md")" -eq 1 ] \
-    || fail "a promoted ship must carry the home-patch rule once"
-  pass "every delivery mode, and a promoted ship, carries the home-patch rule once"
+  local want flag
+  for id in promote-hp promote-no-hp; do
+    want=0 flag=
+    [ "$id" != promote-hp ] || { want=1; flag=--home-patch; }
+    mkdir -p "$home/state" "$home/data/$id"
+    printf 'window=fm-%s\nkind=scout\nworktree=/tmp/wt\n' "$id" > "$home/state/$id.meta"
+    printf '# Task\n## Captain%ss intent\nFix the bug.\n\n## Firstmate spec\nReproduce it first.\n\n# Setup\nThis is a SCOUT task: the deliverable is a written report, not a PR.\n' "'" \
+      > "$home/data/$id/brief.md"
+    out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$ROOT/bin/fm-promote.sh" "$id" --mode direct-PR --yolo off $flag 2>&1) \
+      || fail "promoting a scout failed: $out"
+    [ "$(grep -c "fm-home-patch.sh add $id " "$home/data/$id/ship-instructions.md")" -eq "$want" ] \
+      || fail "a ship promoted ${flag:-without --home-patch} must carry the home-patch rule $want times"
+  done
+  pass "every delivery mode, and a ship promoted with --home-patch, carries the home-patch rule once"
 }
 
 test_floor_placement_refuses_a_dod_without_ship_branch() {
