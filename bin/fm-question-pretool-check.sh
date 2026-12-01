@@ -158,12 +158,8 @@ deny() {  # <reason>
   exit 2
 }
 
-LINKS=
-if [ -n "$TOOL_INPUT" ]; then
-  LINKS=$(printf '%s' "$TOOL_INPUT" | jq -r 'tostring' 2>/dev/null \
-    | grep -Eo 'https?://[^][[:space:]"<>()`]+' | awk '!seen[$0]++' | head -n 5 | tr '\n' ' ')
-  LINKS=${LINKS% }
-fi
+LINKS=$(fm_question_input_links "$TOOL_INPUT" | tr '\n' ' ')
+LINKS=${LINKS% }
 if [ -n "$LINKS" ]; then
   deny "[question-link] A link inside the $TOOL picker cannot be clicked there: $LINKS. Print each link as plain text in this turn's message first, then ask again with the link out of the picker's question and options (blocked tool: $TOOL)."
 fi
@@ -195,12 +191,14 @@ ASKED=
 if [ -n "$TOOL_INPUT" ]; then
   ASKED=$(printf '%s' "$TOOL_INPUT" | jq -r '
       [.questions[]? | select(type == "object")
-        | "\"\(.question // "")\" options: \([.options[]? | .label? // . | tostring] | join(" | "))"]
+        | "\"\(.question // "")\" options: \([.options[]? | if type == "object"
+            then (.label // "" | tostring) + (if (.description // "") != "" then " (\(.description))" else "" end)
+            else tostring end] | join(" | "))"]
       | join("; ") | explode | map(if . < 32 or . == 127 then 32 else . end) | implode | gsub("  +"; " ")' 2>/dev/null) || ASKED=
 fi
 CARRY=
 [ -z "$ASKED" ] \
-  || CARRY=" The refused question, to carry forward whole: $ASKED. Re-offer it as that hold's call: bin/fm-captain-hold.sh hold <task-id> --kind reversible|arjun-only --ask \"<question>\" --options \"<A>|<B>[|<C>]\" --recommend \"<A>\"."
+  || CARRY=" The refused question, to carry forward whole: $ASKED. Re-offer it as that hold's call: bin/fm-captain-hold.sh hold <task-id> --reason \"<why it waits for him>\" --kind reversible|arjun-only --ask \"<question>\" --options \"<A>|<B>[|<C>]\" --recommend \"<A>\"."
 
 REASON="[question-park] $TOOL holds this turn open until the captain answers, and $WHY, so while it waits fleet work under way could stall behind it. Instead, put the question in this turn's final message (context, options, your recommendation), hold the item it gates for the captain (AGENTS.md section 10), and end the turn: keep working everything else, and only the item that needs the answer waits (blocked tool: $TOOL).$CARRY Launch the session with FM_ALLOW_QUESTION_TOOL=1 for a deliberate exception."
 

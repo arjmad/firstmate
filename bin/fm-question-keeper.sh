@@ -35,7 +35,7 @@
 # runs in a genuine primary checkout whose fleet needs supervision, this
 # session holds the fleet lock, a keeper can run here (fm_question_keepable),
 # and the guard allows the question: FM_ALLOW_QUESTION_TOOL=1 or a present
-# captain.
+# captain, and no link in the question's input (the guard refuses those).
 #
 # The hook passes no arguments, so any argument means a manual run: -h or
 # --help prints usage and an unknown argument is refused.
@@ -67,6 +67,7 @@ command -v jq >/dev/null 2>&1 || exit 0
 TOOL=$(printf '%s' "$PAYLOAD" | jq -r '(.tool_name // empty)' 2>/dev/null) || exit 0
 TOOL_ID=$(printf '%s' "$PAYLOAD" | jq -r '(.tool_use_id // empty)' 2>/dev/null) || exit 0
 TRANSCRIPT=$(printf '%s' "$PAYLOAD" | jq -r '(.transcript_path // empty)' 2>/dev/null) || exit 0
+TOOL_INPUT=$(printf '%s' "$PAYLOAD" | jq -c '(.tool_input // .toolInput // empty)' 2>/dev/null) || exit 0
 [ -n "$TOOL" ] && [ -n "$TOOL_ID" ] || exit 0
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P) || exit 0
@@ -78,6 +79,8 @@ CONFIG=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
 # shellcheck source=bin/fm-question-lib.sh
 . "$SCRIPT_DIR/fm-question-lib.sh"
 fm_question_tool_blocks "$TOOL" || exit 0
+# The guard refuses a picker carrying a link, so no question opens.
+[ "${FM_ALLOW_QUESTION_TOOL:-}" = 1 ] || [ -z "$(fm_question_input_links "$TOOL_INPUT")" ] || exit 0
 # shellcheck source=bin/fm-primary-scope-lib.sh
 . "$SCRIPT_DIR/fm-primary-scope-lib.sh"
 fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0

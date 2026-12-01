@@ -374,6 +374,12 @@ test_a_link_in_the_picker_is_moved_outside_it() {
     assert_contains "$message" "$url" "the link refusal must hand back the exact link"
     assert_contains "$message" "plain text" "the link refusal must say to print the link outside the picker"
   done
+  # A link at the end of a line comes back exact, without the escaped newline.
+  rc=0
+  run_payload "$(question_payload | jq -c --arg url "$url" '.tool_input.questions[0].question = "See " + $url + "\nthen pick"')" || rc=$?
+  [ "$rc" -eq 2 ] || fail "a question with a link before a line break must be refused, got exit $rc"
+  message=$(jq -r '.systemMessage' "$ERR")
+  assert_contains "$message" "there: $url." "the link before a line break was not handed back exactly"
   give_work "$STATE"
   captain_said 30
   run_payload "$(question_payload)" || fail "the same picker without a link must still be allowed: $(cat "$ERR")"
@@ -394,6 +400,8 @@ test_a_parked_question_keeps_its_content() {
   assert_contains "$message" "Ship them (Recommended)" "each refused option must come back with the deny"
   assert_contains "$message" "Hold for Monday" "each refused option must come back with the deny"
   assert_contains "$message" "bin/fm-captain-hold.sh hold" "the deny must name the hold that re-offers the question"
+  assert_contains "$message" "--reason" "the hold command must carry the reason hold requires"
+  assert_contains "$message" "Hold for Monday (keep the cards open)" "an option's description must come back with its label"
   rc=0
   run_payload "$(question_payload | jq -c '.tool_input.questions[0].question = "Ship\tthe \u0001board?"')" || rc=$?
   [ "$rc" -eq 2 ] || fail "a question with control characters must still be refused, got exit $rc"
