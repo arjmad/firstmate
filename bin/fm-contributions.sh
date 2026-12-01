@@ -326,8 +326,11 @@ acquire() { # [--within-check]: poll's bounded wait, see the header
   . "$SCRIPT_DIR/fm-wake-lib.sh"
   if [ "${1:-}" = --within-check ]; then
     remaining=$((CHECK_CUTOFF - $(date +%s)))
-    [ "$remaining" -ge 1 ] || remaining=1
-    fm_lock_acquire_wait_bounded "$STATE/.contributions.lock" "$remaining" || rc=$?
+    if [ "$remaining" -ge 1 ]; then
+      fm_lock_acquire_wait_bounded "$STATE/.contributions.lock" "$remaining" || rc=$?
+    else
+      fm_lock_try_acquire "$STATE/.contributions.lock" || rc=124
+    fi
     [ "$rc" -ne 124 ] || exit 0
     [ "$rc" -eq 0 ] || fail 'observation lock unavailable'
   else
@@ -589,9 +592,12 @@ publish_pending() { # task canonical-url record-file
       unanswered:https://github.com/*) reason="$reason unanswered $source $age" ;;
     esac
     remaining=$((CHECK_CUTOFF - $(date +%s)))
-    [ "$remaining" -ge 1 ] || remaining=1
     lock_rc=0
-    fm_lock_acquire_wait_bounded "$FM_WAKE_QUEUE_LOCK" "$remaining" || lock_rc=$?
+    if [ "$remaining" -ge 1 ]; then
+      fm_lock_acquire_wait_bounded "$FM_WAKE_QUEUE_LOCK" "$remaining" || lock_rc=$?
+    else
+      fm_lock_try_acquire "$FM_WAKE_QUEUE_LOCK" || lock_rc=124
+    fi
     if [ "$lock_rc" -eq 124 ]; then
       # The signal stays saved and unnotified; the next poll's replay announces it.
       WAKES_DEFERRED=1
