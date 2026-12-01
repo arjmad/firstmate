@@ -22,7 +22,8 @@
 # backlog kind is noticed or idea, so `fm-tasks-axi.sh list --kind noticed`
 # finds them. A slug that itself starts noticed- or idea- is refused (exit 2,
 # nothing written), naming the slug to file, so no id is ever doubled into
-# noticed-noticed-<slug>. A noticed item is routine by default: the fleet's own work,
+# noticed-noticed-<slug>; an open row already doubled before that guard still
+# takes its sightings under its doubled slug. A noticed item is routine by default: the fleet's own work,
 # held for no one. An idea, and a noticed item filed --call, is an ordinary
 # captain hold through bin/fm-captain-hold.sh (kind reversible), which keeps
 # it out of dispatch (fork patches,
@@ -437,8 +438,13 @@ cmd_file() {
   # A noticed item is routine unless --call names the call it needs from him.
   [ "$kind" = noticed ] && [ -z "$call" ] && routine=1
   valid_slug "$slug" || refuse "slug must be lowercase-kebab (got $slug)"
+  # A row doubled before this guard keeps taking its sightings while open.
   case "$slug" in
-    noticed-* | idea-*) refuse "the slug is the id without its kind prefix: file $kind ${slug#*-}, not $slug" ;;
+    noticed-* | idea-*)
+      case "$(shown_field "$("$TASKS" show "$kind-$slug" 2>/dev/null)" state)" in
+        '' | done) refuse "the slug is the id without its kind prefix: file $kind ${slug#*-}, not $slug" ;;
+      esac
+      ;;
   esac
   one_line --title "$title"
   one_line --why "$why"

@@ -160,6 +160,12 @@ test_a_kind_prefixed_slug_is_refused() {
   tasks "$home" show noticed-noticed-refund-reads-paid >/dev/null 2>&1 && fail "a doubled id was written"
   tasks "$home" show idea-idea-faster-sweep >/dev/null 2>&1 && fail "a doubled idea id was written"
   assert_equals "$before" "$(tasks "$home" show noticed-refund-reads-paid --full)" "a refused filing changed the row"
+  # A row doubled before the guard still takes its sightings while open.
+  tasks "$home" add noticed-noticed-old-double "Old doubled row" --kind noticed >/dev/null \
+    || fail "the doubled fixture row could not be added"
+  assert_equals "matched: noticed-noticed-old-double" \
+    "$(noticed "$home" file noticed noticed-old-double --title "Old doubled row" --why "b" --from t3 2>&1)" \
+    "an open doubled row did not take its new sighting"
   pass "a slug that already carries a kind prefix is refused with the slug to use, and no row changes"
 }
 
