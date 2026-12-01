@@ -2190,7 +2190,7 @@ EOF
   out=$(FM_FAKE_TASKS_AXI_LOG="$log" FM_FAKE_TASKS_AXI_READY=3 \
     run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
 
-  assert_contains "$out" 'compact backlog listing (tasks-axi; done rows omitted; every in-flight and blocked row in full; a held row in full only when it is a live captain call or due or back within 2 days, a live idea call as id and title, every other held row counted per group; ready queued counted by kind and repo, listing as id, kind, repo and due date only the rows due within 2 days plus the first 0 (FM_SESSION_START_QUEUED_LIMIT); titles cut at 80 characters end in "..."; task bodies omitted)' \
+  assert_contains "$out" 'compact backlog listing (tasks-axi; done rows omitted; every in-flight and blocked row in full; a held row in full only when it is a live captain call or due or back within 2 days, a live idea call as id and title, every other held row counted per group; ready queued counted by kind and repo, listing as id, kind, repo, due date and back-on date only the rows due within 2 days or back from a lapsed dated hold, plus the first 0 (FM_SESSION_START_QUEUED_LIMIT); titles cut at 80 characters end in "..."; task bodies omitted)' \
     "compatible tasks-axi backend did not render the compact backlog listing"
   assert_contains "$out" "tasks[1]{id,state,kind,repo,title,blocked_by,hold_kind,hold_reason}:" \
     "tasks-axi compact listing omitted the expected structured field header"
@@ -2206,7 +2206,7 @@ EOF
   assert_contains "$out" "counted ready rows, by kind (bin/fm-tasks-axi.sh ready lists every one):
   ship: 3 (firstmate 3)" \
     "tasks-axi compact listing did not count the ready rows by kind and repo"
-  assert_contains "$out" "(listed 0 of 3 ready queued item(s); a row due within 2 days is always listed)" \
+  assert_contains "$out" "(listed 0 of 3 ready queued item(s); a row due within 2 days or back from a lapsed dated hold is always listed)" \
     "tasks-axi compact listing did not report that it listed no ready row"
   assert_contains "$out" "(3 more queued - bin/fm-tasks-axi.sh ready)" \
     "tasks-axi compact listing did not name the command that lists the counted ready rows"
@@ -2393,8 +2393,11 @@ EOF
   make_fake_ps_claude "$fakebin"
   write_long_body_backlog "$home/data/backlog.md"
   # A ready row due within 2 days is shown even past the bound, with its date;
-  # one due later is not.
+  # one due later is not. A ready row still carrying a hold-until date is one
+  # whose dated hold tasks-axi lifted, and it is shown past the bound with that
+  # back-on date, so a dated check never sinks into the count.
   {
+    printf -- '- [ ] ready-5 - Ready item 5 (repo: firstmate) (kind: ship) (since 2026-11-20) (hold: On the date check X) (hold-kind: future) (hold-until: %s)\n' "$(date_in_days -1)"
     printf -- '- [ ] ready-6 - Ready item 6 (repo: firstmate) (kind: ship)\n'
     printf '  Due: %s\n' "$(date_in_days 3)"
     printf -- '- [ ] ready-7 - Ready item 7 (repo: firstmate) (kind: ship)\n'
@@ -2404,20 +2407,22 @@ EOF
   out=$(FM_FAKE_TASKS_AXI_READY=7 FM_SESSION_START_QUEUED_LIMIT=3 \
     run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
 
-  assert_contains "$out" "  ready-3,ship,firstmate,-" \
+  assert_contains "$out" "  ready-3,ship,firstmate,-,-" \
     "the queued bound dropped a row inside its own limit"
   assert_not_contains "$out" "ready-4," "the queued bound did not actually bound the ready listing"
+  assert_contains "$out" "  ready-5,ship,firstmate,-,$(date_in_days -1)" \
+    "the queued bound hid a ready row back from a lapsed dated hold"
   assert_not_contains "$out" "ready-6," "the queued bound let through a row due more than 2 days out"
-  assert_contains "$out" "  ready-7,ship,firstmate,$(date_in_days 2)" \
+  assert_contains "$out" "  ready-7,ship,firstmate,$(date_in_days 2),-" \
     "the queued bound hid a row due within 2 days"
-  assert_contains "$out" "ready[7]{id,kind,repo,due}:
-  ready-1,ship,firstmate,-" \
-    "the bounded ready listing did not slim its rows to id, kind, repo and due date"
+  assert_contains "$out" "ready[7]{id,kind,repo,due,back}:
+  ready-1,ship,firstmate,-,-" \
+    "the bounded ready listing did not slim its rows to id, kind, repo, due and back-on date"
   assert_contains "$out" "  ship: 7 (firstmate 7)" \
     "the bounded ready listing dropped its count by kind and repo"
-  assert_contains "$out" "(listed 4 of 7 ready queued item(s); a row due within 2 days is always listed)" \
+  assert_contains "$out" "(listed 5 of 7 ready queued item(s); a row due within 2 days or back from a lapsed dated hold is always listed)" \
     "the bounded queued listing did not report what it showed"
-  assert_contains "$out" "(3 more queued - bin/fm-tasks-axi.sh ready)" \
+  assert_contains "$out" "(2 more queued - bin/fm-tasks-axi.sh ready)" \
     "the bounded queued listing did not disclose an exact remainder and how to see it"
 
   # The bound is for dispatchable work only: held and blocked rows stay whole.
@@ -2428,20 +2433,22 @@ EOF
   assert_contains "$out" "compact-startup,in_flight,ship,firstmate,Compact startup digest,none,captain,captain choice pending" \
     "the queued bound swallowed an in-flight row"
 
-  # At the default bound of 0 only the row due within 2 days is listed, and the
-  # count splits kinds and repos, most first, then by name.
+  # At the default bound of 0 only the row back from a lapsed hold and the row
+  # due within 2 days are listed, and the count splits kinds and repos, most
+  # first, then by name.
   out=$(FM_FAKE_TASKS_AXI_READY=7 FM_FAKE_TASKS_AXI_READY_MIXED=1 \
     run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
-  assert_contains "$out" "ready[7]{id,kind,repo,due}:
-  ready-7,noticed,skills,$(date_in_days 2)
+  assert_contains "$out" "ready[7]{id,kind,repo,due,back}:
+  ready-5,noticed,skills,-,$(date_in_days -1)
+  ready-7,noticed,skills,$(date_in_days 2),-
 ready_public_followups:" \
-    "the default ready listing did not list exactly the row due within 2 days"
+    "the default ready listing did not list exactly the lapsed-hold row and the row due within 2 days"
   assert_not_contains "$out" "ready-6," "the default ready listing listed a row due more than 2 days out"
   assert_contains "$out" "counted ready rows, by kind (bin/fm-tasks-axi.sh ready lists every one):
   noticed: 5 (skills 3, business 2)
   ship: 2 (firstmate 2)
-(listed 1 of 7 ready queued item(s); a row due within 2 days is always listed)
-(6 more queued - bin/fm-tasks-axi.sh ready)" \
+(listed 2 of 7 ready queued item(s); a row due within 2 days or back from a lapsed dated hold is always listed)
+(5 more queued - bin/fm-tasks-axi.sh ready)" \
     "the default ready listing did not count every ready row by kind and repo"
 
   pass "the startup backlog bound cuts only dispatchable queued rows and discloses the remainder exactly"
@@ -2497,11 +2504,15 @@ EOF
   make_fake_toolchain "$fakebin"
   make_fake_ps_claude "$fakebin"
   write_long_body_backlog "$home/data/backlog.md"
-  # plain-20 is due within 2 days and plain-21 later.
-  awk -v soon="$(date_in_days 2)" -v later="$(date_in_days 3)" '
+  # plain-20 is due within 2 days and plain-21 later; lapsed-check is back
+  # from a dated hold.
+  awk -v soon="$(date_in_days 2)" -v later="$(date_in_days 3)" -v lapsed="$(date_in_days -1)" '
     { print }
     /^- \[ \] plain-20 / { print "  Due: " soon }
-    /^- \[ \] plain-21 / { print "  Due: " later }
+    /^- \[ \] plain-21 / {
+      print "  Due: " later
+      print "- [ ] lapsed-check - Check the dated thing (repo: firstmate) (kind: ship) (hold: On the date check X) (hold-kind: future) (hold-until: " lapsed ")"
+    }
   ' "$home/data/backlog.md" > "$home/data/backlog.md.new" && mv "$home/data/backlog.md.new" "$home/data/backlog.md"
 
   out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
@@ -2518,7 +2529,10 @@ EOF
   assert_contains "$out" "- [ ] plain-20 - Plain queued item 20" \
     "unavailable tasks-axi fallback hid a title line due within 2 days"
   assert_not_contains "$out" "- [ ] plain-21 - " "unavailable tasks-axi fallback listed a title line due later"
-  assert_contains "$out" "(shown 1 in-flight, 2 held or blocked queued, 1 of 25 other queued title line(s); 1 done row(s) omitted)" \
+  # A title line still carrying its lapsed hold is kept with the held lines.
+  assert_contains "$out" "- [ ] lapsed-check - Check the dated thing" \
+    "unavailable tasks-axi fallback hid a title line back from a lapsed dated hold"
+  assert_contains "$out" "(shown 1 in-flight, 3 held or blocked queued, 1 of 25 other queued title line(s); 1 done row(s) omitted)" \
     "unavailable tasks-axi fallback did not account for its listed title lines"
   assert_contains "$out" "(24 more queued - raise FM_SESSION_START_QUEUED_LIMIT or read data/backlog.md for the rest)" \
     "unavailable tasks-axi fallback did not count its plain queued title lines"
