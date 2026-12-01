@@ -1,0 +1,12 @@
+2026-12-01: Arjun picked audit finding a1-69 ("Approve all 11") on the helm audit walk.
+Decision: session start compares the posture bracket of each project that both this home and a secondmate home register in `data/projects.md`, and prints one `SECONDMATE_SYNC` posture-drift line per difference; it never edits either registry, because it cannot tell which copy is current.
+Why: the `+draft-until-ready` token (a1-59) reached only Heimdall's registry for four days while most firstmate ships ran on the Fafnir secondmate, and nothing compared the two registries.
+Decision: until every home file is covered, a ship's home half that edits `data/projects.md` or `config/` names every other home that registers the same project or reads the same config, and has that home's own helm make the same edit.
+No upstream proposal yet: the per-home registry split is upstream's too, but this check rides the fork's remote secondmate legs.
+
+| What | Files or functions | Upstream code touched | Status | Last checked sync |
+| --- | --- | --- | --- | --- |
+| The drift compare at session start, for local and remote secondmate homes | `bin/fm-bootstrap.sh` (header, `secondmate_posture_drift`, `secondmate_remote_posture_drift`, the local inheritance loop, `secondmate_sync_remote_one`), `tests/fm-secondmate-sync.test.sh` (`write_posture_registries`, `test_bootstrap_reports_local_posture_drift`, `test_bootstrap_reports_remote_posture_drift`, the fake ssh's `projects` refusal) | `bin/fm-bootstrap.sh`, `tests/fm-secondmate-sync.test.sh` | carried | f6e4915f |
+| The registry listing the compare reads | `bin/fm-project-mode.sh` (header, usage, `--postures`), `tests/fm-project-mode.test.sh` (`--postures` case) | `bin/fm-project-mode.sh`, `tests/fm-project-mode.test.sh` | carried | f6e4915f |
+| The remote host's read-only registry leg | `bin/fm-remote-secondmate-control.sh` (header, usage, `cmd_projects`, dispatcher) | `bin/fm-remote-secondmate-control.sh` | carried | f6e4915f |
+| The drift line's diagnostic, the interim two-home rule, and the docs | `.agents/skills/bootstrap-diagnostics/SKILL.md` (SECONDMATE_SYNC posture-drift entry), `.agents/skills/ship-landing/SKILL.md` (home-half line), `docs/configuration.md` (Secondmate sync at startup), `docs/scripts.md` (`fm-project-mode.sh` row) | `.agents/skills/bootstrap-diagnostics/SKILL.md`, `.agents/skills/ship-landing/SKILL.md`, `docs/configuration.md`, `docs/scripts.md` | carried | f6e4915f |

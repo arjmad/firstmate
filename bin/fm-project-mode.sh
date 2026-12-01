@@ -13,6 +13,14 @@
 # auto|manual, "auto" when the project registers none.
 # With --draft it prints one word: the project's registered PR-opening posture,
 # ready|until-ready, "ready" when the project registers none.
+# --postures takes no project name and lists every registered project instead,
+# one "<name><TAB><bracket>" line each, where <bracket> is the row's bracket
+# tokens deduplicated and sorted (empty when the row has none), so two homes'
+# registries compare by token set whatever the order. Rows are not validated;
+# the first row of a repeated name wins, as it does for every other query, and
+# a missing registry prints nothing. bin/fm-bootstrap.sh's secondmate sweep
+# reads it to report a project whose bracket differs between this home and a
+# secondmate home (audit a1-69).
 #
 # MECHANICAL CONSUMERS ONLY. This answers "what posture did the captain register
 # for this project", never "how does this task ship". A task's delivery mode,
@@ -148,6 +156,7 @@
 # every path that reads the forge binding (default, --forge, and spawn's
 # forge-agreement check) still refuses.
 # Usage: fm-project-mode.sh [--raw|--branch-prefix|--forge|--pr|--draft] <project-name>
+#        fm-project-mode.sh --postures
 set -eu
 
 case "${1:-}" in
@@ -167,6 +176,46 @@ BRANCH_PREFIX_QUERY=0
 WANT_FORGE=0
 WANT_PR=0
 WANT_DRAFT=0
+if [ "${1:-}" = --postures ]; then
+  [ "$#" -eq 1 ] || { echo "usage: fm-project-mode.sh --postures" >&2; exit 2; }
+  [ -f "$REG" ] || exit 0
+  # LC_ALL=C makes the token sort a byte order on every awk.
+  # The name ends at the first " [" or " - ", the same terminators the
+  # single-project matcher below accepts after a name, and the bracket is the
+  # run of space-split tokens from "[" through the first one ending in "]".
+  LC_ALL=C awk '
+    substr($0, 1, 2) != "- " { next }
+    {
+      rest = substr($0, 3)
+      b = index(rest, " ["); d = index(rest, " - ")
+      end = b
+      if (d > 0 && (end == 0 || d < end)) end = d
+      name = (end > 0) ? substr(rest, 1, end - 1) : rest
+      if (name == "" || (name in seen)) next
+      seen[name] = 1
+      n = 0; delete tok; delete have
+      if (end > 0 && end == b) {
+        s = ""
+        k = split(substr(rest, end), parts, " ")
+        for (i = 1; i <= k; i++) { s = s (s == "" ? "" : " ") parts[i]; if (parts[i] ~ /\]$/) break }
+        gsub(/^\[|\]$/, "", s)
+        k = split(s, a, " ")
+        for (i = 1; i <= k; i++) {
+          if (a[i] == "" || (a[i] in have)) continue
+          have[a[i]] = 1
+          # Insertion sort keeps this portable to every awk the fleet runs.
+          j = n
+          while (j > 0 && tok[j] > a[i]) { tok[j + 1] = tok[j]; j-- }
+          tok[j + 1] = a[i]; n++
+        }
+      }
+      canon = ""
+      for (i = 1; i <= n; i++) canon = canon (i == 1 ? "" : " ") tok[i]
+      printf "%s\t%s\n", name, canon
+    }
+  ' "$REG"
+  exit 0
+fi
 case "${1:-}" in
   --raw) RAW=1; shift ;;
   --branch-prefix) BRANCH_PREFIX_QUERY=1; shift ;;

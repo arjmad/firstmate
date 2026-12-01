@@ -12,6 +12,7 @@
 #   fm-remote-secondmate-control.sh capture <id> [lines]
 #   fm-remote-secondmate-control.sh observe <id>
 #   fm-remote-secondmate-control.sh sync <id> [<parent-commit>]
+#   fm-remote-secondmate-control.sh projects <id>
 #   fm-remote-secondmate-control.sh update <id>
 #   fm-remote-secondmate-control.sh retire <id> [--force|--unseeded-only]
 #
@@ -35,6 +36,10 @@
 # code root from origin. Because this home is a standalone clone, the target
 # commit is imported here first and the fast-forward itself is the shared one in
 # bin/fm-ff-lib.sh, so the clean, ancestry, and branch guards have a single owner.
+# projects is read-only: it prints the home's own data/projects.md registry rows
+# (at most 64 KiB, nothing when the home has none) so the parent's session start
+# can compare each shared project's posture bracket with its own registry; the
+# parent parses them, so this host never interprets the format.
 # A private parent-route state directory stores only the remote secondmate
 # agent's endpoint record; the home's own
 # state/*.meta remains reserved for workers the secondmate supervises.
@@ -57,7 +62,7 @@
 # parent records the identity the agent really received rather than an intent.
 set -eu
 
-usage() { sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+usage() { sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
 case "${1:-}" in -h|--help) usage 0 ;; esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -517,6 +522,15 @@ cmd_sync() {
   esac
 }
 
+cmd_projects() {
+  local id=$1 registry
+  validate_id "$id"
+  validate_home "$id"
+  registry="$TARGET_HOME/data/projects.md"
+  [ -f "$registry" ] || return 0
+  grep '^- ' "$registry" | head -c 65536 || true
+}
+
 cmd_update() {
   local id=$1 update_out root_status
   validate_id "$id"
@@ -595,6 +609,7 @@ case "${1:-}" in
   capture) shift; [ "$#" -ge 1 ] && [ "$#" -le 2 ] || usage; cmd_capture "$@" ;;
   observe) shift; [ "$#" -eq 1 ] || usage; cmd_observe "$@" ;;
   sync) shift; [ "$#" -ge 1 ] && [ "$#" -le 2 ] || usage; cmd_sync "$@" ;;
+  projects) shift; [ "$#" -eq 1 ] || usage; cmd_projects "$1" ;;
   update) shift; [ "$#" -eq 1 ] || usage; cmd_update "$@" ;;
   retire) shift; [ "$#" -ge 1 ] && [ "$#" -le 2 ] || usage; cmd_retire "$@" ;;
   ''|-h|--help|help) usage ;;

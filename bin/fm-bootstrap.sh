@@ -21,6 +21,7 @@
 #                 "BACKLOG_RECONCILE: code-root <file> is not this home's <file>; ...",
 #                 "TANGLE: <remediation>",
 #                 "SECONDMATE_SYNC: secondmate <id>: skipped: <reason>",
+#                 "SECONDMATE_SYNC: secondmate <id>: posture drift: <project> ...",
 #                 "NUDGE_SECONDMATES: secondmate <id>: send failed: <reason>",
 #                 "CONFIG_REREAD: secondmate <id>: send failed: <reason>",
 #                 "BOOTSTRAP_INFO: nudged fm-<id> with '<message>'",
@@ -50,7 +51,10 @@
 #          SECONDMATE_SYNC lines report actionable skipped placement-specific
 #          syncs or inheritance failures for live secondmate homes, plus
 #          quarantine diagnostics for divergent shared captain-preference
-#          copies; no-op/current and successful updates stay quiet.
+#          copies, plus one posture-drift line per project both this home's
+#          and that home's data/projects.md register with a different bracket
+#          token set (secondmate_posture_drift owns the compare);
+#          no-op/current and successful updates stay quiet.
 #          SECONDMATE_LIVENESS lines report only actionable failures from the
 #          recovery-grade state owned by bin/fm-backend.sh's
 #          fm_backend_agent_state: skipped distinguishes an existing ambiguous
@@ -432,6 +436,47 @@ fleet_sync() {
   rm -f "$tmp"
 }
 
+# Each home keeps its own data/projects.md, so a posture token one home gains
+# (audit a1-69: +draft-until-ready reached only the primary for four days) never
+# reaches the other on its own. Report each project both registries list whose
+# bracket token set differs; report only, never converge, because neither copy
+# is known to be the right one. The other home's text is untrusted, so control
+# characters are stripped and each field is bounded before it reaches the digest.
+secondmate_posture_drift() {  # <id> <secondmate-data-dir>
+  local id=$1 their_data=$2 ours theirs
+  [ -f "$DATA/projects.md" ] && [ -f "$their_data/projects.md" ] || return 0
+  ours=$(FM_DATA_OVERRIDE="$DATA" "$SCRIPT_DIR/fm-project-mode.sh" --postures 2>/dev/null) || return 0
+  theirs=$(FM_DATA_OVERRIDE="$their_data" "$SCRIPT_DIR/fm-project-mode.sh" --postures 2>/dev/null) || return 0
+  [ -n "$ours" ] && [ -n "$theirs" ] || return 0
+  awk -F'\t' -v id="$id" '
+    function shown(s) { return (s == "") ? "no bracket" : "[" substr(s, 1, 120) "]" }
+    NR == FNR { mine[$1] = $2; have[$1] = 1; next }
+    $1 != "" && ($1 in have) && mine[$1] != $2 {
+      printf "SECONDMATE_SYNC: secondmate %s: posture drift: %s is %s in this home'"'"'s data/projects.md but %s in the secondmate home; ask the captain which bracket is current\n", id, substr($1, 1, 80), shown(mine[$1]), shown($2)
+    }
+  ' <(printf '%s\n' "$ours") <(printf '%s\n' "$theirs" | LC_ALL=C tr -d '\000-\010\013-\037\177')
+}
+
+# The remote half of secondmate_posture_drift: read the remote home's registry
+# rows through its host's read-only `projects` leg within what is left of the
+# mate's convergence budget. A host too old for that leg, an unreachable one,
+# or a timeout prints nothing here; the sync and inheritance legs already
+# report reachability and age.
+secondmate_remote_posture_drift() {  # <id> <seconds-left>
+  local id=$1 left=$2 rows dir
+  [ -f "$DATA/projects.md" ] && [ "$left" -ge 1 ] || return 0
+  rows=$(fm_run_timed "$left" "$SCRIPT_DIR/fm-on.sh" "$id" fm-remote-secondmate-control.sh projects "$id" \
+    < /dev/null 2>/dev/null) || return 0
+  [ -n "$rows" ] || return 0
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/fm-posture-drift.XXXXXX") || return 0
+  # A tab would split a field in the --postures listing, so it becomes the
+  # space that separates bracket tokens; other control characters are dropped.
+  printf '%s\n' "$rows" | LC_ALL=C tr '\t' ' ' | LC_ALL=C tr -d '\000-\010\013-\037\177' \
+    | head -c 65536 > "$dir/projects.md"
+  secondmate_posture_drift "$id" "$dir"
+  rm -rf "$dir"
+}
+
 secondmate_sync() {
   # shellcheck source=bin/fm-wake-lib.sh disable=SC1091
   . "$SCRIPT_DIR/fm-wake-lib.sh"
@@ -603,6 +648,7 @@ secondmate_sync() {
       *" $home_real "*) continue ;;
     esac
     propagated_homes="$propagated_homes $home_real"
+    secondmate_posture_drift "$id" "$home_real/data"
     mkdir -p "$home_real/state" || {
       echo "CONFIG_REREAD: secondmate $id: send failed: could not create state directory"
       continue
@@ -762,6 +808,9 @@ secondmate_sync() {
       echo "NUDGE_SECONDMATES: secondmate $id: send failed: cannot record remote retry marker"
     fi
     fm_lock_release "$remote_lock" || true
+    # Read-only, so it runs after the nudge and outside the lock, on what is
+    # left of this mate's budget.
+    secondmate_remote_posture_drift "$id" "$(( deadline - $(date +%s) ))"
     return 0
   }
 
