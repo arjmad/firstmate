@@ -386,6 +386,13 @@ test_a_link_in_the_picker_is_moved_outside_it() {
   [ "$rc" -eq 2 ] || fail "a question with a link before a control character must be refused, got exit $rc"
   message=$(jq -r '.systemMessage' "$ERR") || fail "a control character after a link broke the deny JSON: $(cat "$ERR")"
   assert_contains "$message" "there: $url." "the link before a control character was not handed back exactly"
+  # Sentence punctuation after a link is not part of it.
+  rc=0
+  run_payload "$(question_payload | jq -c --arg url "$url" '.tool_input.questions[0].question = "Merge " + $url + "?"')" || rc=$?
+  [ "$rc" -eq 2 ] || fail "a question ending in a link must be refused, got exit $rc"
+  message=$(jq -r '.systemMessage' "$ERR")
+  assert_contains "$message" "there: $url." "a link before a question mark was not handed back exactly"
+  assert_not_contains "$message" "$url?" "the question mark was handed back as part of the link"
   give_work "$STATE"
   captain_said 30
   run_payload "$(question_payload)" || fail "the same picker without a link must still be allowed: $(cat "$ERR")"

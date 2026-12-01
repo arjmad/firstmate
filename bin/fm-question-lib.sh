@@ -49,9 +49,10 @@ fm_question_tool_blocks() {
 # or JSON escape decides it.
 fm_question_input_links() {
   [ -n "$1" ] || return 0
-  # A control character ends a link like a line break does.
+  # A control character ends a link like a line break does, and sentence
+  # punctuation after a link is not part of it.
   printf '%s' "$1" | jq -r '.. | strings | explode | map(if . < 32 or . == 127 then 10 else . end) | implode' 2>/dev/null \
-    | grep -aEo 'https?://[^][[:space:]"<>()`]+' | awk '!seen[$0]++' | head -n 5
+    | grep -aEo 'https?://[^][[:space:]"<>()`]+' | sed -E "s/[.,;:!?']+\$//" | awk '!seen[$0]++' | head -n 5
 }
 
 fm_question_present_window() {
