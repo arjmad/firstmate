@@ -191,7 +191,9 @@
 #   - The ready (dispatchable-now) group is counted, not listed: one line per
 #     kind split by repo, naming the command that lists every row (fork patch,
 #     docs/fork-decisions/2026-11-27-ready-rows-counted.md). A row due within
-#     NEAR_DAYS is always listed with its id, kind, repo and due date, and
+#     NEAR_DAYS, or back from a dated hold that lapsed
+#     (docs/fork-decisions/2026-12-01-lapsed-holds-and-similar-rows.md), is
+#     always listed with its id, kind, repo, due date and back-on date, and
 #     FM_SESSION_START_QUEUED_LIMIT (default 0) lists that many more. Anything
 #     it omits is disclosed with an exact remainder count, so a deep queue
 #     costs a counter rather than kilobytes.
@@ -610,10 +612,12 @@ date_in_days() {
 }
 
 # backlog_row_facts <path>: one "<id> TAB <due> TAB <batch> TAB <hold-set> TAB
-# <since>" line per backlog item in the markdown backend's `- [ ] <id> - ...`
-# form, "-" for a fact the row lacks. The hold-set stamp is read from the
-# first body line only, as bin/fm-fleet-snapshot.sh reads it; a reader takes
-# the last Due: and Batch: line, as bin/fm-backlog-row-lib.sh says.
+# <since> TAB <back>" line per backlog item in the markdown backend's
+# `- [ ] <id> - ...` form, "-" for a fact the row lacks. <back> is the title
+# line's `(hold-until: YYYY-MM-DD)`, the back-on date tasks-axi writes. The
+# hold-set stamp is read from the first body line only, as
+# bin/fm-fleet-snapshot.sh reads it; a reader takes the last Due: and Batch:
+# line, as bin/fm-backlog-row-lib.sh says.
 backlog_row_facts() {
   local due_re batch_re
   due_re=$(fm_backlog_row_field_pattern due) || return 0
@@ -621,14 +625,15 @@ backlog_row_facts() {
   LC_ALL=C awk -v due_re="$due_re" -v batch_re="$batch_re" '
     function dash(v) { return v == "" ? "-" : v }
     function flush() {
-      if (id != "") print id "\t" dash(due) "\t" dash(batch) "\t" dash(set) "\t" dash(since)
+      if (id != "") print id "\t" dash(due) "\t" dash(batch) "\t" dash(set) "\t" dash(since) "\t" dash(back)
       id = ""
     }
     /^[-*] \[.\] [^ ]+ / {
       flush()
       rest = $0; sub(/^[-*] \[.\] /, "", rest); split(rest, w, " "); id = w[1]
-      due = ""; batch = ""; set = ""; since = ""; first = 1
+      due = ""; batch = ""; set = ""; since = ""; back = ""; first = 1
       if (match($0, /\(since [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\)/)) since = substr($0, RSTART + 7, 10)
+      if (match($0, /\(hold-until: [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\)/)) back = substr($0, RSTART + 13, 10)
       next
     }
     /^[^[:space:]]/ { flush(); next }
@@ -661,8 +666,12 @@ shorten_axi_titles() {
 
 # Count the dispatchable-now group and list only the rows that can be urgent:
 # one count line per kind, split by repo, names the command that lists every
-# row; a row due within NEAR_DAYS is always listed with its id, kind, repo and
-# due date, and QUEUED_LIMIT lists that many more. The brief and body are read
+# row; a row due within NEAR_DAYS, or one that still carries a hold-until date,
+# is always listed with its id, kind, repo, due date and back-on date, and
+# QUEUED_LIMIT lists that many more. A ready row with a hold-until date is one
+# whose dated hold (future, external, parked or captain) tasks-axi already
+# lifted, so tasks-axi's own clock decides it lapsed; without this a dated
+# check vanished into the count the day its hold lapsed. The brief and body are read
 # at dispatch (`show <id> --full`). Every other line tasks-axi prints (its
 # count, its public-followup line) passes through untouched and in order; the
 # table header prints only when a row is listed under it.
@@ -678,11 +687,15 @@ print_ready_queued_bounded() {
     }
     BEGIN {
       n = split(ENVIRON["FM_ROW_FACTS"], fl, "\n")
-      for (i = 1; i <= n; i++) { split(fl[i], f, "\t"); if (f[2] ~ /^[0-9]/) due[f[1]] = f[2] }
+      for (i = 1; i <= n; i++) {
+        split(fl[i], f, "\t")
+        if (f[2] ~ /^[0-9]/) due[f[1]] = f[2]
+        if (f[6] ~ /^[0-9]/) back[f[1]] = f[6]
+      }
     }
     /^help\[/ { exit }
     /^ready\[[0-9]+\]\{id,state,kind,repo,title\}:$/ {
-      rows = 1; slim = 1; hdr = $0; sub(/\{.*$/, "{id,kind,repo,due}:", hdr); line[++lines] = hdr; hdr_at = lines; next
+      rows = 1; slim = 1; hdr = $0; sub(/\{.*$/, "{id,kind,repo,due,back}:", hdr); line[++lines] = hdr; hdr_at = lines; next
     }
     /^ready\[/ { rows = 1; slim = 0; line[++lines] = $0; hdr_at = lines; next }
     rows && /^[[:space:]]/ {
@@ -690,10 +703,11 @@ print_ready_queued_bounded() {
       split(substr($0, 3), f, ",")
       if (slim) tally(f[3], f[4])
       d = (f[1] in due) ? due[f[1]] : "-"
-      urgent = (near != "" && d != "-" && d <= near)
+      b = (f[1] in back) ? back[f[1]] : "-"
+      urgent = ((near != "" && d != "-" && d <= near) || b != "-")
       # An urgent row leaves the limit to the other rows.
       if (urgent || plain < max) {
-        line[++lines] = (slim ? "  " f[1] "," f[3] "," f[4] "," d : $0); shown++
+        line[++lines] = (slim ? "  " f[1] "," f[3] "," f[4] "," d "," b : $0); shown++
         if (!urgent) plain++
       }
       next
@@ -725,7 +739,7 @@ print_ready_queued_bounded() {
           printf "  %s: %d (%s)\n", k, kinds[k], detail
         }
       }
-      printf "(listed %d of %d ready queued item(s); a row due within %d days is always listed)\n", shown, total, near_days
+      printf "(listed %d of %d ready queued item(s); a row due within %d days or back from a lapsed dated hold is always listed)\n", shown, total, near_days
       if (total > shown) {
         printf "(%d more queued - bin/fm-tasks-axi.sh ready)\n", total - shown
       }
@@ -917,7 +931,7 @@ print_backlog_tasks_axi_compact() {
     if [ "$REEMIT" -eq 1 ]; then
       printf 'compact backlog listing for a re-emit (tasks-axi; every in-flight and blocked row and every live captain call in full except a live idea call, shown as id and title; other held and ready rows counted; titles cut at 80 characters end in "..."; task bodies omitted)\n'
     else
-    printf 'compact backlog listing (tasks-axi; done rows omitted; every in-flight and blocked row in full; a held row in full only when it is a live captain call or due or back within %s days, a live idea call as id and title, every other held row counted per group; ready queued counted by kind and repo, listing as id, kind, repo and due date only the rows due within %s days plus the first %s (FM_SESSION_START_QUEUED_LIMIT); titles cut at 80 characters end in "..."; task bodies omitted)\n' \
+    printf 'compact backlog listing (tasks-axi; done rows omitted; every in-flight and blocked row in full; a held row in full only when it is a live captain call or due or back within %s days, a live idea call as id and title, every other held row counted per group; ready queued counted by kind and repo, listing as id, kind, repo, due date and back-on date only the rows due within %s days or back from a lapsed dated hold, plus the first %s (FM_SESSION_START_QUEUED_LIMIT); titles cut at 80 characters end in "..."; task bodies omitted)\n' \
       "$NEAR_DAYS" "$NEAR_DAYS" "$QUEUED_LIMIT"
     fi
     printf '\nin flight:\n'

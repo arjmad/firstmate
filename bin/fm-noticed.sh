@@ -48,13 +48,18 @@
 #            handed-up: <id>   in a secondmate home, an idea or a --call
 #                              item went to the main home instead (below)
 #          A new row (filed, or reopened after archiving) that names a file
-#          path also gets a read-only hint on stderr: up to three
-#          `fm-noticed: similar: <id> also names <path> (to add to it: file
-#          <kind> <slug>)` lines for other open
-#          rows of the same kind and --repo whose text names the same path (a
-#          test file by its file name, any other file only with a directory),
-#          and how to fold the new row into one. Nothing merges, and stdout and
-#          the exit status are unchanged; without --repo there is no hint.
+#          path or a quoted case also gets a read-only hint on stderr: up to
+#          three `fm-noticed: similar: <id> ... also names <key> (...)` lines
+#          for other rows of the same kind and --repo whose text names the
+#          same path (a test file by its file name, any other file only with
+#          a directory) or the same quoted case of three or more words (such
+#          as a test's 'a removed request did not stop the owner'), and how to
+#          fold the new row into one. It reads this home's open rows, then its
+#          rows closed in the last 7 days (backlog and Done archive), then the
+#          queued rows of each remote secondmate summary this home cached
+#          (titles only, as of the summary's date; no home caches a mate on
+#          its own host or its main home's queue), and each line says which. Nothing merges, and stdout and the exit
+#          status are unchanged; without --repo there is no hint.
 #          In a secondmate home (a .fm-secondmate-home marker) an idea or a
 #          --call item is not filed here: it is appended to the parent channel
 #          through bin/fm-parent-channel-lib.sh as one
@@ -331,21 +336,57 @@ hand_up_to_parent() {  # <id> <kind> <title> <why> <from> <repo> <evidence> <cal
   exit 1
 }
 
-# The file paths a filing names: path-like words with an extension in its
-# title, why and evidence. A test file matches by its file name, so
-# `tests/x.test.sh` and `x.test.sh` meet; any other file needs a directory
-# (`docs/a.md`, matched as written), because a bare `README.md` names nothing
-# in particular. URLs and domain names are not paths. A path is a whole word of
-# path characters, so `docs/a.md-old` or `docs/a.md.1` never yields `docs/a.md`.
-# Reads lines on stdin and prints `<label><TAB><path>` once per path a line
-# names, the label being the line number, or with `rows` the listing row's id;
-# a listing's escaped `\n` counts as a break.
-path_keys() {  # [rows]
-  awk -v rows="${1:-}" '
+# The keys a filing names, for the similar hint: file paths and named cases.
+# A path is a path-like word with an extension in the title, why and evidence.
+# A test file matches by its file name, so `tests/x.test.sh` and `x.test.sh`
+# meet; any other file needs a directory (`docs/a.md`, matched as written),
+# because a bare `README.md` names nothing in particular. URLs and domain names
+# are not paths. A path is a whole word of path characters, so `docs/a.md-old`
+# or `docs/a.md.1` never yields `docs/a.md`.
+# A named case is a quoted phrase of at least three words and 12 characters,
+# such as a test's 'a removed request did not stop the owner', in single,
+# double or curly quotes, matched case-blind with its spacing and closing
+# punctuation normalized, and keyed `case:<phrase>`. A quote opens only after a
+# non-word character and closes only before one, so the apostrophes in
+# "Fafnir's" or "doesn't" open nothing.
+# Reads lines on stdin and prints `<label><TAB><key>` once per key a line
+# names, the label being the line number, or in a listing mode the text before
+# the line's first comma: `csv` reads a tasks-axi listing, whose escaped `\n`
+# counts as a break and whose field quoting is undone, and `rows` reads
+# `  <label>,<text>` lines whose text is taken as written.
+row_keys() {  # [csv|rows]
+  awk -v mode="${1:-}" '
+    function word(c) { return c ~ /[A-Za-z0-9]/ }
+    function phrase(p,    w, key) {
+      p = tolower(p); gsub(/[[:space:]]+/, " ", p); sub(/^ /, "", p); sub(/[ .,;:!?]+$/, "", p)
+      if (length(p) < 12 || length(p) > 160 || split(p, w, " ") < 3) return
+      key = "case:" p
+      if (!(key in seen)) { seen[key] = 1; print label "\t" key }
+    }
+    function quoted(text, q,    i, n, c, start) {
+      n = length(text); start = 0
+      for (i = 1; i <= n; i++) {
+        if (substr(text, i, 1) != q) continue
+        c = (i > 1) ? substr(text, i - 1, 1) : ""
+        if (start == 0) {
+          if (!word(c) && substr(text, i + 1, 1) ~ /[^[:space:]]/) start = i
+        } else if (c ~ /[^[:space:]]/ && !word(substr(text, i + 1, 1))) {
+          phrase(substr(text, start + 1, i - start - 1)); start = 0
+        }
+      }
+    }
     {
-      line = $0; gsub(/\\n/, " ", line); split("", seen)
+      line = $0; split("", seen)
       label = NR
-      if (rows != "") { label = line; sub(/^  /, "", label); sub(/,.*/, "", label); gsub(/"/, "", label) }
+      if (mode != "") { label = line; sub(/^  /, "", label); sub(/,.*/, "", label); gsub(/"/, "", label) }
+      if (mode == "csv") {
+        gsub(/\\n/, " ", line)
+        # tasks-axi escapes the quotes inside a field it quotes: keep those,
+        # and drop the field quoting itself.
+        gsub(/\\"/, "\001", line); gsub(/"/, " ", line); gsub(/\001/, "\"", line)
+      }
+      gsub(/\342\200\230|\342\200\231/, "\047", line); gsub(/\342\200\234|\342\200\235/, "\"", line)
+      quoted(line, "\047"); quoted(line, "\"")
       while (match(line, /[A-Za-z0-9_.\/-]+/)) {
         tok = substr(line, RSTART, RLENGTH); line = substr(line, RSTART + RLENGTH)
         sub(/\.+$/, "", tok)
@@ -363,42 +404,127 @@ path_keys() {  # [rows]
     }'
 }
 
-named_paths() {  # <text>
-  printf '%s\n' "$1" | path_keys | cut -f2 | awk '!seen[$0]++'
+named_keys() {  # <text>
+  printf '%s\n' "$1" | row_keys | cut -f2 | awk '!seen[$0]++'
+}
+
+# date_days_before <YYYY-MM-DD> <n>: the UTC date n days earlier.
+date_days_before() {
+  date -u -d "$1 -$2 days" +%Y-%m-%d 2>/dev/null || date -u -j -v-"$2"d -f %Y-%m-%d "$1" +%Y-%m-%d 2>/dev/null
+}
+
+# closed_rows <kind> <repo> <since>: one `  closed <date>|<id>,<text>` line per
+# row of that kind and repo closed on or after <since>, from the backlog's own
+# done rows (tasks-axi's `closed`) and from the Done archive, which tasks-axi
+# never reads back (each `- [x]` row's `(done|merged|reported|closed <date>)`,
+# else its `## Archived <date>` heading).
+closed_rows() {  # <kind> <repo> <since>
+  local archive
+  "$TASKS" list --state "done" --kind "$1" --repo "$2" --fields body,closed --limit 1000000 2>/dev/null \
+    | awk -v since="$3" '/^  "?[A-Za-z0-9]/ {
+        n = split($0, f, ","); d = f[n]; id = f[1]; sub(/^  /, "", id); gsub(/"/, "", id)
+        if (d ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ && d >= since) {
+          # Undo the listing quoting as row_keys csv does.
+          t = $0; sub(/^[^,]*,/, "", t); gsub(/\\n/, " ", t)
+          gsub(/\\"/, "\001", t); gsub(/"/, " ", t); gsub(/\001/, "\"", t)
+          print "  closed " d "|" id "," t
+        }
+      }'
+  archive=$("$TASKS" archive-path 2>/dev/null) || return 0
+  [ -n "$archive" ] && [ -f "$archive" ] || return 0
+  awk -v kind="$1" -v repo="$2" -v since="$3" '
+    function flush() {
+      if (id != "" && d >= since && index(text, "(kind: " kind ")") && index(text, "(repo: " repo ")")) print "  closed " d "|" id "," text
+      id = ""
+    }
+    /^## Archived [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/ { flush(); heading = substr($0, 13, 10); next }
+    /^- \[x\] [^ ]+ / {
+      flush()
+      id = $0; sub(/^- \[x\] /, "", id); sub(/ .*/, "", id); text = $0; d = heading
+      if (match($0, /\((done|merged|reported|closed) [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\)/)) d = substr($0, RSTART + RLENGTH - 11, 10)
+      next
+    }
+    /^[^[:space:]]/ { flush(); next }
+    id != "" { text = text " " $0 }
+    END { flush() }
+  ' "$archive" 2>/dev/null
+}
+
+# other_home_rows <kind> <repo>: one `  home <name> <date>|<id>,<title>` line
+# per queued row of that kind and repo in each secondmate summary this home
+# cached (bin/fm-fleet-snapshot.sh writes them under FM_SNAPSHOT_CACHE_DIR,
+# default state/secondmate-summary-cache), <name> being the last part of the
+# summary's home path and <date> the day it was generated, because the row may
+# have closed there since. A copy generated more than 7 days ago is skipped. A
+# summary marked invalid still counts: its invalidity names in-flight or child
+# inventory, never its queued rows, and a live mate summary is often invalid
+# for a child that just finished. The snapshot caches only a remote mate's
+# summary, so a mate on this host is not read, and a summary row carries its
+# title, not its body.
+other_home_rows() {  # <kind> <repo>
+  local dir=${FM_SNAPSHOT_CACHE_DIR:-$STATE/secondmate-summary-cache} file now
+  [ -d "$dir" ] || return 0
+  now=$(date +%s)
+  for file in "$dir"/*.json; do
+    [ -f "$file" ] || continue
+    jq -r --arg kind "$1" --arg repo "$2" --argjson now "$now" '
+      select(.schema == "fm-secondmate-home-summary.v1"
+             and ((.generated_epoch // 0) >= $now - 604800))
+      | ((.home // "") | sub("/+$"; "") | split("/") | last // "" | gsub("[ |,]"; "-")) as $home
+      | (.generated_epoch | strftime("%Y-%m-%d")) as $date
+      | (.queued // [])[]
+      | select(.kind == $kind and .repo == $repo and (.id | type) == "string")
+      | "  home \($home) \($date)|\(.id),\(.title // "" | gsub("[\n\r]"; " "))"' "$file" 2>/dev/null
+  done
 }
 
 # similar_hint <kind> <new-id> <repo> <text>: after a new filing, name on
-# stderr at most three other open rows of the same kind and repo whose text
-# names one of the same paths (named_paths), so the filer can fold the new row
-# into one by hand. Read-only and best effort: it never merges, never changes
-# the exit status or stdout, and a failed read prints nothing. It reads each
-# row as `tasks-axi list` shows it, so a path cited only past the listing's
-# body cut is missed.
+# stderr at most three rows of the same kind and repo whose text names one of
+# the same paths or named cases (named_keys), so the filer can fold the new row
+# into one by hand. It reads, in this order, this home's open rows, its rows
+# closed in the 7 days before today (closed_rows), and each cached secondmate
+# summary's queued rows (other_home_rows). Read-only and best effort: it never
+# merges, never changes the exit status or stdout, and a failed read prints
+# nothing. It reads each open row as `tasks-axi list` shows it, so a key cited
+# only past the listing's body cut is missed, and a secondmate's row by its
+# title alone. A secondmate home caches no summary of its main home, and a
+# main home caches none for a mate on its own host, so neither is read.
 similar_hint() {
-  local kind=$1 id=$2 repo=$3 paths listing hits state
+  local kind=$1 id=$2 repo=$3 keys listing hits state since
   [ -n "$repo" ] || return 0
-  paths=$(named_paths "$4") || return 0
-  [ -n "$paths" ] || return 0
+  keys=$(named_keys "$4") || return 0
+  [ -n "$keys" ] || return 0
   listing=
   for state in queued in_flight; do
     listing="$listing$("$TASKS" list --state "$state" --kind "$kind" --repo "$repo" --fields body --limit 1000000 2>/dev/null)"$'\n' || return 0
   done
-  # One row per line; a path matches only as a whole path, never inside a
-  # longer one.
-  hits=$(printf '%s\n' "$listing" | grep -E '^  "?[A-Za-z0-9]' | path_keys rows \
-    | PATHS="$paths" awk -F '\t' -v self="$id" '
-      BEGIN { n = split(ENVIRON["PATHS"], p, "\n"); for (i = 1; i <= n; i++) if (p[i] != "") want[p[i]] = 1 }
-      ($2 in want) && $1 != self { print }')
+  since=$(date_days_before "$TODAY" 7) || since=
+  # One `<source>|<id> TAB <key>` line per key a row names; a path matches only
+  # as a whole path, never inside a longer one. This home's own row is never
+  # its own match, but a secondmate's row of the same id is.
+  hits=$(
+    {
+      printf '%s\n' "$listing" | grep -E '^  "?[A-Za-z0-9]' | row_keys csv | sed 's/^/open|/'
+      [ -z "$since" ] || closed_rows "$kind" "$repo" "$since" | row_keys rows
+      other_home_rows "$kind" "$repo" | row_keys rows
+    } | KEYS="$keys" awk -F '\t' -v self="$id" '
+      BEGIN { n = split(ENVIRON["KEYS"], p, "\n"); for (i = 1; i <= n; i++) if (p[i] != "") want[p[i]] = 1 }
+      ($2 in want) { split($1, s, "|"); if (s[1] ~ /^home / || s[2] != self) print s[1] "\t" s[2] "\t" $2 }')
   [ -n "$hits" ] || return 0
   printf '%s\n' "$hits" | awk -F '\t' -v id="$id" -v kind="$kind" '
-    !($1 in seen) {
-      seen[$1] = 1; n++
-      slug = $1; sub("^" kind "-", "", slug)
-      if (n <= 3) printf "fm-noticed: similar: %s also names %s (to add to it: file %s %s)\n", $1, $2, kind, slug
+    function named(key) { return key ~ /^case:/ ? "the case \047" substr(key, 6) "\047" : key }
+    !(($1, $2) in seen) {
+      seen[$1, $2] = 1; n++
+      slug = $2; sub("^" kind "-", "", slug)
+      if (n > 3) next
+      if ($1 == "open") printf "fm-noticed: similar: %s also names %s (to add to it: file %s %s)\n", $2, named($3), kind, slug
+      else if ($1 ~ /^closed / && kind == "idea") printf "fm-noticed: similar: %s, closed %s, also names %s (answered earlier; an idea is never re-asked)\n", $2, substr($1, 8), named($3)
+      else if ($1 ~ /^closed /) printf "fm-noticed: similar: %s, closed %s, also names %s (if it is back, file %s %s to reopen it)\n", $2, substr($1, 8), named($3), kind, slug
+      else { split($1, h, " "); printf "fm-noticed: similar: %s, queued in the %s home as of %s, also names %s (if still open there, that home keeps it; filing here cannot add to it)\n", $2, h[2], h[3], named($3) }
     }
     END {
       if (n > 3) printf "fm-noticed: similar: and %d more\n", n - 3
-      if (n > 0) printf "fm-noticed: nothing was merged; if one is the same problem, file this sighting with the slug shown and close %s --evidence \"same as <that id>\"\n", id
+      if (n > 0) printf "fm-noticed: nothing was merged; if one is the same problem, act as its line says and close %s --evidence \"same as <that id>\"\n", id
     }' >&2
   return 0
 }

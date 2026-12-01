@@ -27,12 +27,12 @@ Each task yields at most one noticed and one idea; `none` and an empty section a
 
 1. Run `bin/fm-noticed.sh list` and look for an open item about the same broken thing or the same idea.
    Reuse its slug when one matches, so `file` attaches the new evidence instead of filing a duplicate.
-   A `similar:` hint after a new `filed:` line names open rows citing the same file path; when one is the same problem, file the sighting there and close the new row as the hint says.
+   A `similar:` hint after a new `filed:` line names rows citing the same file path or quoted case: open here, closed here in the last 7 days, or queued in a remote secondmate's cached summary, and each line says how to fold into it; when one is the same problem, fold the new row as the hint says.
 2. File with `bin/fm-noticed.sh file noticed|idea <slug> --title <one line> --why <why it may matter> --from <task or agent> [--repo <repo>] [--evidence <pointer>] [--now] [--call ask-first|ruling|retire|machinery]`.
    A noticed item files as routine; add `--call` with its kind only to one Acting first holds for him, and filing an open routine item's slug again with `--call` holds it.
    A `reopened` line that says it lifted an earlier captain hold means the item was his call before it closed; if it still needs him, file it again with `--call`.
    Capture the observation and why it may matter; leave value unknown until the triage.
-   In a secondmate home, `file` hands each idea and each `--call` item to the main home on the parent channel itself, prints `handed-up: <id>`, and keeps no local row, because the main home's sweep never reads a mate backlog ([`docs/secondmate-parent-channel.md`](../../../docs/secondmate-parent-channel.md#ideas-and-captain-calls-belong-to-the-main-home)); routine noticed items still file locally.
+   In a secondmate home, `file` hands each idea and each `--call` item to the main home on the parent channel itself, prints `handed-up: <id>`, and keeps no local row, because the main home's answer and defer tools work only its own backlog ([`docs/secondmate-parent-channel.md`](../../../docs/secondmate-parent-channel.md#ideas-and-captain-calls-belong-to-the-main-home)); routine noticed items still file locally, and the main home's Monday sweep triages them (Mate queues, below).
    Add `--now` only to a noticed item that is urgent or doing harm now: money, customers, account health or security; filing an open item's slug again with `--now` makes it urgent.
 3. Acknowledge a fleet-handoff notice with `bin/fm-inbox.sh drain --ack <id>` and nothing more: a notice has no read-back, so a reply to it reaches nobody.
 
@@ -67,10 +67,19 @@ Do not mention a filed item in your next reply, unless it is a NOW item or bears
 ## Monday: sweep and triage
 
 The jobs launcher's Monday `[open-items]` note dispatches the open-items sweep scout.
-Add six duties to that scout's brief:
+Add eight duties to that scout's brief:
 
 - **Noticed re-check.** Re-check every open noticed item (`bin/fm-noticed.sh list noticed`) against live state.
   Firstmate closes one fixed elsewhere with `bin/fm-noticed.sh close <id> --evidence <what fixed it>`, fixes a routine one under Acting first, and carries to the triage any item still broken 7 days or more after its `created` date that needs his call, with the recommended fix.
+- **Mate queues.** The main home owns the triage of every secondmate's routine noticed rows, which the mate files locally and no other sweep reads (Arjun, 2026-12-01, audit item a7-45).
+  Read each mate's queued noticed rows from the `secondmate_current` records of `bin/fm-fleet-snapshot.sh --json` (a local mate's own summary, a remote mate's live or cached copy; a summary carries up to 100 queued rows since cap-49), and re-check them as the noticed re-check does, against both homes' rows.
+  Return one list per mate of `fold <id> into <id>` (the same problem, in either home), `close <id> --evidence <what fixed it>`, and `hand <id>` (it needs his call, so the main home files it with `--call` under the same slug and the mate closes its row with `--evidence "handed to the main home as <id>"`).
+  A fold keeps the older row: the home that keeps it files the sighting under its slug, and the other home closes its duplicate with `--evidence "same as <id> in <home>"`.
+  Firstmate does the main home's half and sends each mate its half with `bin/fm-send.sh <mate-id>`, which the mate runs with its own `bin/fm-noticed.sh`.
+  Name in one line a registered mate with no summary, or one more than 7 days old or whose `omitted` has a `queued` entry, instead of treating its queue as whole.
+- **Dependabot.** List the open Dependabot alerts of each repository with alerts on (`gh api --paginate "repos/arjmad/<repo>/dependabot/alerts?state=open&per_page=100"`; on 2026-12-01 apps, sites, jobs, firstmate, skills, fleet, sapna, nova and cade; an HTTP 403 "disabled" answer means alerts are off there).
+  Return one noticed line per repository and package with a runtime-scope alert (`dependency.scope` is `runtime`), slug `dependabot-<repo>-<package>` with the package name lowercased, each run of other characters turned into one `-`, and a leading or trailing `-` dropped, naming the package as written, its alert numbers, advisories and highest severity, so next week's run matches the open row; list each development-scope alert in one line only.
+  This only reads the alerts Arjun turned on on 2026-11-27 (audit item a4-20); it builds nothing new and does not reopen his 2026-11-12 "drop these followups".
 - **Ideas.** Check every open idea (`bin/fm-noticed.sh list idea`) filed in the 7 days before the sweep against the idea bar below, and return each one that passes as one line.
 - **Corrections as fields.** Return each correction to a row's title, batch, hold, back-on date or ask as an entry in one list for `bin/fm-tasks-axi.sh apply <file>` (its header owns the format), never as a body note, so firstmate lands them with `apply <file> --check` and then `apply <file>`.
 - **Usage.** Run `node ~/code/apps/apps/launchpad/server/usage-summary.js --json --days 7` (Arjun, 2026-11-25, a4-02): per kind, its `never` lists the desk's fixed surfaces with no use that week and its `quiet` lists those used before the week but not in it.

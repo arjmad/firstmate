@@ -683,8 +683,87 @@ test_a_new_row_naming_a_known_path_gets_a_similar_hint() {
   pass "a new row naming a path an open row names gets a read-only similar hint, and nothing merges"
 }
 
+# One flaky case was filed twice a day after a fold, because one row named the
+# test file and the other only the case. A new row also meets a row that names
+# the same quoted case, a row closed in the last 7 days, and a secondmate's
+# queued row from the summary this home cached.
+test_a_new_row_naming_a_known_case_closed_or_mate_row_gets_a_similar_hint() {
+  local home out now
+  home=$(make_home similar-case)
+  # The 2026-11-23 and 2026-11-28 pair, as filed.
+  noticed "$home" file noticed stow-guard-removed-request-test-flake \
+    --title "stow-guard test 'a removed request did not stop the owner' flaked on Behavior portable serial 12" \
+    --why "A flaky required test can turn a firstmate PR red with no real fault." --from t1 --repo firstmate >/dev/null 2>&1 \
+    || fail "could not file the first sighting"
+  out=$(noticed "$home" file noticed fm-helm-refresh-test-timing-race \
+    --title "tests/fm-helm-refresh.test.sh 'a removed request did not stop the owner' fails on a timing race (CI shard 16)" \
+    --why "a flaky shard turns green PRs red and costs re-runs" --from t2 --repo firstmate 2> "$home/case.err") \
+    || fail "the second sighting failed: $out"
+  assert_equals "filed: noticed-fm-helm-refresh-test-timing-race" "$out" "the hint changed the outcome line on stdout"
+  assert_grep "similar: noticed-stow-guard-removed-request-test-flake also names the case 'a removed request did not stop the owner' (to add to it: file noticed stow-guard-removed-request-test-flake)" \
+    "$home/case.err" "two rows naming one quoted test case got no hint"
+  # Double quotes inside a listed body meet curly quotes, case-blind.
+  noticed "$home" file noticed owner-loop --title "Owner loop" --why "y" --from t1 --repo firstmate \
+    --evidence 'log said "The owner never stopped at all." twice' >/dev/null 2>&1 || fail "could not file the quoted row"
+  noticed "$home" file noticed owner-loop-again --title "Owner loop again" --why "y" --from t2 --repo firstmate \
+    --evidence "‘the owner never stopped at all’" >/dev/null 2> "$home/curly.err" || fail "the curly filing failed"
+  assert_grep "similar: noticed-owner-loop also names the case 'the owner never stopped at all'" "$home/curly.err" \
+    "a double-quoted case in a listed body did not meet the same case in curly quotes"
+  # Apostrophes open no case, and a quoted phrase under three words is no case.
+  noticed "$home" file noticed btrfs-stale --title "Fafnir's btrfs doesn't list new files in time" --why "y" \
+    --from t1 --repo firstmate --evidence "'too short'" >/dev/null 2>&1 || fail "could not file the apostrophe row"
+  noticed "$home" file noticed tmpfs-quota --title "Fafnir's tmpfs doesn't keep its quota in time" --why "y" \
+    --from t2 --repo firstmate --evidence "'too short'" >/dev/null 2> "$home/apostrophe.err" || fail "the apostrophe filing failed"
+  [ ! -s "$home/apostrophe.err" ] || fail "apostrophes or a two-word phrase gave a hint: $(cat "$home/apostrophe.err")"
+
+  # A row closed here, archived rows inside and outside the 7 days before
+  # 2026-10-27, and a nested line inside another row's body.
+  noticed "$home" file noticed closed-here --title "x 'the clock ran out of patience'" --why "y" \
+    --from t1 --repo firstmate >/dev/null 2>&1 || fail "could not file the row to close"
+  noticed "$home" close noticed-closed-here --evidence "fixed elsewhere" --dropped >/dev/null || fail "could not close the row"
+  cat > "$home/data/done-archive.md" <<'EOF'
+
+## Archived 2026-10-25
+- [x] noticed-old-race - x 'the clock ran out of patience' (repo: firstmate) (kind: noticed) (done 2026-10-19)
+  Old body
+- [x] noticed-recent-race - y (repo: firstmate) (kind: noticed) (done 2026-10-21)
+  Evidence: 'the clock ran out of patience' on shard 3
+- [x] noticed-merged-old - m 'the clock ran out of patience' (repo: firstmate) (kind: noticed) (merged 2026-10-10)
+- [x] other-repo-roll-up - z (repo: business) (kind: noticed) (done 2026-10-24)
+  - noticed-nested-race: 'the clock ran out of patience'
+EOF
+  # A secondmate's cached summary, invalid only for a finished child: one row
+  # of this kind and repo, one of another repo, and a copy too old to trust.
+  now=$(date +%s)
+  mkdir -p "$home/state/secondmate-summary-cache"
+  jq -n --argjson now "$now" --arg case "'the clock ran out of patience'" \
+    '{schema:"fm-secondmate-home-summary.v1", valid:false, invalidity:{kind:"terminal_in_flight", ids:["child-1"]},
+      generated_epoch:$now, home:"/srv/agents/secondmate",
+      queued:[{id:"noticed-mate-race", kind:"noticed", repo:"firstmate", title:("Mate: " + $case + " again")},
+              {id:"noticed-mate-business", kind:"noticed", repo:"business", title:$case}]}' \
+    > "$home/state/secondmate-summary-cache/fresh.json"
+  jq -n --argjson old "$((now - 8 * 86400))" --arg case "'the clock ran out of patience'" \
+    '{schema:"fm-secondmate-home-summary.v1", valid:true, generated_epoch:$old, home:"/srv/agents/oldmate",
+      queued:[{id:"noticed-stale-race", kind:"noticed", repo:"firstmate", title:$case}]}' \
+    > "$home/state/secondmate-summary-cache/stale.json"
+  out=$(noticed "$home" file noticed clock-race --title "Clock race" --why "y" --from t3 --repo firstmate \
+    --evidence "'The clock ran out of patience.'" 2> "$home/wide.err") || fail "the wide filing failed: $out"
+  # tasks-axi stamps the close with the real clock, not FM_NOTICED_NOW.
+  grep -Eq "similar: noticed-closed-here, closed [0-9]{4}-[0-9]{2}-[0-9]{2}, also names the case 'the clock ran out of patience' \(if it is back, file noticed closed-here to reopen it\)" \
+    "$home/wide.err" || fail "a row closed in the backlog this week was not hinted"
+  assert_grep "similar: noticed-recent-race, closed 2026-10-21, also names the case 'the clock ran out of patience'" \
+    "$home/wide.err" "an archived row closed within 7 days was not hinted"
+  assert_grep "similar: noticed-mate-race, queued in the secondmate home as of $(date -u +%Y-%m-%d), also names the case 'the clock ran out of patience' (if still open there, that home keeps it; filing here cannot add to it)" \
+    "$home/wide.err" "a secondmate's cached queued row was not hinted"
+  for stale in noticed-old-race noticed-merged-old noticed-nested-race other-repo-roll-up noticed-mate-business noticed-stale-race; do
+    ! grep -q "$stale" "$home/wide.err" || fail "$stale was hinted: $(cat "$home/wide.err")"
+  done
+  pass "a new row meets a row naming the same quoted case, a row closed this week, and a secondmate's cached row"
+}
+
 test_noticed_is_a_captain_hold_that_never_dispatches
 test_a_new_row_naming_a_known_path_gets_a_similar_hint
+test_a_new_row_naming_a_known_case_closed_or_mate_row_gets_a_similar_hint
 test_a_secondmate_hands_ideas_and_calls_to_the_main_home
 test_a_duplicate_attaches_evidence
 test_closed_items_come_back_or_stay_answered
