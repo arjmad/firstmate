@@ -555,6 +555,7 @@ JSON
     '[{"id": "n1", "add": {"kind": "task", "title": "x", "blocked-by": "nowhere"}}]|blocked-by nowhere is neither' \
     '[{"id": "n1", "add": {"kind": "task", "title": "x", "blocked-by": "n2"}}, {"id": "n2", "add": {"kind": "task", "title": "y"}}]|blocked-by n2 is neither' \
     '[{"id": "n1", "add": {"kind": "task", "title": "x", "blocked-by": []}}]|add.blocked-by must be' \
+    '[{"id": "n1", "add": {"kind": "task", "title": "x", "blocked-by": ["base", "base"]}}]|names an id more than once' \
     '[{"id": "n1", "add": {"kind": "task"}}]|add needs title' \
     '[{"id": "n1", "add": {"title": "x"}}]|add needs kind' \
     '[{"id": "n1", "add": {"kind": "task", "title": "x", "owner": "arjun"}}]|unknown add field owner' \

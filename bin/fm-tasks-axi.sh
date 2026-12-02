@@ -758,6 +758,8 @@ APPLY_SHAPE_JQ='
            (if (.add | has("blocked-by")) and ([.add["blocked-by"]] | flatten
                 | (length == 0) or any(type != "string" or . == "")) then
               "row \($n): add.blocked-by must be an id or a non-empty array of ids"
+            elif (.add | has("blocked-by")) and ([.add["blocked-by"]] | flatten | length != (unique | length)) then
+              "row \($n): add.blocked-by names an id more than once"
             else empty end),
            (if has("title") then "row \($n): give an added row its title as add.title" else empty end)
          end
