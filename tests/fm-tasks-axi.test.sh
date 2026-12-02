@@ -526,11 +526,25 @@ JSON
   expect_code 2 "$?" "a rerun of an add list"
   assert_contains "$out" "row plan-a already exists" "a rerun did not say the row exists"
   assert_equals "$before" "$(cat "$dir/home/data/backlog.md")" "a refused rerun changed the backlog"
+  # A captain re-hold with no call keeps the recorded one for a later ask.
+  cat > "$dir/lists/rehold.json" <<'JSON'
+[
+  {"id": "plan-e", "add": {"kind": "task", "title": "Pick the paint"},
+   "hold": {"kind": "captain", "reason": "pick", "call": "reversible"}},
+  {"id": "plan-e", "hold": {"kind": "captain", "reason": "pick a colour"}},
+  {"id": "plan-e", "ask": "Which colour?"}
+]
+JSON
+  out=$(wrapper_from_code "$dir" apply "$dir/lists/rehold.json") || fail "apply of a captain re-hold then an ask failed: $out"
+  assert_contains "$(wrapper_from_code "$dir" show plan-e --full)" "[reversible; ask: Which colour?] pick a colour" \
+    "a later ask did not ride on the call a re-hold kept"
+  before=$(cat "$dir/home/data/backlog.md")
   # One add nothing can file refuses the whole file, naming why.
   for bad in \
     '[{"id": "base", "add": {"kind": "task", "title": "x"}}]|row base already exists' \
     '[{"id": "n1", "add": {"kind": "bogus", "title": "x"}}]|add.kind must be one of: ship,scout,task,noticed,idea,ops' \
     '[{"id": "n1", "add": {"kind": "ship scout", "title": "x"}}]|not ship scout' \
+    '[{"id": "n1", "add": {"kind": "ship\u0000", "title": "x"}}]|NUL byte' \
     '[{"id": "n1", "add": {"kind": "captain", "title": "x"}}]|files no captain call' \
     '[{"id": "n1", "add": {"kind": "public-followup", "title": "x"}}]|tasks-axi public-followup' \
     '[{"id": "n1", "add": {"kind": "task", "repo": "nope", "title": "x"}}]|not nope' \
@@ -553,7 +567,8 @@ JSON
     '[{"id": "n1", "add": {"kind": "task", "title": "x (repo: y)"}}]|tasks-axi refuses this add' \
     '[{"id": "n1", "add": {"kind": "task", "title": "x"}, "ask": "Go?"}]|needs a captain hold' \
     '[{"id": "n1", "add": {"kind": "task", "title": "x"}}, {"id": "n1", "ask": "Go?"}]|needs a captain hold' \
-    '[{"id": "n1", "add": {"kind": "task", "title": "x"}, "hold": {"kind": "future", "until": "2026-12-09", "reason": "later"}}, {"id": "n1", "ask": "Go?"}]|needs a captain hold'; do
+    '[{"id": "n1", "add": {"kind": "task", "title": "x"}, "hold": {"kind": "future", "until": "2026-12-09", "reason": "later"}}, {"id": "n1", "ask": "Go?"}]|needs a captain hold' \
+    '[{"id": "n1", "add": {"kind": "task", "title": "x"}, "hold": {"kind": "captain", "until": "2020-01-01", "reason": "r", "call": "reversible"}}, {"id": "n1", "ask": "Go?"}]|needs a captain hold'; do
     printf '%s\n' "${bad%|*}" > "$dir/lists/bad.json"
     out=$(wrapper_from_code "$dir" apply "$dir/lists/bad.json" 2>&1)
     rc=$?

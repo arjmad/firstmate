@@ -770,7 +770,8 @@ APPLY_SHAPE_JQ='
              | select((.hold | has($k)) and (.hold[$k] | type) != "string") | "row \($n): hold.\($k) must be a string")
          end
        else empty end),
-      (if [.. | strings | select(test("[\r\n  ]"))] != [] then "row \($n): a value spans more than one line" else empty end)
+      (if [.. | strings | select(test("[\r\n  ]"))] != [] then "row \($n): a value spans more than one line" else empty end),
+      (if [.. | strings | select(test("\u0000"))] != [] then "row \($n): a value holds a NUL byte" else empty end)
     end;
   if length != 1 or (.[0] | type) != "array" then "the file must hold one JSON array of rows"
   elif (.[0] | length) == 0 then "the file holds no rows"
@@ -841,9 +842,10 @@ apply_refuse() {  # <why>
 # Whether row <id> is known to be absent: only tasks-axi's NOT_FOUND says so,
 # so a read that fails otherwise never lets an add through.
 apply_row_absent() {  # <id>
-  local data
+  local data out
   data=$(fm_backlog_data_absolute "$DATA") || return 1
-  fm_backlog_row_show "$data" "$1" --full 2>/dev/null | grep -q '^code: NOT_FOUND$'
+  out=$(fm_backlog_row_show "$data" "$1" --full 2>/dev/null)
+  printf '%s\n' "$out" | grep -q '^code: NOT_FOUND$'
 }
 
 # The ids an entry's add.blocked-by names, one per line.
@@ -933,7 +935,7 @@ apply_check_add() {  # <file> <index> <source dir>
 command_apply() {
   local file=${ARGS[1]:-} check=0 shape count i n id title batch ask hold kind until reason call out
   local has_title has_batch has_ask has_hold has_add refused=0 changes=0 failed=0 field status
-  local added_ids='' failed_adds='' row_open virtual akind arepo atitle ablocker
+  local added_ids='' failed_adds='' row_open virtual held akind arepo atitle ablocker
   local -a aargs=()
   local -a plan=() row_ids=() cargs=()
   case "${ARGS[2]:-}" in
@@ -1041,9 +1043,16 @@ command_apply() {
           apply_refuse "hold.reason must not begin with a kind prefix; give hold.call instead"
         else
           plan+=("$id hold: $kind${until:+ until $until}${call:+ ($call)} - $reason")
-          # How the hold reads to a later entry for a row this file adds.
-          [ "$virtual" = 0 ] || printf '  held: yes\n  hold_kind: %s\n  hold_reason: "%s"\n' \
-            "$kind" "${call:+[$call] }held" > "$APPLY_SCRATCH/held-$id"
+          # How the hold reads to a later entry for a row this file adds: a
+          # captain re-hold with no call keeps the recorded one, and tasks-axi
+          # lifts a hold on its date.
+          if [ "$virtual" = 1 ]; then
+            [ "$kind" != captain ] || [ -n "$call" ] || call=$(shown_call_kind) || call=
+            held=yes
+            [ -z "$until" ] || [[ "$until" > "$(date +%Y-%m-%d)" ]] || held=no
+            printf '  held: %s\n  hold_kind: %s\n  hold_reason: "%s"\n' \
+              "$held" "$kind" "${call:+[$call] }held" > "$APPLY_SCRATCH/held-$id"
+          fi
         fi
       fi
       if [ "$has_ask" = + ]; then
