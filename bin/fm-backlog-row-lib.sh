@@ -86,6 +86,22 @@ fm_backlog_hold_kind_valid() {
   return 1
 }
 
+# Row kinds (tasks-axi's `kind` field, not a hold kind). tasks-axi stores any
+# word, so this is the set firstmate files and reads: a ship, scout or task to
+# run, a captain call (bin/fm-captain-hold.sh), a noticed problem or idea
+# (the noticed-queue skill), ops work, and a public-followup (Relay).
+# shellcheck disable=SC2034  # read by the scripts that source this file
+FM_BACKLOG_ROW_KINDS='ship scout task captain noticed idea ops public-followup'
+
+# fm_backlog_row_kind_valid <kind>: succeed for one of FM_BACKLOG_ROW_KINDS.
+fm_backlog_row_kind_valid() {
+  [[ "${1:-}" =~ ^[a-z-]+$ ]] || return 1
+  case " $FM_BACKLOG_ROW_KINDS " in
+    *" $1 "*) return 0 ;;
+  esac
+  return 1
+}
+
 # fm_backlog_date_valid <value>: succeed for a real YYYY-MM-DD calendar date.
 fm_backlog_date_valid() {
   local value=${1:-} year month day max
