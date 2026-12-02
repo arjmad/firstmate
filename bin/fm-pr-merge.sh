@@ -435,6 +435,9 @@
 # After a confirmed merge, it runs bin/fm-fleet-sync.sh on the task's project=
 # so the clone and its config/live-checkouts entries go live at once; the sync's
 # lines follow on stdout, and its outcome never changes this script's exit.
+# For each live checkout whose post-update command ran, one "post-merge:" line
+# follows them: that deploy, and any restart it makes, is done, so the steer
+# that resumes the task's worker asks only for read-only checks.
 set -eu
 
 usage() {
@@ -3358,9 +3361,25 @@ fi
 # at the next teardown or scheduled sync. Its lines follow on stdout; a STUCK
 # line needs attention, and a sync failure never turns the landed merge into a
 # failed one.
+# A live checkout whose post-update command ran (its deploy) gets one
+# "post-merge:" line after the sync's own lines: that command's output, such as
+# a "restart needed" verdict, reads like a step still owed, and a worker steered
+# with it restarts a live service a second time by hand, outside the command's
+# maintenance window.
 MERGED_PROJECT=$(sed -n 's/^project=//p' "$META" 2>/dev/null | head -n 1)
 [ -z "$COMPANION_REPO" ] \
   || MERGED_PROJECT=$(sed -n "s/^also_project_$COMPANION_REPO=//p" "$META" 2>/dev/null | tail -n 1)
 if [ -n "$MERGED_PROJECT" ] && [ -x "$SCRIPT_DIR/fm-fleet-sync.sh" ]; then
-  "$SCRIPT_DIR/fm-fleet-sync.sh" "$MERGED_PROJECT" </dev/null || true
+  # The sync's lines pass through as they come. The label before the first
+  # colon must be "<project> live <path>", so a STUCK line whose output tail
+  # quotes a success line gives no receipt.
+  receipt_re='^([^:]* live [^:]*): post-update command ran at ([0-9a-f]+)( \(detached run, log .*\))?$'
+  receipts=()
+  while IFS= read -r sync_line || [ -n "$sync_line" ]; do
+    printf '%s\n' "$sync_line"
+    if [[ $sync_line =~ $receipt_re ]]; then
+      receipts+=("post-merge: ${BASH_REMATCH[1]}: its post-update command already ran at ${BASH_REMATCH[2]}, so the deploy and any restart it makes are done; a steer to the worker asks only for read-only checks of this live checkout, never a redeploy or a service restart, and a restart that still looks owed comes back to firstmate")
+    fi
+  done < <("$SCRIPT_DIR/fm-fleet-sync.sh" "$MERGED_PROJECT" </dev/null || true)
+  [ "${#receipts[@]}" -eq 0 ] || printf '%s\n' "${receipts[@]}"
 fi

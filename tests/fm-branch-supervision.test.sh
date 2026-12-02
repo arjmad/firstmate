@@ -86,6 +86,13 @@ test_branch_prompt_is_byte_stable_and_above_cache_floor() {
     *"# Standing merges"*"When the task records no \`pr=\` yet"*"first run \`bin/fm-pr-check.sh <task> <url>\` with the URL copied from that \`done:\` or checks-green ready line"*"a missing \`pr=\` alone never leaves the merge to MAIN"*) ;;
     *) fail "branch prompt lost the rule to record a ready PR with fm-pr-check.sh before merging it" ;;
   esac
+  # The branch merges and steers without ship-landing loaded, so its prompt
+  # carries the post-merge steer rule: a live post-update deploy already ran,
+  # and the worker only checks it.
+  case "$out_a" in
+    *"# Standing merges"*"your steer passes on each \`post-merge:\` line the merge printed"*"asks only for read-only checks, never a redeploy or a service restart, even one the brief or the \`ready:\` line planned"*"never passes on a verdict from a post-update command's output (such as \`gateway_restart=needed\`) as a step owed"*"# Postures"*) ;;
+    *) fail "branch prompt lost the post-merge steer rule" ;;
+  esac
   pass "branch prompt is byte-stable across homes, cwd, timezone, and time, above the cache floor"
 }
 
