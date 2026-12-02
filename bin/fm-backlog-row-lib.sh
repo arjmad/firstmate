@@ -95,10 +95,11 @@ FM_BACKLOG_ROW_KINDS='ship scout task captain noticed idea ops public-followup'
 
 # fm_backlog_row_kind_valid <kind>: succeed for one of FM_BACKLOG_ROW_KINDS.
 fm_backlog_row_kind_valid() {
+  [[ "${1:-}" =~ ^[a-z-]+$ ]] || return 1
   case " $FM_BACKLOG_ROW_KINDS " in
-    *" ${1:-} "*) [ -n "${1:-}" ] ;;
-    *) return 1 ;;
+    *" $1 "*) return 0 ;;
   esac
+  return 1
 }
 
 # fm_backlog_date_valid <value>: succeed for a real YYYY-MM-DD calendar date.

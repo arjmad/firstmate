@@ -488,6 +488,9 @@ test_wrapper_apply_adds_rows() {
   {"id": "plan-b", "hold": {"kind": "future", "until": "2026-12-03", "reason": "after plan-a lands"}},
   {"id": "plan-c", "add": {"kind": "task", "title": "Pick the vendor"},
    "hold": {"kind": "captain", "reason": "pick one", "call": "reversible"}, "ask": "Which vendor?"},
+  {"id": "plan-d", "add": {"kind": "task", "title": "Sign the lease"},
+   "hold": {"kind": "captain", "reason": "only you sign", "call": "arjun-only"}},
+  {"id": "plan-d", "ask": "Signed?"},
   {"id": "base", "title": "Base row retitled"}
 ]
 JSON
@@ -497,11 +500,12 @@ JSON
   assert_contains "$out" "plan: plan-b add: task in firstmate - Fold the rows (blocked by plan-a,base,old)" \
     "apply --check did not plan the blockers"
   assert_contains "$out" "plan: plan-b hold: future until 2026-12-03" "apply --check did not plan shaping an added row"
-  assert_contains "$out" "apply: 5 rows, 8 changes checked" "apply --check miscounted the plan"
+  assert_contains "$out" "plan: plan-d ask: Signed?" "apply --check did not plan an ask on a row an earlier entry holds"
+  assert_contains "$out" "apply: 7 rows, 11 changes checked" "apply --check miscounted the plan"
   assert_equals "$before" "$(cat "$dir/home/data/backlog.md")" "apply --check wrote the backlog"
   out=$(wrapper_from_code "$dir" apply "$dir/lists/plan.json") || fail "apply of an add list failed: $out"
   assert_contains "$out" "ok: apply plan-a add" "apply did not report the add"
-  assert_contains "$out" "apply: 5 rows, 7 changes, 0 failed" "apply miscounted its changes"
+  assert_contains "$out" "apply: 7 rows, 10 changes, 0 failed" "apply miscounted its changes"
   show=$(wrapper_from_code "$dir" show plan-a --full)
   assert_contains "$show" "kind: ship" "the added row lost its kind"
   assert_contains "$show" "repo: business" "the added row lost its repo"
@@ -513,6 +517,8 @@ JSON
   assert_contains "$show" "hold_until: 2026-12-03" "a later entry did not shape the added row"
   show=$(wrapper_from_code "$dir" show plan-c --full)
   assert_contains "$show" "[reversible; ask: Which vendor?] pick one" "the added row was not held for the captain"
+  assert_contains "$(wrapper_from_code "$dir" show plan-d --full)" "[arjun-only; ask: Signed?] only you sign" \
+    "a later entry's ask did not ride on the hold an earlier entry set"
   assert_contains "$(wrapper_from_code "$dir" show base)" "Base row retitled" "an existing row in the add list was not set"
   # A rerun refuses: the rows now exist.
   before=$(cat "$dir/home/data/backlog.md")
@@ -524,9 +530,12 @@ JSON
   for bad in \
     '[{"id": "base", "add": {"kind": "task", "title": "x"}}]|row base already exists' \
     '[{"id": "n1", "add": {"kind": "bogus", "title": "x"}}]|add.kind must be one of: ship,scout,task,noticed,idea,ops' \
+    '[{"id": "n1", "add": {"kind": "ship scout", "title": "x"}}]|not ship scout' \
     '[{"id": "n1", "add": {"kind": "captain", "title": "x"}}]|files no captain call' \
     '[{"id": "n1", "add": {"kind": "public-followup", "title": "x"}}]|tasks-axi public-followup' \
     '[{"id": "n1", "add": {"kind": "task", "repo": "nope", "title": "x"}}]|not nope' \
+    '[{"id": "n0", "add": {"kind": "task", "title": "ok"}}, {"id": "n1", "add": {"kind": "task", "repo": "", "title": "x"}}]|add.repo is empty' \
+    '[{"id": "n1", "add": {"kind": "task", "title": "x", "body-file": ""}}]|add.body-file is empty' \
     '[{"id": "n1", "add": {"kind": "task", "title": "x", "body-file": "bodies/missing.md"}}]|cannot read add.body-file' \
     '[{"id": "n1", "add": {"kind": "task", "title": "x", "body-file": "bodies/legacy.md"}}]|the body'\''s Batch: line' \
     '[{"id": "n1", "add": {"kind": "task", "title": "x", "blocked-by": "nowhere"}}]|blocked-by nowhere is neither' \
@@ -543,7 +552,8 @@ JSON
     '[{"id": "n1", "add": {"kind": "task", "title": "--help"}}]|must not begin with -' \
     '[{"id": "n1", "add": {"kind": "task", "title": "x (repo: y)"}}]|tasks-axi refuses this add' \
     '[{"id": "n1", "add": {"kind": "task", "title": "x"}, "ask": "Go?"}]|needs a captain hold' \
-    '[{"id": "n1", "add": {"kind": "task", "title": "x"}}, {"id": "n1", "ask": "Go?"}]|needs a captain hold'; do
+    '[{"id": "n1", "add": {"kind": "task", "title": "x"}}, {"id": "n1", "ask": "Go?"}]|needs a captain hold' \
+    '[{"id": "n1", "add": {"kind": "task", "title": "x"}, "hold": {"kind": "future", "until": "2026-12-09", "reason": "later"}}, {"id": "n1", "ask": "Go?"}]|needs a captain hold'; do
     printf '%s\n' "${bad%|*}" > "$dir/lists/bad.json"
     out=$(wrapper_from_code "$dir" apply "$dir/lists/bad.json" 2>&1)
     rc=$?

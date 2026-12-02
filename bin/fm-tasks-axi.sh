@@ -152,7 +152,8 @@
 # command prints one `ok:` or `failed:` line per field and a summary, and
 # exits 1 when any field failed. A rerun of a file with no add converges; an
 # add refuses a row that exists, so after a partial run drop the add of each
-# row an `ok: apply <id> add` line names and rerun.
+# row an `ok: apply <id> add` line names, merge what is left for that id into
+# one entry (or drop the entry when nothing is left), and rerun.
 #
 # Superseded-ruling guard (opt-in): when the home-private `config/captain-name`
 # names the captain (one name per line; blank and `#` lines ignored), `hold`,
@@ -750,7 +751,10 @@ APPLY_SHAPE_JQ='
            ((.add | keys - ["kind", "repo", "title", "body-file", "blocked-by"])[] | "row \($n): unknown add field \(.)"),
            (("kind", "title") as $k | select(.add | has($k) | not) | "row \($n): add needs \($k)"),
            (("kind", "repo", "title", "body-file") as $k
-             | select((.add | has($k)) and (.add[$k] | type) != "string") | "row \($n): add.\($k) must be a string"),
+             | select(.add | has($k)) | .add[$k]
+             | if type != "string" then "row \($n): add.\($k) must be a string"
+               elif . == "" then "row \($n): add.\($k) is empty"
+               else empty end),
            (if (.add | has("blocked-by")) and ([.add["blocked-by"]] | flatten
                 | (length == 0) or any(type != "string" or . == "")) then
               "row \($n): add.blocked-by must be an id or a non-empty array of ids"
@@ -832,6 +836,14 @@ apply_title_probe() {  # <title>
 apply_refuse() {  # <why>
   printf 'refused: row %s (%s): %s\n' "$n" "$id" "$*" >&2
   refused=$((refused + 1))
+}
+
+# Whether row <id> is known to be absent: only tasks-axi's NOT_FOUND says so,
+# so a read that fails otherwise never lets an add through.
+apply_row_absent() {  # <id>
+  local data
+  data=$(fm_backlog_data_absolute "$DATA") || return 1
+  fm_backlog_row_show "$data" "$1" --full 2>/dev/null | grep -q '^code: NOT_FOUND$'
 }
 
 # The ids an entry's add.blocked-by names, one per line.
@@ -921,7 +933,7 @@ apply_check_add() {  # <file> <index> <source dir>
 command_apply() {
   local file=${ARGS[1]:-} check=0 shape count i n id title batch ask hold kind until reason call out
   local has_title has_batch has_ask has_hold has_add refused=0 changes=0 failed=0 field status
-  local added_ids='' failed_adds='' row_open akind arepo atitle ablocker
+  local added_ids='' failed_adds='' row_open virtual akind arepo atitle ablocker
   local -a aargs=()
   local -a plan=() row_ids=() cargs=()
   case "${ARGS[2]:-}" in
@@ -971,8 +983,8 @@ command_apply() {
     if ! [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
       apply_refuse "the id is not slug-shaped"
     elif [ "$has_add" = true ]; then
-      if shown_body "$id"; then
-        apply_refuse "row $id already exists in this home; add files only a new row"
+      if ! apply_row_absent "$id"; then
+        apply_refuse "row $id already exists in this home, or could not be read; add files only a new row"
       else
         apply_check_add "$file" "$i" "$(dirname -- "$source")"
         added_ids="$added_ids $id"
@@ -989,9 +1001,12 @@ command_apply() {
     else
       row_open=1
     fi
-    # A row an entry of this file adds is open and unheld when the next field runs.
+    # A row an entry of this file adds is open, and held only as an earlier
+    # entry of this file holds it, when this entry's fields run.
+    virtual=0
     if [ "$row_open" = 1 ] && case " $added_ids " in *" $id "*) true ;; *) false ;; esac; then
-      SHOWN_ROW=
+      virtual=1
+      SHOWN_ROW=$(cat -- "$APPLY_SCRATCH/held-$id" 2>/dev/null) || SHOWN_ROW=
       SHOWN_BODY=
     fi
     if [ "$row_open" = 1 ]; then
@@ -1026,6 +1041,9 @@ command_apply() {
           apply_refuse "hold.reason must not begin with a kind prefix; give hold.call instead"
         else
           plan+=("$id hold: $kind${until:+ until $until}${call:+ ($call)} - $reason")
+          # How the hold reads to a later entry for a row this file adds.
+          [ "$virtual" = 0 ] || printf '  held: yes\n  hold_kind: %s\n  hold_reason: "%s"\n' \
+            "$kind" "${call:+[$call] }held" > "$APPLY_SCRATCH/held-$id"
         fi
       fi
       if [ "$has_ask" = + ]; then
