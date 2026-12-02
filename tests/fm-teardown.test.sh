@@ -850,6 +850,150 @@ test_teardown_logs_the_task_placement() {
   pass "teardown keeps a recorded placement in state/placement.log once per incarnation, and logs nothing without one"
 }
 
+# A lane the supervision branch frees is main's to refill, because the branch
+# cannot spawn while attended: teardown queues one durable `check: lane freed:`
+# wake while ready ship or scout work waits, and stays silent otherwise.
+# lane_freed_case <name> <actor> [<ready-kind>]: a landed ship torn down by
+# <actor> (main or branch) with one ready queued row of <ready-kind> (none when
+# empty). Prints the case dir.
+lane_freed_case() {
+  local name=$1 actor=$2 ready_kind=${3:-} case_dir
+  case_dir=$(make_case "$name")
+  write_meta "$case_dir" no-mistakes ship
+  printf '%s\n' 'pr=https://github.com/example/repo/pull/7' >> "$case_dir/state/task-x1.meta"
+  seed_backlog_in_flight "$case_dir"
+  tasks-axi add noticed-row "a routine noticed row" --kind noticed \
+    --file "$case_dir/data/backlog.md" >/dev/null
+  case "$ready_kind" in
+    '') ;;
+    unkinded) tasks-axi add next-work "queued work filed with no kind" --file "$case_dir/data/backlog.md" >/dev/null ;;
+    *) tasks-axi add next-work "queued work for the freed lane" --kind "$ready_kind" \
+      --file "$case_dir/data/backlog.md" >/dev/null ;;
+  esac
+  FM_SUPERVISION_ACTOR=$actor run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "$name: teardown failed: $(cat "$case_dir/stderr")"
+  printf '%s\n' "$case_dir"
+}
+
+lane_freed_rows() {  # <case-dir>
+  awk -F '\t' '$3 == "check" && $4 ~ /^lane-freed-/' "$1/state/.wake-queue" 2>/dev/null | wc -l | tr -d ' '
+}
+
+test_branch_teardown_wakes_main_for_the_freed_lane() {
+  local case_dir payload
+  case_dir=$(lane_freed_case lane-freed-branch branch ship)
+  [ "$(lane_freed_rows "$case_dir")" = 1 ] \
+    || fail "lane-freed-branch: a branch teardown with ready ship work queued $(lane_freed_rows "$case_dir") lane-freed wakes: $(cat "$case_dir/state/.wake-queue" 2>/dev/null)"
+  payload=$(awk -F '\t' '$4 == "lane-freed-task-x1" { print $5 }' "$case_dir/state/.wake-queue")
+  case "$payload" in
+    "check: lane freed: task-x1 "*"1 ready lane item"*) ;;
+    *) fail "lane-freed-branch: unexpected wake payload: $payload" ;;
+  esac
+  [ "$(backlog_row_state "$case_dir")" = "done" ] \
+    || fail "lane-freed-branch: the wake replaced the backlog close"
+  pass "a branch teardown wakes main once when ready ship work waits for the freed lane"
+}
+
+test_branch_teardown_wakes_main_for_ready_scout_work() {
+  local case_dir
+  case_dir=$(lane_freed_case lane-freed-scout branch scout)
+  [ "$(lane_freed_rows "$case_dir")" = 1 ] \
+    || fail "lane-freed-scout: ready scout work did not wake main"
+  pass "ready scout work also wakes main for the freed lane"
+}
+
+test_branch_teardown_wakes_main_for_unkinded_ready_work() {
+  local case_dir
+  case_dir=$(lane_freed_case lane-freed-unkinded branch unkinded)
+  [ "$(lane_freed_rows "$case_dir")" = 1 ] \
+    || fail "lane-freed-unkinded: a ready row filed with no kind did not wake main"
+  pass "a ready row filed with no kind also wakes main for the freed lane"
+}
+
+test_main_teardown_queues_no_lane_freed_wake() {
+  local case_dir
+  case_dir=$(lane_freed_case lane-freed-main main ship)
+  [ "$(lane_freed_rows "$case_dir")" = 0 ] \
+    || fail "lane-freed-main: main's own teardown queued a wake for itself"
+  assert_grep 'bin/fm-tasks-axi.sh ready' "$case_dir/stdout" \
+    "lane-freed-main: main lost its in-turn re-evaluation reminder"
+  pass "main's own teardown keeps its in-turn reminder and queues no wake"
+}
+
+test_branch_teardown_without_ready_lane_work_stays_silent() {
+  local case_dir
+  case_dir=$(lane_freed_case lane-freed-none branch)
+  [ "$(lane_freed_rows "$case_dir")" = 0 ] \
+    || fail "lane-freed-none: a noticed row alone woke main for the freed lane"
+  pass "a branch teardown with only non-lane rows ready queues no wake"
+}
+
+test_branch_teardown_keeps_its_own_lane_freed_wake() {
+  local case_dir
+  case_dir=$(make_case lane-freed-second)
+  write_meta "$case_dir" no-mistakes ship
+  printf '%s\n' 'pr=https://github.com/example/repo/pull/7' >> "$case_dir/state/task-x1.meta"
+  seed_backlog_in_flight "$case_dir"
+  tasks-axi add next-work "queued work" --kind ship --file "$case_dir/data/backlog.md" >/dev/null
+  # An earlier lane's row main may already have read: acknowledging it must
+  # not also consume this lane's wake.
+  printf '%s\t%s\t%s\t%s\t%s\n' 1 1 check lane-freed-task-x0 'check: lane freed: task-x0 earlier' \
+    > "$case_dir/state/.wake-queue"
+  printf '1\n' > "$case_dir/state/.wake-queue.seq"
+  FM_SUPERVISION_ACTOR=branch run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "lane-freed-second: teardown failed: $(cat "$case_dir/stderr")"
+  [ "$(lane_freed_rows "$case_dir")" = 2 ] \
+    || fail "lane-freed-second: a second freed lane did not get its own wake: $(cat "$case_dir/state/.wake-queue")"
+  awk -F '\t' '$4 == "lane-freed-task-x1" && $2 > 1 { found = 1 } END { exit !found }' "$case_dir/state/.wake-queue" \
+    || fail "lane-freed-second: the new wake did not take a sequence after the earlier row"
+  pass "each freed lane gets its own wake, after any earlier one main may have read"
+}
+
+test_branch_teardown_without_a_free_lane_stays_silent() {
+  local case_dir
+  case_dir=$(make_case lane-freed-full)
+  write_meta "$case_dir" no-mistakes ship
+  printf '%s\n' 'pr=https://github.com/example/repo/pull/7' >> "$case_dir/state/task-x1.meta"
+  seed_backlog_in_flight "$case_dir"
+  tasks-axi add next-work "queued work" --kind ship --file "$case_dir/data/backlog.md" >/dev/null
+  # A cap of one with another lane still running leaves no lane to fill. An
+  # impossible disk floor makes the report name a host constraint instead of
+  # full on every host, so the verdict rests on the cap's own count.
+  mkdir -p "$case_dir/config"
+  printf '1\nmin-disk-gb 999999999\n' > "$case_dir/config/lane-capacity"
+  fm_write_meta "$case_dir/state/other-task.meta" "kind=ship" "mode=no-mistakes"
+  FM_HOME="$case_dir" FM_STATE_OVERRIDE="$case_dir/state" FM_CONFIG_OVERRIDE="$case_dir/config" \
+    "$ROOT/bin/fm-capacity.sh" 2>/dev/null | head -1 | grep -q ' reason=full ' \
+    && fail "lane-freed-full: the fixture did not replace reason=full with a host constraint"
+  FM_SUPERVISION_ACTOR=branch run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "lane-freed-full: teardown failed: $(cat "$case_dir/stderr")"
+  [ "$(lane_freed_rows "$case_dir")" = 0 ] \
+    || fail "lane-freed-full: main was woken with no lane to fill"
+  pass "a branch teardown that leaves the lane cap full queues no wake"
+}
+
+test_branch_teardown_wakes_main_through_a_headroom_constraint() {
+  local case_dir
+  case_dir=$(make_case lane-freed-reserve)
+  write_meta "$case_dir" no-mistakes ship
+  printf '%s\n' 'pr=https://github.com/example/repo/pull/7' >> "$case_dir/state/task-x1.meta"
+  seed_backlog_in_flight "$case_dir"
+  tasks-axi add next-work "queued work" --kind ship --file "$case_dir/data/backlog.md" >/dev/null
+  # A reserve flag is a constraint that can pass at any moment, unlike a full
+  # cap, so main still gets the wake and re-checks capacity itself.
+  mkdir -p "$case_dir/config"
+  : > "$case_dir/reserve.flag"
+  printf '4\nreserve-flag %s\n' "$case_dir/reserve.flag" > "$case_dir/config/lane-capacity"
+  FM_HOME="$case_dir" FM_STATE_OVERRIDE="$case_dir/state" FM_CONFIG_OVERRIDE="$case_dir/config" \
+    "$ROOT/bin/fm-capacity.sh" 2>/dev/null | head -1 | grep -qE ' reason=([a-z-]+,)*reserve(,[a-z-]+)* ' \
+    || fail "lane-freed-reserve: the fixture did not produce a reserve constraint"
+  FM_SUPERVISION_ACTOR=branch run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "lane-freed-reserve: teardown failed: $(cat "$case_dir/stderr")"
+  [ "$(lane_freed_rows "$case_dir")" = 1 ] \
+    || fail "lane-freed-reserve: a passing headroom constraint dropped the wake"
+  pass "a headroom constraint still wakes main, which re-checks capacity"
+}
+
 # A ship's row names the open rows its work carries on a `Covers:` line, and its
 # close names each one still open, read before the close because retention may
 # archive the row at once; it never closes one (docs/task-lifecycle.md).
@@ -8144,6 +8288,14 @@ test_retained_sources_still_reach_the_ordinary_refusal
 test_local_only_fork_remote_allows
 test_teardown_closes_the_backlog_item_itself
 test_teardown_logs_the_task_placement
+test_branch_teardown_wakes_main_for_the_freed_lane
+test_branch_teardown_wakes_main_for_ready_scout_work
+test_branch_teardown_wakes_main_for_unkinded_ready_work
+test_main_teardown_queues_no_lane_freed_wake
+test_branch_teardown_without_ready_lane_work_stays_silent
+test_branch_teardown_keeps_its_own_lane_freed_wake
+test_branch_teardown_without_a_free_lane_stays_silent
+test_branch_teardown_wakes_main_through_a_headroom_constraint
 test_teardown_names_open_rows_its_row_covers
 test_teardown_names_covered_rows_when_its_close_fails
 test_teardown_force_names_no_covered_row

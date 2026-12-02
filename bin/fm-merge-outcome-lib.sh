@@ -91,7 +91,9 @@ fm_merge_outcome_report() {  # <home> <state> <task-id> <pr-url> <origin> [autho
   [ -d "$state" ] && [ ! -L "$state" ] || return 1
 
   if destination=$(fm_parent_channel_destination "$home" "$state"); then
-    line="done [key=merged-$id]: merged $id $FM_PR_URL$suffix"
+    # The line answers every request the mate tied to this task, so a merge
+    # the supervision host lands needs no hand-written correlated done line.
+    line="done [key=merged-$id]$(fm_parent_channel_task_corrs "$destination" "$id"): merged $id $FM_PR_URL$suffix"
   else
     self_rc=$?
     [ "$self_rc" -eq 1 ] || return 3
@@ -114,7 +116,8 @@ fm_merge_outcome_report() {  # <home> <state> <task-id> <pr-url> <origin> [autho
     return 0
   fi
 
-  if [ -n "$destination" ]; then
+  if [ -n "$destination" ] \
+    && ! fm_parent_channel_note_recorded "$destination" "merged-$id" "merged $id $FM_PR_URL$suffix"; then
     fm_parent_channel_append_once "$destination" "$(status_stamp_line "$line")" || status=1
   fi
   # Only the branch's own merge run is silent: the branch is there to close

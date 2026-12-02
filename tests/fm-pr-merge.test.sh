@@ -3765,6 +3765,67 @@ test_secondmate_merge_reports_on_the_local_route() {
   pass "a locally routed secondmate home reports the landed PR into its parent's own channel"
 }
 
+test_secondmate_merge_line_carries_the_task_corrs() {
+  local case_dir replies url a b c d
+  url=https://github.com/example/repo/pull/64
+  a=0123456789abcdef
+  b=fedcba9876543210
+  c=00112233445566aa
+  d=abcdefabcdef0123
+  case_dir=$(make_home_case secondmate-merge-corrs remote)
+  add_gh_mocks "$case_dir" 7777777777777777777777777777777777777777
+  : >"$case_dir/gh-axi.log"
+  replies="$case_dir/state/parent-replies.status"
+  mkdir -p "$case_dir/state"
+  # The mate already tied two requests to task-x1 on its keyed lines, one of
+  # them twice and once in upper case; another task's corr, a key that only
+  # shares the prefix, and a key merely mentioned deep in a note must not be
+  # carried.
+  {
+    printf 'working [key=task-x1] [corr=%s] [at=1]: dispatched\n' "$a"
+    printf 'working [key=task-x1-docs] [corr=%s] [at=2]: a different task\n' "$c"
+    printf 'done [key=task-x2] [corr=%s] [at=3]: another task\n' "$c"
+    printf 'working [at=4]: note naming [key=task-x1] [corr=%s] in prose\n' "$c"
+    printf 'working [key=task-x1] [corr=%s] [at=5]: reposted\n' "$(printf '%s' "$a" | tr 'a-f' 'A-F')"
+    # Bare tokens one space apart, plus a longer value and a prefixed token
+    # that are not corr tokens at all.
+    printf 'working [key=task-x1] [at=6]: corr=%s corr=%s xcorr=%s corr=%s0\n' "$b" "$d" "$c" "$c"
+  } >"$replies"
+
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" \
+    >"$case_dir/stdout" 2>"$case_dir/stderr" || fail "secondmate-merge-corrs: merge failed"
+
+  assert_grep "done [key=merged-task-x1] [corr=$a] [corr=$b] [corr=$d]: merged task-x1 $url" \
+    <(sed -E 's/ \[at=[0-9]+\]//' "$replies") \
+    "secondmate-merge-corrs: the merged line did not carry every corr recorded for the task: $(cat "$replies")"
+  [ "$(grep 'merged-task-x1' "$replies" | grep -c "$c")" -eq 0 ] \
+    || fail "secondmate-merge-corrs: the merged line carried a corr that belongs to other work"
+  pass "a secondmate's merged line carries every corr its keyed lines recorded for the task"
+}
+
+test_secondmate_merge_retry_with_new_corrs_reports_once() {
+  local case_dir replies url
+  url=https://github.com/example/repo/pull/65
+  case_dir=$(make_home_case secondmate-merge-retry-corrs remote)
+  add_gh_mocks "$case_dir" 8888888888888888888888888888888888888888
+  : >"$case_dir/gh-axi.log"
+  replies="$case_dir/state/parent-replies.status"
+  mkdir -p "$case_dir/state"
+  # An earlier attempt published the merged line but never committed its
+  # notified marker, and the mate tied a request to the task since then.
+  {
+    printf 'done [key=merged-task-x1] [at=1]: merged task-x1 %s\n' "$url"
+    printf 'working [key=task-x1] [corr=0123456789abcdef] [at=2]: dispatched\n'
+  } >"$replies"
+
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" \
+    >"$case_dir/stdout" 2>"$case_dir/stderr" || fail "secondmate-merge-retry-corrs: merge failed"
+
+  [ "$(grep -c 'key=merged-task-x1' "$replies")" -eq 1 ] \
+    || fail "secondmate-merge-retry-corrs: a retry whose corr set changed posted a second merged line: $(cat "$replies")"
+  pass "a retried merge outcome whose corr tags changed is not posted twice"
+}
+
 test_failed_merge_reports_nothing() {
   local case_dir rc
   case_dir=$(make_home_case failed-merge-silent remote)
@@ -7078,6 +7139,8 @@ test_allow_no_pipeline_is_attended_only_and_gitlab_only() {
 test_gitlab_head_override_args_refuse_before_recording
 test_secondmate_merge_reports_upward_once
 test_secondmate_merge_reports_on_the_local_route
+test_secondmate_merge_line_carries_the_task_corrs
+test_secondmate_merge_retry_with_new_corrs_reports_once
 test_gitlab_merge_reports_upward
 test_queued_gitlab_merge_leaves_the_poll_armed
 test_failed_merge_reports_nothing

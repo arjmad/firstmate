@@ -150,7 +150,14 @@ SH
   if [ -d /proc ] && [ -r /proc/loadavg ]; then
     for e in /proc/*; do
       n=${e##*/}
-      case "$n" in meminfo|*[!0-9]*) [ "$n" = meminfo ] || ln -s "$e" "$case_dir/proc/$n" 2>/dev/null ;; esac
+      case "$n" in meminfo|pressure|*[!0-9]*) [ "$n" = meminfo ] || [ "$n" = pressure ] || ln -s "$e" "$case_dir/proc/$n" 2>/dev/null ;; esac
+    done
+    # An idle stall record, not the host's: a busy CI runner's real io stall
+    # otherwise holds the verdict these cases pin on injected memory.
+    mkdir -p "$case_dir/proc/pressure"
+    for n in cpu io memory; do
+      printf 'some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n' \
+        > "$case_dir/proc/pressure/$n"
     done
   fi
   set_mem "$case_dir" 13

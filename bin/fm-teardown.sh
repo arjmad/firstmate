@@ -5234,6 +5234,53 @@ else
   echo "teardown $ID complete (window ${T:-none}; pool slot $WT left to task $TEARDOWN_SLOT_REASSIGNED_TO${TEARDOWN_SLOT_REASSIGNED_HOME:+ (home $TEARDOWN_SLOT_REASSIGNED_HOME)}, which it was reassigned to)"
 fi
 backlog_refresh_reminder
+# The reminder above reaches only the actor that ran this teardown, and the
+# supervision branch cannot spawn while attended, so a lane the branch frees
+# would stay empty until main next takes a turn for some other reason (fork
+# patch, docs/fork-decisions/2026-12-01-lane-freed-wake.md). A branch teardown
+# of a ship or scout therefore queues one durable `check: lane freed:` wake,
+# which is main's while attended, when ready lane work waits (a ship or scout
+# row, or one filed with no kind, which tasks-axi lists as task) and the fixed
+# lane cap in bin/fm-capacity.sh's report is not full (lanes below target). A
+# full cap means another lane is still running, and its own
+# teardown wakes main later; a headroom constraint may pass within seconds, so
+# it is main's to re-check rather than a reason to drop the wake. Each freed
+# lane keeps its own row, keyed by task, because a row main has already read
+# stays queued until its acknowledgement, so folding a new lane into it could
+# lose that lane. A backlog that cannot be read queues nothing. Best-effort:
+# the teardown itself already succeeded.
+teardown_lane_freed_wake() {
+  local ready count capacity
+  [ "$(fm_lease_actor 2>/dev/null)" = branch ] || return 0
+  case "$KIND" in ship|scout) ;; *) return 0 ;; esac
+  # A cleanup-recovery record held no launched worker's lane.
+  [ "$CLEANUP_RECOVERY" != orca ] || return 0
+  [ -d "$STATE" ] || return 0
+  ready=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$SCRIPT_DIR/fm-tasks-axi.sh" ready </dev/null 2>/dev/null) || return 0
+  count=$(printf '%s\n' "$ready" | awk -F, '
+    /^ready\[[0-9]+\]\{.*\}:$/ {
+      hdr = $0; sub(/^ready\[[0-9]+\]\{/, "", hdr); sub(/\}:$/, "", hdr)
+      k = 0; n = split(hdr, h, ","); for (i = 1; i <= n; i++) if (h[i] == "kind") k = i
+      rows = k > 0; next
+    }
+    rows && /^  / { if ($k == "ship" || $k == "scout" || $k == "task" || $k == "-" || $k == "") c++; next }
+    { rows = 0 }
+    END { print c + 0 }')
+  [ "$count" -gt 0 ] || return 0
+  # The cap's own count, not the report's reason: a host constraint replaces
+  # reason=full even while the cap is full.
+  capacity=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$SCRIPT_DIR/fm-capacity.sh" </dev/null 2>/dev/null | head -1) || capacity=
+  printf '%s\n' "$capacity" | awk '{
+    for (i = 1; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = kv[2] }
+    exit !(v["target"] ~ /^[0-9]+$/ && v["lanes"] ~ /^[0-9]+$/ && v["lanes"] + 0 >= v["target"] + 0)
+  }' && return 0
+  fm_wake_append check "lane-freed-$ID" \
+    "check: lane freed: $ID was torn down by the supervision branch and $count ready lane item(s) wait; run bin/fm-tasks-axi.sh ready and dispatch what has cleared" \
+    || echo "warning: teardown $ID freed a lane but could not queue main's lane-freed wake; run bin/fm-tasks-axi.sh ready yourself" >&2
+}
+teardown_lane_freed_wake || true
 # Whatever the finished task noticed outside its work, or an idea it had,
 # reaches firstmate here, at the one step every ending passes (fork patch,
 # docs/fork-decisions/2026-10-27-noticed-queue.md). A read; bin/fm-noticed.sh
