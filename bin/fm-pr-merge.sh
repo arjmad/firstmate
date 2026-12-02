@@ -3370,15 +3370,16 @@ MERGED_PROJECT=$(sed -n 's/^project=//p' "$META" 2>/dev/null | head -n 1)
 [ -z "$COMPANION_REPO" ] \
   || MERGED_PROJECT=$(sed -n "s/^also_project_$COMPANION_REPO=//p" "$META" 2>/dev/null | tail -n 1)
 if [ -n "$MERGED_PROJECT" ] && [ -x "$SCRIPT_DIR/fm-fleet-sync.sh" ]; then
-  if SYNC_OUT=$(mktemp "${TMPDIR:-/tmp}/fm-pr-merge-sync.XXXXXX" 2>/dev/null); then
-    "$SCRIPT_DIR/fm-fleet-sync.sh" "$MERGED_PROJECT" </dev/null | tee "$SYNC_OUT" || true
-    sed -n 's/^\(.*\): post-update command ran at \([0-9a-f]\{1,\}\).*$/\1|\2/p' "$SYNC_OUT" \
-      | while IFS='|' read -r live_label live_head; do
-          printf 'post-merge: %s: its post-update command already ran at %s, so the deploy and any restart it makes are done; a steer to the worker asks only for read-only checks of the live result, never a redeploy or a service restart, and a restart that still looks owed comes back to firstmate\n' \
-            "$live_label" "$live_head"
-        done
-    rm -f "$SYNC_OUT"
-  else
-    "$SCRIPT_DIR/fm-fleet-sync.sh" "$MERGED_PROJECT" </dev/null || true
-  fi
+  # The sync's lines pass through as they come. The label before the first
+  # colon must be "<project> live <path>", so a STUCK line whose output tail
+  # quotes a success line gives no receipt.
+  receipt_re='^([^:]* live [^:]*): post-update command ran at ([0-9a-f]+)( \(detached run, log .*\))?$'
+  receipts=()
+  while IFS= read -r sync_line || [ -n "$sync_line" ]; do
+    printf '%s\n' "$sync_line"
+    if [[ $sync_line =~ $receipt_re ]]; then
+      receipts+=("post-merge: ${BASH_REMATCH[1]}: its post-update command already ran at ${BASH_REMATCH[2]}, so the deploy and any restart it makes are done; a steer to the worker asks only for read-only checks of this live checkout, never a redeploy or a service restart, and a restart that still looks owed comes back to firstmate")
+    fi
+  done < <("$SCRIPT_DIR/fm-fleet-sync.sh" "$MERGED_PROJECT" </dev/null || true)
+  [ "${#receipts[@]}" -eq 0 ] || printf '%s\n' "${receipts[@]}"
 fi
