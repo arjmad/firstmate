@@ -8,9 +8,9 @@
 #
 #   Class: <word>
 #
-# The word is one of FM_PR_CLASS_WORDS below; fm_pr_class_glossary prints what
-# each one covers, and that text is the one definition the ship brief hands its
-# worker. Only a line that opens with `Class:` counts, after any leading list
+# The word is one of FM_PR_CLASS_WORDS below; the "Effort class" table in
+# docs/task-lifecycle.md is the one definition of what each covers, and the
+# ship brief lists the words and points its worker at that table. Only a line that opens with `Class:` counts, after any leading list
 # or quote marker and `**` or backtick emphasis, so a mid-sentence mention is
 # ignored, as is any line inside a fenced code block; the word is read
 # case-insensitively.
@@ -27,20 +27,6 @@
 
 FM_PR_CLASS_WORDS="sales cost run time fleet sapna personal"
 FM_PR_CLASS_BRIEF_MARKER="Effort class:"
-
-# fm_pr_class_glossary: one line per class word, `<word> - <what it covers>`,
-# in FM_PR_CLASS_WORDS order.
-fm_pr_class_glossary() {
-  cat <<'EOF'
-sales - grows sales: listings, titles, images, A+, ads, bids, budgets, prices, deals, coupons, promotions, catalog, customer-visible site changes
-cost - cuts cost or saves cash: FBA fees, SIPP, reimbursements, carrier claims, money-losing SKUs
-run - keeps the business running: labels, packet, mail, orders, inventory, finance, records, and business plumbing such as the runner, monitors, sync and CLI
-time - saves the captain's time: Launchpad, Docs, Telegram cards, notifications, helm-first routing
-fleet - fleet upkeep: fleet, firstmate, skills, brain and harness repos, and code health in business repos (audits, fix waves, tests, gates, deps, agent docs)
-sapna - Sapna and Nova work
-personal - home and the captain's own machines: Home Assistant, home network, household money, his desktops
-EOF
-}
 
 # fm_pr_class_valid <word>: succeed for one of FM_PR_CLASS_WORDS.
 fm_pr_class_valid() {

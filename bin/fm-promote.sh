@@ -49,7 +49,7 @@
 # fm_pr_text_valid owns where it is accepted); the ship's Definition of done then
 # carries it. Its +draft-until-ready token is read the same way, through
 # bin/fm-dod-lib.sh's fm_dod_project_draft, for a promoted direct-PR mode only.
-# Usage: fm-promote.sh <task-id> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--upstream-consent <host>/<owner>/<repo>] [--closes <issue>]
+# Usage: fm-promote.sh <task-id> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--upstream-consent <host>/<owner>/<repo>] [--closes <issue>] [--home-patch]
 # --upstream-consent records the captain's one-off approval for this task to
 # publish to firstmate's own upstream repository; promotion applies the same
 # self-repository publication gate as bin/fm-spawn.sh (bin/fm-role-lib.sh), so
@@ -58,6 +58,8 @@
 # inferred; it renders into the Definition of done and the task record exactly as
 # bin/fm-brief.sh --closes does (bin/fm-dod-lib.sh's fm_closes_valid owns where
 # it is accepted).
+# --home-patch adds the home-patch rule to the Definition of done exactly as
+# bin/fm-brief.sh --home-patch does, so both paths hand the same contract.
 set -eu
 
 case "${1:-}" in
@@ -105,6 +107,7 @@ UPSTREAM_CONSENT=
 UPSTREAM_CONSENT_SET=0
 CLOSES=
 CLOSES_SET=0
+HOME_PATCH=0
 POS=()
 want_value=
 for a in "$@"; do
@@ -133,6 +136,7 @@ for a in "$@"; do
     --closes=*) CLOSES=${a#--closes=}; CLOSES_SET=1 ;;
     --upstream-consent) want_value="upstream-consent" ;;
     --upstream-consent=*) UPSTREAM_CONSENT=${a#--upstream-consent=}; UPSTREAM_CONSENT_SET=1 ;;
+    --home-patch) HOME_PATCH=1 ;;
     *) POS+=("$a") ;;
   esac
 done
@@ -379,8 +383,9 @@ EOF
   # carries the short-loop floor.
   local dod
   dod=$(fm_dod_block "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH" "$UPSTREAM_CONSENT" "$PR_TEXT" "$DRAFT" "$CLOSES") || return 1
+  [ "$HOME_PATCH" -eq 0 ] || dod=$(printf '%s\n' "$dod" | fm_dod_with_home_patch_rule "$DATA" "$ID")
   printf '%s\n' "$dod" | fm_dod_with_business_push_rule "$MODE" "${PROMOTE_PROJECT_NAME:-}" \
-    | fm_dod_with_home_patch_rule "$DATA" "$ID" | fm_dod_with_short_loop_floor
+    | fm_dod_with_short_loop_floor
 }
 mkdir -p "$DATA/$ID"
 [ ! -d "$INSTRUCTIONS" ] || { echo "error: ship instructions path is a directory: $INSTRUCTIONS" >&2; exit 1; }

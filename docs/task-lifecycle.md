@@ -85,12 +85,26 @@ Delivery mode and `yolo` are orthogonal.
 Never merge a red PR, or one with a required check that has not reported, under either setting unless a current explicit captain instruction names the GitHub check to waive; `bin/fm-pr-merge.sh`'s header owns the attended-only waiver mechanics and remaining guards.
 Destructive, irreversible, and security-sensitive merges still escalate.
 A PR whose body marks its Merge Danger `**Door:** one-way` is irreversible by its author's own reading, so `yolo` never merges it (fork patch, `docs/fork-decisions.md` 2026-10-26): `bin/fm-pr-merge.sh` refuses it, holds the task for the captain with its blast radius, and merges it only with `--one-way-approved` on his explicit word for that PR; its header owns the Door-line reading. A customer-visible GitHub PR (its body's Visual review section is not `none`) the captain approved merges with `--captain-approval-file <file>`, which first posts his approval as an `Approved: Arjun <YYYY-MM-DD>: <words>` PR comment that sites' go-live reads; for an arjmad/sites PR the script refuses the merge without it under any posture, and the same header owns that format and the Visual review reading.
-A ship whose brief carries the scaffold's Class instruction puts one `Class: <word>` line in its PR body, and `bin/fm-pr-merge.sh` refuses its merge on any forge and under any posture until it does; [`bin/fm-pr-class-lib.sh`](../bin/fm-pr-class-lib.sh) owns the line, its words, and which briefs ask for it, and [`bin/fm-effort-split.sh`](../bin/fm-effort-split.sh) reads the lines back by week.
+A ship whose brief carries the scaffold's Class instruction puts one `Class: <word>` line in its PR body, and `bin/fm-pr-merge.sh` refuses its merge on any forge and under any posture until it does; [`bin/fm-pr-class-lib.sh`](../bin/fm-pr-class-lib.sh) owns the line, its words, and which briefs ask for it, the [Effort class](#effort-class) table owns what each word covers, and [`bin/fm-effort-split.sh`](../bin/fm-effort-split.sh) reads the lines back by week.
 A GitHub PR whose merge would undo a commit its base branch already holds is refused under either posture (fork patch, `docs/fork-decisions.md` 2026-10-28): `bin/fm-pr-merge.sh` names each such commit, checks the merged commit again after landing, and merges one anyway only with the attended `--allow-revert` on the captain's explicit word for that PR; `bin/fm-pr-revert-lib.sh` owns what counts as undone.
 Without a current explicit captain instruction that states the concrete merge, the green default stands, and standing `yolo` cannot authorize a red merge; `AGENTS.md` "Captain instruction precedence" owns when such an instruction overrides a Firstmate-written standing rule within its exact scope.
 Load `ask-user-authority` and `validation-supervision` before deciding or answering any ask-user finding; the implementation worker never answers its own finding.
 Use `bin/fm-pr-merge.sh` for every task PR merge so merge metadata is recorded and an unproved merge is refused instead of reported as landed, and use `bin/fm-merge-local.sh` for approved local-only landing; never call a lower-level merge command around their guards.
 After an autonomous merge, give the captain a one-line full-URL or local-main outcome.
+
+#### Effort class
+
+This table is the one definition of each `Class:` word; the ship brief lists the words and points its worker here.
+
+| Word | The kind of work |
+| --- | --- |
+| `sales` | Grows sales: listings, titles, images, A+, ads, bids, budgets, prices, deals, coupons, promotions, catalog, customer-visible site changes. |
+| `cost` | Cuts cost or saves cash: FBA fees, SIPP, reimbursements, carrier claims, money-losing SKUs. |
+| `run` | Keeps the business running: labels, packet, mail, orders, inventory, finance, records, and business plumbing such as the runner, monitors, sync and CLI. |
+| `time` | Saves the captain's time: Launchpad, Docs, Telegram cards, notifications, helm-first routing. |
+| `fleet` | Fleet upkeep: fleet, firstmate, skills, brain and harness repos, and code health in business repos (audits, fix waves, tests, gates, deps, agent docs). |
+| `sapna` | Sapna and Nova work. |
+| `personal` | Home and the captain's own machines: Home Assistant, home network, household money, his desktops. |
 
 ### Code review before merge
 
@@ -177,6 +191,8 @@ Every ship brief must retain the worktree-isolation assertion and stop if launch
 If a ship task touches firstmate's shared tracked material, explicitly require `firstmate-coding-guidelines` before editing.
 When the captain opted a task in with `/poteto`, or `data/captain.md` records a standing opt-in for its class, scaffold it with `--method poteto-mode`; the `poteto` skill owns that intake and its spawn profile, and the scaffold owns the generated method contract.
 Classify every ship against those recorded classes before scaffolding, whatever its id says; `bin/fm-brief.sh` warns when a ship id reads as one of them and no `--method` is given, and that warning is a prompt to re-check, never the classification itself.
+If a ship's spec names a file in this home's `data/` or `config/`, scaffold or promote it with `--home-patch` so its Definition of done says how to record that change through `bin/fm-home-patch.sh`; without the flag the rule is left out, because few ships need it.
+When a worker briefed without it blocks on a home file it needs, steer it with the full home-patch rule that `fm_dod_with_home_patch_rule` in `bin/fm-dod-lib.sh` renders, which names the helper by absolute path, the copy to edit, and both arguments, instead of editing the home yourself.
 If a task will drive Herdr lifecycle behavior, scaffold with `--herdr-lab`; if that need appears after an unguarded scaffold, stop and regenerate rather than adding commands by hand.
 The generated Herdr contract must use a named non-`default` isolated lab and its guarded helper for every lifecycle action.
 

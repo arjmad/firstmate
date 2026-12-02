@@ -26,7 +26,7 @@ Do not follow it there; answer that the helm command is `/poteto`.
    The method never changes the deliverable, the mode, or merge authority.
    When the ask routes to a secondmate, send the method flag and the spawn flags below with the routed request, so that home scaffolds and spawns the same way.
 3. File the backlog item under section 10 with `method=poteto-mode` in its note.
-4. Scaffold with the method flag: `bin/fm-brief.sh <id> <project> --mode <mode> --method poteto-mode` for a ship, or `bin/fm-brief.sh <id> <project> --scout --method poteto-mode` for a scout, plus whatever `--branch-prefix`, `--forge`, or `--herdr-lab` the task needs.
+4. Scaffold with the method flag: `bin/fm-brief.sh <id> <project> --mode <mode> --method poteto-mode` for a ship, or `bin/fm-brief.sh <id> <project> --scout --method poteto-mode` for a scout, plus whatever `--branch-prefix`, `--forge`, `--home-patch`, or `--herdr-lab` the task needs.
    The scaffold renders the method contract itself under `## Firstmate spec`, and it refuses when the entry skill is missing on this host; report that refusal to the captain rather than writing the method by hand.
 5. Fill `## Captain's intent` with the ask verbatim under section 11, and `## Firstmate spec` with only the task-specific build instructions the ask requires; do not restate the method, its guards, or its panel seats there.
    Add the `firstmate-coding-guidelines` load line when the project is firstmate itself.

@@ -646,6 +646,14 @@ fm_dod_delivery_protocol() {
   printf '%s/.agents/skills/crewmate-delivery-protocol/SKILL.md\n' "$(cd "${d:-/}/.." && pwd)"
 }
 
+# The doc whose "Effort class" table defines each Class word, by absolute path
+# because the worker reads it from another repository's worktree.
+fm_dod_class_table() {
+  local d=${BASH_SOURCE[0]%/*}
+  [ "$d" != "${BASH_SOURCE[0]}" ] || d=.
+  printf '%s/docs/task-lifecycle.md\n' "$(cd "${d:-/}/.." && pwd)"
+}
+
 fm_dod_code_review_block() {  # <direct-PR|no-mistakes>
   local cli last_push model protocol
   model=$(fm_dod_code_review_model)
@@ -897,8 +905,7 @@ EOF
       # an upstream under recorded consent never carries it.
       if [ -z "$consent" ]; then
         cat <<EOF
-$FM_PR_CLASS_BRIEF_MARKER put one line \`Class: <word>\` in the PR body, and in each companion PR's body, naming the kind of work it is with one of these words; a PR with no Class line, or another word, is refused at merge:
-$(fm_pr_class_glossary | sed 's/^/- /')
+$FM_PR_CLASS_BRIEF_MARKER put one line \`Class: <word>\` in the PR body, and in each companion PR's body, with the word for the kind of work it is: $(printf '%s' "$FM_PR_CLASS_WORDS" | sed 's/ /, /g') (the "Effort class" table in \`$(fm_dod_class_table)\` says what each covers); a PR with no Class line, or another word, is refused at merge.
 EOF
       fi
       cat <<EOF
@@ -1462,6 +1469,7 @@ fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state
 # insert, right after its "The task is complete only when committed" line, the
 # rule that a worker records a home-file change as a home patch instead of
 # editing it (audit a1-61); bin/fm-home-patch.sh owns the file and its landing.
+# bin/fm-brief.sh and bin/fm-promote.sh apply it only under --home-patch (audit a1-75).
 fm_dod_with_home_patch_rule() {
   local data=$1 id=$2 cli rule line placed=0 landing='the landing step shows that diff and applies it once your work lands.'
   printf -v cli '%q' "$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)/fm-home-patch.sh"
