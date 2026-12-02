@@ -6,6 +6,7 @@
 #        fm-tasks-axi.sh due <id> [YYYY-MM-DD|-]
 #        fm-tasks-axi.sh batch <id> [<tag>|-]
 #        fm-tasks-axi.sh asked <id> [sapna|sunita [<ref>]|-]
+#        fm-tasks-axi.sh handoff-failed <id> [<note>|-]
 #        fm-tasks-axi.sh list --asked [sapna|sunita] [--json]
 #        fm-tasks-axi.sh archive-path
 #        fm-tasks-axi.sh apply <file> [--check]
@@ -80,6 +81,12 @@
 # [<person>]` runs bin/fm-asks.sh list, the open asks with their age; it is a
 # `list` so a reader limited to list and show, such as Nova through the
 # fleet-handoff skill's `backlog list`, can run it.
+#
+# The wrapper-only `handoff-failed <id>` prints a forwarding row's
+# `Handoff failed:` note (`-` when none), and `handoff-failed <id> <note>|-`
+# records or clears that line under the same control lock as `due`, and
+# `update` carries it like the due date; bin/fm-backlog-row-lib.sh owns the line
+# and bin/fm-inbox.sh close-handed-off is its writer.
 #
 # Handoff replies: after `done` (or `close`) and `rm` (or `delete`) succeed, the
 # wrapper runs bin/fm-inbox.sh close-reply, which answers the row's handoff note
@@ -588,7 +595,7 @@ prepare_update_owner() {
   [ "$named" != fleet ] || ! shown_captain_hold || refuse_fleet_on_captain_hold "$id"
   refuse_body_batch "$body" "$(fm_backlog_row_field_of_body batch "$SHOWN_BODY")"
   [ -n "$named" ] || recorded=$(fm_backlog_owner_of_body "$SHOWN_BODY")
-  for field in due batch asked; do
+  for field in due batch asked handoff-failed; do
     [ -z "$(fm_backlog_row_field_of_body "$field" "$body")" ] || continue
     value=$(fm_backlog_row_field_of_body "$field" "$SHOWN_BODY")
     [ -n "$value" ] || continue
@@ -636,9 +643,10 @@ command_owner() {
   printf 'ok: owner %s -> %s\n' "$id" "$want"
 }
 
-# The wrapper-only `due <id> [YYYY-MM-DD|-]`, `batch <id> [<tag>|-]` and
-# `asked <id> [<value>|-]` subcommands; command_asked builds asked's value.
-command_row_field() {  # <due|batch|asked>
+# The wrapper-only `due <id> [YYYY-MM-DD|-]`, `batch <id> [<tag>|-]`,
+# `asked <id> [<value>|-]` and `handoff-failed <id> [<note>|-]` subcommands;
+# command_asked builds asked's value.
+command_row_field() {  # <due|batch|asked|handoff-failed>
   local field=$1 id=${ARGS[1]:-} want=${ARGS[2]:-} recorded body owner
   case "$id" in ''|-*) fail "usage: $field <id> [value|-]" ;; esac
   [ "${#ARGS[@]}" -le 3 ] || fail "usage: $field <id> [value|-]"
@@ -649,6 +657,7 @@ command_row_field() {  # <due|batch|asked>
         || fail "$FM_BACKLOG_BATCH_RULE: $want" ;;
       asked) fm_backlog_asked_valid "$want" \
         || fail "an ask names sapna or sunita, its date and an optional ref of letters, digits, dots, dashes and underscores: $want" ;;
+      handoff-failed) case "$want" in *$'\n'*|*$'\r'*) fail "a handoff failure note is one line" ;; esac ;;
     esac
   fi
   [ -z "$want" ] || task_lock "$id"
@@ -1340,7 +1349,7 @@ case "${1:-}" in
     command_owner
     exit $?
     ;;
-  due|batch)
+  due|batch|handoff-failed)
     command_row_field "$1"
     exit $?
     ;;

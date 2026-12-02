@@ -74,7 +74,18 @@
 #
 # The script header owns what else the row carries and when it is written;
 # bin/fm-inbox.sh close-handed-off closes it. fm_backlog_forwarding_row is the
-# one reader of that line.
+# one reader of that line. A forwarding row whose secondmate reported the work
+# failed also carries the mate's note on one field line, since its header reads
+# done like any close:
+#
+#   Handoff failed: <the mate's note>
+#
+# That line is the row's failed verdict: this home reads it, and it is the
+# field a requester that follows the row reads for a failure (Jade's
+# my_handoffs, through the row's `jade-request:` line, once its reader takes
+# this line over the header word); a recovered child's later merge removes it.
+# fm_backlog_forwarding_failure reads it, and bin/fm-tasks-axi.sh
+# `handoff-failed` writes and clears it.
 #
 # This file defines functions only.
 
@@ -157,20 +168,22 @@ fm_backlog_title_dated() {
 # none: the writers put that line after quoted text, such as the captain's
 # recorded words, that still holds a line of the field's shape, so the quoted
 # line never reads as the row's own.
-fm_backlog_row_field_pattern() {  # <due|batch|asked>
+fm_backlog_row_field_pattern() {  # <due|batch|asked|handoff-failed>
   case "$1" in
     due) printf '%s' '^[[:space:]]*Due:[[:space:]]*([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]|-)[[:space:]]*$' ;;
     batch) printf '%s' '^[[:space:]]*Batch:[[:space:]]*((place:)?[a-z0-9][a-z0-9-]*|board:[a-z0-9][a-z0-9._-]*|-)[[:space:]]*$' ;;
     asked) printf '%s' '^[[:space:]]*Asked:[[:space:]]*((sapna|sunita) [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]( [A-Za-z0-9][A-Za-z0-9._-]*)?|-)[[:space:]]*$' ;;
+    handoff-failed) printf '%s' '^[[:space:]]*Handoff failed:[[:space:]]*(.*[^[:space:]])[[:space:]]*$' ;;
     *) return 1 ;;
   esac
 }
 
-fm_backlog_row_field_label() {  # <due|batch|asked>
+fm_backlog_row_field_label() {  # <due|batch|asked|handoff-failed>
   case "$1" in
     due) printf 'Due' ;;
     batch) printf 'Batch' ;;
     asked) printf 'Asked' ;;
+    handoff-failed) printf 'Handoff failed' ;;
     *) return 1 ;;
   esac
 }
@@ -316,4 +329,28 @@ fm_backlog_forwarding_row() {
       print mate, (closed ? "done" : "open"), (held ? "held" : "unheld")
     }
   ' "$1"
+}
+
+# fm_backlog_forwarding_failure <markdown-backlog> <id>: when the row <id> in
+# that file carries a `Handoff failed:` line, print the mate's note it holds and
+# succeed; otherwise fail. Like fm_backlog_forwarding_row it reads the file
+# itself.
+fm_backlog_forwarding_failure() {
+  local body note
+  [ -f "${1:-}" ] && [ -n "${2:-}" ] || return 1
+  body=$(awk -v key="$2" '
+    /^##[[:space:]]/ { if (capturing) exit; next }
+    /^- \[[ x]\] / {
+      if (capturing) exit
+      id = $0
+      sub(/^- \[[ x]\] +/, "", id)
+      sub(/[ \t].*/, "", id)
+      capturing = (id == key)
+      next
+    }
+    capturing { print }
+  ' "$1")
+  note=$(fm_backlog_row_field_of_body handoff-failed "$body")
+  [ -n "$note" ] || return 1
+  printf '%s\n' "$note"
 }

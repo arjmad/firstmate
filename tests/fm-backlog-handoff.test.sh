@@ -263,6 +263,119 @@ EOF
   pass "a failed outcome closes the row as failed, answers the note once, and a later merge still lands"
 }
 
+# A requester that follows the forwarding row (Jade reads its request line)
+# reads the failure and the mate's note from the row itself, since every close
+# reads as done in the header; a recovered child's merge clears the failure and
+# leaves the row merged with its PR.
+test_failed_forwarding_row_carries_the_failure_until_a_merge() {
+  local home="$TMP_ROOT/fwd-fail-line-main" sub="$TMP_ROOT/fwd-fail-line-sub" out show before
+  setup_homes "$home" "$sub"
+  fm_test_tasks_toml "$home/.tasks.toml"
+  cat > "$home/data/backlog.md" <<'EOF'
+## In flight
+
+## Queued
+- [ ] jade-fail - build the Jade ask (repo: business) (kind: ship) (since 2026-11-27)
+  Spec detail for the mate.
+  jade-request: handoff-R-1201-02
+
+  Owner: fleet
+
+## Done
+EOF
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design jade-fail 2>&1) || fail "handoff failed: $out"
+  printf 'failed [key=jade-fail] [at=1794600200]: the API refused the token\n' >> "$home/state/design.status"
+  out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed: $out"
+  show=$(tasks-axi show jade-fail --full --file "$home/data/backlog.md" --backend markdown)
+  assert_contains "$show" 'Handoff failed: the API refused the token' \
+    "the failed row does not say it failed, with the mate's note, where its follower reads it"
+  assert_contains "$show" 'jade-request: handoff-R-1201-02' "the failed row lost its request line"
+  printf 'Handed off to: design\njade-request: handoff-R-1201-02\n\nOwner: fleet\n' > "$TMP_ROOT/fwd-fail-line-body"
+  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-tasks-axi.sh" update jade-fail --body-file "$TMP_ROOT/fwd-fail-line-body" 2>&1) \
+    || fail "a body update of the failed row failed: $out"
+  assert_contains "$(tasks-axi show jade-fail --full --file "$home/data/backlog.md" --backend markdown)" \
+    'Handoff failed: the API refused the token' "a body update dropped the failure line"
+  before=$(cat "$home/data/backlog.md")
+  run_home_inbox "$home" close-handed-off >/dev/null 2>&1 || fail "a re-read of the failure failed"
+  [ "$before" = "$(cat "$home/data/backlog.md")" ] || fail "a re-read of the failed line changed the row"
+
+  printf 'done [key=merged-jade-fail] [at=1794600400]: merged jade-fail https://github.com/o/business/pull/1003\n' \
+    >> "$home/state/design.status"
+  out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed on the later merge: $out"
+  grep -Eq '^- \[x\] jade-fail - Handed off to secondmate design: build the Jade ask .*https://github\.com/o/business/pull/1003.* \(merged [0-9-]+\)$' \
+    "$home/data/backlog.md" \
+    || fail "a merge after the failure did not leave the row merged with its PR: $(grep -F jade-fail "$home/data/backlog.md")"
+  assert_not_contains "$(tasks-axi show jade-fail --full --file "$home/data/backlog.md" --backend markdown)" \
+    'Handoff failed:' "a merge after the failure left the row reading as failed"
+  [ ! -e "$home/state/inbox/.handed-off/jade-fail" ] || fail "a merged forwarding row kept its handed-off record"
+  pass "a failed forwarding row carries the failure and the mate's note until a later merge clears it"
+}
+
+# A failed close interrupted after the failure line was written leaves the row
+# open; a merge that arrives then still closes it merged with its PR and clears
+# the failure, rather than leaving a merged row that reads as failed.
+test_merge_after_an_interrupted_failed_close_clears_the_failure() {
+  local home="$TMP_ROOT/fwd-fail-cut-main" sub="$TMP_ROOT/fwd-fail-cut-sub" out stub show
+  setup_homes "$home" "$sub"
+  fm_test_tasks_toml "$home/.tasks.toml"
+  printf '## In flight\n\n## Queued\n- [ ] cut-item - try the fix (repo: alpha) (kind: ship)\n\n## Done\n' \
+    > "$home/data/backlog.md"
+  FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design cut-item >/dev/null 2>&1 || fail "handoff failed"
+  printf 'failed [key=cut-item] [at=1794600200]: the API refused the token\n' >> "$home/state/design.status"
+  stub="$TMP_ROOT/fwd-fail-cut-stub"
+  mkdir -p "$stub"
+  # shellcheck disable=SC2016 # the stub's own shell expands these
+  printf '#!/usr/bin/env bash\n[ "${1:-}" != done ] || exit 1\nexec %q "$@"\n' "$(command -v tasks-axi)" > "$stub/tasks-axi"
+  chmod +x "$stub/tasks-axi"
+  if PATH="$stub:$PATH" run_home_inbox "$home" close-handed-off >/dev/null 2>&1; then
+    fail "an interrupted failed close was not reported"
+  fi
+  assert_grep 'Handoff failed: the API refused the token' "$home/data/backlog.md" \
+    "the interrupted close did not write the failure before the close"
+  assert_grep '- [ ] cut-item - ' "$home/data/backlog.md" "the interrupted close closed the row"
+
+  printf 'done [key=merged-cut-item] [at=1794600400]: merged cut-item https://github.com/o/r/pull/13\n' \
+    >> "$home/state/design.status"
+  out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed on the merge: $out"
+  grep -Eq '^- \[x\] cut-item - Handed off to secondmate design: try the fix .*https://github\.com/o/r/pull/13.* \(merged [0-9-]+\)$' \
+    "$home/data/backlog.md" \
+    || fail "the merge did not close the row merged with its PR: $(grep -F cut-item "$home/data/backlog.md")"
+  show=$(tasks-axi show cut-item --full --file "$home/data/backlog.md" --backend markdown)
+  assert_not_contains "$show" 'Handoff failed:' "a merged row still reads as failed"
+  assert_contains "$show" 'held: no' "the merged row kept its hold"
+  [ ! -e "$home/state/inbox/.handed-off/cut-item" ] || fail "a merged forwarding row kept its handed-off record"
+  pass "a merge after an interrupted failed close leaves the row merged and clears the failure"
+}
+
+# A row closed as failed before the failure line existed carries only its
+# `Failed at secondmate` title; it stays watched, and a later merge still
+# lands its PR and restores the handoff title.
+test_merge_after_a_title_only_failed_row_still_lands() {
+  local home="$TMP_ROOT/fwd-fail-old-main" sub="$TMP_ROOT/fwd-fail-old-sub" out
+  setup_homes "$home" "$sub"
+  fm_test_tasks_toml "$home/.tasks.toml"
+  printf '## In flight\n\n## Queued\n- [ ] old-item - try the old fix (repo: alpha) (kind: ship)\n\n## Done\n' \
+    > "$home/data/backlog.md"
+  FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design old-item >/dev/null 2>&1 || fail "handoff failed"
+  printf 'failed [key=old-item] [at=1794600200]: the API refused the token\n' >> "$home/state/design.status"
+  out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed: $out"
+  # The row as an older close left it: the failed title and no failure line.
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-tasks-axi.sh" handoff-failed old-item - >/dev/null || fail "could not clear the failure line"
+  assert_grep '- [x] old-item - Failed at secondmate design: ' "$home/data/backlog.md" "the row lost its failed title"
+  run_home_inbox "$home" close-handed-off >/dev/null 2>&1 || fail "a re-read of a title-only failed row failed"
+  [ -e "$home/state/inbox/.handed-off/old-item" ] || fail "a title-only failed row stopped being watched"
+  printf 'done [key=merged-old-item] [at=1794600400]: merged old-item https://github.com/o/r/pull/14\n' \
+    >> "$home/state/design.status"
+  out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed on the merge: $out"
+  grep -Eq '^- \[x\] old-item - Handed off to secondmate design: try the old fix .*https://github\.com/o/r/pull/14.* \(merged [0-9-]+\)$' \
+    "$home/data/backlog.md" \
+    || fail "a merge after a title-only failed row did not land: $(grep -F old-item "$home/data/backlog.md")"
+  [ ! -e "$home/state/inbox/.handed-off/old-item" ] || fail "a merged forwarding row kept its handed-off record"
+  pass "a merge after a title-only failed row still lands its PR"
+}
+
 # A GitLab merge request is a URL tasks-axi will not link, so the merged line
 # still closes the forwarding row, with the URL on its note.
 test_forwarding_row_closes_with_a_gitlab_merge_request() {
@@ -1628,6 +1741,9 @@ EOF
 test_handoff_wakes_live_local_receiver
 test_forwarding_row_closes_with_the_mates_merged_pr
 test_forwarding_row_closes_as_failed
+test_failed_forwarding_row_carries_the_failure_until_a_merge
+test_merge_after_an_interrupted_failed_close_clears_the_failure
+test_merge_after_a_title_only_failed_row_still_lands
 test_forwarding_row_closes_with_a_gitlab_merge_request
 test_rehandoff_of_a_forwarded_row_is_idempotent
 test_cwd_tasks_toml_does_not_redirect_handoff
