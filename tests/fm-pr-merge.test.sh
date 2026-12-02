@@ -1356,7 +1356,56 @@ test_github_verified_merge_fast_forwards_the_project() {
     "github-merge-syncs-project: the merge did not report the project sync"
   [ "$(git -C "$case_dir/project" rev-parse HEAD)" = "$(git -C "$work" rev-parse HEAD)" ] \
     || fail "github-merge-syncs-project: the project clone was not fast-forwarded to the merged main"
+  assert_no_grep 'post-merge:' "$case_dir/stdout" \
+    "github-merge-syncs-project: a merge with no live post-update run claimed a deploy ran"
   pass "fm-pr-merge fast-forwards the task's project clone after a confirmed merge"
+}
+
+# A live checkout's post-update command is the deploy, and it may restart a
+# service itself while it prints a "restart needed" verdict. The merge must say
+# the deploy already ran, so the steer that resumes the worker asks only for
+# read-only checks and never passes the verdict on as a restart still owed.
+test_merge_says_a_live_post_update_already_ran() {
+  local case_dir rc work origin live
+  case_dir=$(make_case github-merge-live-post-update)
+  mkdir -p "$case_dir/wt" "$case_dir/home/projects"
+  work="$case_dir/svc-work"
+  origin="$case_dir/svc-origin.git"
+  live="$case_dir/svc-live"
+  fm_git_init_commit "$work"
+  git -C "$work" branch -M main
+  git clone --quiet --bare "$work" "$origin"
+  git clone --quiet "file://$origin" "$case_dir/home/projects/svc"
+  git clone --quiet "file://$origin" "$live"
+  printf 'merged change\n' > "$work/merged.txt"
+  git -C "$work" add merged.txt
+  git -C "$work" commit -qm merged
+  git -C "$work" push -q "file://$origin" main
+  sed -i.bak "s|^project=.*|project=$case_dir/home/projects/svc|" "$case_dir/state/task-x1.meta"
+  rm -f "$case_dir/state/task-x1.meta.bak"
+  printf 'svc %s echo gateway_restart=needed reasons=config.yaml\n' "$live" \
+    > "$case_dir/home/config/live-checkouts"
+  add_gh_mocks "$case_dir" 6565656565656565656565656565656565656565
+  : > "$case_dir/gh-axi.log"
+
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/66 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "github-merge-live-post-update: a merged PR should succeed"
+  assert_grep "svc live $live: post-update command ran at" "$case_dir/stdout" \
+    "github-merge-live-post-update: the live checkout's post-update command did not run"
+  assert_grep "gateway_restart=needed" "$case_dir/stderr" \
+    "github-merge-live-post-update: the fixture's verdict line did not reach the output"
+  assert_grep "post-merge: svc live $live: its post-update command already ran at $(git -C "$live" rev-parse --short HEAD), so the deploy and any restart it makes are done" \
+    "$case_dir/stdout" \
+    "github-merge-live-post-update: the merge did not say the live deploy already ran"
+  assert_grep "asks only for read-only checks of the live result, never a redeploy or a service restart" \
+    "$case_dir/stdout" \
+    "github-merge-live-post-update: the merge did not limit the worker to read-only checks"
+  pass "fm-pr-merge says a live checkout's post-update deploy already ran, so the worker only verifies"
 }
 
 test_failed_merge_does_not_sync_the_project() {
@@ -4400,6 +4449,7 @@ test_github_without_gh_still_uses_gh_axi_merge
 test_github_without_gh_failed_read_keeps_bookkeeping
 test_github_merged_outcome_is_verified
 test_github_verified_merge_fast_forwards_the_project
+test_merge_says_a_live_post_update_already_ran
 test_failed_merge_does_not_sync_the_project
 test_github_verified_merge_requires_poll_recording
 test_github_queued_outcome_is_verified
