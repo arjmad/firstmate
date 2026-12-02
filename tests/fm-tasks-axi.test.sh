@@ -465,6 +465,95 @@ JSON
   pass "apply sets title, batch, hold and ask from one list as fields, and refuses a file it cannot set whole"
 }
 
+# An `add` entry files a new row from the same reviewed list, checked as
+# strictly as the fields that shape it, so a batch plan files and shapes all
+# its rows from one `--check`-able file (audit-1201 batch plan's Idea).
+test_wrapper_apply_adds_rows() {
+  local dir out rc show before bad
+  dir=$(make_split wrapper-apply-add)
+  printf -- '- business [direct-PR] - Business (added 2026-08-25)\n- firstmate [direct-PR] - Firstmate (added 2026-08-25)\n' \
+    > "$dir/home/data/projects.md"
+  wrapper_from_code "$dir" add base "Base row" --kind task >/dev/null || fail "could not add base"
+  wrapper_from_code "$dir" add old "Old row" --kind task >/dev/null || fail "could not add old"
+  wrapper_from_code "$dir" "done" old >/dev/null 2>&1 || fail "could not close old"
+  mkdir -p "$dir/lists/bodies"
+  printf 'Lower the SP daily cap to the computed value.\n' > "$dir/lists/bodies/a.md"
+  printf 'Batch: office\n' > "$dir/lists/bodies/legacy.md"
+  # Body files resolve against the list's directory, not the caller's.
+  cat > "$dir/lists/plan.json" <<'JSON'
+[
+  {"id": "plan-a", "add": {"kind": "ship", "repo": "business", "title": "Lower the SP cap", "body-file": "bodies/a.md"},
+   "batch": "place:office"},
+  {"id": "plan-b", "add": {"kind": "task", "repo": "firstmate", "title": "Fold the rows", "blocked-by": ["plan-a", "base", "old"]}},
+  {"id": "plan-b", "hold": {"kind": "future", "until": "2026-12-03", "reason": "after plan-a lands"}},
+  {"id": "plan-c", "add": {"kind": "task", "title": "Pick the vendor"},
+   "hold": {"kind": "captain", "reason": "pick one", "call": "reversible"}, "ask": "Which vendor?"},
+  {"id": "base", "title": "Base row retitled"}
+]
+JSON
+  before=$(cat "$dir/home/data/backlog.md")
+  out=$(wrapper_from_code "$dir" apply "$dir/lists/plan.json" --check) || fail "apply --check of an add list failed: $out"
+  assert_contains "$out" "plan: plan-a add: ship in business - Lower the SP cap" "apply --check did not plan the add"
+  assert_contains "$out" "plan: plan-b add: task in firstmate - Fold the rows (blocked by plan-a,base,old)" \
+    "apply --check did not plan the blockers"
+  assert_contains "$out" "plan: plan-b hold: future until 2026-12-03" "apply --check did not plan shaping an added row"
+  assert_contains "$out" "apply: 5 rows, 8 changes checked" "apply --check miscounted the plan"
+  assert_equals "$before" "$(cat "$dir/home/data/backlog.md")" "apply --check wrote the backlog"
+  out=$(wrapper_from_code "$dir" apply "$dir/lists/plan.json") || fail "apply of an add list failed: $out"
+  assert_contains "$out" "ok: apply plan-a add" "apply did not report the add"
+  assert_contains "$out" "apply: 5 rows, 7 changes, 0 failed" "apply miscounted its changes"
+  show=$(wrapper_from_code "$dir" show plan-a --full)
+  assert_contains "$show" "kind: ship" "the added row lost its kind"
+  assert_contains "$show" "repo: business" "the added row lost its repo"
+  assert_contains "$show" "Lower the SP daily cap to the computed value." "the added row lost its body"
+  assert_contains "$show" "Owner: fleet" "the added row was not given its owner"
+  assert_equals place:office "$(wrapper_from_code "$dir" batch plan-a)" "the add entry's batch was not set"
+  show=$(wrapper_from_code "$dir" show plan-b --full)
+  assert_contains "$show" "plan-a" "the added row was not blocked by a row the same file added"
+  assert_contains "$show" "hold_until: 2026-12-03" "a later entry did not shape the added row"
+  show=$(wrapper_from_code "$dir" show plan-c --full)
+  assert_contains "$show" "[reversible; ask: Which vendor?] pick one" "the added row was not held for the captain"
+  assert_contains "$(wrapper_from_code "$dir" show base)" "Base row retitled" "an existing row in the add list was not set"
+  # A rerun refuses: the rows now exist.
+  before=$(cat "$dir/home/data/backlog.md")
+  out=$(wrapper_from_code "$dir" apply "$dir/lists/plan.json" 2>&1)
+  expect_code 2 "$?" "a rerun of an add list"
+  assert_contains "$out" "row plan-a already exists" "a rerun did not say the row exists"
+  assert_equals "$before" "$(cat "$dir/home/data/backlog.md")" "a refused rerun changed the backlog"
+  # One add nothing can file refuses the whole file, naming why.
+  for bad in \
+    '[{"id": "base", "add": {"kind": "task", "title": "x"}}]|row base already exists' \
+    '[{"id": "n1", "add": {"kind": "bogus", "title": "x"}}]|add.kind must be one of: ship,scout,task,noticed,idea,ops' \
+    '[{"id": "n1", "add": {"kind": "captain", "title": "x"}}]|files no captain call' \
+    '[{"id": "n1", "add": {"kind": "public-followup", "title": "x"}}]|tasks-axi public-followup' \
+    '[{"id": "n1", "add": {"kind": "task", "repo": "nope", "title": "x"}}]|not nope' \
+    '[{"id": "n1", "add": {"kind": "task", "title": "x", "body-file": "bodies/missing.md"}}]|cannot read add.body-file' \
+    '[{"id": "n1", "add": {"kind": "task", "title": "x", "body-file": "bodies/legacy.md"}}]|the body'\''s Batch: line' \
+    '[{"id": "n1", "add": {"kind": "task", "title": "x", "blocked-by": "nowhere"}}]|blocked-by nowhere is neither' \
+    '[{"id": "n1", "add": {"kind": "task", "title": "x", "blocked-by": "n2"}}, {"id": "n2", "add": {"kind": "task", "title": "y"}}]|blocked-by n2 is neither' \
+    '[{"id": "n1", "add": {"kind": "task", "title": "x", "blocked-by": []}}]|add.blocked-by must be' \
+    '[{"id": "n1", "add": {"kind": "task"}}]|add needs title' \
+    '[{"id": "n1", "add": {"title": "x"}}]|add needs kind' \
+    '[{"id": "n1", "add": {"kind": "task", "title": "x", "owner": "arjun"}}]|unknown add field owner' \
+    '[{"id": "n1", "add": {"kind": "task", "title": "x"}, "title": "y"}]|title as add.title' \
+    '[{"id": "n1", "add": "x"}]|add must be a JSON object' \
+    '[{"id": "n1", "batch": "-"}, {"id": "n1", "add": {"kind": "task", "title": "x"}}]|only its first row may add it' \
+    '[{"id": "n1", "add": {"kind": "task", "title": "x"}}, {"id": "n1", "add": {"kind": "task", "title": "x"}}]|only its first row may add it' \
+    '[{"id": "n1", "add": {"kind": "task", "title": "[2026-12-01] x"}}]|not a date' \
+    '[{"id": "n1", "add": {"kind": "task", "title": "--help"}}]|must not begin with -' \
+    '[{"id": "n1", "add": {"kind": "task", "title": "x (repo: y)"}}]|tasks-axi refuses this add' \
+    '[{"id": "n1", "add": {"kind": "task", "title": "x"}, "ask": "Go?"}]|needs a captain hold' \
+    '[{"id": "n1", "add": {"kind": "task", "title": "x"}}, {"id": "n1", "ask": "Go?"}]|needs a captain hold'; do
+    printf '%s\n' "${bad%|*}" > "$dir/lists/bad.json"
+    out=$(wrapper_from_code "$dir" apply "$dir/lists/bad.json" 2>&1)
+    rc=$?
+    expect_code 2 "$rc" "apply of ${bad%|*}"
+    assert_contains "$out" "${bad##*|}" "apply's refusal of ${bad%|*} did not say why"
+    assert_equals "$before" "$(cat "$dir/home/data/backlog.md")" "a refused add list changed the backlog: ${bad%|*}"
+  done
+  pass "apply's add entry files new rows checked like every field, and later entries shape them"
+}
+
 test_wrapper_owner_at_filing() {
   local dir out rc before body
   dir=$(make_split wrapper-owner)
@@ -816,6 +905,7 @@ if [ "$HAVE_TASKS_AXI" = 1 ]; then
   test_wrapper_holds_captain_rows_added_with_json
   test_wrapper_done_on_archived_row
   test_wrapper_apply_sets_fields_from_one_list
+  test_wrapper_apply_adds_rows
   test_wrapper_single_home
   test_wrapper_hold_quote_guard
   test_wrapper_row_shape

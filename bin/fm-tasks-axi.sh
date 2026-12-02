@@ -109,10 +109,26 @@
 # `already` and `archived` are true) and exits 0, writing no handoff reply, so
 # a caller that closes a row retention already moved reads it as closed.
 #
-# Apply: the wrapper-only subcommand `apply <file>` sets many rows' fields
-# from one reviewed list, such as a sweep's corrections, as fields and never
-# as body notes. <file> (relative to the caller's directory) holds a JSON
-# array of rows; each names its `id` and at least one of:
+# Apply: the wrapper-only subcommand `apply <file>` files and sets many rows'
+# fields from one reviewed list, such as a sweep's corrections or a batch
+# plan's rows, as fields and never as body notes. <file> (relative to the
+# caller's directory) holds a JSON array of rows; each names its `id` and at
+# least one of:
+#   "add": {"kind": "<kind>", "title": "<next action>", "repo": "<project>",
+#           "body-file": "<path>", "blocked-by": "<id>" or ["<id>", ...]}
+#                                      through `add`; kind and title required.
+#                                      The id must be new; the kind one of
+#                                      bin/fm-backlog-row-lib.sh's row kinds
+#                                      but captain or public-followup (their
+#                                      own commands file those); the repo a
+#                                      project in this home's data/projects.md;
+#                                      the body file (relative to <file>'s
+#                                      directory) readable; each blocker an
+#                                      existing row or one an earlier entry
+#                                      adds. A later entry may name the same
+#                                      id again to shape the added row; the
+#                                      add entry may also carry batch, hold
+#                                      and ask, but not title.
 #   "title": "<next action>"           through `update <id> --title`
 #   "batch": "<tag>" or "-"            through `batch <id>`
 #   "hold": {"kind": "future|parked|external", "until": "YYYY-MM-DD",
@@ -124,15 +140,19 @@
 #   "ask": "<question>"                his call's question: beside a captain
 #                                      hold it rides on that hold, alone it
 #                                      goes through fm-captain-hold.sh choices
-# Every field of every row is checked first against the row as stored (an
-# open row, a valid title, tag, kind and date, an ask only on a captain
-# hold), and one field it cannot set, or an unknown key, refuses the whole
-# file with exit 2 before anything is written, naming each refusal on stderr.
-# `--check` stops there and prints the plan. Otherwise the fields run in the
-# order title, batch, hold, ask, each through the command that owns it, so its
-# guards and locks hold; a row stops at its first failed field, and the
+# Every field of every row is checked first against the row as stored, or as
+# an earlier entry adds it (an open row, a valid title, tag, kind and date, an
+# ask only on a captain hold), and one field it cannot set, or an unknown key,
+# refuses the whole file with exit 2 before anything is written, naming each
+# refusal on stderr. `--check` stops there and prints the plan. Otherwise the
+# entries run in file order, each entry's fields in the order add, title,
+# batch, hold, ask, each through the command that owns it, so its guards and
+# locks hold, from the body files as checked; a row stops at its first failed
+# field, a later entry for a row whose add failed fails unrun, and the
 # command prints one `ok:` or `failed:` line per field and a summary, and
-# exits 1 when any field failed. A rerun of the same file converges.
+# exits 1 when any field failed. A rerun of a file with no add converges; an
+# add refuses a row that exists, so after a partial run drop the add of each
+# row an `ok: apply <id> add` line names and rerun.
 #
 # Superseded-ruling guard (opt-in): when the home-private `config/captain-name`
 # names the captain (one name per line; blank and `#` lines ignored), `hold`,
@@ -719,11 +739,25 @@ APPLY_SHAPE_JQ='
   def row_errors($n):
     if type != "object" then "row \($n): a row must be a JSON object"
     else
-      ((keys - ["id", "title", "batch", "hold", "ask"])[] | "row \($n): unknown field \(.)"),
+      ((keys - ["id", "add", "title", "batch", "hold", "ask"])[] | "row \($n): unknown field \(.)"),
       (if (.id | type) != "string" or .id == "" then "row \($n): id must be a non-empty string" else empty end),
       (if (keys - ["id"]) == [] then "row \($n): names no field to set" else empty end),
       (("title", "batch", "ask") as $k
         | select(has($k) and (.[$k] | type) != "string") | "row \($n): \($k) must be a string"),
+      (if has("add") then
+         if (.add | type) != "object" then "row \($n): add must be a JSON object"
+         else
+           ((.add | keys - ["kind", "repo", "title", "body-file", "blocked-by"])[] | "row \($n): unknown add field \(.)"),
+           (("kind", "title") as $k | select(.add | has($k) | not) | "row \($n): add needs \($k)"),
+           (("kind", "repo", "title", "body-file") as $k
+             | select((.add | has($k)) and (.add[$k] | type) != "string") | "row \($n): add.\($k) must be a string"),
+           (if (.add | has("blocked-by")) and ([.add["blocked-by"]] | flatten
+                | (length == 0) or any(type != "string" or . == "")) then
+              "row \($n): add.blocked-by must be an id or a non-empty array of ids"
+            else empty end),
+           (if has("title") then "row \($n): give an added row its title as add.title" else empty end)
+         end
+       else empty end),
       (if has("hold") then
          if (.hold | type) != "object" then "row \($n): hold must be a JSON object"
          else
@@ -739,7 +773,13 @@ APPLY_SHAPE_JQ='
   else
     .[0]
     | (to_entries[] | .key as $i | .value | row_errors($i + 1)),
-      ([.[] | objects | .id | strings] | group_by(.) | map(select(length > 1) | .[0])[] | "id \(.) is named by more than one row")
+      # An id names one row, except that rows after the one adding it may shape it.
+      ([to_entries[] | select(.value | type == "object") | select(.value.id | type == "string")
+        | {n: .key, id: .value.id, add: (.value | has("add"))}]
+       | group_by(.id)[] | select(length > 1) | sort_by(.n)
+       | select((.[0].add | not) or any(.[1:][]; .add))
+       | "id \(.[0].id) is named by more than one row"
+         + (if any(.[]; .add) then "; only its first row may add it" else "" end))
   end'
 
 # One field of row <index>: prints `+<value>` when the row sets it, nothing
@@ -794,9 +834,95 @@ apply_refuse() {  # <why>
   refused=$((refused + 1))
 }
 
+# The ids an entry's add.blocked-by names, one per line.
+apply_blockers() {  # <file> <index>
+  jq -r --argjson i "$2" '.[$i].add["blocked-by"] // empty | if type == "array" then .[] else . end' "$1"
+}
+
+# Whether tasks-axi files <id> with this title, kind, repo and body, asked of
+# tasks-axi itself on a scratch markdown backlog; prints its refusal.
+apply_add_probe() {  # <id> <title> <kind> <repo> <body-file>
+  local probe=$APPLY_SCRATCH/adds out
+  local -a args=(add "$1" "$2" --kind "$3")
+  [ -z "$4" ] || args+=(--repo "$4")
+  [ -z "$5" ] || args+=(--body-file "$5")
+  if [ ! -f "$probe/backlog.md" ]; then
+    if ! { mkdir -p "$probe" && printf '## In flight\n\n## Queued\n\n## Done\n' > "$probe/backlog.md"; }; then
+      printf 'the add check could not start'
+      return 1
+    fi
+  fi
+  out=$(cd "$probe" && unset TASKS_AXI_FILE TASKS_AXI_BACKEND \
+    && tasks-axi "${args[@]}" --backend markdown --file "$probe/backlog.md" 2>&1)
+  printf '%s\n' "$out" | grep -qF "ok: added $1 " && return 0
+  printf '%s' "$out" | sed -n 's/^error: //p' | head -1
+  return 1
+}
+
+# This home's registered project names (data/projects.md), one per line.
+apply_repos() {
+  local data
+  data=$(fm_backlog_data_absolute "$DATA") || return 1
+  FM_DATA_OVERRIDE="$data" "$SCRIPT_DIR/fm-project-mode.sh" --postures | cut -f1
+}
+
+# Check the add of entry <index> (its n and id), staging its body file as
+# $APPLY_SCRATCH/body-<n>; plans it when every field holds.
+apply_check_add() {  # <file> <index> <source dir>
+  local kind title repo body staged='' blocker blockers out before=$refused
+  kind=$(apply_get "$1" "$2" .add.kind); kind=${kind#+}
+  title=$(apply_get "$1" "$2" .add.title); title=${title#+}
+  repo=$(apply_get "$1" "$2" .add.repo); repo=${repo#+}
+  body=$(apply_get "$1" "$2" '.add["body-file"]'); body=${body#+}
+  blockers=$(apply_blockers "$1" "$2")
+  case "$kind" in
+    captain) apply_refuse "add files no captain call: file it with bin/fm-captain-hold.sh hold, or add another kind with a hold of kind captain" ;;
+    public-followup) apply_refuse "a public-followup row is filed only through tasks-axi public-followup" ;;
+    *) fm_backlog_row_kind_valid "$kind" \
+      || apply_refuse "add.kind must be one of: $(printf '%s' "$FM_BACKLOG_ROW_KINDS" | tr ' ' '\n' | grep -vxE 'captain|public-followup' | paste -sd, -) (not $kind)" ;;
+  esac
+  if [ -n "$repo" ]; then
+    [ -n "$APPLY_REPOS" ] || APPLY_REPOS=$(apply_repos) || APPLY_REPOS=
+    printf '%s\n' "$APPLY_REPOS" | grep -qxF -- "$repo" \
+      || apply_refuse "add.repo must be a project in this home's data/projects.md, not $repo"
+  fi
+  if [ -z "$title" ]; then apply_refuse "add.title is empty"
+  elif [ "${title:0:1}" = - ]; then apply_refuse "add.title must not begin with -"
+  elif fm_backlog_title_dated "$title"; then apply_refuse "a title names the next action, not a date"
+  fi
+  if [ -n "$body" ]; then
+    case "$body" in /*) ;; *) body=$3/$body ;; esac
+    if [ ! -f "$body" ] || [ ! -r "$body" ]; then
+      apply_refuse "cannot read add.body-file $body"
+    elif ! cp -- "$body" "$APPLY_SCRATCH/body-$n"; then
+      apply_refuse "cannot stage add.body-file $body"
+    else
+      staged=$APPLY_SCRATCH/body-$n
+      out=$(fm_backlog_row_field_of_body batch "$(cat -- "$staged")")
+      [ -z "$out" ] || fm_backlog_batch_valid "$out" \
+        || apply_refuse "the body's Batch: line: $FM_BACKLOG_BATCH_RULE: $out"
+    fi
+  fi
+  while IFS= read -r blocker; do
+    [ -n "$blocker" ] || continue
+    case " $added_ids " in *" $blocker "*) continue ;; esac
+    if ! [[ "$blocker" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || ! shown_body "$blocker"; then
+      apply_refuse "add.blocked-by $blocker is neither a backlog row in this home nor added by an earlier row"
+    fi
+  done <<< "$blockers"
+  [ "$refused" = "$before" ] || return 0
+  if ! out=$(apply_add_probe "$id" "$title" "$kind" "$repo" "$staged"); then
+    apply_refuse "tasks-axi refuses this add: $out"
+    return 0
+  fi
+  plan+=("$id add: $kind${repo:+ in $repo} - $title${blockers:+ (blocked by $(printf '%s\n' "$blockers" | paste -sd, -))}")
+}
+
 command_apply() {
   local file=${ARGS[1]:-} check=0 shape count i n id title batch ask hold kind until reason call out
-  local has_title has_batch has_ask has_hold refused=0 changes=0 failed=0 field status
+  local has_title has_batch has_ask has_hold has_add refused=0 changes=0 failed=0 field status
+  local added_ids='' failed_adds='' row_open akind arepo atitle ablocker
+  local -a aargs=()
   local -a plan=() row_ids=() cargs=()
   case "${ARGS[2]:-}" in
     '') ;;
@@ -808,8 +934,9 @@ command_apply() {
   file=$(absolute_from_caller "$file")
   [ -f "$file" ] && [ -r "$file" ] || fail "cannot read the apply file $file"
   command -v jq >/dev/null 2>&1 || fail "apply needs jq on PATH"
-  # Check and write from one copy, so an edit to the list mid-run applies
-  # nothing unchecked; the scratch backlog beside it is apply_title_probe's.
+  # Check and write from one copy of the list and of each body file, so an
+  # edit mid-run applies nothing unchecked; the scratch backlogs beside them
+  # are apply_title_probe's and apply_add_probe's.
   APPLY_SCRATCH=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/fm-tasks-axi-apply.XXXXXX") || fail "cannot stage the apply file"
   trap 'rm -rf -- "$APPLY_SCRATCH"' EXIT
   cp -- "$file" "$APPLY_SCRATCH/list.json" || fail "cannot stage the apply file $file"
@@ -821,7 +948,9 @@ command_apply() {
     fail "apply refused the file; nothing was changed"
   fi
   count=$(jq 'length' "$file")
-  # Every field each row sets, checked against the row as stored, before any write.
+  # Every field each row sets, checked against the row as stored, or as an
+  # earlier entry adds it, before any write.
+  APPLY_REPOS=
   i=0
   while [ "$i" -lt "$count" ]; do
     n=$((i + 1))
@@ -835,10 +964,22 @@ command_apply() {
     until=$(apply_get "$file" "$i" .hold.until); until=${until#+}
     reason=$(apply_get "$file" "$i" .hold.reason); reason=${reason#+}
     call=$(apply_get "$file" "$i" .hold.call); call=${call#+}
+    has_add=$(jq -r --argjson i "$i" '.[$i] | has("add")' "$file")
     has_hold=0
     [ "$hold" != true ] || has_hold=1
+    row_open=0
     if ! [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
       apply_refuse "the id is not slug-shaped"
+    elif [ "$has_add" = true ]; then
+      if shown_body "$id"; then
+        apply_refuse "row $id already exists in this home; add files only a new row"
+      else
+        apply_check_add "$file" "$i" "$(dirname -- "$source")"
+        added_ids="$added_ids $id"
+        row_open=1
+      fi
+    elif case " $added_ids " in *" $id "*) true ;; *) false ;; esac; then
+      row_open=1
     elif ! shown_body "$id"; then
       apply_refuse "no backlog row $id in this home"
     elif printf '%s\n' "$SHOWN_ROW" | grep -q '^  state: done$'; then
@@ -846,6 +987,14 @@ command_apply() {
     elif printf '%s\n' "$SHOWN_ROW" | grep -q '^  kind: public-followup$'; then
       apply_refuse "a public-followup row changes only through tasks-axi public-followup"
     else
+      row_open=1
+    fi
+    # A row an entry of this file adds is open and unheld when the next field runs.
+    if [ "$row_open" = 1 ] && case " $added_ids " in *" $id "*) true ;; *) false ;; esac; then
+      SHOWN_ROW=
+      SHOWN_BODY=
+    fi
+    if [ "$row_open" = 1 ]; then
       if [ "$has_title" = + ]; then
         if fm_backlog_title_dated "$title"; then apply_refuse "a title names the next action, not a date"
         elif ! out=$(apply_title_probe "$title"); then
@@ -905,10 +1054,12 @@ command_apply() {
     return 0
   fi
   # Each field through the command that owns it, so its own guards and locks
-  # hold; a row's later fields stop at its first failure.
+  # hold; a row's later fields stop at its first failure, and a later entry
+  # for a row whose add failed does not run.
   i=0
   while [ "$i" -lt "$count" ]; do
     id=${row_ids[$i]}
+    has_add=$(jq -r --argjson i "$i" '.[$i] | has("add")' "$file")
     title=$(apply_get "$file" "$i" .title); has_title=${title:0:1}; title=${title#+}
     batch=$(apply_get "$file" "$i" .batch); has_batch=${batch:0:1}; batch=${batch#+}
     ask=$(apply_get "$file" "$i" .ask); has_ask=${ask:0:1}; ask=${ask#+}
@@ -916,9 +1067,34 @@ command_apply() {
     until=$(apply_get "$file" "$i" .hold.until); until=${until#+}
     reason=$(apply_get "$file" "$i" .hold.reason); reason=${reason#+}
     call=$(apply_get "$file" "$i" .hold.call); call=${call#+}
-    for field in title batch hold ask; do
+    for field in add title batch hold ask; do
       status=0
       case "$field" in
+        add)
+          if [ "$has_add" != true ]; then
+            case " $failed_adds " in *" $id "*) ;; *) continue ;; esac
+            out="an earlier entry's add of this row failed, so this entry was not run"
+            status=1
+          else
+            akind=$(apply_get "$file" "$i" .add.kind); akind=${akind#+}
+            arepo=$(apply_get "$file" "$i" .add.repo); arepo=${arepo#+}
+            atitle=$(apply_get "$file" "$i" .add.title); atitle=${atitle#+}
+            aargs=(add "$id" "$atitle" --kind "$akind")
+            [ -z "$arepo" ] || aargs+=(--repo "$arepo")
+            [ ! -f "$APPLY_SCRATCH/body-$((i + 1))" ] || aargs+=(--body-file "$APPLY_SCRATCH/body-$((i + 1))")
+            while IFS= read -r ablocker; do
+              [ -z "$ablocker" ] || aargs+=(--blocked-by "$ablocker")
+            done <<< "$(apply_blockers "$file" "$i")"
+            # Captured whole: add is idempotent, so a row that appeared since
+            # the check reads `already exists` with exit 0, and that is a failure.
+            if ! out=$(cd "$CALLER_DIR" && "$SCRIPT_DIR/fm-tasks-axi.sh" "${aargs[@]}" 2>&1) \
+              || ! printf '%s\n' "$out" | grep -qF "ok: added $id "; then
+              out=$(printf '%s' "$out" | head -3 | tr '\n' ' ')
+              status=1
+            fi
+            [ "$status" = 0 ] || failed_adds="$failed_adds $id"
+          fi
+          ;;
         title)
           [ "$has_title" = + ] || continue
           # The = form keeps a value such as --help a value.

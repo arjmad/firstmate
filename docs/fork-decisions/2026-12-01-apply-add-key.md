@@ -1,0 +1,9 @@
+2026-12-01: Arjun chose "Build (a), skip (b) (Recommended)" at the 2026-12-01 helm walk of idea idea-tasks-apply-add-key, from the 2026-12-01 audit batch plan.
+Decision: `bin/fm-tasks-axi.sh apply` takes an `add` entry (kind, title, repo, body file, blockers) that files a new row, checked as strictly as the fields that shape rows, and a later entry in the same file may shape the row it adds, because a batch plan otherwise filed its rows through a second, unchecked add script that the reviewed-list guard never saw.
+An add refuses a row that exists, so a rerun of a file with an add converges only after the adds that landed are dropped from it.
+Decision: `bin/fm-backlog-row-lib.sh` names the row kinds firstmate files and reads, because tasks-axi stores any word as a kind and "unknown kind" needs one owner; the known repositories are this home's `data/projects.md` projects.
+
+| What | Files or functions | Upstream code touched | Status | Last checked sync |
+| --- | --- | --- | --- | --- |
+| `apply`'s `add` entry files a new row through `add`, after checking that the id is new, the kind is known and not captain or public-followup, the repo is registered, the title and body pass the wrapper and tasks-axi, and each blocker exists or an earlier entry adds it; later entries may name the added id to shape it | `bin/fm-tasks-axi.sh` (header, `APPLY_SHAPE_JQ`, `apply_blockers`, `apply_add_probe`, `apply_repos`, `apply_check_add`, `command_apply`), `docs/task-lifecycle.md` "Backlog contract", `tests/fm-tasks-axi.test.sh` (`test_wrapper_apply_adds_rows`) | `bin/fm-tasks-axi.sh`, `tests/fm-tasks-axi.test.sh` | carried | f6e4915f |
+| The row kinds firstmate files and reads | `bin/fm-backlog-row-lib.sh` (`FM_BACKLOG_ROW_KINDS`, `fm_backlog_row_kind_valid`) | none (fork-only row-shape library) | carried | f6e4915f |
