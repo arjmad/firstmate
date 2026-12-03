@@ -33,17 +33,18 @@
 # forked context that sees only its own arguments, so the focus rides there:
 # it skips the finding kinds authors declined (cleanup, altitude, test quality,
 # hardening for states nothing produces, intended behavior, pre-existing code)
-# and keeps full recall on correctness bugs and wrong instructions. `review`
-# then posts each finding itself (fork patch,
+# and keeps full recall on correctness bugs and wrong instructions, and it asks
+# for line numbers of the file, not of the diff text. `review` then posts each
+# finding itself (fork patch,
 # docs/fork-decisions/2026-11-13-code-review-posts-findings.md): the skill's
 # own --comment posting is optional in its prompt, and reviewers skipped it on
 # PRs that had findings, so the run passes no --comment and posts every finding
 # of the JSON findings block the skill ends its reply with, inline on the PR's
-# head, or as a general PR comment naming the file and line when GitHub
-# refuses the inline one. `args` still prints the hand-run form with --comment
-# for a worker briefed before `review` existed. Once every
-# finding is fixed or answered in its thread and the last push is in, `record`
-# posts one PR comment carrying the marker line
+# head, or as a comment on the file or else a general PR comment, each naming
+# the file and line, when GitHub refuses the one before. `args` still prints
+# the hand-run form with --comment for a worker briefed before `review`
+# existed. Once every finding is fixed or answered in its thread and the last
+# push is in, `record` posts one PR comment carrying the marker line
 #   <!-- fm-code-review v1 diff=<diff-id> head=<sha> -->
 # where <diff-id> is `git patch-id --verbatim` of the PR's diff as GitHub
 # serves it (a hash of the diff text when patch-id yields nothing, as for a
@@ -458,17 +459,20 @@ Merge-gate focus for this review: the author must fix or answer in writing every
 7. Report a problem in unchanged code only when this diff introduces it, exposes it, or makes it reachable.
 8. A clear violation of a written rule in a CLAUDE.md or AGENTS.md that governs the changed file is still a finding when you can quote the rule and the line that breaks it.
 9. Do not report what the repository's own gate already enforces (its ./check.sh, with its lint, format, type, and document-size checks; with no ./check.sh, the static checks its pull-request CI workflows run on the changed code before merge), nor anything in generated files or lockfiles.
+10. In your findings list, file is a path in the repository and line is a line number in that file as the pull request's head commit has it, never that line's position in the diff text or in command output you numbered: take it from the hunk header's + start, or from the head's own copy of the file, and check that the numbered line holds the code you mean. When a line this diff shows fits the finding, use that line.
 EOF
 }
 
 CODE_REVIEW_POSTED_INLINE=0
+CODE_REVIEW_POSTED_FILE=0
 CODE_REVIEW_POSTED_GENERAL=0
 # Posts each finding of a JSON findings array file as an inline comment on
-# the PR's head, or as a general PR comment naming its file and line when
-# GitHub refuses the inline one (a line outside the diff, a path outside the
-# repository). A `<!--` in the reviewer's text becomes `< !--`, so a finding can
-# never pose as a record marker. Returns 1 when any finding could not be
-# posted either way.
+# the PR's head. When GitHub refuses that (a line outside the diff), the
+# finding becomes a comment on the file, which keeps a thread, and when GitHub
+# refuses that too (a file outside the diff), a general PR comment; both name
+# its file and line. A `<!--` in the reviewer's text becomes `< !--`, so a
+# finding can never pose as a record marker. Returns 1 when any finding could
+# not be posted at all.
 code_review_post_findings() {  # <findings-file>
   local findings=$1 head top count i finding path line body err failed=0
   if ! head=$(code_review_head) || ! fm_pr_head_valid "$head"; then
@@ -498,7 +502,15 @@ code_review_post_findings() {  # <findings-file>
           CODE_REVIEW_POSTED_INLINE=$((CODE_REVIEW_POSTED_INLINE + 1))
           continue
         fi
-        echo "warning: GitHub refused the inline comment at $path:$line, so it is posted as a general comment: $(tr '\n' ' ' < "$err")" >&2
+        echo "warning: GitHub refused the inline comment at $path:$line, so it is posted as a comment on the file: $(tr '\n' ' ' < "$err")" >&2
+        # shellcheck disable=SC2016  # the backticks are Markdown, not expansion
+        if [ -n "$path" ] && jq -n --arg body "$(printf '`%s:%s`: %s' "$path" "$line" "$body")" --arg commit "$head" --arg path "$path" \
+          '{body: $body, commit_id: $commit, path: $path, subject_type: "file"}' \
+          | gh api -X POST "repos/$FM_PR_OWNER/$FM_PR_REPO/pulls/$FM_PR_NUMBER/comments" --input - >/dev/null 2>"$err"; then
+          CODE_REVIEW_POSTED_FILE=$((CODE_REVIEW_POSTED_FILE + 1))
+          continue
+        fi
+        echo "warning: GitHub refused the comment on the file $path, so it is posted as a general comment: $(tr '\n' ' ' < "$err")" >&2
         ;;
     esac
     # shellcheck disable=SC2016  # the backticks are Markdown, not expansion
@@ -611,7 +623,7 @@ code_review_run() {  # <model>
   fi
   rc=0
   code_review_post_findings "$findings" || rc=1
-  echo "posted: $CODE_REVIEW_POSTED_INLINE inline and $CODE_REVIEW_POSTED_GENERAL general comments for $(jq 'length' "$findings") findings on $FM_PR_URL"
+  echo "posted: $CODE_REVIEW_POSTED_INLINE inline, $CODE_REVIEW_POSTED_FILE file and $CODE_REVIEW_POSTED_GENERAL general comments for $(jq 'length' "$findings") findings on $FM_PR_URL"
   rm -f "$findings"
   if [ "$rc" -ne 0 ]; then
     echo "error: a finding could not be posted; the review output is in $out" >&2

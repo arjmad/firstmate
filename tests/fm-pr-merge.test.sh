@@ -7665,6 +7665,34 @@ test_upstream_sync_refuses_squash_and_rebase() {
   pass "fm-pr-merge refuses to squash or rebase an upstream sync and names --merge, while base merges keep squashing"
 }
 
+# gh reads --merge=false and the short -m=false, alone or inside a cluster, so
+# a method flag carrying a value can turn an explicit --merge into a squash the
+# sync guard never sees; a commit text that only looks like one still merges.
+test_method_flag_with_a_value_is_refused() {
+  local case_dir args method n=0
+  for args in '--merge --merge=false --squash=true' '--merge --merge=false -s' '--merge -m=false -s' \
+    '--merge -sm=false' '--rebase=true' '--merge=true' '--squash=true'; do
+    n=$((n + 1))
+    case_dir=$(make_case "method-value-$n")
+    mkdir -p "$case_dir/wt"
+    add_revert_repo "$case_dir" sync
+    read -r -a method <<< "$args"
+    run_revert_merge "$case_dir" -- "${method[@]}"
+    expect_code 1 "$RC" "method-value $args: a merge method flag with a value must be refused"$'\n'"$(cat "$case_dir/stderr")"
+    assert_grep 'extra merge arguments must name the merge method as --squash, --merge, or --rebase, without a value' \
+      "$case_dir/stderr" "method-value $args: the refusal did not say how to name the method"
+    assert_no_grep 'pr merge' "$case_dir/gh.log" "method-value $args: gh pr merge ran"
+  done
+
+  case_dir=$(make_case method-value-in-commit-text)
+  mkdir -p "$case_dir/wt"
+  add_revert_repo "$case_dir" sync
+  run_revert_merge "$case_dir" -- --merge -tm=false
+  expect_code 0 "$RC" "method-value-in-commit-text: a subject is not a method flag"$'\n'"$(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 90 example/repo --merge -tm=false
+  pass "fm-pr-merge refuses a GitHub merge method flag that carries a value"
+}
+
 # A commit list that cannot be read whole refuses a squash rather than
 # passing it unjudged.
 test_unreadable_sync_list_refuses_squash() {
@@ -7688,6 +7716,7 @@ test_unreadable_sync_list_refuses_squash() {
 test_merge_that_undoes_landed_work_is_refused
 test_merge_that_keeps_landed_work_verifies_both_sides
 test_upstream_sync_refuses_squash_and_rebase
+test_method_flag_with_a_value_is_refused
 test_unreadable_sync_list_refuses_squash
 test_merged_commit_that_undoes_landed_work_is_reported
 test_unreadable_landed_work_check_refuses
