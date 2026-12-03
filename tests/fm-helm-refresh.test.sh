@@ -24,6 +24,12 @@ mkdir -p "$EMPTY_TMUX"
 OUT="$TMP_ROOT/out"
 ERR="$TMP_ROOT/err"
 SID=11111111-2222-3333-4444-555555555555
+# A primary checkout for the stow guard's hooks, whose scope check refuses a
+# linked worktree such as a task checkout of this repository.
+GUARD_ROOT="$TMP_ROOT/guard-root"
+mkdir -p "$GUARD_ROOT/bin"
+git -C "$GUARD_ROOT" init -q
+: > "$GUARD_ROOT/AGENTS.md"
 
 prepare_case() {  # <name>
   CASE_HOME="$TMP_ROOT/cases/$1"
@@ -251,7 +257,10 @@ test_session_change_stops_the_owner() {
 # $PROBE_SEQ. idle passes; busy fails; busy-fleet and busy-captain fail and
 # first write the stow guard's prompt record for SID with that kind, as the
 # prompt hook does when that turn's prompt is submitted; idle-fleet writes the
-# fleet record and passes. An empty sequence reads busy.
+# fleet record and passes. fleet-prompt submits a from-firstmate message
+# through the real stow guard's prompt hook and fails, as the turn it starts is
+# busy; end:<text> ends that turn through the real stow guard's Stop hook with
+# <text> as its final message and passes. An empty sequence reads busy.
 PROBE="$FAKEBIN/pane-probe"
 cat > "$PROBE" <<'PROBE_EOF'
 #!/usr/bin/env bash
@@ -259,6 +268,16 @@ line=$(head -n 1 "$PROBE_SEQ" 2>/dev/null)
 tail -n +2 "$PROBE_SEQ" > "$PROBE_SEQ.tmp" 2>/dev/null && mv -f "$PROBE_SEQ.tmp" "$PROBE_SEQ"
 case "$line" in
   idle) exit 0 ;;
+  fleet-prompt)
+    jq -nc --arg sid "$PROBE_SID" --arg p "[fm-from-firstmate]"$'\xE2\x81\xA3'"check the board" \
+      '{hook_event_name:"UserPromptSubmit", session_id:$sid, prompt:$p}' \
+      | env -u GROK_AGENT -u GROK_HOOK_EVENT FM_ROOT_OVERRIDE="$PROBE_GUARD_ROOT" "$PROBE_GUARD" prompt >/dev/null 2>&1
+    exit 1 ;;
+  end:*)
+    jq -nc --arg sid "$PROBE_SID" --arg m "${line#end:}" \
+      '{hook_event_name:"Stop", session_id:$sid, stop_hook_active:false, last_assistant_message:$m}' \
+      | env -u GROK_AGENT -u GROK_HOOK_EVENT FM_ROOT_OVERRIDE="$PROBE_GUARD_ROOT" "$PROBE_GUARD" >/dev/null 2>&1
+    exit 0 ;;
   idle-fleet)
     printf '%s\t%s\t%s\n' "$(date +%s)" fleet "$PROBE_SID" > "$PROBE_STATE/.helm-refresh-last-prompt"
     exit 0 ;;
@@ -278,7 +297,7 @@ run_probed() {
   printf '%s\n' "$@" > "$CASE_HOME/seq"
   run_as_session request FM_HELM_REFRESH_WAIT=30 FM_HELM_REFRESH_POLL=1 FM_HELM_REFRESH_CLEAR_WAIT=1 \
     FM_HELM_REFRESH_PANE_PROBE="$PROBE" PROBE_SEQ="$CASE_HOME/seq" PROBE_STATE="$CASE_STATE" PROBE_SID="$SID" \
-    FM_HELM_REFRESH_SEND="$SEND" SEND_LOG="$CASE_HOME/sent" SEND_NO_REKEY=1 || rc=$?
+    PROBE_GUARD="$GUARD" PROBE_GUARD_ROOT="$GUARD_ROOT" FM_HELM_REFRESH_SEND="$SEND" SEND_LOG="$CASE_HOME/sent" SEND_NO_REKEY=1 || rc=$?
   [ "$rc" -eq 0 ] || fail "$name: request must exit 0, got $rc: $(cat "$ERR")"
   wait_until 40 owner_finished || fail "$name: the owner never finished: $(cat "$CASE_STATE/.helm-refresh.log")"
 }
@@ -298,6 +317,26 @@ test_fleet_wake_after_proof_retries() {
   grep -q $'\tretry\t' "$log" || fail "a fleet turn between polls did not retry: $(cat "$log")"
   grep -q $'\ttyped\t' "$log" || fail "the owner did not go on to /clear after a quick fleet turn: $(cat "$log")"
   pass "a fleet wake after the idle proof resets the proof, logs a retry, and the clear goes on"
+}
+
+# A fleet turn whose final message is not a no-op reply may hold an ask the
+# captain sees only in chat, so the owner keeps the session: it gives up with
+# nothing typed, whether that turn started after the idle proof or before it.
+ASK="end:Captain, PR ready: https://github.com/example/repo/pull/9 - merge it?"
+
+assert_kept_for_the_captain() {  # <label>
+  local log="$CASE_STATE/.helm-refresh.log"
+  ! grep -q $'\ttyped\t' "$log" || fail "$1: /clear was typed over a fleet turn's reply to the captain: $(cat "$log")"
+  grep -q $'\tgave-up\t.*turn ended with a message for the captain; nothing was typed' "$log" \
+    || fail "$1: the owner did not give up on the fleet turn's reply: $(cat "$log")"
+}
+
+test_fleet_turn_reply_for_the_captain_keeps_the_session() {
+  run_probed reply-after-proof idle fleet-prompt busy "$ASK" idle idle idle
+  assert_kept_for_the_captain "after the proof"
+  run_probed reply-before-proof fleet-prompt busy "$ASK" idle idle idle
+  assert_kept_for_the_captain "before any proof"
+  pass "a fleet turn that ends with a message for the captain keeps the session, before or after the idle proof"
 }
 
 test_captain_prompt_or_draft_gives_up() {
@@ -441,7 +480,7 @@ run_daily() {
   run_as_session daily FM_HELM_REFRESH_WAIT=30 FM_HELM_REFRESH_POLL=1 FM_HELM_REFRESH_CLEAR_WAIT=2 \
     FM_HELM_REFRESH_KICK_WAIT=10 FM_HELM_REFRESH_DRAIN_WAIT=3 \
     FM_HELM_REFRESH_PANE_PROBE="$PROBE" PROBE_SEQ="$CASE_HOME/seq" PROBE_STATE="$CASE_STATE" PROBE_SID="$SID" \
-    FM_HELM_REFRESH_SEND="$SEND" SEND_LOG="$CASE_HOME/sent" NEW_SID="$NEW_SID" NOTIFY_LOG="$CASE_HOME/notified" \
+    PROBE_GUARD="$GUARD" PROBE_GUARD_ROOT="$GUARD_ROOT" FM_HELM_REFRESH_SEND="$SEND" SEND_LOG="$CASE_HOME/sent" NEW_SID="$NEW_SID" NOTIFY_LOG="$CASE_HOME/notified" \
     "$@" || rc=$?
   [ "$rc" -eq 0 ] || fail "$name: daily must exit 0, got $rc: $(cat "$ERR")"
 }
@@ -492,6 +531,34 @@ test_daily_waits_for_a_queued_wake() {
   grep -q $'\tgave-up\t.*did not end within 4s; nothing was typed' "$log" || fail "a stuck wake did not end in a give-up: $(cat "$log")"
   ! grep -q $'\ttyped\t' "$log" || fail "daily typed /clear over a stuck wake: $(cat "$log")"
   pass "daily never types /clear while a wake is queued, before or after the request, and clears once it is acknowledged"
+}
+
+# guard_turn <final message>: one fleet turn in the case's session, through the
+# real stow guard's prompt and Stop hooks.
+guard_turn() {
+  local mark=$'\xE2\x81\xA3'
+  jq -nc --arg sid "$SID" --arg p "[fm-from-firstmate]${mark}check the board" \
+    '{hook_event_name:"UserPromptSubmit", session_id:$sid, prompt:$p}' \
+    | env -u GROK_AGENT -u GROK_HOOK_EVENT FM_ROOT_OVERRIDE="$GUARD_ROOT" FM_HOME="$CASE_HOME" FM_STATE_OVERRIDE="$CASE_STATE" \
+      FM_CONFIG_OVERRIDE="$CASE_CONFIG" "$GUARD" prompt >/dev/null 2>&1
+  jq -nc --arg sid "$SID" --arg m "$1" \
+    '{hook_event_name:"Stop", session_id:$sid, stop_hook_active:false, last_assistant_message:$m}' \
+    | env -u GROK_AGENT -u GROK_HOOK_EVENT FM_ROOT_OVERRIDE="$GUARD_ROOT" FM_HOME="$CASE_HOME" FM_STATE_OVERRIDE="$CASE_STATE" \
+      FM_CONFIG_OVERRIDE="$CASE_CONFIG" "$GUARD" >/dev/null 2>&1
+}
+
+test_daily_keeps_a_queued_wakes_reply_for_the_captain() {
+  local log
+  # The queued wake's turn ends with a message for the captain, and then the
+  # wake is acknowledged: the daily owner, which waited for it, keeps the session.
+  DAILY_QUEUE_FIRST=1 run_daily daily-wake-reply FM_HELM_REFRESH_WAIT=60
+  log="$CASE_STATE/.helm-refresh.log"
+  wait_until 30 owner_recorded || fail "the daily owner never recorded itself: $(cat "$log")"
+  guard_turn "${ASK#end:}"
+  : > "$CASE_STATE/.wake-queue"
+  wait_until 40 owner_finished || fail "the daily owner never finished: $(cat "$log")"
+  assert_kept_for_the_captain "daily queued wake"
+  pass "daily keeps the session when the queued wake it waited for ends with a message for the captain"
 }
 
 test_daily_gives_up_before_clear() {
@@ -639,10 +706,12 @@ fm_test_run \
   test_typed_stow_offer_is_accepted \
   test_session_change_stops_the_owner \
   test_fleet_wake_after_proof_retries \
+  test_fleet_turn_reply_for_the_captain_keeps_the_session \
   test_captain_prompt_or_draft_gives_up \
   test_daily_refusals \
   test_daily_clears_drains_and_finishes \
   test_daily_waits_for_a_queued_wake \
+  test_daily_keeps_a_queued_wakes_reply_for_the_captain \
   test_daily_gives_up_before_clear \
   test_failure_after_clear_keeps_the_session_and_alerts_once \
   test_drain_records_only_inside_the_lock_holder \
