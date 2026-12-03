@@ -54,7 +54,9 @@ case "${1:-}" in
     exit 0
     ;;
   send-keys)
-    text=${4:-}
+    # A shell line types its text and presses Enter in one call
+    # (`send-keys -t <target> -l <text> \; send-keys -t <target> Enter`).
+    text=${5:-}
     case "$text" in
       'treehouse get')
         printf '%s\n' "$text" >> "$FM_FAKE_TREEHOUSE_LOG"
