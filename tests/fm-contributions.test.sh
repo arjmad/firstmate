@@ -984,7 +984,7 @@ test_http_404_is_not_retried() {
 }
 
 test_signed_out_gh_records_nothing() { # gh answers with no token; a private repository then reads as 404
-  local mode home out rc pass_number
+  local mode home out rc
   for mode in refused empty; do
     home=$(new_home "signed-out-$mode")
     forge_home "$home"
@@ -1001,12 +1001,12 @@ test_signed_out_gh_records_nothing() { # gh answers with no token; a private rep
     [ "$(cat "$home/poll.err")" = 'fm-contributions: gh is not signed in in this session; no contribution was read' ] \
       || fail "a signed-out poll did not name the cause ($mode): $(cat "$home/poll.err")"
     if grep -E '^(api|pr) ' "$home/forge/calls" >/dev/null; then fail "a signed-out poll read the forge ($mode)"; fi
-    for pass_number in 1 2; do
-      rc=0
-      with_home "$home" env FM_WATCH_HANDLING_SUCCESSOR=1 FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=0 FM_HEARTBEAT=999999 \
-        "$ROOT/bin/fm-watch-checkpoint.sh" --seconds 4 > "$home/watch.out" 2> "$home/watch.err" || rc=$?
-      [ "$rc" -eq 124 ] || fail "watcher pass $pass_number did not stay quiet over a signed-out poll ($mode, rc $rc): $(cat "$home/watch.out" "$home/watch.err")"
-    done
+    : > "$home/forge/calls"
+    rc=0
+    with_home "$home" env FM_WATCH_HANDLING_SUCCESSOR=1 FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=0 FM_HEARTBEAT=999999 \
+      "$ROOT/bin/fm-watch-checkpoint.sh" --seconds 8 > "$home/watch.out" 2> "$home/watch.err" || rc=$?
+    [ "$rc" -eq 124 ] || fail "the watcher did not stay quiet over a signed-out poll ($mode, rc $rc): $(cat "$home/watch.out" "$home/watch.err")"
+    [ "$(grep -c '^auth token ' "$home/forge/calls")" -ge 2 ] || fail "the watcher did not run the signed-out poll repeatedly ($mode)"
     [ ! -s "$home/state/.wake-queue" ] || fail "a signed-out poll queued a wake ($mode): $(cat "$home/state/.wake-queue")"
     cmp -s "$home/prior.json" "$home/data/delivery/contributions.json" || fail "a watcher pass changed the record ($mode)"
     : > "$home/forge/fault"
