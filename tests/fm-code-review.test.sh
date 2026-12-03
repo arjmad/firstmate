@@ -746,7 +746,8 @@ SH
     "$keys\n\n$block\n" \
     "\n**Whole diff read: @KEYS@**\n$block\n\n" \
     "$keys\n\n\`\`\`json\n[{\"file\": \"bin/fm-review-diff.sh\", \"line\": 2, \"summary\": \"gh pr view <n> is \`different\`\", \"failure_scenario\": \"x\"}]\n\`\`\`\n" \
-    "$keys\n\`\`\`json\n[]\n\`\`\`\n"; do
+    "$keys\n\`\`\`json\n[]\n\`\`\`\n" \
+    "$keys\n\`\`\`json\n[{\"file\": \"bin/tool.sh\", \"line\": 2, \"summary\": \"The lock is skipped if files remain\", \"failure_scenario\": \"it crashed if fetch fails and the top iece is kept\"}]\n\`\`\`\n"; do
     reply_rc "$limit"
     expect_code 0 "$RC" "review-oversized-reply: a whole read must count: $limit: $ERR"
   done
