@@ -935,6 +935,54 @@ test_agy_spawn_arms_no_busy_wiring() {
   pass "fm-spawn: agy arms no busy wiring and writes no sidecar"
 }
 
+# The live guards' API-key gate must read the config dir the caller names in
+# FM_CONFIG_OVERRIDE, the one override bin/fm-test-run.sh keeps for a live
+# guard, even though tests/lib.sh clears it. Each guard runs for real with a
+# recording agy and tmux first on PATH, and is stopped by its next check (a
+# missing FM_AGY_BIN, an empty HOME) before anything could start agy.
+test_agy_live_guards_gate_on_the_callers_declared_config() {
+  local dir fakebin marker declared undeclared guard config out rc past_gate
+  dir="$TMP_ROOT/live-guard-config"
+  fakebin=$(fm_fakebin "$dir")
+  marker="$dir/agy-started"
+  declared="$dir/declared"
+  undeclared="$dir/undeclared"
+  mkdir -p "$declared" "$undeclared" "$dir/empty-home"
+  : > "$declared/agy-api-key-mode"
+  cat >"$fakebin/agy" <<SH
+#!/usr/bin/env bash
+printf 'agy %s\n' "\$*" >> "$marker"
+exit 1
+SH
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$fakebin/tmux"
+  chmod +x "$fakebin/agy" "$fakebin/tmux"
+  for guard in primary signals; do
+    case "$guard" in
+      primary) past_gate="agy not found" ;;
+      signals) past_gate="no ~/.gemini to stage" ;;
+    esac
+    for config in "$declared" "$undeclared"; do
+      rc=0
+      out=$(env -u FM_AGY_API_KEY_MODE PATH="$fakebin:$PATH" HOME="$dir/empty-home" \
+        FM_AGY_PRIMARY_LIVE=1 FM_AGY_SIGNALS_LIVE=1 FM_AGY_BIN="$dir/no-agy" \
+        FM_CONFIG_OVERRIDE="$config" \
+        bash "$ROOT/tests/fm-agy-$guard-live-e2e.test.sh" 2>&1) || rc=$?
+      if [ "$config" = "$declared" ]; then
+        assert_not_contains "$out" "agy runs only in API-key mode" \
+          "the $guard guard ignored the API-key mode declared in FM_CONFIG_OVERRIDE"
+        assert_contains "$out" "$past_gate" \
+          "the $guard guard did not reach its first check past the API-key gate"
+      else
+        expect_code 0 "$rc" "the $guard guard should skip cleanly on an undeclared config: $out"
+        assert_contains "$out" "skip: live: agy runs only in API-key mode" \
+          "the $guard guard did not skip on a config that declares no API-key mode"
+      fi
+    done
+  done
+  [ ! -e "$marker" ] || fail "a live guard started agy in the config-gate cases"$'\n'"$(cat "$marker")"
+  pass "agy live guards: the API-key gate reads the caller's FM_CONFIG_OVERRIDE"
+}
+
 test_agy_ancestry_detects_the_native_command_name
 test_agy_ancestry_rejects_unrelated_mentions
 test_agy_claims_no_inherited_launcher_marker
@@ -966,3 +1014,4 @@ test_agy_missing_binary_refuses_before_pane_creation
 test_agy_consumer_sign_in_refuses_before_pane_creation
 test_agy_secondmate_launch_pre_trusts_home_and_records_meta
 test_agy_spawn_arms_no_busy_wiring
+test_agy_live_guards_gate_on_the_callers_declared_config

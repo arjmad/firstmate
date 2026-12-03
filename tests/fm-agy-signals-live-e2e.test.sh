@@ -2,7 +2,12 @@
 # Live drift guard for the Antigravity CLI adapter's vendor-controlled surface:
 # process name, trust dialog, rendered busy/interrupt/exit behavior.
 # Opt-in because it submits real prompts (no echo provider exists for agy).
+# The API-key mode is FM_AGY_API_KEY_MODE, else FM_CONFIG_OVERRIDE's, else this
+# checkout's own config/agy-api-key-mode.
+# Refresh: FM_AGY_SIGNALS_LIVE=1 FM_CONFIG_OVERRIDE=<home>/config bin/fm-test-run.sh tests/fm-agy-signals-live-e2e.test.sh
 set -u
+
+LIVE_CONFIG=${FM_CONFIG_OVERRIDE:-}
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -36,7 +41,7 @@ fm_live_gate opt-in FM_AGY_SIGNALS_LIVE agy tmux
 # unless the home declares that mode, even under FM_LIVE=1.
 # shellcheck source=bin/fm-quota-axi-lib.sh
 . "$ROOT/bin/fm-quota-axi-lib.sh"
-if ! fm_agy_api_key_mode "${FM_CONFIG_OVERRIDE:-${FM_HOME:-$ROOT}/config}"; then
+if ! fm_agy_api_key_mode "${LIVE_CONFIG:-$ROOT/config}"; then
   printf 'skip: live: agy runs only in API-key mode; declare config/agy-api-key-mode or set FM_AGY_API_KEY_MODE=1 on a key-mode login\n'
   exit 0
 fi

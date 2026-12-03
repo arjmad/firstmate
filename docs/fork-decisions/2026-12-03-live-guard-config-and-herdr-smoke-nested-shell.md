@@ -1,0 +1,6 @@
+| What | Files or functions | Upstream code touched | Status | Last checked sync |
+| --- | --- | --- | --- | --- |
+| The agy live guards read the caller's `FM_CONFIG_OVERRIDE` before `tests/lib.sh` clears it, so their API-key gate honors a home's declared `config/agy-api-key-mode`; the unreachable `FM_HOME` fallback is gone | `tests/fm-agy-primary-live-e2e.test.sh`, `tests/fm-agy-signals-live-e2e.test.sh` (header and API-key gate) | `tests/fm-agy-primary-live-e2e.test.sh`, `tests/fm-agy-signals-live-e2e.test.sh` | carried | f6e4915f |
+| The regression drives both agy live guards with a recording agy stub and a declared and an undeclared config | `tests/fm-agy-harness.test.sh` (`test_agy_live_guards_gate_on_the_callers_declared_config`) | `tests/fm-agy-harness.test.sh` | carried | f6e4915f |
+| The Herdr control smoke starts its agent-named process from a nested shell, where Herdr 0.9.5 keeps the registration after the agent exits instead of releasing it at its next process scan | `tests/fm-control-herdr-smoke.test.sh` (nested shell before `start_agent_process`) | `tests/fm-control-herdr-smoke.test.sh` | carried | f6e4915f |
+| The verification record states which shell keeps a reported registration on Herdr 0.9.5 | `docs/verification/runtime-backends.md` (Stale agent registration) | `docs/verification/runtime-backends.md` | carried | f6e4915f |
