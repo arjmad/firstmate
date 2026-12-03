@@ -2247,6 +2247,11 @@ test_undated_pause_overdue_bound() {
   dir=$(paused_until_fixture undated-overdue "" 30); state="$dir/state"; statusf="$state/until.status"
   arm_pause_ceiling "$dir"
   printf 'paused: waiting for an external dependency\n' > "$statusf"
+  # Classify before any watcher runs: a live one appends its blocked line, which
+  # ends the declared wait, before it writes the overdue marker that restores it.
+  set_mtime "$(( $(date +%s) - 61 ))" "$statusf"
+  class=$(FM_STATE_OVERRIDE="$state" FM_HOME="$dir" FM_PAUSE_UNDATED_MAX_SECS=60 FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" FM_FAKE_CREW_STATE='state: working · source: active run' bash -c '. "$1"; pause_state_class test:fm-until until' _ "$WATCH")
+  [ "$class" = paused ] || fail "overdue undated pause classified as working: $class"
   set_mtime "$(( $(date +%s) - 30 ))" "$statusf"
   printf '%s' "$(seen_sig "$statusf")" > "$state/.seen-until_status"
   export FM_PAUSE_UNDATED_MAX_SECS=60 FM_PAUSE_RESURFACE_SECS=240
@@ -2257,8 +2262,6 @@ test_undated_pause_overdue_bound() {
 
   set_mtime "$(( $(date +%s) - 61 ))" "$statusf"
   printf '%s' "$(seen_sig "$statusf")" > "$state/.seen-until_status"
-  class=$(FM_STATE_OVERRIDE="$state" FM_HOME="$dir" FM_PAUSE_UNDATED_MAX_SECS=60 FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" FM_FAKE_CREW_STATE='state: working · source: active run' bash -c '. "$1"; pause_state_class test:fm-until until' _ "$WATCH")
-  [ "$class" = paused ] || fail "overdue undated pause classified as working: $class"
   wait_for_exit "$UNTIL_PID" 100 || { reap "$UNTIL_PID"; fail "overdue undated pause did not surface"; }
   grep -Fq 'paused-overdue-until' < <(status_open_decisions "$statusf") || fail "overdue undated pause did not open a decision"
   class=$(FM_STATE_OVERRIDE="$state" FM_HOME="$dir" bash -c '. "$1"; status_open_decisions() { printf called > "$3"; return 1; }; pause_state_class test:fm-until until' _ "$WATCH" "$state" "$dir/open-fold-called")
