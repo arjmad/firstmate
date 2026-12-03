@@ -688,7 +688,7 @@ Typed-plane text is typed once; only Enter is retried.
 
 When native `agent get` identity is Claude, the adapter types only into an empty composer.
 A Claude composer that already holds text, or cannot be read, before the send is refused with nothing typed.
-Before that Enter, the adapter continues only when the selected composer shows the typed payload, or only Claude paste placeholders with no literal remainder.
+Before that Enter, the adapter continues only when the selected composer shows the typed payload, or only the Claude paste placeholders that payload produces.
 The proof polls for that payload for up to about five seconds (`FM_COMPOSER_PROOF_POLLS` reads `FM_COMPOSER_PROOF_INTERVAL` seconds apart), because a CPU-starved Claude inserts a typed burst as one block seconds after the bytes arrive, and a Ctrl+U or Enter sent before that block lands is applied first.
 After Enter, delivery on a Claude pane needs a read of a cleared composer, whatever the native state says, and a Claude submit gets no queued-Enter conversion, because Claude clears its composer whenever it takes an Enter, queued or not.
 A composer that still shows the payload gets Enter again.
@@ -700,10 +700,12 @@ An overlay Claude renders between the composer and the pane bottom - the slash-c
 [`bin/fm-task-inbox-lib.sh`](../bin/fm-task-inbox-lib.sh) owns the separate shared inbox pending-line confirmation read.
 Dated measurement: docs/verification/runtime-backends.md "Claude exit behind the slash-command popup".
 
-That comparison ignores whitespace and U+2063, the invisible mark that starts operational inputs and ends the from-firstmate label.
+That comparison accepts a wrapped payload but refuses one that lost a space, and ignores U+2063, the invisible mark that starts operational inputs and ends the from-firstmate label.
 It ignores U+2063 because Claude's Herdr read-back never shows it.
+Paste placeholders prove only a payload that can have produced them (`fm_composer_payload_shown`).
+Dated measurement: docs/verification/runtime-backends.md "Claude payload wrap and paste shapes".
 
-A composer that holds a shorter suffix, or a placeholder plus a literal remainder, does not receive Enter.
+A composer that holds a shorter suffix, a payload missing a space, a placeholder the payload cannot have produced, or a placeholder plus a literal remainder, does not receive Enter.
 Instead:
 
 1. The adapter presses Ctrl+U until the composer's content reads blank, and reads it again after a one-second settle (`FM_COMPOSER_CLEAR_RECHECKS`, `FM_COMPOSER_CLEAR_SETTLE`) because a starved Claude can apply the Ctrl+U before a typed block still landing.

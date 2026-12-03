@@ -2611,32 +2611,76 @@ fm_composer_queued_enter_verdict() {  # <composer-state> <busy|idle|unknown>
 
 # fm_composer_payload_shown: 0 when <after>, read from a composer that was
 # empty before the send, shows <text>.
-# Literal equality ignores whitespace, the same comparison zellij uses, so a
-# wrapped payload still matches. It also ignores U+2063, the invisible mark
-# that starts operational inputs and separates the from-firstmate label:
-# Claude's composer read-back on Herdr never shows it (verified live), and it
-# carries no instruction text of its own. A composer that holds only
-# `[Pasted text #N]` or `[Pasted text #N +M lines]` placeholders (the
-# multi-line form, verified live on Claude 2.1.278), with no literal remainder,
-# is the same proof for one fast burst: Claude collapses that burst into the
-# placeholder and expands it on submit. A shorter literal suffix, or a
-# placeholder followed by a literal remainder, is the head-truncation shape
-# and is not proof. A leftover in front of the payload is not proof either.
+# The read joins composer rows with one space, so a space in <after> proves
+# nothing (Claude breaks an overlong word across rows, and wraps at a space
+# elsewhere), but every space of <text> must show as one: a space that is gone
+# is a dropped byte, not a wrap. Any other whitespace of <text> may be gone or
+# drawn as a space: Claude does not draw a typed tab, tmux with `extended-keys
+# on` types newlines Claude does not insert, and no capture rules the rest out.
+# U+2063, the invisible mark that starts operational inputs and separates the
+# from-firstmate label, is ignored on both sides: Claude's composer read-back on
+# Herdr never shows it, and it carries no instruction text.
+# A composer that holds only `[Pasted text #N]` or `[Pasted text #N +M lines]`
+# placeholders, with no literal remainder, is proof when <text> can have
+# produced them: M counts every line break of the collapsed paste, so the Ms add
+# up to the line breaks in <text>, or to none when tmux lost them, and a
+# placeholder without lines stands for at least FM_COMPOSER_CLAUDE_PASTE_MIN
+# UTF-16 units that are not line breaks (a shorter paste collapses only for its
+# lines). A shorter literal suffix, or a placeholder followed by a literal
+# remainder, is the head-truncation shape and is not proof. A leftover in front
+# of the payload is not proof either. Recorded shapes:
+# docs/verification/runtime-backends.md "Claude payload wrap and paste shapes".
+FM_COMPOSER_CLAUDE_PASTE_MIN=801
 fm_composer_payload_shown() {  # <text> <after>
-  local text=$1 after=$2 literal
-  fm_composer_normalize_spaces_var text
-  fm_composer_normalize_spaces_var after
-  text=${text//[$' \t\r\n\v\f']/}
-  text=${text//$'\xE2\x81\xA3'/}
-  after=${after//[$' \t\r\n\v\f']/}
-  after=${after//$'\xE2\x81\xA3'/}
-  [ -n "$text" ] && [ -n "$after" ] || return 1
-  [ "$after" = "$text" ] && return 0
-  literal=$after
-  while [[ $literal =~ \[Pastedtext#[0-9]+(\+[0-9]+lines?)?\] ]]; do
-    literal=${literal/"${BASH_REMATCH[0]}"/}
+  local text=$1 after=$2 literal space word piece breaks units shown_breaks=0 plain=0 i=0
+  local -a words pieces
+  for space in "${FM_COMPOSER_UNICODE_SPACES[@]}" $'\t' $'\r' $'\n' $'\v' $'\f' $'\xE2\x81\xA3'; do
+    text=${text//"$space"/}
   done
-  [ -z "$literal" ]
+  fm_composer_normalize_spaces_var after
+  after=${after//$'\xE2\x81\xA3'/}
+  literal=${after//[$' \t\r\n\v\f']/}
+  [ -n "${text// /}" ] && [ -n "$literal" ] || return 1
+  if [ "$literal" = "${text// /}" ]; then
+    IFS=$' \n' read -r -d '' -a words <<< "$text" || true
+    IFS=$' \n' read -r -d '' -a pieces <<< "${after//[$'\t\r\v\f']/ }" || true
+    for word in "${words[@]}"; do
+      piece=
+      while [ "${#piece}" -lt "${#word}" ]; do
+        [ "$i" -lt "${#pieces[@]}" ] || return 1
+        piece+=${pieces[i]}
+        i=$((i + 1))
+      done
+      [ "$piece" = "$word" ] || return 1
+    done
+    return 0
+  fi
+  while [[ $literal =~ ^\[Pastedtext#[0-9]+(\+([1-9][0-9]{0,5})lines?)?\] ]]; do
+    if [ -n "${BASH_REMATCH[2]}" ]; then
+      shown_breaks=$((shown_breaks + BASH_REMATCH[2]))
+    else
+      plain=$((plain + 1))
+    fi
+    literal=${literal#"${BASH_REMATCH[0]}"}
+  done
+  [ -z "$literal" ] || return 1
+  fm_composer_payload_size_vars "$1" breaks units
+  [ "$shown_breaks" -eq "$breaks" ] || [ "$shown_breaks" -eq 0 ] || return 1
+  [ "$units" -ge $((plain * FM_COMPOSER_CLAUDE_PASTE_MIN)) ]
+}
+
+# fm_composer_payload_size_vars: <text>'s line breaks (a CRLF is one) and its
+# other UTF-16 units, a tab counting as the four spaces Claude turns a pasted
+# one into. Units are counted from UTF-8 bytes, so no locale changes them: one
+# per byte that is not a continuation byte, and one more per four-byte lead.
+fm_composer_payload_size_vars() {  # <text> <breaks-varname> <units-varname>
+  local LC_ALL=C __fmps_text=${1//$'\r\n'/$'\n'} __fmps_breaks __fmps_tabs __fmps_wide __fmps_chars
+  __fmps_breaks=${__fmps_text//[!$'\r\n']/}
+  __fmps_tabs=${__fmps_text//[!$'\t']/}
+  __fmps_wide=${__fmps_text//[!$'\xf0'-$'\xf7']/}
+  __fmps_chars=${__fmps_text//[$'\r\n\x80'-$'\xbf']/}
+  printf -v "$2" '%s' "${#__fmps_breaks}"
+  printf -v "$3" '%s' "$((${#__fmps_chars} + ${#__fmps_wide} + 3 * ${#__fmps_tabs}))"
 }
 
 # fm_composer_await_payload: poll <content-fn> <target> until the composer
