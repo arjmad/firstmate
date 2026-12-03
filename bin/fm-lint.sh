@@ -178,8 +178,8 @@ fm_lint_signal_name() {  # <signal-number>
   esac
 }
 
-# Peak RSS of a finished root process: GNU time writes max_rss_kib=<KiB> while
-# BSD time -l writes "maximum resident set size" in bytes.
+# Peak RSS of a finished root process: GNU time and the perl wrapper write
+# max_rss_kib=<KiB> while BSD time -l writes "maximum resident set size" in bytes.
 fm_lint_root_rss() {  # <rss-file>
   local file=$1 kib
   kib=$(awk '
@@ -422,8 +422,9 @@ fi
 
 # Private per-root payload mode used only by the bounded runner above: apply
 # the per-process address-space limit (a positive KiB count), then exec
-# /usr/bin/time for the per-root peak-RSS record when it is available, else the
-# tool itself. A limit the host cannot apply exits 97 so the parent reports
+# /usr/bin/time for the per-root peak-RSS record when it is available, else
+# perl's own getrusage record on Linux x86_64, else the tool itself, unmeasured.
+# A limit the host cannot apply exits 97 so the parent reports
 # limit-unavailable instead of running uncapped.
 if [ "${1:-}" = "--internal-root" ]; then
   [ "${FM_LINT_INTERNAL:-}" = 1 ] || {
@@ -451,6 +452,25 @@ if [ "${1:-}" = "--internal-root" ]; then
       exec /usr/bin/time -l -o "$internal_rss_file" "$@"
     fi
     exec /usr/bin/time -f 'max_rss_kib=%M' -o "$internal_rss_file" "$@"
+  fi
+  if [ "$(uname -s -m)" = 'Linux x86_64' ]; then
+    # Syscall 98 is getrusage there and -1 is RUSAGE_CHILDREN; ru_maxrss (KiB)
+    # is the fifth 64-bit word. Like time, the wrapper reports the child's own
+    # status, or 128+n for a child killed by signal n.
+    # shellcheck disable=SC2016 # Perl expands these names.
+    exec "${FM_LINT_PERL_BIN:-perl}" -e '
+      my $rss_file = shift @ARGV;
+      defined(my $pid = fork) or die "fork: $!\n";
+      if ($pid == 0) { exec { $ARGV[0] } @ARGV or do { warn "exec: $!\n"; exit 127 } }
+      $SIG{INT} = $SIG{QUIT} = "IGNORE";
+      waitpid($pid, 0);
+      my $status = $?;
+      my $usage = "\0" x 144;
+      if (syscall(98, -1, $usage) == 0 and open(my $out, ">", $rss_file)) {
+        print $out "max_rss_kib=", (unpack("q5", $usage))[4], "\n";
+      }
+      exit($status & 127 ? 128 + ($status & 127) : $status >> 8);
+    ' "$internal_rss_file" "$@"
   fi
   exec "$@"
 fi
