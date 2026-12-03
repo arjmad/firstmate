@@ -2072,7 +2072,7 @@ The composer content read was recorded for 626 typed payloads; the 585 that the 
 | a run of spaces, leading or trailing spaces, a newline | one space, nothing, a new row |
 | emoji, CJK, accented text, U+2063 | the same text with every space kept; U+2063 not shown |
 | a tab | not shown: `alpha<tab>beta` reads `alphabeta` |
-| newlines, tmux with `extended-keys on` | not inserted: `line 01 some words<newline>line 02` reads `line 01 some wordsline 02` |
+| newlines, tmux with `extended-keys on` | not inserted: `line 01 some words<newline>line 02` reads `line 01 some wordsline 02` (see "Claude multi-line send on tmux") |
 | up to 800 UTF-16 units in up to 8 lines | literal |
 | 801 to 5000 UTF-16 units on one line, or 500 two-unit emoji | `[Pasted text #N]` |
 | 42 lines of 2393 characters, the same with one trailing newline, with CRLF line ends, 90 lines | `[Pasted text #N +41 lines]`, `+42 lines`, `+41 lines`, `+89 lines` |
@@ -2083,6 +2083,26 @@ Claude 2.1.333 also collapses a bracketed paste of more than two line breaks wha
 A run of placeholders is accepted when its lines add up to the payload's line breaks, or to none, and each placeholder without lines has 801 units to stand for, line breaks not counted.
 
 Live guard: `FM_COMPOSER_MATRIX_LIVE=1 tests/fm-composer-matrix-live-e2e.test.sh` (`check_claude_payload_shapes`, no tokens).
+
+### Claude multi-line send on tmux
+
+Measured 2026-12-03 on Linux (Omarchy) against Claude Code 2.1.333 on tmux 3.7c at 80 columns, in isolated servers with `extended-keys` on (`extended-keys-format csi-u`) and off, with a throwaway Claude config and no login.
+Claude asks tmux for extended keys (`#{pane_key_mode}` reads `Ext 2`) when its environment has `TERM_PROGRAM=tmux`, which tmux sets in every pane, and the server has `extended-keys on`; without that variable the pane stays `VT10x` and nothing is lost.
+In that mode tmux drops every newline `send-keys -l` types: a byte recorder in the pane received `ab` for `a<newline>b`, while the named key `C-j` arrived as `ESC[106;5u`.
+So the tmux submit sends a Claude pane's multi-line text as one bracketed paste (`load-buffer`, then `paste-buffer -p -r`), and its payload proof runs with newlines `kept`.
+Each payload below was sent fresh into an empty composer, with the same composer read in both settings:
+
+| Sent | `send-keys -l`, extended keys on | Bracketed paste, either setting |
+| --- | --- | --- |
+| 3 lines | one row, lines glued | 3 rows |
+| 8, 12, 42 lines | glued rows; 42 lines read `[Pasted text #N]` | `[Pasted text #N +7 lines]`, `+11 lines`, `+41 lines` |
+| two 500-character lines | `[Pasted text #N]` | `[Pasted text #N +1 lines]` |
+| `run this;<newline>then that;` | `run this;then that` | `run this; then that;` |
+| `para one<newline><newline>para two`, or two leading newlines | read, glued | no composer read, so refused, as typed with extended keys off |
+| a blank line inside 5 line breaks | not measured | `[Pasted text #N +5 lines]` |
+
+Through `fm_tmux_submit_core` with Enter, a 3-line and an 8-line steer were submitted with every line separate under both settings, where the previous typed send submitted them glued with extended keys on.
+Regressions: `tests/fm-tmux-type-text.test.sh` (the bytes tmux delivers, on any tmux) and the `claude-extkeys` leg of the live guard above, which refuses to count unless the pane reports extended keys.
 
 ### Claude exit behind the slash-command popup
 

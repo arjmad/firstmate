@@ -334,7 +334,7 @@ fm_tmux_submit_enter_core() {  # <target> <retries> <enter-sleep> [baseline-idle
       return 0
     fi
     if [ -n "$claude_text" ]; then
-      state=$(fm_composer_claude_after_enter fm_tmux_composer_content "$target" "$claude_text")
+      state=$(fm_composer_claude_after_enter fm_tmux_composer_content "$target" "$claude_text" kept)
       [ "$state" = pending ] || { printf '%s' "$state"; return 0; }
     fi
     case "$state" in
@@ -415,13 +415,38 @@ fm_tmux_send_key() {  # <target> <key>
   tmux send-keys -t "$1" "$2" 2>/dev/null
 }
 
+# fm_tmux_type_text: type <text> into <target> without submitting it. With
+# `extended-keys on`, Claude Code asks tmux for extended keys, and tmux then
+# drops every newline a `send-keys -l` types (tmux 3.7c, Claude 2.1.333), so
+# the lines reached Claude glued together. On a Claude pane (<claude> 1), text
+# with a line break is therefore pasted from a buffer this send owns, as one
+# bracketed paste; `-r` keeps each line break a line feed, which tmux would
+# otherwise turn into a carriage return. Every other send stays `send-keys -l`.
+# A failed send replays tmux's stderr (for example "command too long") and
+# returns 1.
+fm_tmux_type_text() {  # <target> <text> [claude]
+  local target=$1 text=$2 claude=${3:-} buffer err
+  if [ "$claude" = 1 ] && [[ $text == *$'\n'* ]]; then
+    buffer="fm-type-$$-$RANDOM$RANDOM"
+    if err=$(printf '%s' "$text" | tmux load-buffer -b "$buffer" - 2>&1 >/dev/null) \
+      && err=$(tmux paste-buffer -p -r -d -b "$buffer" -t "$target" 2>&1 >/dev/null); then
+      return 0
+    fi
+    tmux delete-buffer -b "$buffer" 2>/dev/null || true
+  elif err=$(tmux send-keys -t "$target" -l "$text" 2>&1 >/dev/null); then
+    return 0
+  fi
+  [ -z "$err" ] || printf '%s\n' "$err" >&2
+  return 1
+}
+
 # On a Claude pane the submit follows the shared Claude payload proof in
 # bin/fm-composer-lib.sh: nothing is typed unless the composer is empty, so a
 # leftover draft is never submitted with the text; Enter waits until the
 # composer shows exactly the text; and a refused composer is cleared back to
 # empty (send-failed), or reported unknown when the clear cannot be verified.
 fm_tmux_submit_core() {  # <target> <text> <retries> <enter-sleep> <settle>
-  local target=$1 text=$2 retries=$3 sleep_s=$4 settle=$5 baseline_idle='' baseline_state err busy_harness
+  local target=$1 text=$2 retries=$3 sleep_s=$4 settle=$5 baseline_idle='' baseline_state busy_harness
   local claude_text='' content
   # The turn-started baseline must predate our own typing: a pane already
   # busy before the text lands can turn "busy" for reasons unrelated to our
@@ -434,15 +459,13 @@ fm_tmux_submit_core() {  # <target> <text> <retries> <enter-sleep> <settle>
     content=$(fm_tmux_composer_content "$target") || { printf 'send-failed'; return 0; }
     [ -z "${content//[$' \t\r\n\v\f']/}" ] || { printf 'send-failed'; return 0; }
   fi
-  # A failed literal send replays tmux's stderr (for example "command too
-  # long") so the caller can log why nothing was typed.
-  if ! err=$(tmux send-keys -t "$target" -l "$text" 2>&1 >/dev/null); then
-    [ -z "$err" ] || printf '%s\n' "$err" >&2
+  if ! fm_tmux_type_text "$target" "$text" "${claude_text:+1}"; then
     printf 'send-failed'
     return 0
   fi
   sleep "$settle"
-  if [ -n "$claude_text" ] && ! fm_composer_await_payload fm_tmux_composer_content "$target" "$text"; then
+  # The send keeps every line break, so lines that still arrive glued refuse.
+  if [ -n "$claude_text" ] && ! fm_composer_await_payload fm_tmux_composer_content "$target" "$text" kept; then
     if fm_composer_clear fm_tmux_send_key fm_tmux_composer_content "$target" "$text"; then
       printf 'send-failed'
     else

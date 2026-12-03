@@ -147,7 +147,7 @@ So a guard false-positive becomes a visible stall, never an unbounded silent no-
 
 ### Submit model
 
-On tmux and Herdr, the digest is typed **once** with a literal, non-submitting send (`send-keys -l` on tmux, `pane send-text` on Herdr).
+On tmux and Herdr, the digest is typed **once** with a literal, non-submitting send (`send-keys -l` on tmux, or one bracketed paste for a Claude pane's multi-line text; `pane send-text` on Herdr).
 Enter submits it, and the selected backend's submit primitive verifies delivery.
 Enter is retried (Enter only, never a retype) until the backend confirms the
 submit landed.

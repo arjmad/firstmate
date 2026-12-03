@@ -2617,6 +2617,10 @@ fm_composer_queued_enter_verdict() {  # <composer-state> <busy|idle|unknown>
 # is a dropped byte, not a wrap. Any other whitespace of <text> may be gone or
 # drawn as a space: Claude does not draw a typed tab, tmux with `extended-keys
 # on` types newlines Claude does not insert, and no capture rules the rest out.
+# <newlines> `kept` is for a send that cannot lose a line break (the tmux
+# submit pastes multi-line text): each line break of <text> must then show as a
+# space too, and the placeholders' lines must add up to them, so lines that
+# arrived glued are refused.
 # U+2063, the invisible mark that starts operational inputs and separates the
 # from-firstmate label, is ignored on both sides: Claude's composer read-back on
 # Herdr never shows it, and it carries no instruction text.
@@ -2631,9 +2635,10 @@ fm_composer_queued_enter_verdict() {  # <composer-state> <busy|idle|unknown>
 # of the payload is not proof either. Recorded shapes:
 # docs/verification/runtime-backends.md "Claude payload wrap and paste shapes".
 FM_COMPOSER_CLAUDE_PASTE_MIN=801
-fm_composer_payload_shown() {  # <text> <after>
-  local text=$1 after=$2 literal space word piece breaks units shown_breaks=0 plain=0 i=0
+fm_composer_payload_shown() {  # <text> <after> [newlines]
+  local text=$1 after=$2 newlines=${3:-} literal space word piece breaks units shown_breaks=0 plain=0 i=0
   local -a words pieces
+  [ "$newlines" != kept ] || text=${text//$'\n'/ }
   for space in "${FM_COMPOSER_UNICODE_SPACES[@]}" $'\t' $'\r' $'\n' $'\v' $'\f' $'\xE2\x81\xA3'; do
     text=${text//"$space"/}
   done
@@ -2665,7 +2670,7 @@ fm_composer_payload_shown() {  # <text> <after>
   done
   [ -z "$literal" ] || return 1
   fm_composer_payload_size_vars "$1" breaks units
-  [ "$shown_breaks" -eq "$breaks" ] || [ "$shown_breaks" -eq 0 ] || return 1
+  [ "$shown_breaks" -eq "$breaks" ] || { [ "$newlines" != kept ] && [ "$shown_breaks" -eq 0 ]; } || return 1
   [ "$units" -ge $((plain * FM_COMPOSER_CLAUDE_PASTE_MIN)) ]
 }
 
@@ -2693,13 +2698,14 @@ fm_composer_payload_size_vars() {  # <text> <breaks-varname> <units-varname>
 # settle judged a slow payload unsent, "cleared" it before it landed, and left
 # the whole steer typed but unsubmitted. A failed read (a capture taken
 # mid-redraw) only spends one poll. 0 once shown; 1 when the budget ends.
+# [newlines] is passed on to fm_composer_payload_shown.
 FM_COMPOSER_PROOF_POLLS=${FM_COMPOSER_PROOF_POLLS:-25}
 FM_COMPOSER_PROOF_INTERVAL=${FM_COMPOSER_PROOF_INTERVAL:-0.2}
-fm_composer_await_payload() {  # <content-fn> <target> <text>
-  local content_fn=$1 target=$2 text=$3 i=0 content
+fm_composer_await_payload() {  # <content-fn> <target> <text> [newlines]
+  local content_fn=$1 target=$2 text=$3 newlines=${4:-} i=0 content
   while :; do
     if content=$("$content_fn" "$target"); then
-      fm_composer_payload_shown "$text" "$content" && return 0
+      fm_composer_payload_shown "$text" "$content" "$newlines" && return 0
     fi
     i=$((i + 1))
     [ "$i" -lt "$FM_COMPOSER_PROOF_POLLS" ] || return 1
@@ -2715,13 +2721,14 @@ fm_composer_await_payload() {  # <content-fn> <target> <text>
 # composer; `pending` means it still shows
 # <text>, so the Enter may be retried; `unknown` means no read succeeded in
 # FM_COMPOSER_AFTER_ENTER_READS tries, or the composer shows other text, which
-# a retried Enter must not submit.
+# a retried Enter must not submit. [newlines] is passed on to
+# fm_composer_payload_shown.
 FM_COMPOSER_AFTER_ENTER_READS=${FM_COMPOSER_AFTER_ENTER_READS:-3}
-fm_composer_claude_after_enter() {  # <content-fn> <target> <text> -> empty|pending|unknown
-  local content_fn=$1 target=$2 text=$3 i=0 content
+fm_composer_claude_after_enter() {  # <content-fn> <target> <text> [newlines] -> empty|pending|unknown
+  local content_fn=$1 target=$2 text=$3 newlines=${4:-} i=0 content
   while :; do
     if content=$("$content_fn" "$target"); then
-      if fm_composer_payload_shown "$text" "$content"; then
+      if fm_composer_payload_shown "$text" "$content" "$newlines"; then
         printf 'pending'
       elif [ -z "${content//[$' \t\r\n\v\f']/}" ]; then
         printf 'empty'
