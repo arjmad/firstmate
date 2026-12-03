@@ -643,7 +643,7 @@ code_review_local_target() {
   CODE_REVIEW_LOCAL_SIZE="$files files, $lines lines, $(wc -c < "$pieces.full" | tr -d ' ') bytes, $count pieces"
   CODE_REVIEW_LOCAL_KEYS=$keys
   CODE_REVIEW_LOCAL_HEAD=$head
-  CODE_REVIEW_TARGET="$merge_base..$head Review target for this run: the pull request $FM_PR_URL. GitHub refuses to serve its diff for its size, so never run gh pr diff: its whole diff is what the command git diff $merge_base $head prints in this repository, $files files and $lines lines, and that replaces every other diff command. Every line of it is in scope: the same diff is already split, in order, into $count files $(printf %04d 1) to $(printf %04d "$count") in $pieces, each short enough for one cat (a diff line over 4000 bytes continues on the next line), and the review reads all $count of them in full, each with its own cat, vendored, generated and test files included, before it reports; a search, a summary, or an excerpt does not count as reading. Give each subagent this same target and the pieces it must read. The checkout stays at the base branch: read a file as the pull request has it with git show $head:<path>. Each piece ends in a line giving its key, as 0001: and six characters. The whole reply is two things and nothing else: first one line starting Whole diff read: with the key of every piece you read in full, in order, separated by spaces and copied exactly, then the findings as one fenced json block, the empty list when there are none. Write no text before, between or after them, no summary, caveat or second block; what you have to say belongs in a finding. Note each key as you read its piece, and leave out the key of any piece you did not read in full. No finding may hold the letters diff or piece anywhere but in its file field, not even inside an identifier, a path, or a longer word other than differ or difficult: write around them. Nor may it hold the character sequences ][ or ]( or [^ or an ampersand name semicolon, or a < followed by a letter, /, ! or ? right after a letter, digit, *, _ or ~, even in quoted code: describe the code instead, or put a space before the <. A reply missing a key, or in any other shape, reviews nothing and the run is repeated."
+  CODE_REVIEW_TARGET="$merge_base..$head Review target for this run: the pull request $FM_PR_URL. GitHub refuses to serve its diff for its size, so never run gh pr diff: its whole diff is what the command git diff $merge_base $head prints in this repository, $files files and $lines lines, and that replaces every other diff command. Every line of it is in scope: the same diff is already split, in order, into $count files $(printf %04d 1) to $(printf %04d "$count") in $pieces, each short enough for one cat (a diff line over 4000 bytes continues on the next line), and the review reads all $count of them in full, each with its own cat, vendored, generated and test files included, before it reports; a search, a summary, or an excerpt does not count as reading. Give each subagent this same target and the pieces it must read. The checkout stays at the base branch: read a file as the pull request has it with git show $head:<path>. Each piece ends in a line giving its key, as 0001: and six characters. The whole reply is two things and nothing else: first one line starting Whole diff read: with the key of every piece you read in full, in order, separated by spaces and copied exactly, then the findings as one fenced json block, the empty list when there are none. Write no text before, between or after them, no summary, caveat or second block; what you have to say belongs in a finding. Note each key as you read its piece, and leave out the key of any piece you did not read in full. Each field of a finding, its name included, but a file field with no whitespace is read in these steps: it is lowercased and cut into words at each run of spaces, tabs or line breaks; in each word, the letters differ or difficult and the letters right after them are taken out; then everything in the word but letters is taken out; and no word, alone or joined to the next, may then hold the letters diff or piece. So send_if_failed, valid iff, diff**erent**, difDifferent_f, .git/fm-code-review-diff/0003 and dif f are all refused: write around them. Nor may it hold the character sequences ][ or ]( or [^, or an ampersand, then a letter or #, then zero or more letters or digits, then a semicolon, such as &amp;, &#62; or &#x3e;, or a < followed by a letter, /, ! or ? right after a letter, digit, *, _ or ~, even in quoted code: describe the code instead, or put a space before the <. A reply missing a key, or in any other shape, reviews nothing and the run is repeated."
 }
 
 # Says on stderr why a run over a diff read from the clone does not count.
@@ -662,12 +662,18 @@ code_review_local_refused() {
   fi
 }
 
-# How often a pattern occurs in the letters of stdin, lowercased, with the
-# punctuation inside a word dropped so no Markdown hides it and words kept
-# apart; words like "different" and "difficult" do not hold "diff" here.
+# How many words of stdin hold a pattern alone or joined to the next word,
+# lowercased, with the punctuation inside a word dropped so no Markdown hides
+# it; one space or line break cannot split it, and ordinary prose like
+# "skipped if files" does not hold "diff", since that needs two. Words like
+# "different" and "difficult", written unbroken, do not hold "diff" here. Each
+# word is read alone first and keeps its place, even when nothing is left of
+# it, so only words that stood side by side are joined.
 code_review_letters_count() {  # <letters>
-  LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C sed 's/differ[a-z]*//g; s/difficult[a-z]*//g' | LC_ALL=C tr -cd '[:lower:] ' \
-    | LC_ALL=C awk -v want="$1" '{ n = gsub(want, "&") } END { print n + 0 }'
+  LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C awk -v want="$1" '{
+      for (i = 1; i <= NF; i++) { gsub(/differ[a-z]*|difficult[a-z]*/, "", $i); gsub(/[^a-z]/, "", $i) }
+      for (i = 1; i <= NF; i++) n += ($i $(i + 1)) ~ want
+    } END { print n + 0 }'
 }
 
 CODE_REVIEW_REPLY_WHY=
@@ -752,7 +758,7 @@ code_review_local_read_whole() {  # <output-file> <findings-file>
     fi
     if [ "$(printf '%s\n' "$name $text" | code_review_letters_count diff)" != 0 ] \
       || [ "$(printf '%s\n' "$name $text" | code_review_letters_count piece)" != 0 ]; then
-      CODE_REVIEW_REPLY_WHY="finding $field's $name uses the word diff or piece, alone or inside a longer one: ${text:0:200}"
+      CODE_REVIEW_REPLY_WHY="finding $field's $name uses the word diff or piece, alone, inside a longer one or split across two words: ${text:0:200}"
       return 1
     fi
   done <<FIELDS
