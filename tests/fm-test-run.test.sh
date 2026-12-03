@@ -2051,6 +2051,72 @@ SH
   pass "each suite gets a throwaway Claude store; a live guard keeps the caller's"
 }
 
+# A suite must see the environment CI gives it whichever path runs it, so a
+# caller's home, its overrides, its backend, and its Claude env file reach no
+# suite: not a serial run, not a concurrent worker, not the serial tail. A live
+# guard alone keeps the caller's config override, for its own run only.
+test_no_suite_inherits_the_callers_home() {
+  local tmp repo script rc leaks want ran shape
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-home-scrub.XXXXXX")
+  repo="$tmp/repo"
+  mkdir -p "$repo/bin" "$repo/tests"
+  cp "$RUNNER" "$repo/bin/fm-test-run.sh"
+  cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
+  chmod +x "$repo/bin/fm-test-run.sh"
+  make_cpu_host "$tmp/host" 4 4
+  # fm-brief and fm-cd-pretool-check are proven isolated, so a plain list runs
+  # them as concurrent workers; fm-backend-orca is not, so it lands in the
+  # serial tail. The *-live-e2e name makes the last probe a live guard.
+  for script in fm-brief.test.sh fm-cd-pretool-check.test.sh fm-backend-orca.test.sh \
+    fm-worker-account-live-e2e.test.sh; do
+    cat >"$repo/tests/$script" <<'SH'
+#!/usr/bin/env bash
+for v in FM_HOME FM_STATE_OVERRIDE FM_DATA_OVERRIDE FM_ROOT_OVERRIDE \
+  FM_PROJECTS_OVERRIDE FM_CONFIG_OVERRIDE FM_BACKEND CLAUDE_ENV_FILE; do
+  [ -z "${!v+set}" ] || printf 'leaked %s %s=%s\n' "${0##*/}" "$v" "${!v}"
+done
+echo "ok - reported the home it inherited"
+SH
+    chmod +x "$repo/tests/$script"
+  done
+  run_with_caller_home() {  # <label> <config override or -> <runner args...>
+    local label=$1 config=$2
+    shift 2
+    local -a caller=(FM_HOME="$tmp/caller-home"
+      FM_STATE_OVERRIDE="$tmp/caller-home/state" FM_DATA_OVERRIDE="$tmp/caller-home/data"
+      FM_ROOT_OVERRIDE="$tmp/caller-root" FM_PROJECTS_OVERRIDE="$tmp/caller-home/projects"
+      FM_BACKEND=caller-backend CLAUDE_ENV_FILE="$tmp/caller-env")
+    [ "$config" = - ] || caller+=(FM_CONFIG_OVERRIDE="$config")
+    set +e
+    (cd "$repo" && on_cpu_host "$tmp/host" env -u FM_CONFIG_OVERRIDE "${caller[@]}" \
+      bin/fm-test-run.sh "$@") >"$tmp/$label.out" 2>"$tmp/$label.err"
+    rc=$?
+    set -e
+    [ "$rc" -eq 0 ] || fail "$label run failed, got $rc: $(cat "$tmp/$label.out" "$tmp/$label.err")"
+  }
+  # Serial: an ordinary suite, then a live guard, then an ordinary suite again,
+  # so the live guard's keep must survive the scrub before it and end with it.
+  run_with_caller_home serial "$tmp/caller-home/config" --jobs 1 \
+    tests/fm-brief.test.sh tests/fm-worker-account-live-e2e.test.sh tests/fm-backend-orca.test.sh
+  run_with_caller_home no-config - --jobs 1 tests/fm-worker-account-live-e2e.test.sh
+  run_with_caller_home mixed "$tmp/caller-home/config" \
+    tests/fm-brief.test.sh tests/fm-cd-pretool-check.test.sh tests/fm-backend-orca.test.sh
+  shape=$(grep -E '^FM_TEST_(BEGIN|END)' "$tmp/mixed.out" | awk '{print $1}' | paste -sd, -)
+  [ "$shape" = FM_TEST_BEGIN,FM_TEST_BEGIN,FM_TEST_END,FM_TEST_END,FM_TEST_BEGIN,FM_TEST_END ] \
+    || fail "the mixed probe did not run two workers then a serial tail: $shape"
+  grep -E '^FM_TEST_BEGIN' "$tmp/mixed.out" | tail -n 1 | grep -Fq 'tests/fm-backend-orca.test.sh' \
+    || fail "the unproven probe did not run in the serial tail: $(cat "$tmp/mixed.out")"
+  ran=$(cat "$tmp/serial.out" "$tmp/no-config.out" "$tmp/mixed.out" \
+    | grep -c '^ok - reported the home it inherited$')
+  [ "$ran" -eq 7 ] || fail "expected seven probe reports, got $ran"
+  leaks=$(cat "$tmp/serial.out" "$tmp/no-config.out" "$tmp/mixed.out" | grep '^leaked ' || true)
+  want="leaked fm-worker-account-live-e2e.test.sh FM_CONFIG_OVERRIDE=$tmp/caller-home/config"
+  [ "$leaks" = "$want" ] \
+    || fail "only the live guard may keep the caller's config override; got: ${leaks:-nothing}"
+  rm -rf "$tmp"
+  pass "no suite inherits the caller's home, serial, concurrent, or serial tail; a live guard keeps its config"
+}
+
 test_max_wall_ms_is_a_result_not_advice() {
   local tmp repo runner fast rc summary_duration budget_duration
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-budget.XXXXXX")
@@ -2422,6 +2488,7 @@ test_concurrent_runs_are_ordered_longest_first
 test_per_script_timeout_bounds_a_hang
 test_changed_bound_gives_slow_watcher_suites_headroom
 test_each_suite_gets_a_throwaway_claude_store
+test_no_suite_inherits_the_callers_home
 test_max_wall_ms_is_a_result_not_advice
 test_jobs_parallel_scheduler_and_failure_propagation
 test_herdr_ci_family_run_has_a_step_timeout
