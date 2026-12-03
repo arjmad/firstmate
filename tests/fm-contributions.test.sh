@@ -123,6 +123,7 @@ forge_home() {
 #!/usr/bin/env bash
 set -eu
 case "$*" in
+  'auth token --hostname github.com') printf 'signed-in\n' ;;
   'pr view '*headRefOid,reviewDecision*)
     jq -n --arg head "$(cat "$FORGE/head")" '{headRefOid:$head,reviewDecision:"APPROVED"}' ;;
   'pr view '*headRefOid*) cat "$FORGE/head" ;;
@@ -869,7 +870,10 @@ case "$fault:$*" in
     exit "${FORGE_ERROR_RC:-1}"
     ;;
   down:*) printf 'gh: Bad Gateway (HTTP 502)\n' >&2; exit 1 ;;
-  not-found:'api repos/o/r/'*) printf 'gh: Not Found (HTTP 404)\n' >&2; exit 1 ;;
+  signed-out-refused:'auth token '*) printf 'no oauth token found for github.com\n' >&2; exit 1 ;;
+  signed-out-empty:'auth token '*) exit 0 ;;
+  probe-killed:'auth token '*) exit 124 ;;
+  not-found:'api repos/o/r/'*|signed-out-*:'api '*) printf 'gh: Not Found (HTTP 404)\n' >&2; exit 1 ;;
   hang:'api repos/o/r/pulls/8') sleep 4 ;;
   head:'pr view '*) printf '{"headRefOid":"%s","reviewDecision":"APPROVED"}\n' "$(printf 'b%.0s' $(seq 40))"; exit 0 ;;
   headless:'pr view '*) printf '{"headRefOid":null,"reviewDecision":"APPROVED"}\n'; exit 0 ;;
@@ -977,6 +981,50 @@ test_http_404_is_not_retried() {
   [ "$(jq -r .records[0].error "$home/data/delivery/contributions.json" | mask_budget)" = "forge observation unavailable: $why" ] \
     || fail 'an HTTP 404 did not name the core read and its error'
   pass 'an HTTP 404 is reported without retrying'
+}
+
+test_signed_out_gh_records_nothing() { # gh answers with no token; a private repository then reads as 404
+  local mode home out rc pass_number
+  for mode in refused empty; do
+    home=$(new_home "signed-out-$mode")
+    forge_home "$home"
+    with_home "$home" "$ROOT/bin/fm-contributions.sh" arm >/dev/null || fail "could not arm the poll ($mode)"
+    wrap_forge "$home"
+    printf 'signed-out-%s\n' "$mode" > "$home/forge/fault"
+    cp "$home/data/delivery/contributions.json" "$home/prior.json"
+    rc=0
+    out=$(with_home "$home" "$ROOT/bin/fm-contributions.sh" poll 2> "$home/poll.err") || rc=$?
+    cmp -s "$home/prior.json" "$home/data/delivery/contributions.json" \
+      || fail "a signed-out poll changed the record ($mode): $(jq -c '.records[0].error' "$home/data/delivery/contributions.json")"
+    [ "$rc" -eq 1 ] || fail "a signed-out poll exited $rc, expected 1 ($mode)"
+    [ -z "$out" ] || fail "a signed-out poll printed to the watcher's wake channel ($mode): $out"
+    [ "$(cat "$home/poll.err")" = 'fm-contributions: gh is not signed in in this session; nothing was recorded' ] \
+      || fail "a signed-out poll did not name the cause ($mode): $(cat "$home/poll.err")"
+    if grep -E '^(api|pr) ' "$home/forge/calls" >/dev/null; then fail "a signed-out poll read the forge ($mode)"; fi
+    for pass_number in 1 2; do
+      rc=0
+      with_home "$home" env FM_WATCH_HANDLING_SUCCESSOR=1 FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=0 FM_HEARTBEAT=999999 \
+        "$ROOT/bin/fm-watch-checkpoint.sh" --seconds 4 > "$home/watch.out" 2> "$home/watch.err" || rc=$?
+      [ "$rc" -eq 124 ] || fail "watcher pass $pass_number did not stay quiet over a signed-out poll ($mode, rc $rc): $(cat "$home/watch.out" "$home/watch.err")"
+    done
+    [ ! -s "$home/state/.wake-queue" ] || fail "a signed-out poll queued a wake ($mode): $(cat "$home/state/.wake-queue")"
+    cmp -s "$home/prior.json" "$home/data/delivery/contributions.json" || fail "a watcher pass changed the record ($mode)"
+    : > "$home/forge/fault"
+    with_home "$home" "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail "poll failed after sign-in returned ($mode)"
+    jq -e '.records[0].error == null' "$home/data/delivery/contributions.json" >/dev/null || fail "sign-in left an error ($mode)"
+  done
+  pass 'a poll in a signed-out session records nothing, names the cause and never wakes the watcher'
+}
+
+test_unanswered_probe_is_not_signed_out() {
+  local home out
+  home=$(new_home probe-unanswered)
+  forge_home "$home"
+  wrap_forge "$home"
+  printf 'probe-killed\n' > "$home/forge/fault"
+  out=$(with_home "$home" "$ROOT/bin/fm-contributions.sh" poll 2>&1) || fail "a probe with no answer refused the poll: $out"
+  [ "$(grep -cFx 'api repos/o/r/pulls/8' "$home/forge/calls")" = 1 ] || fail 'a probe with no answer stopped the forge reads'
+  pass 'a sign-in probe that gets no answer is not a signed-out verdict'
 }
 
 test_real_gh_errors_drive_retry_and_summary() {
@@ -2476,7 +2524,7 @@ test_settled_task_gets_no_closed_event_for_its_other_pr() {
 }
 
 failures=0
-for test_name in test_forge_settlement_defers_while_the_task_is_busy test_settled_task_gets_no_closed_event_for_its_other_pr test_forge_release_waits_for_an_attended_session test_forge_release_waits_for_the_away_record_lock test_forge_policy_survives_a_follow_up_pr_link test_closed_pr_is_reported_only_to_open_captain_holds test_late_linked_hold_gets_its_own_closed_event_once test_forge_hold_settlement_retry test_forge_hold_settlement_rejects_uncertain_evidence test_forge_settles_only_declared_holds test_forge_hold_policy_guards test_actor_coverage test_stale_verdict test_unchecked_is_not_silence test_newest_check_has_no_verdict test_comment_wake test_review_wake test_inline_wake test_review_bot_inline_wake test_review_bot_watching_is_opt_in test_review_bot_allowlist_is_configurable test_ready_issue_wake test_fresh_issue_requires_maintainer test_missing_lane_remains_missing test_partial_freshness_keeps_measured_rows test_malformed_record_cannot_prove_silence test_issue_timeline_and_exact_ack test_verdict_retains_judged_head test_verdict_actor_values_are_discoverable test_observed_replacement_refreshes_verdict test_unobserved_head_leaves_verdict_unknown test_away_yolo_is_fleet_work test_away_yolo_cross_home_is_fleet_work test_retired_and_unsupported_coverage test_unsupported_forge_is_not_fleet_work test_held_unsupported_forge_is_not_captain_work test_unsupported_poll_is_silent_and_clears_legacy_errors test_legacy_cleanup_preserves_supported_failure test_shared_contribution_signal_wakes_once test_watcher_keeps_diagnostics_separate_from_contribution_wakes test_expired_child_unsupported_forge_stays_unmeasured test_watcher_surfaces_new_contribution_once test_home_summary_coverage test_unreadable_pending_is_not_empty test_record_task_identity_matches_dirname_basename test_read_only_views_create_no_state test_budget_refusal_between_calls test_budget_bounded_call_timeout test_genuine_failure_near_deadline_is_unavailable test_http_500_once_retries_without_waking test_http_500_twice_records_the_failed_read test_http_404_is_not_retried test_real_gh_errors_drive_retry_and_summary test_next_url_does_not_inherit_a_forge_diagnostic test_shared_url_observed_once test_terminal_contribution_settles test_late_owner_inherits_terminal_observation test_interrupted_multi_owner_poll_settles_every_owner test_done_task_open_pr_still_observed test_many_settled_records_keep_the_poll_inside_the_check_bound test_many_settled_records_beside_a_malformed_one_keep_the_poll_inside_the_check_bound test_record_without_trailing_newline_does_not_join_its_neighbour test_records_beyond_one_read_batch_are_all_read test_reservation_defers_later_url_when_fifteen_seconds_do_not_remain test_three_second_pr_reads_complete_fresh_in_one_cycle test_slow_read_deadline_kill_is_budget_refusal test_unmeasured_url_does_not_starve_the_tail test_budget_is_cut_down_to_the_watcher_check_bound test_local_preparation_spends_the_check_bound test_held_observation_lock_ends_the_poll_inside_the_check_bound test_held_wake_queue_lock_keeps_the_signal_for_the_next_poll test_signal_saved_before_a_crash_is_announced_without_a_forge_read test_record_over_the_cap_is_unreadable test_arm_plumbs_a_configured_budget_into_the_check_shim test_unavailable_forge_records_error_and_wakes_once_per_episode test_late_owner_keeps_failure_episode_suppressed test_retire_ends_observation_of_a_gone_contribution test_late_owner_of_a_retired_final_contribution_is_not_retired test_retire_is_idempotent_and_refuses_unknown_pairs test_unanswered_thread_is_raised_again_under_hold test_resolved_thread_is_answered test_reply_rules test_reply_age_is_configurable_and_validated test_closed_pull_request_drops_its_threads test_unanswered_reraise_is_off_unless_configured test_arm_plumbs_the_reply_age_into_the_check_shim test_many_reviews_stay_readable; do
+for test_name in test_forge_settlement_defers_while_the_task_is_busy test_settled_task_gets_no_closed_event_for_its_other_pr test_forge_release_waits_for_an_attended_session test_forge_release_waits_for_the_away_record_lock test_forge_policy_survives_a_follow_up_pr_link test_closed_pr_is_reported_only_to_open_captain_holds test_late_linked_hold_gets_its_own_closed_event_once test_forge_hold_settlement_retry test_forge_hold_settlement_rejects_uncertain_evidence test_forge_settles_only_declared_holds test_forge_hold_policy_guards test_actor_coverage test_stale_verdict test_unchecked_is_not_silence test_newest_check_has_no_verdict test_comment_wake test_review_wake test_inline_wake test_review_bot_inline_wake test_review_bot_watching_is_opt_in test_review_bot_allowlist_is_configurable test_ready_issue_wake test_fresh_issue_requires_maintainer test_missing_lane_remains_missing test_partial_freshness_keeps_measured_rows test_malformed_record_cannot_prove_silence test_issue_timeline_and_exact_ack test_verdict_retains_judged_head test_verdict_actor_values_are_discoverable test_observed_replacement_refreshes_verdict test_unobserved_head_leaves_verdict_unknown test_away_yolo_is_fleet_work test_away_yolo_cross_home_is_fleet_work test_retired_and_unsupported_coverage test_unsupported_forge_is_not_fleet_work test_held_unsupported_forge_is_not_captain_work test_unsupported_poll_is_silent_and_clears_legacy_errors test_legacy_cleanup_preserves_supported_failure test_shared_contribution_signal_wakes_once test_watcher_keeps_diagnostics_separate_from_contribution_wakes test_expired_child_unsupported_forge_stays_unmeasured test_watcher_surfaces_new_contribution_once test_home_summary_coverage test_unreadable_pending_is_not_empty test_record_task_identity_matches_dirname_basename test_read_only_views_create_no_state test_budget_refusal_between_calls test_budget_bounded_call_timeout test_genuine_failure_near_deadline_is_unavailable test_http_500_once_retries_without_waking test_http_500_twice_records_the_failed_read test_http_404_is_not_retried test_signed_out_gh_records_nothing test_unanswered_probe_is_not_signed_out test_real_gh_errors_drive_retry_and_summary test_next_url_does_not_inherit_a_forge_diagnostic test_shared_url_observed_once test_terminal_contribution_settles test_late_owner_inherits_terminal_observation test_interrupted_multi_owner_poll_settles_every_owner test_done_task_open_pr_still_observed test_many_settled_records_keep_the_poll_inside_the_check_bound test_many_settled_records_beside_a_malformed_one_keep_the_poll_inside_the_check_bound test_record_without_trailing_newline_does_not_join_its_neighbour test_records_beyond_one_read_batch_are_all_read test_reservation_defers_later_url_when_fifteen_seconds_do_not_remain test_three_second_pr_reads_complete_fresh_in_one_cycle test_slow_read_deadline_kill_is_budget_refusal test_unmeasured_url_does_not_starve_the_tail test_budget_is_cut_down_to_the_watcher_check_bound test_local_preparation_spends_the_check_bound test_held_observation_lock_ends_the_poll_inside_the_check_bound test_held_wake_queue_lock_keeps_the_signal_for_the_next_poll test_signal_saved_before_a_crash_is_announced_without_a_forge_read test_record_over_the_cap_is_unreadable test_arm_plumbs_a_configured_budget_into_the_check_shim test_unavailable_forge_records_error_and_wakes_once_per_episode test_late_owner_keeps_failure_episode_suppressed test_retire_ends_observation_of_a_gone_contribution test_late_owner_of_a_retired_final_contribution_is_not_retired test_retire_is_idempotent_and_refuses_unknown_pairs test_unanswered_thread_is_raised_again_under_hold test_resolved_thread_is_answered test_reply_rules test_reply_age_is_configurable_and_validated test_closed_pull_request_drops_its_threads test_unanswered_reraise_is_off_unless_configured test_arm_plumbs_the_reply_age_into_the_check_shim test_many_reviews_stay_readable; do
   ( "$test_name" ) || failures=$((failures + 1))
 done
 [ "$failures" -eq 0 ] || fail "$failures contribution regressions"
