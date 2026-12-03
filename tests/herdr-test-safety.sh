@@ -23,8 +23,9 @@ HERDR_TEST_SAFETY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=/dev/null
 . "$HERDR_TEST_SAFETY_DIR/bin/fm-herdr-lab.sh"
 
-# herdr_forget_inherited_pane: drop the Herdr PANE identity this test process
-# inherited from whatever terminal it was started in.
+# herdr_forget_inherited_pane: drop the Herdr PANE identity and the FM_HOME this
+# test process inherited from whatever terminal it was started in; an inherited
+# secondmate FM_HOME would label the suite's primary workspace 2ndmate-<id>.
 #
 # Herdr injects HERDR_ENV, HERDR_PANE_ID, HERDR_TAB_ID, HERDR_WORKSPACE_ID,
 # HERDR_SOCKET_PATH, and HERDR_SESSION into every process it manages a pane for
@@ -39,7 +40,8 @@ HERDR_TEST_SAFETY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # the per-home container path. A suite that means to exercise a launcher-bound
 # spawn sets HERDR_PANE_ID itself, to a pane it created in its own lab session.
 herdr_forget_inherited_pane() {
-  unset HERDR_ENV HERDR_PANE_ID HERDR_TAB_ID HERDR_WORKSPACE_ID HERDR_SOCKET_PATH HERDR_SESSION
+  unset HERDR_ENV HERDR_PANE_ID HERDR_TAB_ID HERDR_WORKSPACE_ID HERDR_SOCKET_PATH HERDR_SESSION \
+    FM_HOME
 }
 
 herdr_refuse_if_default() { # <session>
