@@ -1683,7 +1683,10 @@ owner_guard_wait_open() {
     rm -f -- "$fifo"
     return 1
   fi
-  rm -f -- "$fifo"
+  if ! rm -f -- "$fifo"; then
+    exec 9<&-
+    return 1
+  fi
   OWNER_GUARD_WAIT_READY=1
 }
 
