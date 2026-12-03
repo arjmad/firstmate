@@ -424,15 +424,21 @@ fm_tmux_send_key() {  # <target> <key>
   tmux send-keys -t "$1" "$2" 2>/dev/null
 }
 
-# fm_tmux_keys_arg: set <var> to <text> as a send-keys argument that tmux
-# types exactly. tmux reads an argument that ends in `;` as a command
-# separator and drops that `;` (an `x\;` ending turns into `x;`), so a `;` at
-# the end gets one backslash before it; any other text is passed unchanged.
+# fm_tmux_keys_args: set the global array FM_TMUX_KEYS_ARGS to the send-keys
+# arguments that make tmux type <text> exactly; a send puts them after its own
+# flags, as `tmux send-keys -t T [-l] "${FM_TMUX_KEYS_ARGS[@]}" [Enter]`.
+# tmux reads an argument that ends in `;` as a command separator and drops
+# that `;` (an `x\;` ending turns into `x;`), so a `;` at the end gets one
+# backslash before it. tmux also reads text that starts with `-` as send-keys
+# flags (`- x` fails with "invalid flag", while `--` and `-l` type nothing), so
+# such text comes after a `--`. Any other text is the one argument, unchanged.
 # Every send that types literal text through tmux passes its text through here.
-fm_tmux_keys_arg() {  # <var> <text>
-  case "$2" in
-    *';') printf -v "$1" '%s\\;' "${2%;}" ;;
-    *) printf -v "$1" '%s' "$2" ;;
+fm_tmux_keys_args() {  # <text>
+  local arg=$1
+  case "$arg" in *';') arg="${arg%;}\\;" ;; esac
+  case "$arg" in
+    -*) FM_TMUX_KEYS_ARGS=(-- "$arg") ;;
+    *) FM_TMUX_KEYS_ARGS=("$arg") ;;
   esac
 }
 
@@ -443,11 +449,11 @@ fm_tmux_keys_arg() {  # <var> <text>
 # with a line break is therefore pasted from a buffer this send owns, as one
 # bracketed paste; `-r` keeps each line break a line feed, which tmux would
 # otherwise turn into a carriage return. Every other send stays `send-keys -l`,
-# with its text passed through fm_tmux_keys_arg.
+# with its text passed through fm_tmux_keys_args.
 # A failed send replays tmux's stderr (for example "command too long") and
 # returns 1.
 fm_tmux_type_text() {  # <target> <text> [claude]
-  local target=$1 text=$2 claude=${3:-} buffer err arg
+  local target=$1 text=$2 claude=${3:-} buffer err
   if [ "$claude" = 1 ] && [[ $text == *$'\n'* ]]; then
     buffer="fm-type-$$-$RANDOM$RANDOM"
     if err=$(printf '%s' "$text" | tmux load-buffer -b "$buffer" - 2>&1 >/dev/null) \
@@ -455,7 +461,7 @@ fm_tmux_type_text() {  # <target> <text> [claude]
       return 0
     fi
     tmux delete-buffer -b "$buffer" 2>/dev/null || true
-  elif fm_tmux_keys_arg arg "$text" && err=$(tmux send-keys -t "$target" -l "$arg" 2>&1 >/dev/null); then
+  elif fm_tmux_keys_args "$text" && err=$(tmux send-keys -t "$target" -l "${FM_TMUX_KEYS_ARGS[@]}" 2>&1 >/dev/null); then
     return 0
   fi
   [ -z "$err" ] || printf '%s\n' "$err" >&2
