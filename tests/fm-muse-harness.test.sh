@@ -96,6 +96,9 @@ case "${1:-}" in
   kill-window) : > "$window_file"; exit 0 ;;
   has-session|new-session) exit 0 ;;
   send-keys)
+    # A shell line types its text and presses Enter in one call
+    # (`-l <text> \; send-keys -t <target> Enter`); it is not the launch.
+    for arg in "$@"; do [ "$arg" != ';' ] || exit 0; done
     prev=
     for arg in "$@"; do
       if [ "$prev" = -l ]; then
