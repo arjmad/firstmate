@@ -251,6 +251,7 @@ Claude caps one hook output string at 10,000 characters.
 Above the cap the model receives a preview of the first 2,000 characters plus the path of a saved file, and is not asked to read that file.
 Every digest therefore prints a short read cue first (`READ CUE` at startup, `RE-EMIT CUE` on a re-emit), which tells the model to read the saved file.
 The cue alone was not enough, so the Claude entry passes `--claude`: the wrapper saves the digest to `state/.digest-read/<session>.txt` before printing it, and `bin/fm-digest-read-check.sh` (registered as a `PreToolUse` and a `PostToolUse` hook) refuses every tool but a Read of that digest until each of its lines has been read, whenever it is over the cap.
+The one exception is the `Skill` call the stow guard asks for, because that ask reaches an unread session through a Stop hook and a refused one is lost; it loads the skill, and every tool the skill uses is still refused until the read.
 The wrapper also saves the supervision operating instructions as `state/.digest-read/<session>.supervision.md`, and the digest then prints only their short form: the current-state lines, the drain and `WAKE_ACK_REQUIRED` rule, and the copy's path.
 At a full start the check requires that copy to be read in full too, whatever the digest's size; a re-emit does not force it, so its short form also carries the `BRANCH OUTCOMES` rule and its NEXT STEP names the copy only for the cases that short form lists.
 Any other harness, a manual rerun, and a read-only session print the full block inline.
@@ -409,7 +410,7 @@ So a compacted Cursor session keeps whatever context survived rather than receiv
 ### Forced digest read
 
 `tests/fm-digest-read-check.test.sh` is a portable suite.
-It proves that only a digest over the cap arms, that an armed session may only Read its digest, that chunked reads disarm only once every line is covered, that a re-emit re-arms, that every fail-open path stays open, and that the wrapper saves and arms only for Claude.
+It proves that only a digest over the cap arms, that an armed session may only Read its digest, that chunked reads disarm only once every line is covered, that a re-emit re-arms, that only the stow guard's exact `Skill` call also passes while unread, that every fail-open path stays open, and that the wrapper saves and arms only for Claude.
 It also proves that a full start's supervision copy is required on its own whatever the digest's size, and that a re-emit saves the copy without forcing it while its short form carries the `BRANCH OUTCOMES` rule.
 `tests/fm-session-start.test.sh` proves the short form prints only where its copy is saved and that the copy is the full block, and that a re-emit keeps calls, rows, workers and memory files while it cuts records, orphan logs, project lists and row breakdowns.
 It also proves that sections with nothing to report fold into one line naming each, and that a live idea call prints as its id and title only.

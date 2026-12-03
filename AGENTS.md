@@ -70,7 +70,7 @@ Shared tracked surfaces and private ignored paths are defined in section 1; sect
 Run `bin/fm-session-start.sh` exactly once at session start if the harness has not already supplied its digest.
 Its header owns composition and ordering; do not run its lock, bootstrap, wake-drain, or deferred-network components separately to reconstruct it.
 Read the complete digest before acting.
-When the harness spills it to a file (Claude: "Output too large ... Full output saved to <path>" over a 2,000-character preview), read that whole file first; on Claude, `bin/fm-digest-read-check.sh` refuses every other tool until it is read.
+When the harness spills it to a file (Claude: "Output too large ... Full output saved to <path>" over a 2,000-character preview), read that whole file first; on Claude, `bin/fm-digest-read-check.sh` refuses every other tool, except the stow guard's `Skill` ask, until it is read.
 When a Claude full start prints the supervision instructions as a short form naming a saved copy, the same check refuses every other tool until that copy is read.
 Trust the printed startup inputs; re-read only absent/corrupt sources, specifically needed history, or records a targeted workflow must inspect before writing.
 An absent captain/learnings file means defaults/no captured learnings; rebuild an absent or stale project registry from its clones before dispatch.

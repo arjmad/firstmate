@@ -10,7 +10,10 @@
 # on the preview acts without its captain's standing rulings. A read cue at the
 # head of the digest was not enough on its own, so this check enforces it: until
 # the digest has been read in full, the session may use only the Read tool on
-# the digest.
+# the digest, and the one Skill call bin/fm-stow-guard.sh asks for: a Stop-hook
+# ask reaches an unread session too, and a refused one is not asked again soon.
+# That call only loads the stow skill; every tool the skill then uses is still
+# refused until the digest has been read.
 #
 # This is a fork patch (docs/fork-decisions/2026-11-07-forced-digest-read.md).
 # It is Claude-only: bin/fm-sessionstart-run.sh arms it only when
@@ -36,6 +39,10 @@
 #       ALLOW (exit 0, no output) when the session is not armed, when the tool
 #       is Read on the digest copy, on this session's saved hook output that
 #       holds exactly this digest, or on the required supervision copy, when
+#       the tool is Skill with exactly the stow skill and no argument, an empty
+#       one or `quick` (Claude Code 2.1.333 sends {"skill":"stow",
+#       "args":"quick"}; any other input is refused, so a changed shape
+#       denies), when
 #       FM_ALLOW_UNREAD_DIGEST=1, outside a genuine primary home, and on
 #       malformed transport or missing jq.
 #       DENY (exit 2, Claude deny object on stderr, stdout empty) otherwise,
@@ -113,7 +120,8 @@ cmd_arm() {
   printf '%s' "$record" > "$pending" 2>/dev/null || true
 }
 
-# Prints "<session> <tool> <file_path> <offset> <limit>" from a hook payload,
+# Prints "<session> <tool> <file_path> <offset> <limit> <stow-ask>" from a hook
+# payload, <stow-ask> being stow for the stow guard's exact Skill call, else empty,
 # separated by the 0x1f unit separator: a whitespace separator such as a tab
 # would let `read` collapse an empty offset and shift the limit into its place.
 parse_payload() {
@@ -124,7 +132,10 @@ parse_payload() {
     [ (.session_id // ""), (.tool_name // ""),
       ((.tool_input // {}) | .file_path // ""),
       ((.tool_input // {}) | (.offset // "") | tostring),
-      ((.tool_input // {}) | (.limit // "") | tostring) ]
+      ((.tool_input // {}) | (.limit // "") | tostring),
+      (if .tool_name == "Skill" and (.tool_input | . == {skill: "stow"}
+          or . == {skill: "stow", args: ""} or . == {skill: "stow", args: "quick"})
+        then "stow" else "" end) ]
     | map(gsub("[\u001f\n]"; " ")) | join("\u001f")
   ' 2>/dev/null
 }
@@ -176,13 +187,13 @@ any_armed() {
 }
 
 load_arm() {
-  # Sets SESSION TOOL FILE_PATH OFFSET LIMIT PENDING COPY DOC; returns 1 when
+  # Sets SESSION TOOL FILE_PATH OFFSET LIMIT STOW_ASK PENDING COPY DOC; returns 1 when
   # the session is not armed or the payload cannot be read. COPY or DOC is
   # empty when that copy is not required, including when it has gone missing.
   local payload parsed
   payload=$(cat 2>/dev/null || true)
   parsed=$(parse_payload "$payload") || return 1
-  IFS=$'\037' read -r SESSION TOOL FILE_PATH OFFSET LIMIT <<EOF_PARSED
+  IFS=$'\037' read -r SESSION TOOL FILE_PATH OFFSET LIMIT STOW_ASK <<EOF_PARSED
 $parsed
 EOF_PARSED
   valid_session "${SESSION:-}" || return 1
@@ -227,6 +238,7 @@ cmd_check() {
   # shellcheck source=bin/fm-primary-scope-lib.sh
   . "$SCRIPT_DIR/fm-primary-scope-lib.sh"
   fm_primary_scope_matches "$FM_ROOT" "$STATE" || return 0
+  [ "$STOW_ASK" != stow ] || return 0
   if [ "$TOOL" = Read ]; then
     if [ -n "$DOC" ] && [ "$FILE_PATH" = "$DOC" ]; then
       return 0
