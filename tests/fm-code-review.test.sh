@@ -655,10 +655,12 @@ SH
       "review-scratch-$case: the prompt does not name the reviewer's TMPDIR"
   done
   # Stopped by a signal while the reviewer runs: the run's process group gets
-  # it, as a closed terminal, a Ctrl-C, or a shell tool's time limit sends it.
-  # The reviewer still writes scratch as it shuts down, so the run removes its
-  # directory only once the reviewer has exited.
-  for sig in HUP INT TERM; do
+  # it, as a closed terminal or a shell tool's time limit sends it. The
+  # reviewer still writes scratch as it shuts down, so the run removes its
+  # directory only once the reviewer has exited. A Ctrl-C's INT is not driven
+  # here: a runner that starts this suite in the background leaves INT ignored,
+  # and bash cannot trap a signal ignored on entry.
+  for sig in HUP TERM; do
   dir=$(make_case "review-scratch-$sig" bin/tool.sh)
   make_claude "$dir"
   cat > "$dir/fakebin/claude" <<'SH'
