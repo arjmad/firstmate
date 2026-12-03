@@ -24,7 +24,8 @@
 # Merge method on GitHub defaults to --squash when the caller passes none of
 # --squash, --merge, --rebase, or --method after the optional -- separator.
 # On GitHub a method flag with a value, such as --merge=false or -m=false, is
-# refused.
+# refused, and so is a method flag given as another option's value, such as
+# --subject --merge.
 # With the opt-in config/pr-squash-summary presence flag, a GitHub squash merge
 # whose caller passed no subject or body takes the PR title and the body's
 # "## What Changed" section as its commit text; github_add_squash_summary owns it.
@@ -953,9 +954,32 @@ reject_method_flag_values() {
   done
 }
 
+# A GitHub merge method flag right after an option that takes a value: gh reads
+# it as that value, while caller_merge_method reads a method, so a squash would
+# pass the sync gate as a merge commit. gh's value-taking options are the ones
+# listed here, the refused head and repository overrides, and their short forms.
+reject_method_flag_as_value() {
+  local arg previous='' takes_value='^-[^-tbFAR=]*[tbFA]$'
+  [ "$PROVIDER" = github ] || return 0
+  for arg in "$@"; do
+    case "$previous" in
+      --subject|--body|--body-file|--author-email) ;;
+      *) [[ $previous =~ $takes_value ]] || { previous=$arg; continue; } ;;
+    esac
+    case "$arg" in
+      --squash|--merge|--rebase|--method|--method=*)
+        echo "error: extra merge arguments must not give a merge method flag as the value of another option ($previous $arg); join such a value with =, as in --subject=$arg" >&2
+        return 1
+        ;;
+    esac
+    previous=$arg
+  done
+}
+
 reject_repo_overrides "$@" || exit 1
 reject_head_overrides "$@" || exit 1
 reject_method_flag_values "$@" || exit 1
+reject_method_flag_as_value "$@" || exit 1
 reject_protected_forge_args "$@" || exit 1
 
 FM_PR_GITHUB_AUTO_REQUESTED=false
