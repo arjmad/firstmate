@@ -75,8 +75,17 @@
 # budget refusal; a killed retry retains the genuine failure that caused it.
 # HTTP 5xx, 429, secondary-rate-limit 403, connection, DNS and TLS failures are
 # retried once when that bound still has time. Other failures are reported
-# immediately, including a 404, which is how a lost login reads on a private
-# repository. A pull observation has three
+# immediately, including a 404.
+# A signed-out gh reads a private repository as 404, so a poll with a URL to
+# read first asks gh, locally and for at most five seconds, whether it holds a
+# github.com token. When gh answers that it holds none, poll makes no forge
+# read, stamps no record and exits 1 with one stderr line, which the watcher
+# discards, so a signed-out watcher is not woken every check and its
+# observations expire. The local settlement and replay above the forge reads
+# still run. Only gh's own answer counts: a probe that is killed or cannot run,
+# or a gh that cannot even print its version, as with a config it cannot read,
+# leaves the reads to report what they find. The token reaches no variable,
+# file or output. A pull observation has three
 # dependent waves: core, six independent reads (seven when FM_CONTRIBUTIONS_REPLY_AGE
 # is set), then the closing head read;
 # an issue has two waves. Before starting a URL, poll reserves the smaller of
@@ -360,6 +369,24 @@ write_record() { # task record-json-file
   chmod 600 "$staged"
   fm_pr_regular_destination_on_device_or_absent "$file" "$device" || fail 'contribution destination changed'
   mv -f -- "$staged" "$file"
+}
+
+gh_signed_out() { # true only when gh itself answers that it holds no github.com token
+  local end bound
+  local -a status
+  end=$(($(date +%s) + 5))
+  [ "$end" -le "$CHECK_CUTOFF" ] || end=$CHECK_CUTOFF
+  bound=$((end - $(date +%s)))
+  [ "$bound" -ge 1 ] || return 1
+  # Not `gh auth status`: it also fails on a network outage.
+  fm_run_timed "$bound" env GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 \
+    gh auth token --hostname github.com 2>/dev/null | grep . >/dev/null && return 1
+  status=("${PIPESTATUS[@]}")
+  case "${status[0]}" in 0|1|4) ;; *) return 1 ;; esac
+  # gh exits 1 the same way on a config it cannot read, where --version fails too.
+  bound=$((end - $(date +%s)))
+  [ "$bound" -ge 1 ] || return 1
+  fm_run_timed "$bound" env GH_NO_UPDATE_NOTIFIER=1 gh --version >/dev/null 2>&1
 }
 
 forge_http_status() { # stderr-file
@@ -756,6 +783,9 @@ poll() {
   jq -Rnr --argjson bucket "$((EPOCH / 300))" '
     [inputs] | if length == 0 then . else ($bucket % length) as $offset | .[$offset:] + .[:$offset] end
     | .[]' < "$TMP/live.tsv" > "$TMP/known.tsv"
+  if [ -s "$TMP/known.tsv" ] && gh_signed_out; then
+    fail 'gh is not signed in in this session; no contribution was read'
+  fi
   now=$(date +%s)
   DEADLINE=$((now + BUDGET))
   [ "$DEADLINE" -le "$CHECK_CUTOFF" ] || DEADLINE=$CHECK_CUTOFF
