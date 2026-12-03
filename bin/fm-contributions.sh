@@ -82,7 +82,8 @@
 # read, stamps no record and exits 1 with one stderr line, which the watcher
 # discards, so a signed-out watcher is not woken every check and its
 # observations expire. The local settlement and replay above the forge reads
-# still run. Only gh's own answer counts: a probe that is killed or cannot run
+# still run. Only gh's own answer counts: a probe that is killed or cannot run,
+# or a gh that cannot even print its version, as with a config it cannot read,
 # leaves the reads to report what they find. The token reaches no variable,
 # file or output. A pull observation has three
 # dependent waves: core, six independent reads (seven when FM_CONTRIBUTIONS_REPLY_AGE
@@ -371,15 +372,21 @@ write_record() { # task record-json-file
 }
 
 gh_signed_out() { # true only when gh itself answers that it holds no github.com token
-  local bound=$((CHECK_CUTOFF - $(date +%s)))
+  local end bound
   local -a status
+  end=$(($(date +%s) + 5))
+  [ "$end" -le "$CHECK_CUTOFF" ] || end=$CHECK_CUTOFF
+  bound=$((end - $(date +%s)))
   [ "$bound" -ge 1 ] || return 1
-  [ "$bound" -le 5 ] || bound=5
   # Not `gh auth status`: it also fails on a network outage.
   fm_run_timed "$bound" env GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 \
     gh auth token --hostname github.com 2>/dev/null | grep . >/dev/null && return 1
   status=("${PIPESTATUS[@]}")
-  case "${status[0]}" in 0|1|4) return 0 ;; *) return 1 ;; esac
+  case "${status[0]}" in 0|1|4) ;; *) return 1 ;; esac
+  # gh exits 1 the same way on a config it cannot read, where --version fails too.
+  bound=$((end - $(date +%s)))
+  [ "$bound" -ge 1 ] || return 1
+  fm_run_timed "$bound" env GH_NO_UPDATE_NOTIFIER=1 gh --version >/dev/null 2>&1
 }
 
 forge_http_status() { # stderr-file

@@ -124,6 +124,7 @@ forge_home() {
 set -eu
 case "$*" in
   'auth token --hostname github.com') printf 'signed-in\n' ;;
+  --version) printf 'gh version 0.0.0\n' ;;
   'pr view '*headRefOid,reviewDecision*)
     jq -n --arg head "$(cat "$FORGE/head")" '{headRefOid:$head,reviewDecision:"APPROVED"}' ;;
   'pr view '*headRefOid*) cat "$FORGE/head" ;;
@@ -873,6 +874,7 @@ case "$fault:$*" in
   signed-out-refused:'auth token '*) printf 'no oauth token found for github.com\n' >&2; exit 1 ;;
   signed-out-empty:'auth token '*) exit 0 ;;
   probe-killed:'auth token '*) exit 124 ;;
+  config-broken:*) printf 'failed to create root command: failed to read configuration: invalid yaml\n' >&2; exit 1 ;;
   not-found:'api repos/o/r/'*|signed-out-*:'api '*) printf 'gh: Not Found (HTTP 404)\n' >&2; exit 1 ;;
   hang:'api repos/o/r/pulls/8') sleep 4 ;;
   head:'pr view '*) printf '{"headRefOid":"%s","reviewDecision":"APPROVED"}\n' "$(printf 'b%.0s' $(seq 40))"; exit 0 ;;
@@ -1017,13 +1019,17 @@ test_signed_out_gh_records_nothing() { # gh answers with no token; a private rep
 }
 
 test_unanswered_probe_is_not_signed_out() {
-  local home out
+  local home out why='core read exited 1 with Ns of budget left: failed to create root command: failed to read configuration: invalid yaml'
   home=$(new_home probe-unanswered)
   forge_home "$home"
   wrap_forge "$home"
   printf 'probe-killed\n' > "$home/forge/fault"
   out=$(with_home "$home" "$ROOT/bin/fm-contributions.sh" poll 2>&1) || fail "a probe with no answer refused the poll: $out"
   [ "$(grep -cFx 'api repos/o/r/pulls/8' "$home/forge/calls")" = 1 ] || fail 'a probe with no answer stopped the forge reads'
+  printf 'config-broken\n' > "$home/forge/fault"
+  out=$(with_home "$home" "$ROOT/bin/fm-contributions.sh" poll 2>&1) || fail "a gh that cannot read its config refused the poll: $out"
+  [ "$(printf '%s\n' "$out" | mask_budget)" = "contributions: observation unavailable for https://github.com/o/r/pull/8 - $why" ] \
+    || fail "a gh that cannot read its config lost its unavailable line: $out"
   pass 'a sign-in probe that gets no answer is not a signed-out verdict'
 }
 
