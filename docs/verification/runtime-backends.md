@@ -2119,7 +2119,8 @@ tmux reads a command-line argument that ends in `;` as a command separator, with
 
 `send-keys 'do y;' Enter` typed nothing and failed with `unknown command: Enter`.
 So `fm_tmux_keys_arg` puts one backslash before a final `;`, which tmux reads back as that `;`, and leaves any other text unchanged.
-Regressions: `tests/fm-tmux-type-text.test.sh` (each tmux literal send, on any tmux) and `tests/fm-live-lab.test.sh` (`say`).
+Against Claude Code 2.1.333 on the same tmux, `run this;` typed before the escape left `run this` in the composer and the payload proof refused it; with the escape the composer shows `run this;` and the proof accepts it, with extended keys off and on.
+Regressions: `tests/fm-tmux-type-text.test.sh` (each tmux literal send, on any tmux), `tests/fm-live-lab.test.sh` (`say`), and the semicolon case of the composer-matrix live guard's Claude payload leg.
 
 ### Claude exit behind the slash-command popup
 
