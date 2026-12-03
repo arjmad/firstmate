@@ -577,6 +577,19 @@ case "${1:-} ${2:-}" in
         cat "$FM_TEST_GH_RUNS"
         exit $?
         ;;
+      *" repos/"*"/actions/runs/"*"/jobs?filter=latest&"*)
+        # A passing lint job for every run, and a Full suite job only for the
+        # run the fixture names, with the conclusion it names.
+        id="$*"
+        id=${id##*/actions/runs/}
+        id=${id%%/*}
+        read -r suite_run suite < "$fixtures/github-suite-job" || exit 1
+        [ "$id" = "$suite_run" ] || suite_run=
+        jq -nc --arg id "$id" --arg run "$suite_run" --arg c "${suite:-}" --arg h "$(cat "$FM_TEST_GH_HEAD")" \
+          '[{name: "Lint 1of8", conclusion: "success"}, (if $run == "" then empty else {name: "Full suite", conclusion: $c} end)]
+            | {jobs: map(. + {run_id: ($id | tonumber), head_sha: $h, status: "completed"})}'
+        exit 0
+        ;;
       *" repos/"*"/actions/runs?head_sha=$(cat "$FM_TEST_GH_HEAD")&"*)
         [ -f "$fixtures/github-workflow-runs.json" ] || exit 1
         cat "$fixtures/github-workflow-runs.json"
@@ -5206,12 +5219,13 @@ write_superseded_cancellation() {
   head=$(printf 'ab%.0s' {1..20})
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" "$head"
+  printf '%s %s\n' "$suite_run" "$(printf '%s' "$suite" | tr '[:upper:]' '[:lower:]')" > "$case_dir/github-suite-job"
   write_github_rollup_json "$case_dir" "$head" \
     "$(workflow_check 90 "$UNEXPANDED_LINT" COMPLETED SKIPPED 2026-01-01T00:00:01Z)" \
     "$(workflow_check "$run" "$UNEXPANDED_LINT" COMPLETED "$conclusion" 2026-01-01T00:08:01Z)" \
     "$(workflow_check 100 'Full suite' COMPLETED FAILURE 2026-01-01T00:08:03Z)" \
     "$(workflow_check 200 'Lint 1of8' COMPLETED SUCCESS 2026-01-01T00:08:20Z)" \
-    "$(workflow_check "$suite_run" 'Full suite' COMPLETED "$suite" 2026-01-01T00:20:00Z)"
+    "$(workflow_check 200 'Full suite' COMPLETED SUCCESS 2026-01-01T00:20:00Z)"
 }
 
 test_cancelled_run_is_superseded_by_a_newer_green_run() {
@@ -5242,6 +5256,7 @@ test_cancelled_run_stays_red_without_a_newer_green_run() {
     IFS=' ' read -r -a entry <<<"$entry_args"
     write_superseded_cancellation "$case_dir" ${entry[@]+"${entry[@]}"}
     write_github_workflow_runs "$case_dir" \
+      "$(workflow_run 300 20 success 2026-01-01T00:09:00Z '.workflow_id = 9')" \
       "$(printf '%s' "$green" | jq -c "${s_edit:-.}")" "$(printf '%s' "$cancelled" | jq -c "${r_edit:-.}")"
     [ "$label" != 'the runs cannot be read' ] || rm "$case_dir/github-workflow-runs.json"
     set +e
@@ -5272,7 +5287,7 @@ the green run has no readable start||.run_started_at = null|
 the cancelled run did not conclude cancelled|.conclusion = "failure"||
 the cancelled run is running again|.status = "in_progress"||
 the roll-up belongs to another run|||300
-the roll-up was skipped|||200 SKIPPED
+the roll-up job was skipped, though a check linked to it passed|||200 SKIPPED
 the check failed rather than being cancelled|||200 SUCCESS FAILURE
 the check belongs to no listed run|||200 SUCCESS CANCELLED 101
 CASES

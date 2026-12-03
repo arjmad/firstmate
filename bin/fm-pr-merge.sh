@@ -1589,21 +1589,29 @@ github_checks_not_green() {
 #     against another base never counts (a fork's run, which lists none, neither);
 #   - S has R's workflow and event, a higher run number, and a strictly later
 #     start of its current attempt, so a rerun of R after S is never dropped;
-#   - S completed and concluded success, and a FM_PR_GITHUB_FULL_SUITE check run
-#     linked to S is COMPLETED with SUCCESS, so a run that skipped its jobs (a
-#     draft's, or an unrelated label's) never counts.
+#   - S completed and concluded success, and the jobs of its current attempt
+#     hold a FM_PR_GITHUB_FULL_SUITE job that succeeded, so a run that skipped
+#     its jobs (a draft's, or an unrelated label's) never counts.
 # Any other check, such as a failure R reported before it was cancelled, stays,
 # and a required check only R reported then counts as never reported.
 # Runs that cannot be read drop nothing, so the cancelled check still refuses.
 FM_PR_GITHUB_FULL_SUITE='Full suite'
 FM_PR_GITHUB_CHECKS_JSON=
 github_drop_superseded_cancellations() {  # <json> <head>
-  local json=$1 head=$2 runs result dropped
+  local json=$1 head=$2 runs id jobs passed='' result dropped
   FM_PR_GITHUB_CHECKS_JSON=$json
   printf '%s' "$json" | jq -e 'any(.statusCheckRollup[]?;
     .__typename == "CheckRun" and .status == "COMPLETED" and .conclusion == "CANCELLED")' >/dev/null 2>&1 || return 0
   runs=$(gh api --paginate "repos/$PR_OWNER/$PR_REPO/actions/runs?head_sha=$head&per_page=100" 2>/dev/null) || return 0
-  result=$(printf '%s' "$json" | jq -c --arg head "$head" --arg suite "$FM_PR_GITHUB_FULL_SUITE" \
+  for id in $(printf '%s' "$runs" | jq -r '.workflow_runs[] | select(.conclusion == "success") | .id' 2>/dev/null); do
+    jobs=$(gh api --paginate "repos/$PR_OWNER/$PR_REPO/actions/runs/$id/jobs?filter=latest&per_page=100" 2>/dev/null) || continue
+    printf '%s' "$jobs" | jq -se --argjson id "$id" --arg head "$head" --arg suite "$FM_PR_GITHUB_FULL_SUITE" '
+      any(.[].jobs[]; .name == $suite and .run_id == $id and .head_sha == $head
+        and .status == "completed" and .conclusion == "success")' >/dev/null 2>&1 || continue
+    passed="${passed:+$passed,}$id"
+  done
+  [ -n "$passed" ] || return 0
+  result=$(printf '%s' "$json" | jq -c --arg head "$head" --argjson passed "[$passed]" \
     --argjson number "$PR_NUMBER" --arg prefix "https://$PR_HOST/$PR_OWNER/$PR_REPO/actions/runs/" --slurpfile pages <(printf '%s' "$runs") '
     . as $pr | ($prefix | ascii_downcase) as $prefix
     | def run_id:
@@ -1621,14 +1629,11 @@ github_drop_superseded_cancellations() {  # <json> <head>
       | select(.head_sha == $head and .status == "completed"
           and ([.id, .run_number, .workflow_id] | all(type == "number")) and (.event | type) == "string"
           and [.pull_requests[]?.number] == [$number])] as $runs
-    | [$pr.statusCheckRollup[]
-        | select(.__typename == "CheckRun" and .name == $suite and .status == "COMPLETED" and .conclusion == "SUCCESS")
-        | run_id] as $passed
     | [$runs[]
         | select(.conclusion == "cancelled") as $r
         | ($r | started) as $at
         | select(any($runs[]; . as $s
-            | $s.conclusion == "success" and ($s | same_source($r))
+            | ($s | same_source($r))
               and $s.run_number > $r.run_number
               and any($s | started; . > $at)
               and any($passed[]; . == $s.id)))
