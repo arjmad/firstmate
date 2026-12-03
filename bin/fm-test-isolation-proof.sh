@@ -183,6 +183,9 @@ tests/fm-herdr-lab.test.sh
 tests/fm-lint.test.sh
 tests/fm-park.test.sh
 tests/fm-pi-primary-types.test.sh
+tests/fm-pr-merge-body.test.sh
+tests/fm-pr-merge-gates.test.sh
+tests/fm-pr-merge-head.test.sh
 tests/fm-pr-merge.test.sh
 tests/fm-review-diff.test.sh
 tests/fm-send-popup-settle.test.sh

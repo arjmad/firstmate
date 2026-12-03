@@ -524,7 +524,8 @@ family_for_basename() {
       printf '%s\n' backend-dispatch
       ;;
     fm-check-unregister.test.sh|fm-code-review.test.sh|fm-park.test.sh|fm-pipeline-spend.test.sh|fm-pr-check-security.test.sh|\
-    fm-pr-follow.test.sh|fm-pr-health.test.sh|fm-pr-merge.test.sh|fm-pr-reviewers.test.sh|fm-pr-state.test.sh|\
+    fm-pr-follow.test.sh|fm-pr-health.test.sh|fm-pr-merge.test.sh|fm-pr-merge-body.test.sh|\
+    fm-pr-merge-gates.test.sh|fm-pr-merge-head.test.sh|fm-pr-reviewers.test.sh|fm-pr-state.test.sh|\
     fm-review-diff.test.sh|fm-teardown.test.sh|fm-claude-rc-archive.test.sh|fm-x-mode.test.sh|\
     fm-data-scratch-prune.test.sh|fm-claude-store-prune.test.sh)
       printf '%s\n' pr-forge
@@ -657,6 +658,9 @@ tests/fm-herdr-lab.test.sh
 tests/fm-lint.test.sh
 tests/fm-park.test.sh
 tests/fm-pi-primary-types.test.sh
+tests/fm-pr-merge-body.test.sh
+tests/fm-pr-merge-gates.test.sh
+tests/fm-pr-merge-head.test.sh
 tests/fm-pr-merge.test.sh
 tests/fm-review-diff.test.sh
 tests/fm-send-popup-settle.test.sh

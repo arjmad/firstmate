@@ -9,7 +9,9 @@
 # parent measurements, pending a refresh from green CI.
 # This fork keeps the larger of that figure and the fork's own CI hint for every
 # script both measured, and the fork's hint for its fork-only scripts.
-# fm-lint.test (fork run 46165577287 attempt 1) and fm-pr-merge (fork run 46082294425) are fork CI samples.
+# fm-lint.test (fork run 46165577287 attempt 1) is a fork CI sample.
+# The four fm-pr-merge split files are fork CI samples from the two-wide parallel lanes of
+# run 47108465594 (2026-12-03).
 path	duration_ms
 tests/fm-afk-contract.test.sh	15688
 tests/fm-afk-inject-e2e.test.sh	42068
@@ -231,7 +233,10 @@ tests/fm-polytoken-harness.test.sh	27464
 tests/fm-polytoken-signals-live-e2e.test.sh	172
 tests/fm-pr-check-security.test.sh	679162
 tests/fm-pr-health.test.sh	73121
-tests/fm-pr-merge.test.sh	942156
+tests/fm-pr-merge-body.test.sh	399059
+tests/fm-pr-merge-gates.test.sh	415188
+tests/fm-pr-merge-head.test.sh	357395
+tests/fm-pr-merge.test.sh	362677
 tests/fm-pr-reviewers.test.sh	411
 tests/fm-pr-state-live-e2e.test.sh	184
 tests/fm-pr-state.test.sh	1130

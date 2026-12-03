@@ -37,6 +37,9 @@ This record owns concurrent isolation evidence for the portable parallel candida
 - `tests/fm-lint.test.sh`
 - `tests/fm-park.test.sh`
 - `tests/fm-pi-primary-types.test.sh`
+- `tests/fm-pr-merge-body.test.sh`
+- `tests/fm-pr-merge-gates.test.sh`
+- `tests/fm-pr-merge-head.test.sh`
 - `tests/fm-pr-merge.test.sh`
 - `tests/fm-review-diff.test.sh`
 - `tests/fm-send-popup-settle.test.sh`
@@ -99,6 +102,16 @@ The backend suite spawns real tasks, and `fm-spawn.sh` creates each task's `/tmp
 - Command: `bin/fm-test-isolation-proof.sh --jobs 4 --json <path>` on macOS arm64 with Bash 5.3 and tmux, run under `caffeinate -i`
 - Result: `FM_ISOLATION_SUMMARY total=27 failed=0 concurrency=4 duration_ms=1372646`
 - `tests/fm-park.test.sh` exit 0 (188248 ms).
+
+## 2026-12-03: fm-pr-merge split into four suites
+
+`tests/fm-pr-merge.test.sh` was split by topic, and `tests/fm-pr-merge-gates.test.sh`, `tests/fm-pr-merge-head.test.sh`, and `tests/fm-pr-merge-body.test.sh` joined the candidate set.
+Each part is a subset of the proven suite's cases, sources the same fixtures from `tests/pr-merge-helpers.sh`, and keeps its state under its own `fm_test_tmproot`.
+
+- Command: `bin/fm-test-isolation-proof.sh --jobs 4 --json <path>` (run 2026-12-03T12:43:36Z, Linux x86_64 with Bash 5.3.20 and no tmux on `PATH`)
+- Result: `FM_ISOLATION_SUMMARY total=30 failed=1 concurrency=4 duration_ms=531921`
+- The four parts exit 0: `fm-pr-merge` 135643 ms, `fm-pr-merge-gates` 153210 ms, `fm-pr-merge-head` 153324 ms, and `fm-pr-merge-body` 144442 ms; `fm-pr-merge-body` ran beside both `fm-pr-merge-head` and `fm-pr-merge`.
+- The failure is an existing member that fails identically on this host without the split: `tests/fm-park.test.sh` fails `pending-hang: the tick did not save the lane it never reached` when run alone, on this branch and on `origin/main` at 8ef16d4a.
 
 ## Family concurrency proofs
 
