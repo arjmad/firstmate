@@ -1,0 +1,3 @@
+| What | Files or functions | Upstream code touched | Status | Last checked sync |
+| --- | --- | --- | --- | --- |
+| The test runner clears the caller's home, home overrides, backend and Claude env file once before any suite runs, so a serial suite and the serial tail see the environment CI gives them like a concurrent worker does; a live guard keeps the caller's `FM_CONFIG_OVERRIDE` | `bin/fm-test-run.sh` (the scrub before the run, `run_script_bounded`), `tests/fm-test-run.test.sh` (`test_no_suite_inherits_the_callers_home`), `tests/lib.sh` (comment) | `bin/fm-test-run.sh`, `tests/fm-test-run.test.sh`, `tests/lib.sh` | carried | f6e4915f |
