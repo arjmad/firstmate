@@ -66,8 +66,12 @@
 #   --jobs N        run the selected scripts with up to N concurrent workers.
 #                   Plain --changed, plain --near, and a plain list of script
 #                   paths use min(4, cpus) workers when multiple selected scripts are
-#                   admissible; --lane, --family, and --all stay serial unless
+#                   admissible, where cpus are the CPUs granted to this process
+#                   by its affinity mask and cgroup v2 CPU quota;
+#                   --lane, --family, and --all stay serial unless
 #                   asked for concurrency explicitly.
+#                   FM_PROC_ROOT_OVERRIDE and FM_SYS_ROOT_OVERRIDE replace /proc
+#                   and /sys for that count (tests).
 #                   N>1 is allowed only when every selected script is proven
 #                   safe to run concurrently: individually in the proven-isolated
 #                   set (bin/fm-test-isolation-proof.sh --list), or in a family
@@ -321,12 +325,42 @@ refuse_primary_checkout_for_task() {
   die "refusing to run in the repository primary checkout $top while FM_TASK_ID=$task_id is set; run from the assigned task worktree instead"
 }
 
-cpu_count() {
-  local n
+# Print the whole CPUs this process may use: the host's, less what its affinity
+# mask (a cgroup's CPU set shows there) or the CPU quota of its cgroup v2 group
+# or of one above it takes away. A host with neither, as macOS, grants them all.
+granted_cpus() {
+  local n allowed membership group limit quota period
   n=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1)
   case "$n" in
     ''|*[!0-9]*) n=1 ;;
   esac
+
+  # nproc honours the mask; OMP_* would override what it prints. The quota is
+  # read below because only newer coreutils count it. macOS has no mask, so a
+  # nproc from Nix there has nothing to add.
+  if [ "$(uname -s)" = Linux ]; then
+    allowed=$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc 2>/dev/null) || allowed=
+    if [[ "$allowed" =~ ^[1-9][0-9]*$ ]] && [ "$allowed" -lt "$n" ]; then n=$allowed; fi
+  fi
+
+  membership="${FM_PROC_ROOT_OVERRIDE:-/proc}/self/cgroup"
+  group=
+  if [ -r "$membership" ]; then
+    group=$(sed -n 's|^0::/|/|p' "$membership") # cgroup v2's one line
+  fi
+  while [ -n "$group" ]; do
+    # A container's own group is "/" there, and its cpu.max sits at the mount.
+    limit="${FM_SYS_ROOT_OVERRIDE:-/sys}/fs/cgroup${group%/}/cpu.max"
+    if [ -r "$limit" ] && read -r quota period <"$limit" \
+      && [[ "$quota" =~ ^[0-9]+$ && "$period" =~ ^[1-9][0-9]*$ ]] \
+      && [ $((quota / period)) -lt "$n" ]; then
+      n=$((quota / period))
+    fi
+    [ "$group" != / ] || break
+    group=${group%/*}
+    group=${group:-/}
+  done
+
   [ "$n" -ge 1 ] || n=1
   printf '%s\n' "$n"
 }
@@ -2594,7 +2628,7 @@ if { [ "$MODE" = changed ] || [ "$MODE" = near ] || [ "$MODE" = scripts ]; } && 
     script_allows_concurrency "$s" && auto_admissible=$((auto_admissible + 1))
   done
   if [ "$auto_admissible" -gt 1 ]; then
-    JOBS=$(cpu_count)
+    JOBS=$(granted_cpus)
     [ "$JOBS" -le 4 ] || JOBS=4
     [ "$JOBS" -ge 1 ] || JOBS=1
     [ "$JOBS" -eq 1 ] || AUTO_CONCURRENCY=1
