@@ -33,7 +33,12 @@
 # one second between passes. Work arriving after the four-pass burst may wait
 # for that quiet scan. Newly staged or cancelled work, a lane that died, an
 # orphaned claim, or an expired queue deadline can wait that interval plus
-# scan work and scheduling time. A separate heartbeat process refreshes readiness
+# scan work and scheduling time. The one exception is a command queued behind
+# a running long poll it preempts: once a pass has seen that command, the loop
+# rescans every FM_REMOTE_JOB_POLL_SECONDS until the poll's lane is reaped. A
+# command staged during a quiet sleep can still wait out the rest of that
+# sleep, even when the lane preempts the poll and ends first. A separate
+# heartbeat process refreshes readiness
 # about once per second, including during slow scans and sweeps, only while the
 # serving process is alive and its recorded lock ownership still verifies.
 # The heartbeat recreates a missing ready file with the serving process's PID
@@ -102,6 +107,7 @@ WORKER_LANE_HOMES=()
 WORKER_LANE_PIDS=()
 WORKER_LANE_STARTS=()
 WORKER_LANE_JOBS=()
+WORKER_BUSY_JOB=
 WORKER_ACTIVITY=0
 
 worker_error() { printf 'remote-job-worker: %s\n' "$1" >&2; }
@@ -996,13 +1002,29 @@ worker_finalize_cancelled() { # <account-home> <job-dir>
   fm_remote_job_reap "$account_home" "${job##*/}" || true
 }
 
-worker_lane_busy() { # <home>
+worker_lane_busy() { # <home>; sets WORKER_BUSY_JOB to the live lane's job
   local home=$1 i=0 count=${#WORKER_LANE_HOMES[@]}
   while [ "$i" -lt "$count" ]; do
-    [ "${WORKER_LANE_HOMES[$i]}" != "$home" ] || return 0
+    if [ "${WORKER_LANE_HOMES[$i]}" = "$home" ]; then
+      WORKER_BUSY_JOB=${WORKER_LANE_JOBS[$i]}
+      return 0
+    fi
     i=$((i + 1))
   done
   return 1
+}
+
+worker_job_preemptible() { # <job-dir>
+  local command=
+  [ -f "$1/argv" ] && [ ! -L "$1/argv" ] || return 1
+  IFS= read -r -d '' -n 8192 command < "$1/argv" 2>/dev/null || return 1
+  fm_remote_job_command_preemptible "$command"
+}
+
+# A command queued behind a long poll it preempts waits out only that poll's
+# scan and TERM-to-KILL grace, so the serving loop may keep polling fast for it.
+worker_waiter_preempts() { # <waiter-job-dir> <lane-job-dir>
+  worker_job_preemptible "$2" && ! worker_job_preemptible "$1"
 }
 
 worker_lane_owns_job() { # <job-dir>
@@ -1192,7 +1214,10 @@ worker_process_once() { # <account-home>
   [ -n "$candidates" ] || return 0
   while IFS=$'\t' read -r seq id home; do
     [ -n "$id" ] || continue
-    worker_lane_busy "$home" && continue
+    if worker_lane_busy "$home"; then
+      worker_waiter_preempts "$FM_REMOTE_JOB_JOBS/$id" "$WORKER_BUSY_JOB" && WORKER_ACTIVITY=1
+      continue
+    fi
     home_reserved=0
     reserved_index=0
     reserved_count=${#reserved_homes[@]}
