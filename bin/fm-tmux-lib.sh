@@ -424,17 +424,30 @@ fm_tmux_send_key() {  # <target> <key>
   tmux send-keys -t "$1" "$2" 2>/dev/null
 }
 
+# fm_tmux_keys_arg: set <var> to <text> as a send-keys argument that tmux
+# types exactly. tmux reads an argument that ends in `;` as a command
+# separator and drops that `;` (an `x\;` ending turns into `x;`), so a `;` at
+# the end gets one backslash before it; any other text is passed unchanged.
+# Every send that types literal text through tmux passes its text through here.
+fm_tmux_keys_arg() {  # <var> <text>
+  case "$2" in
+    *';') printf -v "$1" '%s\\;' "${2%;}" ;;
+    *) printf -v "$1" '%s' "$2" ;;
+  esac
+}
+
 # fm_tmux_type_text: type <text> into <target> without submitting it. With
 # `extended-keys on`, Claude Code asks tmux for extended keys, and tmux then
 # drops every newline a `send-keys -l` types (tmux 3.7c, Claude 2.1.333), so
 # the lines reached Claude glued together. On a Claude pane (<claude> 1), text
 # with a line break is therefore pasted from a buffer this send owns, as one
 # bracketed paste; `-r` keeps each line break a line feed, which tmux would
-# otherwise turn into a carriage return. Every other send stays `send-keys -l`.
+# otherwise turn into a carriage return. Every other send stays `send-keys -l`,
+# with its text passed through fm_tmux_keys_arg.
 # A failed send replays tmux's stderr (for example "command too long") and
 # returns 1.
 fm_tmux_type_text() {  # <target> <text> [claude]
-  local target=$1 text=$2 claude=${3:-} buffer err
+  local target=$1 text=$2 claude=${3:-} buffer err arg
   if [ "$claude" = 1 ] && [[ $text == *$'\n'* ]]; then
     buffer="fm-type-$$-$RANDOM$RANDOM"
     if err=$(printf '%s' "$text" | tmux load-buffer -b "$buffer" - 2>&1 >/dev/null) \
@@ -442,7 +455,7 @@ fm_tmux_type_text() {  # <target> <text> [claude]
       return 0
     fi
     tmux delete-buffer -b "$buffer" 2>/dev/null || true
-  elif err=$(tmux send-keys -t "$target" -l "$text" 2>&1 >/dev/null); then
+  elif fm_tmux_keys_arg arg "$text" && err=$(tmux send-keys -t "$target" -l "$arg" 2>&1 >/dev/null); then
     return 0
   fi
   [ -z "$err" ] || printf '%s\n' "$err" >&2

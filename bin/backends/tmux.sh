@@ -136,17 +136,23 @@ fm_backend_tmux_current_path() {  # <target>
 # fm_backend_tmux_send_text_line: send one line of TEXT then Enter, with no
 # composer verification - used for the fixed spawn-time commands
 # (`treehouse get`, the GOTMPDIR export) that already ran this exact sequence
-# inline in fm-spawn.sh. Mirrors `tmux send-keys -t "$T" "<text>" Enter`.
+# inline in fm-spawn.sh. Mirrors `tmux send-keys -t "$T" "<text>" Enter`, with
+# the text passed through fm_tmux_keys_arg so a trailing `;` is typed.
 fm_backend_tmux_send_text_line() {  # <target> <text>
-  tmux send-keys -t "$1" "$2" Enter
+  local arg
+  fm_tmux_keys_arg arg "$2"
+  tmux send-keys -t "$1" "$arg" Enter
 }
 
 # fm_backend_tmux_send_literal: send TEXT as literal bytes with no
 # submission - the caller sends Enter separately (fm-spawn.sh's launch-command
 # send pauses between the literal send and Enter for the harness to settle).
-# Mirrors `tmux send-keys -t "$T" -l "<text>"`.
+# Mirrors `tmux send-keys -t "$T" -l "<text>"`, with the text passed through
+# fm_tmux_keys_arg so a trailing `;` is typed.
 fm_backend_tmux_send_literal() {  # <target> <text>
-  tmux send-keys -t "$1" -l "$2"
+  local arg
+  fm_tmux_keys_arg arg "$2"
+  tmux send-keys -t "$1" -l "$arg"
 }
 
 # fm_backend_tmux_window_inventory: <session-target>'s window names, one per

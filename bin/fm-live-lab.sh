@@ -137,6 +137,8 @@ RECORD_TOKEN='fm-live-lab v1'
 PI_TRUST_STORE="$HOME/.pi/agent/trust.json"
 # shellcheck source=bin/fm-treehouse-storage-lib.sh
 . "$SCRIPT_DIR/fm-treehouse-storage-lib.sh"
+# shellcheck source=bin/fm-tmux-lib.sh
+. "$SCRIPT_DIR/fm-tmux-lib.sh"
 TREEHOUSE_DIR=
 
 die() { echo "fm-live-lab: $*" >&2; exit 1; }
@@ -423,10 +425,11 @@ run_checks() {
 # ---- up ---------------------------------------------------------------------
 
 say_text() {  # <window> <text>
-  local id
+  local id arg
   id=$(window_id "$1")
   [ -n "$id" ] || { echo "fm-live-lab: no lab window named '$1'" >&2; return 1; }
-  lab_tmux send-keys -t "$id" -l "$2" || return 1
+  fm_tmux_keys_arg arg "$2"
+  lab_tmux send-keys -t "$id" -l "$arg" || return 1
   sleep 1
   lab_tmux send-keys -t "$id" Enter
 }
