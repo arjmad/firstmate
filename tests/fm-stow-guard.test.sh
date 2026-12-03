@@ -358,6 +358,25 @@ test_pending_refresh_judges_each_fleet_turn_end() {
   invoke_stop_as_session "$(stop_reply_payload "Captain, shipshape.")"
   [ "$(record_kind)" = fleet-said ] || fail "a later quiet fleet turn hid a message for the captain: $(record_kind)"
 
+  # A no-op reply keeps the line a later no-op may repeat.
+  prepare_prompt_case turn-end-repeat-after-quiet
+  jq -nc --arg sid "$PROMPT_SID" '{token:"t", sid:$sid, at:1}' > "$CASE_STATE/.helm-refresh-pending"
+  invoke_stop_as_session "$(stop_reply_payload "Receipt: reset-safe.")"
+  invoke_prompt "$PRIMARY" "$(prompt_payload "$fleet")"
+  invoke_stop_as_session "$(stop_reply_payload "Captain, shipshape.")"
+  invoke_prompt "$PRIMARY" "$(prompt_payload "$fleet")"
+  invoke_stop_as_session "$(stop_reply_payload "Receipt: reset-safe.")"
+  [ "$(record_kind)" = fleet-quiet ] || fail "a repeat after a no-op reply was not quiet: $(record_kind)"
+
+  # A turn that a Stop hook continued is judged again at its last Stop.
+  prepare_prompt_case turn-end-two-stops
+  jq -nc --arg sid "$PROMPT_SID" '{token:"t", sid:$sid, at:1}' > "$CASE_STATE/.helm-refresh-pending"
+  invoke_prompt "$PRIMARY" "$(prompt_payload "$fleet")"
+  invoke_stop_as_session "$(stop_reply_payload "Captain, shipshape.")"
+  [ "$(record_kind)" = fleet-quiet ] || fail "the first Stop was not quiet: $(record_kind)"
+  invoke_stop_as_session "$(stop_reply_payload "Captain, which design?")"
+  [ "$(record_kind)" = fleet-said ] || fail "a later Stop with a message for the captain stayed quiet: $(record_kind)"
+
   # A captain record is never rewritten by a Stop, and nothing is judged
   # without a refresh pending for this session.
   prepare_prompt_case turn-end-captain

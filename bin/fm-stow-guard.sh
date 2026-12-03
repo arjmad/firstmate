@@ -83,10 +83,10 @@
 # fleet turn's end from the payload's last_assistant_message: exactly
 # `Captain, shipshape.`, or the first line of the turn-end message before it
 # repeated alone (the no-op replies of AGENTS.md section 9), rewrites the
-# record's kind to fleet-quiet; any other message, or none, to fleet-said. Each
-# Stop keeps that message's first line in state/.helm-refresh-last-reply as
-# `<sid> <line>` (tab-separated) for the next turn's repeat; the first is the
-# stow turn's own reply. With daily=1 it writes every captain prompt to the
+# record's kind to fleet-quiet; any other message, or none, to fleet-said.
+# Every other Stop keeps its message's first line in
+# state/.helm-refresh-last-reply as `<sid> <line>` (tab-separated) for a later
+# turn's repeat; the first is the stow turn's own reply. With daily=1 it writes every captain prompt to the
 # session state/.lock-session names, at any time, to
 # state/.helm-refresh-last-captain as `<epoch> <sid>`
 # (tab-separated). bin/fm-helm-refresh.sh reads both. This
@@ -282,8 +282,8 @@ fi
 # ended, from the turn's final message: a no-op reply (exactly
 # `Captain, shipshape.`, or the first line of the reply before it repeated
 # alone, AGENTS.md section 9) is fleet-quiet, and anything else is fleet-said,
-# which may be an ask the captain sees only in chat. Every reply's first line
-# is kept for the next turn's repeat.
+# which may be an ask the captain sees only in chat. Every other reply's first
+# line is kept for the next turn's repeat.
 pending="$STATE/.helm-refresh-pending"
 if { [ "$restart" -eq 1 ] || [ "$daily" -eq 1 ]; } && [ "$sid" != session ] && [ -f "$pending" ] \
   && [ "$(jq -r '.sid // empty' "$pending" 2>/dev/null)" = "$sid" ]; then
@@ -294,7 +294,7 @@ if { [ "$restart" -eq 1 ] || [ "$daily" -eq 1 ]; } && [ "$sid" != session ] && [
   replied="$STATE/.helm-refresh-last-reply"
   pending_at=$(jq -r '.at // 0' "$pending" 2>/dev/null) || pending_at=0
   case "$pending_at" in ''|*[!0-9]*) pending_at=0 ;; esac
-  last_at='' last_kind='' last_sid=''
+  last_at='' last_kind='' last_sid='' verdict=''
   IFS=$'\t' read -r last_at last_kind last_sid 2>/dev/null < "$record" || last_kind=
   case "$last_at" in ''|*[!0-9]*) last_at=0 last_kind= ;; esac
   if [ "$last_sid" = "$sid" ] && [ "$last_at" -ge "$pending_at" ] \
@@ -308,9 +308,10 @@ if { [ "$restart" -eq 1 ] || [ "$daily" -eq 1 ]; } && [ "$sid" != session ] && [
     fi
     write_line "$record" "$last_at"$'\t'"$verdict"$'\t'"$sid"
   fi
+  # A no-op reply keeps the line it may repeat, so the next no-op can too.
   first=${reply%%$'\n'*}
   first=${first%"${first##*[![:space:]]}"}
-  [ -z "$first" ] || write_line "$replied" "$sid"$'\t'"$first"
+  [ "$verdict" = fleet-quiet ] || [ -z "$first" ] || write_line "$replied" "$sid"$'\t'"$first"
 fi
 
 if [ -n "${FM_STOW_CONTEXT_TOKENS:-}" ]; then
