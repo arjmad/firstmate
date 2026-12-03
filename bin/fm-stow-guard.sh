@@ -79,7 +79,8 @@
 # (tab-separated) for every submitted prompt: kind fleet for a from-firstmate
 # marker, an operational envelope or doorbell, or a <task-notification>, and
 # captain for anything else; a later fleet prompt never replaces a captain or
-# fleet-said record. While that request is pending, the Stop hook judges the
+# fleet-said record, and one that finds a fleet turn no Stop judged (an
+# interrupted turn) records fleet-said. While that request is pending, the Stop hook judges the
 # fleet turn's end from the payload's last_assistant_message: exactly
 # `Captain, shipshape.`, or the first line of the turn-end message before it
 # repeated alone (the no-op replies of AGENTS.md section 9), rewrites the
@@ -232,6 +233,12 @@ if [ "$mode" = prompt ]; then
     if [ "$prompt_kind" = fleet ] && { [ "$last_kind" = captain ] || [ "$last_kind" = fleet-said ]; } \
       && [ "${last_sid:-}" = "$sid" ] && [ "$last_at" -ge "$pending_at" ]; then
       prompt_kind=
+    fi
+    # A fleet turn that never reached a Stop, such as an interrupted one, was
+    # never judged, so it counts as one that ended with a message.
+    if [ "$prompt_kind" = fleet ] && [ "$last_kind" = fleet ] \
+      && [ "${last_sid:-}" = "$sid" ] && [ "$last_at" -ge "$pending_at" ]; then
+      prompt_kind=fleet-said
     fi
     if [ -n "$prompt_kind" ] && tmp=$(mktemp "$record.XXXXXX" 2>/dev/null); then
       if ! printf '%s\t%s\t%s\n' "$prompt_now" "$prompt_kind" "$sid" > "$tmp" 2>/dev/null \

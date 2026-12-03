@@ -557,6 +557,10 @@ while :; do
       [ -z "$why" ] || finish 1 gave-up "$why; nothing was typed"
       if pane_ready && [ -z "$(prompt_since "$proof_at")" ]; then
         [ "$SECONDS" -lt "$deadline" ] || finish 1 gave-up "the turn did not end within ${WAIT}s; nothing was typed"
+        # A verdict written during the last probe counts, even on a retried turn.
+        case "$(prompt_record_since "$REQUESTED_AT")" in
+          *' fleet-said') finish 1 gave-up "a fleet wake's turn ended with a message for the captain; nothing was typed" ;;
+        esac
         # A fleet turn the stow guard has not judged waits like a queued wake.
         if { [ "$MODE" != daily ] || ! wakes_waiting; } && ! fleet_turn_unjudged; then
           break

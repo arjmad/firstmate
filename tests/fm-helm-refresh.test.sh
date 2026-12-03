@@ -345,6 +345,9 @@ test_fleet_turn_reply_for_the_captain_keeps_the_session() {
   assert_kept_for_the_captain "after the proof"
   run_probed reply-before-proof fleet-prompt busy "$ASK" idle idle idle
   assert_kept_for_the_captain "before any proof"
+  # A retried turn whose reply is recorded during the last probe before /clear.
+  run_probed reply-at-last-probe idle fleet-prompt idle idle "$ASK" idle idle
+  assert_kept_for_the_captain "at the last probe"
 
   # A fleet turn whose end the Stop hook never recorded is never cleared over.
   local log

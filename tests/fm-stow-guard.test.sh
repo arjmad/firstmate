@@ -358,6 +358,15 @@ test_pending_refresh_judges_each_fleet_turn_end() {
   invoke_stop_as_session "$(stop_reply_payload "Captain, shipshape.")"
   [ "$(record_kind)" = fleet-said ] || fail "a later quiet fleet turn hid a message for the captain: $(record_kind)"
 
+  # A fleet turn that never reached a Stop, such as an interrupted one, is not
+  # hidden by the next fleet turn's quiet end.
+  prepare_prompt_case turn-end-interrupted
+  jq -nc --arg sid "$PROMPT_SID" '{token:"t", sid:$sid, at:1}' > "$CASE_STATE/.helm-refresh-pending"
+  invoke_prompt "$PRIMARY" "$(prompt_payload "$fleet")"
+  invoke_prompt "$PRIMARY" "$(prompt_payload "$fleet")"
+  invoke_stop_as_session "$(stop_reply_payload "Captain, shipshape.")"
+  [ "$(record_kind)" = fleet-said ] || fail "a quiet turn hid an earlier fleet turn that never ended: $(record_kind)"
+
   # A no-op reply keeps the line a later no-op may repeat.
   prepare_prompt_case turn-end-repeat-after-quiet
   jq -nc --arg sid "$PROMPT_SID" '{token:"t", sid:$sid, at:1}' > "$CASE_STATE/.helm-refresh-pending"
