@@ -941,7 +941,7 @@ test_agy_spawn_arms_no_busy_wiring() {
 # recording agy and tmux first on PATH, and is stopped by its next check (a
 # missing FM_AGY_BIN, an empty HOME) before anything could start agy.
 test_agy_live_guards_gate_on_the_callers_declared_config() {
-  local dir fakebin marker declared undeclared guard out rc
+  local dir fakebin marker declared undeclared guard config out rc past_gate
   dir="$TMP_ROOT/live-guard-config"
   fakebin=$(fm_fakebin "$dir")
   marker="$dir/agy-started"
@@ -957,6 +957,10 @@ SH
   printf '#!/usr/bin/env bash\nexit 0\n' >"$fakebin/tmux"
   chmod +x "$fakebin/agy" "$fakebin/tmux"
   for guard in primary signals; do
+    case "$guard" in
+      primary) past_gate="agy not found" ;;
+      signals) past_gate="no ~/.gemini to stage" ;;
+    esac
     for config in "$declared" "$undeclared"; do
       rc=0
       out=$(env -u FM_AGY_API_KEY_MODE PATH="$fakebin:$PATH" HOME="$dir/empty-home" \
@@ -966,6 +970,8 @@ SH
       if [ "$config" = "$declared" ]; then
         assert_not_contains "$out" "agy runs only in API-key mode" \
           "the $guard guard ignored the API-key mode declared in FM_CONFIG_OVERRIDE"
+        assert_contains "$out" "$past_gate" \
+          "the $guard guard did not reach its first check past the API-key gate"
       else
         expect_code 0 "$rc" "the $guard guard should skip cleanly on an undeclared config: $out"
         assert_contains "$out" "skip: live: agy runs only in API-key mode" \
