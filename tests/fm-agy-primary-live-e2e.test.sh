@@ -7,7 +7,12 @@
 # end-to-end against the installed agy binary, then pre-seeds workspace trust
 # for a --secondmate agy home and launches agy into it.
 # FM_AGY_LIVE_MODEL selects a model; without it agy uses its own default.
+# The API-key mode is FM_AGY_API_KEY_MODE, else FM_CONFIG_OVERRIDE's, else this
+# checkout's own config/agy-api-key-mode.
+# Refresh: FM_AGY_PRIMARY_LIVE=1 FM_CONFIG_OVERRIDE=<home>/config bin/fm-test-run.sh tests/fm-agy-primary-live-e2e.test.sh
 set -u
+
+LIVE_CONFIG=${FM_CONFIG_OVERRIDE:-}
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -18,7 +23,7 @@ fm_live_gate opt-in FM_AGY_PRIMARY_LIVE,FM_AGY_PRIMARY_LIVE_E2E agy jq
 # unless the home declares that mode, even under FM_LIVE=1.
 # shellcheck source=bin/fm-quota-axi-lib.sh
 . "$ROOT/bin/fm-quota-axi-lib.sh"
-if ! fm_agy_api_key_mode "${FM_CONFIG_OVERRIDE:-${FM_HOME:-$ROOT}/config}"; then
+if ! fm_agy_api_key_mode "${LIVE_CONFIG:-$ROOT/config}"; then
   printf 'skip: live: agy runs only in API-key mode; declare config/agy-api-key-mode or set FM_AGY_API_KEY_MODE=1 on a key-mode login\n'
   exit 0
 fi
