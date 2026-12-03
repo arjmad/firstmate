@@ -678,20 +678,19 @@ shorten_axi_titles() {
 print_ready_queued_bounded() {
   local ready=$1 near
   near=$(date_in_days "$NEAR_DAYS") || near=''
-  printf '%s\n' "$ready" | FM_ROW_FACTS="$ROW_FACTS" LC_ALL=C awk -v max="$QUEUED_LIMIT" -v near="$near" -v near_days="$NEAR_DAYS" -v brief="$REEMIT" '
+  # The row facts arrive as the first input file, as in print_backlog_manual_compact.
+  printf '%s\n' "$ready" | LC_ALL=C awk -v max="$QUEUED_LIMIT" -v near="$near" -v near_days="$NEAR_DAYS" -v brief="$REEMIT" '
     function tally(kind, repo) {
       if (!(kind in kinds)) { kinds[kind] = 0; knames[++nkinds] = kind }
       kinds[kind]++
       if (!((kind, repo) in repos)) { repos[kind, repo] = 0; rnames[kind, ++nrepos[kind]] = repo }
       repos[kind, repo]++
     }
-    BEGIN {
-      n = split(ENVIRON["FM_ROW_FACTS"], fl, "\n")
-      for (i = 1; i <= n; i++) {
-        split(fl[i], f, "\t")
-        if (f[2] ~ /^[0-9]/) due[f[1]] = f[2]
-        if (f[6] ~ /^[0-9]/) back[f[1]] = f[6]
-      }
+    FILENAME == ARGV[1] {
+      split($0, f, "\t")
+      if (f[2] ~ /^[0-9]/) due[f[1]] = f[2]
+      if (f[6] ~ /^[0-9]/) back[f[1]] = f[6]
+      next
     }
     /^help\[/ { exit }
     /^ready\[[0-9]+\]\{id,state,kind,repo,title\}:$/ {
@@ -744,7 +743,7 @@ print_ready_queued_bounded() {
         printf "(%d more queued - bin/fm-tasks-axi.sh ready)\n", total - shown
       }
     }
-  '
+  ' <(printf '%s\n' "$ROW_FACTS") -
 }
 
 # print_held_counted <listed-ids>: the held listing on stdin, decoded and with
@@ -766,7 +765,9 @@ print_held_counted() {
     cat
     return 0
   fi
-  FM_ROW_FACTS="$ROW_FACTS" FM_LISTED_IDS="$listed" LC_ALL=C awk \
+  # The row facts and listed ids arrive as the first two input files, as in
+  # print_backlog_manual_compact.
+  LC_ALL=C awk \
     -v today="$today" -v near="$near" -v cutoff="$cutoff" -v near_days="$NEAR_DAYS" \
     -v list_command="$HELD_LIST_COMMAND" -v idea_command="$IDEA_LIST_COMMAND" -v brief="$REEMIT" '
     function split_row(s, out,   n) {
@@ -803,15 +804,11 @@ print_held_counted() {
       if (g == "captain hands") return "3"
       return "4" g
     }
-    BEGIN {
-      n = split(ENVIRON["FM_ROW_FACTS"], fl, "\n")
-      for (i = 1; i <= n; i++) {
-        if (split(fl[i], f, "\t") < 5) continue
-        due[f[1]] = f[2]; batch[f[1]] = f[3]; hold_set[f[1]] = f[4]; since[f[1]] = f[5]
-      }
-      n = split(ENVIRON["FM_LISTED_IDS"], ll, "\n")
-      for (i = 1; i <= n; i++) if (ll[i] != "") listed[ll[i]] = 1
+    FILENAME == ARGV[1] {
+      if (split($0, f, "\t") >= 5) { due[f[1]] = f[2]; batch[f[1]] = f[3]; hold_set[f[1]] = f[4]; since[f[1]] = f[5] }
+      next
     }
+    FILENAME == ARGV[2] { if ($0 != "") listed[$0] = 1; next }
     { line[++lines] = $0 }
     /^count: [0-9]+$/ && !count_at { count_at = lines; next }
     /^tasks\[[0-9]+\]\{.*,hold_until\}:$/ && !head_at {
@@ -909,7 +906,7 @@ print_held_counted() {
         }
       }
     }
-  '
+  ' <(printf '%s\n' "$ROW_FACTS") <(printf '%s\n' "$listed") -
 }
 
 print_backlog_tasks_axi_compact() {
