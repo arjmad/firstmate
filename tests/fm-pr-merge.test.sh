@@ -5257,7 +5257,7 @@ test_cancelled_run_stays_red_without_a_newer_green_run() {
 the runs cannot be read|||
 the newer run failed||.conclusion = "failure"|
 the newer run was all skipped||.conclusion = "skipped"|
-the newer run is still running||. + {status: "in_progress", conclusion: null}|
+the newer run is still running||.status = "in_progress"|
 another workflow passed||.workflow_id = 8|
 another event's run passed||.event = "workflow_dispatch"|
 another branch's run passed||.head_branch = "fm/other"|
@@ -5268,7 +5268,7 @@ the cancelled run was rerun after the green one|.run_started_at = "2026-01-01T00
 the runs started in the same second|.run_started_at = "2026-01-01T00:08:05Z"||
 the green run has no readable start||.run_started_at = null|
 the cancelled run did not conclude cancelled|.conclusion = "failure"||
-the cancelled run is running again|. + {status: "in_progress", conclusion: null}||
+the cancelled run is running again|.status = "in_progress"||
 the roll-up belongs to another run|||300
 the roll-up was skipped|||200 SKIPPED
 the check failed rather than being cancelled|||200 SUCCESS FAILURE
