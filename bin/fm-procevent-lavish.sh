@@ -550,8 +550,10 @@ listener_active_payload() {  # <file>
 # provably is not. Exit 10 when the whole response is held in <response-file>
 # and nothing was printed, so the caller can test it with interrupted_payload;
 # exit 0 once the response has streamed through to stdout.
-poll_response_filter() {  # <response-file>
-  perl -e '
+# Run as `perl -e "$POLL_RESPONSE_FILTER" <response-file> <cap>` straight in the
+# poll pipeline, so bash execs perl in the pipeline's child; a shell function
+# there would keep an extra bash process alive beside every board's poll.
+POLL_RESPONSE_FILTER='
     use strict;
     use warnings;
     my ($stage, $cap) = @ARGV;
@@ -600,8 +602,7 @@ poll_response_filter() {  # <response-file>
       }
     }
     exit 10 unless $streaming;
-  ' "$1" "$POLL_INTERRUPTED_STAGE_BYTES"
-}
+'
 
 # Minimum seconds between retry attempt starts. FM_LAVISH_POLL_RETRY_DELAY is a
 # bounded test override; a malformed or out-of-range value is refused rather than quietly
@@ -680,9 +681,11 @@ cmd_poll() {
       fi
     fi
     if [ "$reply_pending" -eq 1 ]; then
-      lavish-axi poll "$artifact" --agent-reply "$reply_text" | poll_response_filter "$response"
+      lavish-axi poll "$artifact" --agent-reply "$reply_text" \
+        | perl -e "$POLL_RESPONSE_FILTER" "$response" "$POLL_INTERRUPTED_STAGE_BYTES"
     else
-      lavish-axi poll "$artifact" | poll_response_filter "$response"
+      lavish-axi poll "$artifact" \
+        | perl -e "$POLL_RESPONSE_FILTER" "$response" "$POLL_INTERRUPTED_STAGE_BYTES"
     fi
     pipeline_status=("${PIPESTATUS[@]}")
     reply_pending=0

@@ -1668,9 +1668,40 @@ start_owner_guard() {  # <source-id>
 # matches on a script name, a command line, or a process name: those are shared
 # by every home running the same adapter, and a live source in another home
 # proves its own owner through that home's own lease.
+#
+# The guard waits between reads with `read -t` on a private FIFO held open
+# read-write on descriptor 9 and then unlinked, so nothing can ever write to it
+# and the wait is a bash builtin: one guard per runner, with no `sleep` child
+# each half interval. When that FIFO cannot be set up, or a read ends any way
+# but by timing out (a Bash without fractional timeouts), the guard falls back
+# to `sleep` for the rest of its life.
+owner_guard_wait_open() {
+  local fifo
+  fifo=$(umask 077; mktemp -u "$REG/.owner-guard-wait.XXXXXX") || return 1
+  mkfifo -m 600 "$fifo" 2>/dev/null || return 1
+  if ! exec 9<>"$fifo"; then
+    rm -f -- "$fifo"
+    return 1
+  fi
+  rm -f -- "$fifo"
+  OWNER_GUARD_WAIT_READY=1
+}
+
+owner_guard_wait() {  # <seconds>
+  local _ status=0
+  if [ "${OWNER_GUARD_WAIT_READY:-0}" = 1 ]; then
+    IFS= read -r -t "$1" -u 9 _ 2>/dev/null || status=$?
+    [ "$status" -gt 128 ] && return 0
+    exec 9<&- 2>/dev/null || true
+    OWNER_GUARD_WAIT_READY=0
+  fi
+  sleep "$1"
+}
+
 cmd_owner_watchdog() {  # <source-id> <runner-pid> <runner-identity> <ready-file> <state-device> <state-inode>
   local id=${1-} pid=${2-} identity=${3-} ready=${4-} state_device=${5-} state_inode=${6-}
   local lease tick half misses=0 pid_state state_identity current_device current_inode
+  OWNER_GUARD_WAIT_READY=0
   [ "$#" -eq 6 ] || usage
   fm_procevent_source_id_valid "$id" || die "source id must be path-safe: $id"
   case "$pid" in ''|*[!0-9]*) die "runner pid must be a positive integer: $pid" ;; esac
@@ -1705,10 +1736,11 @@ cmd_owner_watchdog() {  # <source-id> <runner-pid> <runner-identity> <ready-file
     || die "owning state root identity changed before owner guard initialization"
   fm_procevent_owner_alive "$STATE" "$lease" \
     || die "owning home lease is not fresh at owner guard initialization"
+  owner_guard_wait_open || true
   printf 'ready\n' > "$ready" || die "cannot confirm owner guard initialization"
   trap - EXIT
   while :; do
-    sleep "$half"
+    owner_guard_wait "$half"
     fm_procevent_pid_state "$pid" "$identity"
     pid_state=$?
     case "$pid_state" in
