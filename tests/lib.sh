@@ -88,7 +88,8 @@ unset FM_TASK_ID
 # belongs to the server at ... not session 'default'`, or recorded a real
 # workspace's pane path as a fixture worktree,
 # while the same suites passed in CI. bin/fm-test-run.sh already clears the
-# overrides and FM_BACKEND per worker; this covers a direct run and the herdr
+# overrides and FM_BACKEND for every suite it runs (its header owns the list);
+# this covers a direct run and the herdr
 # identity, so every suite that sources this library starts from the environment
 # CI gives it. A case that deliberately exercises a launcher identity, a backend,
 # or a home/state override exports its own value after this point (or inside its

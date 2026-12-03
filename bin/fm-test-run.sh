@@ -119,6 +119,13 @@
 #   the live-harness-optin family, or named *-live-e2e.test.sh, keeps the
 #   caller's CLAUDE_CONFIG_DIR because it drives the real signed-in Claude.
 #
+# Home isolation:
+#   No executed script inherits the caller's FM_HOME, FM_STATE_OVERRIDE,
+#   FM_DATA_OVERRIDE, FM_ROOT_OVERRIDE, FM_PROJECTS_OVERRIDE, FM_CONFIG_OVERRIDE,
+#   FM_BACKEND or CLAUDE_ENV_FILE, whether it runs serially or as a concurrent
+#   worker. A live guard, as above, keeps the caller's FM_CONFIG_OVERRIDE, which
+#   names the home whose credentials it reads.
+#
 # Placement refusal:
 #   A task worker is assigned an isolated worktree, and that placement is
 #   checked only when its task starts. When FM_TASK_ID marks such a worker and
@@ -2821,8 +2828,17 @@ run_script_bounded() {  # <script> <out> <stream> <id>
   # the caller's store. Declared local like the git variables above, so the
   # runner's own environment is left as the caller had it.
   local CLAUDE_CONFIG_DIR=${CLAUDE_CONFIG_DIR-}
+  # The runner cleared the caller's config override with the rest of its home
+  # (see the scrub before the run). A live guard reads its credential through
+  # it, so a live guard alone gets the caller's back, for this call only.
+  local FM_CONFIG_OVERRIDE
   case "$(family_for_basename "${script##*/}")/${script##*/}" in
-    live-harness-optin/*|*-live-e2e.test.sh) ;;
+    live-harness-optin/*|*-live-e2e.test.sh)
+      if [ -n "$CALLER_CONFIG_OVERRIDE_SET" ]; then
+        FM_CONFIG_OVERRIDE=$CALLER_CONFIG_OVERRIDE
+        export FM_CONFIG_OVERRIDE
+      fi
+      ;;
     *)
       CLAUDE_CONFIG_DIR=$RUN_TMP/claude-config/$id
       mkdir -p "$CLAUDE_CONFIG_DIR" || return
@@ -2885,6 +2901,15 @@ run_one_serial() {
   fi
   record_script_result "$script" "$rc" "$duration" "$out" "$end_iso"
 }
+
+# Every suite starts from the environment CI gives it, whichever path runs it:
+# no caller's home, home overrides, backend, or Claude env file. One scrub here
+# covers a serial run, every concurrent worker, and the serial tail.
+# run_script_bounded hands a live guard the caller's config override back.
+CALLER_CONFIG_OVERRIDE=${FM_CONFIG_OVERRIDE-}
+CALLER_CONFIG_OVERRIDE_SET=${FM_CONFIG_OVERRIDE+1}
+unset FM_HOME FM_STATE_OVERRIDE FM_DATA_OVERRIDE FM_ROOT_OVERRIDE \
+  FM_PROJECTS_OVERRIDE FM_CONFIG_OVERRIDE FM_BACKEND CLAUDE_ENV_FILE
 
 if [ "$JOBS" -eq 1 ]; then
   for script in "${SCRIPTS[@]}"; do
@@ -2990,8 +3015,6 @@ else
       set +e
       export TMPDIR="$work/tmp"
       export TMP="$work/tmp"
-      unset FM_HOME FM_STATE_OVERRIDE FM_DATA_OVERRIDE FM_ROOT_OVERRIDE \
-        FM_PROJECTS_OVERRIDE FM_CONFIG_OVERRIDE FM_BACKEND CLAUDE_ENV_FILE 2>/dev/null || true
       cd "$ROOT" || exit 1
       begin_ms=$(now_ms)
       set +e
