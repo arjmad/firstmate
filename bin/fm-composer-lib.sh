@@ -47,6 +47,9 @@
 #               `cortex` then proves it, as cortex=1 does. Other callers
 #               never see this sentinel for a titled box.
 #   rows=<n>    the capture's bounded row count (informational).
+#   rowbreaks=1 fm_composer_extract_selected_content puts a line break
+#               between composer rows instead of one space, for the Claude
+#               payload proof with kept newlines.
 #
 # THE STRICT BLANK-ROW RULE (captain decision blank-row-injection-posture,
 # 2026-08-09): a blank or otherwise unidentified input row with no positive
@@ -2236,10 +2239,11 @@ _fm_composer_select_cursorless() {  # <plain-screen> <screen> <styled>
 
 fm_composer_extract_selected_content() {  # <caps> <screen>
   local caps=$1 screen=$2 styled=0 kv plain row raw content glyph joined='' footer_re prompt_row=-1
-  local leading_blank=1 placeholder_position=0 prompt_is_shell=0 cwd_start
+  local leading_blank=1 placeholder_position=0 prompt_is_shell=0 cwd_start sep=' '
   footer_re=${FM_COMPOSER_LEFTBAR_FOOTER_RE:-$FM_COMPOSER_LEFTBAR_FOOTER_RE_DEFAULT}
   while IFS= read -r kv; do
     [ "$kv" = styled=1 ] && styled=1
+    [ "$kv" = rowbreaks=1 ] && sep=$'\n'
   done <<EOF
 $caps
 EOF
@@ -2314,10 +2318,10 @@ EOF
       row=$((row + 1))
       continue
     fi
-    joined="${joined}${joined:+ }$content"
+    joined="${joined}${joined:+$sep}$content"
     row=$((row + 1))
   done
-  printf '%s\n' "$joined" | LC_ALL=C awk '{$1=$1; printf "%s", $0}'
+  printf '%s\n' "$joined" | LC_ALL=C awk '{$1=$1; printf "%s%s", (NR > 1 ? "\n" : ""), $0}'
 }
 
 # fm_composer_blocking_dialog: name a screen whose next Enter would answer it.
@@ -2618,9 +2622,10 @@ fm_composer_queued_enter_verdict() {  # <composer-state> <busy|idle|unknown>
 # drawn as a space: Claude does not draw a typed tab, tmux with `extended-keys
 # on` types newlines Claude does not insert, and no capture rules the rest out.
 # <newlines> `kept` is for a send that cannot lose a line break (the tmux
-# submit pastes multi-line text): each line break of <text> must then show as a
-# space too, and the placeholders' lines must add up to them, so lines that
-# arrived glued are refused.
+# submit pastes multi-line text), with <after> read one composer row per line
+# (`rowbreaks=1`): each line of a multi-line <text> must then fill whole rows
+# (_fm_composer_payload_rows_shown), and the placeholders' lines must add up to
+# its line breaks, so lines that arrived glued are refused.
 # U+2063, the invisible mark that starts operational inputs and separates the
 # from-firstmate label, is ignored on both sides: Claude's composer read-back on
 # Herdr never shows it, and it carries no instruction text.
@@ -2636,9 +2641,13 @@ fm_composer_queued_enter_verdict() {  # <composer-state> <busy|idle|unknown>
 # docs/verification/runtime-backends.md "Claude payload wrap and paste shapes".
 FM_COMPOSER_CLAUDE_PASTE_MIN=801
 fm_composer_payload_shown() {  # <text> <after> [newlines]
-  local text=$1 after=$2 newlines=${3:-} literal space word piece breaks units shown_breaks=0 plain=0 i=0
+  local text=$1 after=$2 newlines=${3:-} literal space word piece breaks units shown_breaks=0 plain=0 i=0 rows=0
   local -a words pieces
-  [ "$newlines" != kept ] || text=${text//$'\n'/ }
+  if [ "$newlines" = kept ] && [[ $text == *$'\n'* ]]; then
+    _fm_composer_payload_rows_shown "$text" "$after" && return 0
+    rows=1
+  fi
+  after=${after//$'\n'/ }
   for space in "${FM_COMPOSER_UNICODE_SPACES[@]}" $'\t' $'\r' $'\n' $'\v' $'\f' $'\xE2\x81\xA3'; do
     text=${text//"$space"/}
   done
@@ -2647,6 +2656,7 @@ fm_composer_payload_shown() {  # <text> <after> [newlines]
   literal=${after//[$' \t\r\n\v\f']/}
   [ -n "${text// /}" ] && [ -n "$literal" ] || return 1
   if [ "$literal" = "${text// /}" ]; then
+    [ "$rows" = 0 ] || return 1
     IFS=$' \n' read -r -d '' -a words <<< "$text" || true
     IFS=$' \n' read -r -d '' -a pieces <<< "${after//[$'\t\r\v\f']/ }" || true
     for word in "${words[@]}"; do
@@ -2672,6 +2682,44 @@ fm_composer_payload_shown() {  # <text> <after> [newlines]
   fm_composer_payload_size_vars "$1" breaks units
   [ "$shown_breaks" -eq "$breaks" ] || { [ "$newlines" != kept ] && [ "$shown_breaks" -eq 0 ]; } || return 1
   [ "$units" -ge $((plain * FM_COMPOSER_CLAUDE_PASTE_MIN)) ]
+}
+
+# _fm_composer_payload_rows_shown: 0 when each line of <text> fills whole rows
+# of <rows>, a composer read with one row per line, in order: a line that wraps
+# fills several rows, and no row holds the end of one line and the start of the
+# next. Blank lines and blank rows are skipped, as the read skips blank rows.
+_fm_composer_payload_rows_shown() {  # <text> <rows>
+  local line seg want have i=0
+  local -a lines rowv
+  mapfile -t lines <<< "${1//$'\r\n'/$'\n'}"
+  mapfile -t rowv <<< "$2"
+  for line in "${lines[@]}"; do
+    _fm_composer_letters_var want "$line"
+    [ -n "$want" ] || continue
+    seg='' have=''
+    while [ "${#have}" -lt "${#want}" ]; do
+      [ "$i" -lt "${#rowv[@]}" ] || return 1
+      seg+="${seg:+ }${rowv[i]}"
+      i=$((i + 1))
+      _fm_composer_letters_var have "$seg"
+    done
+    fm_composer_payload_shown "$line" "$seg" || return 1
+  done
+  while [ "$i" -lt "${#rowv[@]}" ]; do
+    _fm_composer_letters_var have "${rowv[i]}"
+    [ -z "$have" ] || return 1
+    i=$((i + 1))
+  done
+}
+
+# _fm_composer_letters_var: <text> without the whitespace and U+2063 the
+# payload proof ignores, into <out-varname>.
+_fm_composer_letters_var() {  # <out-varname> <text>
+  local __fml=$2 __fms
+  for __fms in "${FM_COMPOSER_UNICODE_SPACES[@]}" $'\xE2\x81\xA3'; do
+    __fml=${__fml//"$__fms"/}
+  done
+  printf -v "$1" '%s' "${__fml//[$' \t\r\n\v\f']/}"
 }
 
 # fm_composer_payload_size_vars: <text>'s line breaks (a CRLF is one) and its

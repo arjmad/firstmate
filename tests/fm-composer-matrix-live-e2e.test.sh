@@ -189,7 +189,7 @@ check_claude_payload_shapes() {  # <version> <target>
       many-lines) text=$(printf 'steer line %02d with enough words to be a real instruction\n' $(seq 1 42)) ;;
     esac
     fm_tmux_type_text "$target" "$text" 1
-    if ! fm_composer_await_payload fm_tmux_composer_content "$target" "$text" kept; then
+    if ! fm_composer_await_payload fm_tmux_composer_rows "$target" "$text" kept; then
       content=$(fm_tmux_composer_content "$target") || content='(unreadable)'
       FAILED=1
       printf "not ok - claude (%s): a typed %s payload was not proven, composer '%s'\n" "$version" "$name" "$content" >&2
@@ -199,7 +199,7 @@ check_claude_payload_shapes() {  # <version> <target>
     case "$name" in
       long-line) [[ $content == '[Pasted text #'*']' ]] ;;
       many-lines) [[ $content == '[Pasted text #'*' +41 lines]' ]] ;;
-      few-lines) [[ $content == *'words line 02'*'this; line 03 end' ]] ;;
+      few-lines) [ "$(fm_tmux_composer_rows "$target")" = "$text" ] ;;
       hard-wrap) [[ $content == *'a a'* ]] ;;
       *) [[ $content == *' end' ]] ;;
     esac || {
@@ -207,10 +207,12 @@ check_claude_payload_shapes() {  # <version> <target>
       printf "not ok - claude (%s): a typed %s payload did not render its shape, composer '%s'\n" "$version" "$name" "$content" >&2
       return 0
     }
-    # A composer that lost its first space, or a placeholder for a short text.
+    # A composer that lost its first space, a placeholder for a short text, or
+    # the lines read as one row.
     case "$name" in
-      *-wrap) ! fm_composer_payload_shown "$text" "${content/ /}" kept ;;
-      *) ! fm_composer_payload_shown 'git checkout topic' "$content" kept ;;
+      *-wrap) ! fm_composer_payload_shown "$text" "${content/ /}" ;;
+      few-lines) ! fm_composer_payload_shown "$text" "$content" kept ;;  # the rows on one row
+      *) ! fm_composer_payload_shown 'git checkout topic' "$content" ;;
     esac || {
       FAILED=1
       printf "not ok - claude (%s): a %s composer proved another payload, '%s'\n" "$version" "$name" "$content" >&2
@@ -227,8 +229,9 @@ check_claude_payload_shapes() {  # <version> <target>
       text=$'line 01 some words\nline 02 more words\nline 03 end'
       tmux send-keys -t "$target" -l "$text"
       sleep 1
-      content=$(fm_tmux_composer_content "$target") || content='(unreadable)'
-      if [ "$content" != "${text//$'\n'/}" ] || fm_composer_payload_shown "$text" "$content" kept; then
+      content=$(fm_tmux_composer_rows "$target") || content='(unreadable)'
+      if [ "$content" != "$text" ] \
+        && { [ "$content" != "${text//$'\n'/}" ] || fm_composer_payload_shown "$text" "$content" kept; }; then
         FAILED=1
         printf "not ok - claude (%s, %s): send-keys -l must glue the lines and the proof must refuse them, composer '%s'\n" \
           "$version" "$key_mode" "$content" >&2
@@ -236,10 +239,14 @@ check_claude_payload_shapes() {  # <version> <target>
       fi
       fm_composer_clear fm_tmux_send_key fm_tmux_composer_content "$target" "$text" || {
         FAILED=1
-        printf 'not ok - claude (%s): the shared clear did not empty the glued lines\n' "$version" >&2
+        printf 'not ok - claude (%s): the shared clear did not empty the typed lines\n' "$version" >&2
         return 0
       }
-      pass "claude ($version, $key_mode): send-keys -l glues typed lines and the proof refuses them"
+      if [ "$content" = "$text" ]; then
+        note "claude ($version, $key_mode): $(tmux -V) kept the newlines send-keys -l typed; the glued read is not shown here"
+      else
+        pass "claude ($version, $key_mode): send-keys -l glues typed lines and the proof refuses them"
+      fi
       ;;
   esac
   pass "claude ($version, key mode ${key_mode:-unknown}): soft-wrapped, hard-wrapped, multi-line and pasted payloads are proven, and prove no other"

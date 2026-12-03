@@ -2089,7 +2089,7 @@ Live guard: `FM_COMPOSER_MATRIX_LIVE=1 tests/fm-composer-matrix-live-e2e.test.sh
 Measured 2026-12-03 on Linux (Omarchy) against Claude Code 2.1.333 on tmux 3.7c at 80 columns, in isolated servers with `extended-keys` on (`extended-keys-format csi-u`) and off, with a throwaway Claude config and no login.
 Claude asks tmux for extended keys (`#{pane_key_mode}` reads `Ext 2`) when its environment has `TERM_PROGRAM=tmux`, which tmux sets in every pane, and the server has `extended-keys on`; without that variable the pane stays `VT10x` and nothing is lost.
 In that mode tmux drops every newline `send-keys -l` types: a byte recorder in the pane received `ab` for `a<newline>b`, while the named key `C-j` arrived as `ESC[106;5u`.
-So the tmux submit sends a Claude pane's multi-line text as one bracketed paste (`load-buffer`, then `paste-buffer -p -r`), and its payload proof runs with newlines `kept`.
+So the tmux submit sends a Claude pane's multi-line text as one bracketed paste (`load-buffer`, then `paste-buffer -p -r`), and its payload proof runs with newlines `kept` on a read with one line per composer row, so each line must fill whole rows.
 Each payload below was sent fresh into an empty composer, with the same composer read in both settings:
 
 | Sent | `send-keys -l`, extended keys on | Bracketed paste, either setting |

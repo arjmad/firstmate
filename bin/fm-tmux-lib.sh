@@ -334,7 +334,7 @@ fm_tmux_submit_enter_core() {  # <target> <retries> <enter-sleep> [baseline-idle
       return 0
     fi
     if [ -n "$claude_text" ]; then
-      state=$(fm_composer_claude_after_enter fm_tmux_composer_content "$target" "$claude_text" kept)
+      state=$(fm_composer_claude_after_enter fm_tmux_composer_rows "$target" "$claude_text" kept)
       [ "$state" = pending ] || { printf '%s' "$state"; return 0; }
     fi
     case "$state" in
@@ -411,6 +411,15 @@ fm_tmux_composer_content() {  # <target>
     "$(printf 'styled=1\ncursor=0\nidentity=0')" "$cap"
 }
 
+# fm_tmux_composer_rows: the same read with one line per composer row, for
+# the payload proof with kept newlines, which needs to see where rows end.
+fm_tmux_composer_rows() {  # <target>
+  local cap
+  cap=$(fm_tmux_composer_capture "$1") && [ -n "$cap" ] || return 1
+  FM_COMPOSER_GHOST_LUMA_MAX=0 fm_composer_extract_selected_content \
+    "$(printf 'styled=1\ncursor=0\nidentity=0\nrowbreaks=1')" "$cap"
+}
+
 fm_tmux_send_key() {  # <target> <key>
   tmux send-keys -t "$1" "$2" 2>/dev/null
 }
@@ -465,7 +474,7 @@ fm_tmux_submit_core() {  # <target> <text> <retries> <enter-sleep> <settle>
   fi
   sleep "$settle"
   # The send keeps every line break, so lines that still arrive glued refuse.
-  if [ -n "$claude_text" ] && ! fm_composer_await_payload fm_tmux_composer_content "$target" "$text" kept; then
+  if [ -n "$claude_text" ] && ! fm_composer_await_payload fm_tmux_composer_rows "$target" "$text" kept; then
     if fm_composer_clear fm_tmux_send_key fm_tmux_composer_content "$target" "$text"; then
       printf 'send-failed'
     else
