@@ -151,8 +151,8 @@ write_github_workflow_runs() {
 # Args: id run_number conclusion started [jq edit of the object]
 workflow_run() {
   jq -nc --argjson id "$1" --argjson number "$2" --arg conclusion "$3" --arg started "$4" \
-    '{id: $id, run_number: $number, workflow_id: 7, event: "pull_request", head_branch: "fm/task",
-      head_repository: {id: 11}, head_sha: "'"$(printf 'ab%.0s' {1..20})"'", status: "completed",
+    '{id: $id, run_number: $number, workflow_id: 7, event: "pull_request",
+      pull_requests: [{number: 90}], head_sha: "'"$(printf 'ab%.0s' {1..20})"'", status: "completed",
       conclusion: $conclusion, run_started_at: $started} | '"${5:-.}"
 }
 
@@ -5260,8 +5260,10 @@ the newer run was all skipped||.conclusion = "skipped"|
 the newer run is still running||.status = "in_progress"|
 another workflow passed||.workflow_id = 8|
 another event's run passed||.event = "workflow_dispatch"|
-another branch's run passed||.head_branch = "fm/other"|
-another repository's run passed||.head_repository.id = 12|
+another pull request's run passed||.pull_requests = [{number: 91}]|
+the green run lists two pull requests||.pull_requests += [{number: 91}]|
+the green run lists no pull request||.pull_requests = []|
+the cancelled run lists another pull request|.pull_requests = [{number: 91}]||
 another head's run passed||.head_sha = "cd"|
 the green run is older||.run_number = 10|
 the cancelled run was rerun after the green one|.run_started_at = "2026-01-01T00:09:00Z"||
@@ -5274,8 +5276,30 @@ the roll-up was skipped|||200 SKIPPED
 the check failed rather than being cancelled|||200 SUCCESS FAILURE
 the check belongs to no listed run|||200 SUCCESS CANCELLED 101
 CASES
-  [ "$n" -eq 19 ] || fail "expected 19 refused cases, ran $n"
+  [ "$n" -eq 21 ] || fail "expected 21 refused cases, ran $n"
   pass "fm-pr-merge keeps a cancelled run red without a newer green run of its workflow at the same head ($n cases)"
+}
+
+test_required_check_only_a_dropped_run_reported_counts_as_missing() {
+  local case_dir rc
+  case_dir=$(make_case github-cancelled-run-required)
+  write_superseded_cancellation "$case_dir"
+  jq -c --argjson c "$(workflow_check 100 validate COMPLETED CANCELLED 2026-01-01T00:08:02Z)" '.statusCheckRollup += [$c]' \
+    "$case_dir/github-view.json" > "$case_dir/view.tmp" && mv "$case_dir/view.tmp" "$case_dir/github-view.json"
+  write_github_required "$case_dir" classic:validate
+  write_github_workflow_runs "$case_dir" \
+    "$(workflow_run 200 12 success 2026-01-01T00:08:05Z)" \
+    "$(workflow_run 100 11 cancelled 2026-01-01T00:08:00Z)"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/90 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "a required check only the cancelled run reported must refuse"
+  assert_grep "required check 'validate' has not reported" "$case_dir/stderr" \
+    "the required check the newer run never published was not named"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "gh pr merge ran without a required check"
+  pass "fm-pr-merge counts a required check only a set-aside run reported as never reported"
 }
 
 # A re-run that has not finished proves nothing, so it can neither be superseded
@@ -7401,6 +7425,7 @@ test_late_finishing_old_success_does_not_hide_current_failure
 test_late_finishing_old_cancellation_is_superseded
 test_cancelled_run_is_superseded_by_a_newer_green_run
 test_cancelled_run_stays_red_without_a_newer_green_run
+test_required_check_only_a_dropped_run_reported_counts_as_missing
 test_unfinished_rerun_keeps_a_check_red
 test_supersession_never_crosses_check_names
 test_undated_runs_never_supersede

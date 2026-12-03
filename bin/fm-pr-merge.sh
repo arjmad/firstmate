@@ -1585,13 +1585,15 @@ github_checks_not_green() {
 #   - the check run is COMPLETED and CANCELLED, and its link names R in this
 #     repository;
 #   - R completed and concluded cancelled;
-#   - S has R's workflow, event, head branch, and head repository, a higher run
-#     number, and a strictly later start of its current attempt, so a rerun of R
-#     after S is never dropped;
+#   - GitHub lists this pull request, and no other, for R and for S, so a run
+#     against another base never counts (a fork's run, which lists none, neither);
+#   - S has R's workflow and event, a higher run number, and a strictly later
+#     start of its current attempt, so a rerun of R after S is never dropped;
 #   - S completed and concluded success, and a FM_PR_GITHUB_FULL_SUITE check run
 #     linked to S is COMPLETED with SUCCESS, so a run that skipped its jobs (a
 #     draft's, or an unrelated label's) never counts.
-# Any other check, such as a failure R reported before it was cancelled, stays.
+# Any other check, such as a failure R reported before it was cancelled, stays,
+# and a required check only R reported then counts as never reported.
 # Runs that cannot be read drop nothing, so the cancelled check still refuses.
 FM_PR_GITHUB_FULL_SUITE='Full suite'
 FM_PR_GITHUB_CHECKS_JSON=
@@ -1602,7 +1604,7 @@ github_drop_superseded_cancellations() {  # <json> <head>
     .__typename == "CheckRun" and .status == "COMPLETED" and .conclusion == "CANCELLED")' >/dev/null 2>&1 || return 0
   runs=$(gh api --paginate "repos/$PR_OWNER/$PR_REPO/actions/runs?head_sha=$head&per_page=100" 2>/dev/null) || return 0
   result=$(printf '%s' "$json" | jq -c --arg head "$head" --arg suite "$FM_PR_GITHUB_FULL_SUITE" \
-    --arg prefix "https://$PR_HOST/$PR_OWNER/$PR_REPO/actions/runs/" --slurpfile pages <(printf '%s' "$runs") '
+    --argjson number "$PR_NUMBER" --arg prefix "https://$PR_HOST/$PR_OWNER/$PR_REPO/actions/runs/" --slurpfile pages <(printf '%s' "$runs") '
     . as $pr | ($prefix | ascii_downcase) as $prefix
     | def run_id:
         (.detailsUrl // "" | tostring | ascii_downcase)
@@ -1614,12 +1616,11 @@ github_drop_superseded_cancellations() {  # <json> <head>
         .run_started_at
         | select(type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"));
       def same_source($r):
-        .workflow_id == $r.workflow_id and .event == $r.event
-        and .head_branch == $r.head_branch and .head_repository.id == $r.head_repository.id;
+        .workflow_id == $r.workflow_id and .event == $r.event;
     [$pages[].workflow_runs[]
       | select(.head_sha == $head and .status == "completed"
-          and ([.id, .run_number, .workflow_id, .head_repository.id] | all(type == "number"))
-          and ([.event, .head_branch] | all(type == "string")))] as $runs
+          and ([.id, .run_number, .workflow_id] | all(type == "number")) and (.event | type) == "string"
+          and [.pull_requests[]?.number] == [$number])] as $runs
     | [$pr.statusCheckRollup[]
         | select(.__typename == "CheckRun" and .name == $suite and .status == "COMPLETED" and .conclusion == "SUCCESS")
         | run_id] as $passed
@@ -1799,7 +1800,7 @@ EOF
 "
   fi
   producers=$FM_PR_GITHUB_PRODUCERS
-  if ! missing=$(github_required_checks_missing "$json" "$FM_PR_GITHUB_REQUIRED" "$producers"); then
+  if ! missing=$(github_required_checks_missing "$FM_PR_GITHUB_CHECKS_JSON" "$FM_PR_GITHUB_REQUIRED" "$producers"); then
     FM_PR_GITHUB_OTHER_REFUSAL=true
     refusals="$refusals  - the GitHub pull request check rollup could not be read
 "
