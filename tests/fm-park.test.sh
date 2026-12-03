@@ -585,7 +585,8 @@ test_hung_pending_check_ends_within_the_tick() {
 
 # The tick's glob lists lane-2.review-park before lane.review-park in every
 # collation, while the id lane-2 sorts after lane, so a resume that trusts the
-# glob order would start each tick at the hung lane-2 again.
+# glob order would start each tick at the hung lane-2 again. A last tick that
+# ran out of time at lane-2 makes the next one start at the hung lane.
 test_hung_lane_cannot_starve_the_lane_beside_it() {
   local w
   w=$(make_world park-pending-starve "$GH_URL")
@@ -596,8 +597,10 @@ test_hung_lane_cannot_starve_the_lane_beside_it() {
   mv "$w/fakebin/tmux" "$w/tmux.real"
   printf '#!/usr/bin/env bash\ncase "$*" in *fmhang*) sleep 30 ;; esac\nexec "%s/tmux.real" "$@"\n' "$w" > "$w/fakebin/tmux"
   chmod +x "$w/fakebin/tmux"
+  printf 'lane-2\n' > "$w/state/.review-park-tick-next"
   # Parked lanes get half of each tick: lane's quick check must fit in that half under load.
   FM_PARK_TICK_SECS=4 run_park "$w" tick >/dev/null 2>&1
+  grep -qx 'pending=1' "$w/state/lane.review-park" || fail "starve: the first tick did not start at the hung lane"
   FM_PARK_TICK_SECS=4 run_park "$w" tick >/dev/null 2>&1
   grep -qx 'pending=1' "$w/state/lane-2.review-park" || fail "starve: the hung lane's pending record settled"
   ! grep -q '^pending=' "$w/state/lane.review-park" \

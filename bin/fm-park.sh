@@ -882,15 +882,14 @@ settle_pending() {  # <id>
 # glob order of their record files, which can differ from the id order
 # (lane-2.meta globs before lane.meta), so a saved lane would not come first.
 visit_lanes() {  # <cursor> <visit> <id>...
-  local cursor=$1 visit=$2 start id key seen=1
+  local cursor=$1 visit=$2 start id
   local -a first=() rest=()
   shift 2
   start=$(cat "$cursor" 2>/dev/null || true)
-  fm_pr_task_id_valid "$start" && seen=0 || start=
-  # The saved lane's own line (key 0) sorts just before that lane's (key 1).
-  [ "$#" -eq 0 ] || while read -r id key; do
-    if [ "$key" = 0 ]; then seen=1; elif [ "$seen" = 1 ]; then first+=("$id"); else rest+=("$id"); fi
-  done < <({ printf '%s 1\n' "$@"; [ -z "$start" ] || printf '%s 0\n' "$start"; } | LC_ALL=C sort)
+  # [ \< ] compares bytes as LC_ALL=C sort does; [[ < ]] would follow the locale.
+  [ "$#" -eq 0 ] || while read -r id; do
+    if [ "$id" \< "$start" ]; then rest+=("$id"); else first+=("$id"); fi
+  done < <(printf '%s\n' "$@" | LC_ALL=C sort)
   for id in ${first[@]+"${first[@]}"} ${rest[@]+"${rest[@]}"}; do
     if [ "$(date +%s)" -ge "$DEADLINE" ]; then
       printf '%s\n' "$id" > "$cursor"
