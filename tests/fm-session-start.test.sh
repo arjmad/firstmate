@@ -123,7 +123,8 @@ SH
 # or done rows. FM_FAKE_TASKS_AXI_READY sizes the ready set so the queued bound
 # can be driven past its limit. The held group carries hold_until when it is
 # asked for, as tasks-axi does, and FM_FAKE_TASKS_AXI_HELD_ROWS names a file of
-# held rows (hold_until last) to answer with instead of the default one.
+# held rows (hold_until last) to answer with instead of the default one, as
+# FM_FAKE_TASKS_AXI_BLOCKED_ROWS does for blocked rows.
 make_fake_tasks_axi_compact() {
   local fakebin=$1
   cat > "$fakebin/tasks-axi" <<'SH'
@@ -215,8 +216,14 @@ case "${1:-}" in
         printf '%s\n' '  held-queued,queued,ship,firstmate,Held queued work,none,captain,captain choice pending'
         ;;
       *'--state queued'*'--blocked'*)
-        task_header 1
-        printf '%s\n' '  blocked-followup,queued,scout,firstmate,Follow compact startup,compact-startup,"-","-"'
+        rows=${FM_FAKE_TASKS_AXI_BLOCKED_ROWS:-}
+        if [ -n "$rows" ]; then
+          task_header "$(grep -c . "$rows")"
+          cat "$rows"
+        else
+          task_header 1
+          printf '%s\n' '  blocked-followup,queued,scout,firstmate,Follow compact startup,compact-startup,"-","-"'
+        fi
         ;;
       *)
         printf '%s\n' 'startup recovery must not request an unfiltered whole-backlog listing' >&2
@@ -2380,6 +2387,50 @@ counted held rows, by group (bin/fm-tasks-axi.sh list --state held --fields bloc
   pass "held rows print in full only as live captain calls or when due or back within 2 days, and the rest are counted per group"
 }
 
+# Linux caps one environment string at 128 KiB, so row facts or listed ids past
+# that size must not travel to awk as one variable.
+test_backlog_listing_survives_facts_past_the_environment_limit() {
+  local rec root home fakebin out rows blocked near
+  rec=$(new_world backlog-large-facts)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_tasks_axi_compact "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  write_long_body_backlog "$home/data/backlog.md"
+  near=$(date_in_days 2)
+  rows="$home/held-rows"
+  blocked="$home/blocked-rows"
+  {
+    printf '  due-soon,queued,ship,firstmate,Due soon,none,future,later,%s\n' "$(date_in_days 40)"
+    printf '  bulk-blocked-item-number-4000,queued,ship,firstmate,Bulk blocked,compact-startup,future,later,"-"\n'
+  } > "$rows"
+  awk 'BEGIN { for (i = 1; i <= 5000; i++) printf "  bulk-blocked-item-number-%d,queued,ship,firstmate,Bulk blocked,compact-startup,\"-\",\"-\"\n", i }' > "$blocked"
+  {
+    awk 'BEGIN { for (i = 1; i <= 5000; i++) printf "- [ ] bulk-item-%d - Bulk (repo: firstmate) (kind: ship) (since 2026-07-15)\n", i }'
+    printf -- '- [ ] ready-2 - Ready item 2 (repo: firstmate) (kind: ship)\n  Due: %s\n' "$near"
+    printf -- '- [ ] due-soon - Due soon (repo: firstmate) (kind: ship) (hold: later)\n  Due: %s\n' "$near"
+  } >> "$home/data/backlog.md"
+
+  out=$(FM_FAKE_TASKS_AXI_READY=2 FM_FAKE_TASKS_AXI_HELD_ROWS="$rows" \
+    run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_contains "$out" "ready[2]{id,kind,repo,due,back}:
+  ready-2,ship,firstmate,$near,-" \
+    "row facts past 128 KiB dropped the ready listing or its due date"
+  assert_contains "$out" "  due-soon,queued,ship,firstmate,Due soon,none,future,later," \
+    "row facts past 128 KiB dropped the held listing or its due date"
+  assert_not_contains "$out" "Argument list too long" "row facts past 128 KiB failed an exec"
+  assert_not_contains "$out" "  bulk-item-" "the row facts leaked into the listing"
+
+  out=$(FM_FAKE_TASKS_AXI_HELD_ROWS="$rows" FM_FAKE_TASKS_AXI_BLOCKED_ROWS="$blocked" \
+    run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_contains "$out" "(2 held: 1 above - live captain calls and rows due or back within 2 days; 1 listed under in flight or blocked queued; 0 counted below)" \
+    "listed ids past 128 KiB dropped the held listing"
+
+  pass "the startup backlog listing keeps its ready and held groups when row facts or listed ids pass the environment limit"
+}
+
 # The bound may only ever cut the dispatchable-now listing, and whatever it cuts
 # must be disclosed with an exact count and the command that shows the rest.
 test_backlog_queued_bound_discloses_its_remainder() {
@@ -3796,6 +3847,7 @@ test_session_start_seeds_the_outcome_display_tail_while_away
 test_backlog_compact_tasks_axi_omits_bodies_and_keeps_metadata
 test_backlog_queued_bound_discloses_its_remainder
 test_backlog_held_rows_show_live_calls_and_near_dates_and_count_the_rest
+test_backlog_listing_survives_facts_past_the_environment_limit
 test_backlog_compact_manual_backend_skips_indented_bodies
 test_backlog_compact_tasks_axi_unavailable_uses_manual_fallback
 test_fleet_digest_empty_fleet
