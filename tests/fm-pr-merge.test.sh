@@ -132,6 +132,30 @@ check_run() {
     "$name" "$status" "$conclusion_json" "$started_json" "$completed_json"
 }
 
+# One CheckRun a workflow run published, linked to that run the way GitHub
+# reports it. Args: run_id, then check_run's own arguments.
+workflow_check() {
+  local run=$1
+  shift
+  check_run "$@" | jq -c --arg u "https://github.com/example/repo/actions/runs/$run/job/${run}01" '.detailsUrl = $u'
+}
+
+# The workflow runs GitHub lists at the head. Args: case_dir <run-json>...
+write_github_workflow_runs() {
+  local case_dir=$1
+  shift
+  printf '%s\n' "$@" | jq -sc '{total_count: length, workflow_runs: .}' > "$case_dir/github-workflow-runs.json"
+}
+
+# One workflow run as the REST API reports it.
+# Args: id run_number conclusion started [jq edit of the object]
+workflow_run() {
+  jq -nc --argjson id "$1" --argjson number "$2" --arg conclusion "$3" --arg started "$4" \
+    '{id: $id, run_number: $number, workflow_id: 7, event: "pull_request", head_branch: "fm/task",
+      head_repository: {id: 11}, head_sha: "'"$(printf 'ab%.0s' {1..20})"'", status: "completed",
+      conclusion: $conclusion, run_started_at: $started} | '"${5:-.}"
+}
+
 status_context() {
   local name=$1 state=$2
   printf '{"__typename":"StatusContext","context":"%s","state":"%s"}' "$name" "$state"
@@ -552,6 +576,11 @@ case "${1:-} ${2:-}" in
         esac
         cat "$FM_TEST_GH_RUNS"
         exit $?
+        ;;
+      *" repos/"*"/actions/runs?head_sha=$(cat "$FM_TEST_GH_HEAD")&"*)
+        [ -f "$fixtures/github-workflow-runs.json" ] || exit 1
+        cat "$fixtures/github-workflow-runs.json"
+        exit 0
         ;;
       *" repos/"*"/compare/"*"&page="*)
         # The upstream-sync read (github_side_merges), paged and with its own
@@ -5166,6 +5195,89 @@ test_late_finishing_old_cancellation_is_superseded() {
   pass "fm-pr-merge supersedes an old cancellation that finishes last"
 }
 
+# The job names of the head a label run superseded 5 s after the ready run: the
+# cancelled run never expanded them, and a draft run skipped them earlier under
+# the same text (https://github.com/arjmad/firstmate/pull/362).
+UNEXPANDED_LINT="\${{ github.event.pull_request.draft && 'Not run for draft - ' || '' }}Lint \${{ matrix.partition }}of\${{ strategy.job-total }}"
+
+# Args: case_dir [full-suite run id] [full-suite conclusion] [cancelled entry's conclusion] [cancelled entry's run id]
+write_superseded_cancellation() {
+  local case_dir=$1 suite_run=${2:-200} suite=${3:-SUCCESS} conclusion=${4:-CANCELLED} run=${5:-100} head
+  head=$(printf 'ab%.0s' {1..20})
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  write_github_rollup_json "$case_dir" "$head" \
+    "$(workflow_check 90 "$UNEXPANDED_LINT" COMPLETED SKIPPED 2026-01-01T00:00:01Z)" \
+    "$(workflow_check "$run" "$UNEXPANDED_LINT" COMPLETED "$conclusion" 2026-01-01T00:08:01Z)" \
+    "$(workflow_check 100 'Full suite' COMPLETED FAILURE 2026-01-01T00:08:03Z)" \
+    "$(workflow_check 200 'Lint 1of8' COMPLETED SUCCESS 2026-01-01T00:08:20Z)" \
+    "$(workflow_check "$suite_run" 'Full suite' COMPLETED "$suite" 2026-01-01T00:20:00Z)"
+}
+
+test_cancelled_run_is_superseded_by_a_newer_green_run() {
+  local case_dir
+  case_dir=$(make_case github-cancelled-run-superseded)
+  write_superseded_cancellation "$case_dir"
+  write_github_workflow_runs "$case_dir" \
+    "$(workflow_run 200 12 success 2026-01-01T00:08:05Z)" \
+    "$(workflow_run 100 11 cancelled 2026-01-01T00:08:00Z)"
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/90 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "a cancelled run's unexpanded job names must not refuse a head its newer green run passed"$'\n'"$(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 90 example/repo --squash
+  assert_grep 'cancelled workflow run(s) 100' "$case_dir/stderr" \
+    "the merge did not say which cancelled run it set aside"
+  pass "fm-pr-merge judges a cancelled run by the newer green run of its workflow at the same head"
+}
+
+# Everything short of that: the cancelled check stays red and nothing merges.
+test_cancelled_run_stays_red_without_a_newer_green_run() {
+  local case_dir rc label cancelled green n=0
+  local -a entry
+  cancelled=$(workflow_run 100 11 cancelled 2026-01-01T00:08:00Z)
+  green=$(workflow_run 200 12 success 2026-01-01T00:08:05Z)
+  while IFS='|' read -r label r_edit s_edit entry_args; do
+    n=$((n + 1))
+    case_dir=$(make_case "github-cancelled-run-red-$n")
+    IFS=' ' read -r -a entry <<<"$entry_args"
+    write_superseded_cancellation "$case_dir" ${entry[@]+"${entry[@]}"}
+    write_github_workflow_runs "$case_dir" \
+      "$(printf '%s' "$green" | jq -c "${s_edit:-.}")" "$(printf '%s' "$cancelled" | jq -c "${r_edit:-.}")"
+    [ "$label" != 'the runs cannot be read' ] || rm "$case_dir/github-workflow-runs.json"
+    set +e
+    run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/90 \
+      > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+    expect_code 1 "$rc" "cancelled run, $label: must refuse"
+    assert_grep "of\${{ strategy.job-total }}' is not green" "$case_dir/stderr" \
+      "cancelled run, $label: the cancelled check was not named"
+    assert_no_grep 'pr merge' "$case_dir/gh.log" "cancelled run, $label: gh pr merge ran"
+  done <<'CASES'
+the runs cannot be read|||
+the newer run failed||.conclusion = "failure"|
+the newer run was all skipped||.conclusion = "skipped"|
+the newer run is still running||. + {status: "in_progress", conclusion: null}|
+another workflow passed||.workflow_id = 8|
+another event's run passed||.event = "workflow_dispatch"|
+another branch's run passed||.head_branch = "fm/other"|
+another repository's run passed||.head_repository.id = 12|
+another head's run passed||.head_sha = "cd"|
+the green run is older||.run_number = 10|
+the cancelled run was rerun after the green one|.run_started_at = "2026-01-01T00:09:00Z"||
+the runs started in the same second|.run_started_at = "2026-01-01T00:08:05Z"||
+the green run has no readable start||.run_started_at = null|
+the cancelled run did not conclude cancelled|.conclusion = "failure"||
+the cancelled run is running again|. + {status: "in_progress", conclusion: null}||
+the roll-up belongs to another run|||300
+the roll-up was skipped|||200 SKIPPED
+the check failed rather than being cancelled|||200 SUCCESS FAILURE
+the check belongs to no listed run|||200 SUCCESS CANCELLED 101
+CASES
+  [ "$n" -eq 19 ] || fail "expected 19 refused cases, ran $n"
+  pass "fm-pr-merge keeps a cancelled run red without a newer green run of its workflow at the same head ($n cases)"
+}
+
 # A re-run that has not finished proves nothing, so it can neither be superseded
 # nor supersede: the check stays red whether the run it replaces passed or failed.
 test_unfinished_rerun_keeps_a_check_red() {
@@ -7287,6 +7399,8 @@ test_check_runs_never_supersede_status_contexts
 test_current_failed_check_run_still_refuses
 test_late_finishing_old_success_does_not_hide_current_failure
 test_late_finishing_old_cancellation_is_superseded
+test_cancelled_run_is_superseded_by_a_newer_green_run
+test_cancelled_run_stays_red_without_a_newer_green_run
 test_unfinished_rerun_keeps_a_check_red
 test_supersession_never_crosses_check_names
 test_undated_runs_never_supersede
