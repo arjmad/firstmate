@@ -747,7 +747,7 @@ SH
     "$keys\n\n$block\n" \
     "I read all 4 pieces in full, 0001 to 0003 of them before a context compaction.\nTwo different keys were difficult to tell apart.\n\n$keys\n\n$block\n" \
     "**Whole diff read: @KEYS@**\n$block\n\n" \
-    "$keys\n\n\`\`\`json\n[{\"file\": \"bin/tool.sh\", \"line\": 2, \"summary\": \"the diff drops a word\", \"failure_scenario\": \"git diff shows it\"}]\n\`\`\`\n"; do
+    "$keys\n\n\`\`\`json\n[{\"file\": \"bin/fm-review-diff.sh\", \"line\": 2, \"summary\": \"a different word\", \"failure_scenario\": \"x\"}]\n\`\`\`\n"; do
     reply_rc "$limit"
     expect_code 0 "$RC" "review-oversized-reply: a whole read must count: $limit: $ERR"
     assert_contains "$OUT" 'posted: 1 inline' "review-oversized-reply: the finding did not post: $limit"
@@ -773,6 +773,12 @@ SH
     "$block\n\n$keys\n" \
     "$keys\n\n\`\`\`json\n[{\"file\": \"bin/tool.sh\", \"line\": 2, \"summary\": \"**Whole diff read**: no\", \"failure_scenario\": \"x\"}]\n\`\`\`\n" \
     "$keys\n$keys\n\n$block\n" \
+    "Whole d&#105;ff read: no, I read piece 3 only in part.\n$keys\n$block\n" \
+    "Whole d<b></b>iff read: in part.\n\n$keys\n\n$block\n" \
+    "Whole d[](x)iff read: in part.\n\n$keys\n\n$block\n" \
+    "$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"x\",\"failure_scenario\":\"I only skimmed the diff for piece 3.\"}]\n\`\`\`\n" \
+    "$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"x\",\"failure_scenario\":\"I only skimmed the d\\\\u0069ff.\"}]\n\`\`\`\n" \
+    "$keys\n\`\`\`json\n[{\"file\":\"I skimmed the diff\",\"line\":2,\"summary\":\"x\",\"failure_scenario\":\"y\"}]\n\`\`\`\n" \
     "**Whole diff read**: @KEYS@\n\n$block\n"; do
     reply_rc "$limit"
     expect_code 1 "$RC" "review-oversized-reply: a read taken back or qualified must not count: $limit"
