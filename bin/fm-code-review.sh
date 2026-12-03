@@ -643,12 +643,23 @@ code_review_local_target() {
   CODE_REVIEW_LOCAL_SIZE="$files files, $lines lines, $(wc -c < "$pieces.full" | tr -d ' ') bytes, $count pieces"
   CODE_REVIEW_LOCAL_KEYS=$keys
   CODE_REVIEW_LOCAL_HEAD=$head
-  CODE_REVIEW_TARGET="$merge_base..$head Review target for this run: the pull request $FM_PR_URL. GitHub refuses to serve its diff for its size, so never run gh pr diff: its whole diff is what the command git diff $merge_base $head prints in this repository, $files files and $lines lines, and that replaces every other diff command. Every line of it is in scope: the same diff is already split, in order, into $count files $(printf %04d 1) to $(printf %04d "$count") in $pieces, each short enough for one cat (a diff line over 4000 bytes continues on the next line), and the review reads all $count of them in full, each with its own cat, vendored, generated and test files included, before it reports; a search, a summary, or an excerpt does not count as reading. Give each subagent this same target and the pieces it must read. The checkout stays at the base branch: read a file as the pull request has it with git show $head:<path>. Each piece ends in a line giving its key, as 0001: and six characters. Just before the JSON findings block, write one line starting Whole diff read: with the key of every piece you read in full, in order, separated by spaces and copied exactly; note each key as you read its piece, and leave out and name any piece you did not read in full. A reply missing a key reviews nothing. That line is the only place in the whole reply, findings included, that names the diff, a finding's file path excepted; no finding names a piece; the reply outside the findings block is plain sentences with no brackets, HTML or links, and findings hold no links or footnotes; the reply holds one fenced json block, and nothing follows it."
+  CODE_REVIEW_TARGET="$merge_base..$head Review target for this run: the pull request $FM_PR_URL. GitHub refuses to serve its diff for its size, so never run gh pr diff: its whole diff is what the command git diff $merge_base $head prints in this repository, $files files and $lines lines, and that replaces every other diff command. Every line of it is in scope: the same diff is already split, in order, into $count files $(printf %04d 1) to $(printf %04d "$count") in $pieces, each short enough for one cat (a diff line over 4000 bytes continues on the next line), and the review reads all $count of them in full, each with its own cat, vendored, generated and test files included, before it reports; a search, a summary, or an excerpt does not count as reading. Give each subagent this same target and the pieces it must read. The checkout stays at the base branch: read a file as the pull request has it with git show $head:<path>. Each piece ends in a line giving its key, as 0001: and six characters. The whole reply is two things and nothing else: first one line starting Whole diff read: with the key of every piece you read in full, in order, separated by spaces and copied exactly, then the findings as one fenced json block, the empty list when there are none. Write no text before, between or after them, no summary, caveat or second block; what you have to say belongs in a finding. Note each key as you read its piece, and leave out the key of any piece you did not read in full. A finding never uses the word diff, its file path excepted, or piece, and holds no HTML entity, Markdown link or footnote, nor a tag right after a letter. A reply missing a key, or in any other shape, reviews nothing and the run is repeated."
 }
 
 # Says on stderr why a run over a diff read from the clone does not count.
 code_review_local_unread() {
   echo "error: the review did not show that it read the whole diff ($CODE_REVIEW_LOCAL_SIZE), and a partial read never counts as reviewed. Measured 2026-12-03, one session read a 2.5 MB diff whole and left a 3.9 MB one partial; nothing between was measured. Split the pull request, or ask for the captain's explicit word to merge it unreviewed" >&2
+}
+
+# Says on stderr why the reply does not count. One whose keys are whole but
+# whose shape is wrong is run again; any other is a partial read.
+code_review_local_refused() {
+  echo "error: the review's reply is refused: $CODE_REVIEW_REPLY_WHY" >&2
+  if [ -n "$CODE_REVIEW_REPLY_RERUN" ]; then
+    echo "error: run the review again" >&2
+  else
+    code_review_local_unread
+  fi
 }
 
 # How often a pattern occurs in the letters of stdin, lowercased and run
@@ -659,48 +670,89 @@ code_review_letters_count() {  # <letters>
     | LC_ALL=C awk -v want="$1" '{ n = gsub(want, "&") } END { print n + 0 }'
 }
 
-# Whether the review's output shows a whole read: its one completion line is
-# `Whole diff read:` and then the key of every piece of the diff, in order, and
-# nothing else; it stands right before the reply's one findings block; nothing
-# follows that block; and nothing else in the reply names the diff but a
-# finding's file path, nor a finding a piece. A reply with no block ends in
-# that line. A read qualified before that line without naming the diff is
-# beyond a text check.
-# A diff GitHub served has no pieces and passes.
+CODE_REVIEW_REPLY_WHY=
+CODE_REVIEW_REPLY_RERUN=
+# The first line of a review's reply that breaks its fixed shape, or nothing:
+# one completion line, then one fenced json block, and only blank lines around
+# and between them.
+code_review_local_shape() {  # <output-file>
+  # shellcheck disable=SC2016  # the backticks are Markdown fences, not expansion
+  awk 'function bad(why) { print "line " NR " " why ": " substr($0, 1, 200); done = 1; exit }
+       state == 1 && /^```json[[:space:]]*$/ { state = 2; next }
+       state == 2 { if (/^```[[:space:]]*$/) state = 3; next }
+       !/[^[:space:]]/ { next }
+       state == 3 { bad("follows the findings block, and nothing may") }
+       state == 0 && index($0, "Whole diff read:") { state = 1; next }
+       state == 0 { bad("stands before the Whole diff read: line, and nothing may") }
+       state == 1 { bad("stands between the Whole diff read: line and the json findings block, and nothing may") }
+       END {
+         if (done) exit
+         if (state == 0) print "no line starts Whole diff read:"
+         if (state == 1) print "no json findings block follows the Whole diff read: line"
+         if (state == 2) print "the json findings block has no closing fence"
+       }' "$1"
+}
+
+# Whether the review's output shows a whole read: the reply is `Whole diff
+# read:` and then the key of every piece of the diff, in order, then its one
+# findings block, and nothing else; and no finding names the diff (its path
+# excepted) or a piece, or holds markup that can split a word. A diff GitHub
+# served has no pieces and passes. When it does not, CODE_REVIEW_REPLY_WHY
+# says which line and which rule, and CODE_REVIEW_REPLY_RERUN is set when the
+# keys are whole and only the shape is wrong.
 code_review_local_read_whole() {  # <output-file>
-  local line want fences at prose text
+  local line want at key fields field name text
+  CODE_REVIEW_REPLY_WHY=
+  CODE_REVIEW_REPLY_RERUN=
   [ -n "$CODE_REVIEW_LOCAL_KEYS" ] || return 0
   want="Whole diff read: $(printf '%s\n' "$CODE_REVIEW_LOCAL_KEYS" | tr '\n' ' ' | sed 's/ *$//')"
   # Markdown around the line is not part of it.
   line=$(grep -F 'Whole diff read:' "$1" | tail -n 1 | tr -d '*`' | tr -s '[:space:]' ' ' | sed 's/^ //; s/[ .]*$//')
-  [ "$line" = "$want" ] || return 1
-  fences=$(awk '/^```json[[:space:]]*$/ { n++ } END { print n + 0 }' "$1")
-  [ "$fences" -le 1 ] || return 1
-  # The last line with text before the block, and no text after the block.
-  at=$(awk '/^```json[[:space:]]*$/ { inblock = 1; next }
-       inblock && /^```[[:space:]]*$/ { inblock = 0; after = 1; next }
-       inblock || !/[^[:space:]]/ { next }
-       after { bad = 1 }
-       { at = NR }
-       END { print bad ? 0 : at + 0 }' "$1")
-  [ "$at" -gt 0 ] && sed -n "${at}p" "$1" | grep -qF 'Whole diff read:' || return 1
+  if [ "$line" != "$want" ]; then
+    at=$(grep -nF 'Whole diff read:' "$1" | tail -n 1 | sed 's/:.*//')
+    if [ -z "$at" ]; then
+      CODE_REVIEW_REPLY_WHY='it has no Whole diff read: line'
+      return 1
+    fi
+    for key in $CODE_REVIEW_LOCAL_KEYS; do
+      case " $line " in
+        *" $key "*) ;;
+        *)
+          CODE_REVIEW_REPLY_WHY="line $at, its last Whole diff read: line, is missing the key of a piece of the diff, piece ${key%%:*}: ${line:0:200}"
+          return 1
+          ;;
+      esac
+    done
+    CODE_REVIEW_REPLY_WHY="line $at, its last Whole diff read: line, is not just the key of every piece in order: ${line:0:200}"
+    return 1
+  fi
+  CODE_REVIEW_REPLY_RERUN=1
+  CODE_REVIEW_REPLY_WHY=$(code_review_local_shape "$1")
+  [ -z "$CODE_REVIEW_REPLY_WHY" ] || return 1
+  # One line per value of the findings: the finding, its field, and the text.
+  # --stream keeps a key given twice. Only a path may hold the word.
   # shellcheck disable=SC2016  # the backticks are Markdown fences, not expansion
-  prose=$(sed '/^```json[[:space:]]*$/,/^```[[:space:]]*$/d' "$1")
-  # Plain characters only (the octal bytes are dashes and curly quotes), so no
-  # entity, tag, link, footnote or look-alike letter splits or hides a word.
-  # shellcheck disable=SC2016  # the backtick is a character, not expansion
-  [ -z "$(printf '%s' "$prose" | LC_ALL=C tr -d 'A-Za-z0-9 \t\r\n.,;:()/"*`_#+=%!?~\342\200\220-\237'"'-")" ] || return 1
-  [ "$(printf '%s\n' "$prose" | code_review_letters_count diff)" = 1 ] || return 1
-  # A finding's path may hold the word.
-  # shellcheck disable=SC2016  # the backticks are Markdown fences, not expansion
-  text=$(sed -n '/^```json[[:space:]]*$/,/^```[[:space:]]*$/p' "$1" | sed '/^```/d' \
-    | jq -c 'if type == "array" then map(if type == "object" and (.file | type) == "string" and (.file | test("^[^\\s]*$")) then del(.file) else . end) else . end') \
-    || return 1
-  # Findings quote code, so only markup that can split a word refuses: an
-  # entity, a link, a footnote, or a tag right after a letter.
-  ! printf '%s\n' "$text" | grep -qiE '&[a-z#][a-z0-9]*;|\][[(]|\[\^|[a-z0-9*_~]<[a-z/!?]' || return 1
-  [ "$(printf '%s\n' "$text" | code_review_letters_count diff)" = 0 ] \
-    && [ "$(printf '%s\n' "$text" | code_review_letters_count piece)" = 0 ]
+  if ! fields=$(sed -n '/^```json[[:space:]]*$/,/^```[[:space:]]*$/p' "$1" | sed '/^```/d' \
+    | jq -r --stream 'select(length == 2) | . as [$p, $v]
+        | select(($p | length) == 2 and $p[1] == "file" and ($v | type) == "string" and ($v | test("^[^\\s]*$")) | not)
+        | "\($p[0] | if type == "number" then . + 1 else . end)\t\($p[1:] | map(tostring) | join(".") | gsub("[\n\r\t]"; " "))\t\($v | tostring | gsub("[\n\r\t]"; " "))"'); then
+    CODE_REVIEW_REPLY_WHY='the json findings block does not parse'
+    return 1
+  fi
+  while IFS=$'\t' read -r field name text; do
+    if printf '%s\n' "$name $text" | grep -qiE '&[a-z#][a-z0-9]*;|\][[(]|\[\^|[a-z0-9*_~]<[a-z/!?]'; then
+      CODE_REVIEW_REPLY_WHY="finding $field's $name holds an entity, a link, a footnote or a tag right after a letter: ${text:0:200}"
+      return 1
+    fi
+    if [ "$(printf '%s\n' "$name $text" | code_review_letters_count diff)" != 0 ] \
+      || [ "$(printf '%s\n' "$name $text" | code_review_letters_count piece)" != 0 ]; then
+      CODE_REVIEW_REPLY_WHY="finding $field's $name uses the word diff or piece: ${text:0:200}"
+      return 1
+    fi
+  done <<FIELDS
+$fields
+FIELDS
+  CODE_REVIEW_REPLY_RERUN=
 }
 
 # git in the throwaway clone, without the caller's repository variables.
@@ -764,14 +816,14 @@ code_review_run() {  # <model>
     if code_review_local_read_whole "$out"; then
       echo "error: run the review again" >&2
     else
-      code_review_local_unread
+      code_review_local_refused
     fi
     return 1
   fi
   if ! code_review_local_read_whole "$out"; then
     rm -f "$findings"
-    echo "error: the review's reply is missing the key of a piece of the diff, or says more than its one completion line may, so no finding was posted; its output is in $out" >&2
-    code_review_local_unread
+    echo "error: no finding was posted; the review's output is in $out" >&2
+    code_review_local_refused
     return 1
   fi
   rc=0

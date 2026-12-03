@@ -662,10 +662,9 @@ done > "$FM_TEST_DIR/claude.pieces"
 printf '%s\n' "$pieces"/[0-9]* | wc -l | tr -d ' ' > "$FM_TEST_DIR/claude.piece-count"
 [ ! -f "$FM_TEST_DIR/push-during" ] || cp "$FM_TEST_DIR/push-during" "$FM_TEST_DIR/head"
 if [ -f "$FM_TEST_DIR/reply" ]; then
-  sed "s/@KEYS@/$(tr '\n' ' ' < "$FM_TEST_DIR/claude.keys" | sed 's/ $//')/" "$FM_TEST_DIR/reply"
+  sed "s/@KEYS@/$(tr '\n' ' ' < "$FM_TEST_DIR/claude.keys" | sed 's/ $//')/; s/@KEYS1@/$(sed -n 1p "$FM_TEST_DIR/claude.keys")/" "$FM_TEST_DIR/reply"
   exit 0
 fi
-printf 'I read it.\n\n'
 if [ -f "$FM_TEST_DIR/partial" ]; then
   printf 'Whole diff read: is the line I may not write: I read only the first piece. Whole diff read: %s\n' "$(sed -n 1p "$FM_TEST_DIR/claude.keys")"
 elif [ -f "$FM_TEST_DIR/loose" ]; then
@@ -731,9 +730,9 @@ SH
     expect_code 1 "$RC" "review-oversized-$limit: keys that do not make the completion line must not count"
     [ ! -e "$dir/inline.json" ] || fail "review-oversized-$limit: a partial review posted findings"
   done
-  # The completion line is the reply's one mention of the diff outside its
-  # findings block, stands right before that block, and nothing follows it, so
-  # no other line can take the read back, whatever its spelling or place.
+  # The reply is the completion line and then the findings block and nothing
+  # else, and no finding names the diff, so nothing can take the read back; a
+  # refusal says which line or field, and which rule.
   keys='Whole diff read: @KEYS@'
   block='```json\n[{"file": "bin/tool.sh", "line": 2, "summary": "wrong word", "failure_scenario": "x"}]\n```'
   make_oversized review-oversized-reply
@@ -745,53 +744,52 @@ SH
   }
   for limit in \
     "$keys\n\n$block\n" \
-    "I read all 4 pieces in full, 0001 to 0003 of them before a context compaction.\nTwo different keys were difficult to tell apart.\n\n$keys\n\n$block\n" \
-    "**Whole diff read: @KEYS@**\n$block\n\n" \
-    "$keys\n\n\`\`\`json\n[{\"file\": \"bin/fm-review-diff.sh\", \"line\": 2, \"summary\": \"gh pr view <n> is \`different\`\", \"failure_scenario\": \"x\"}]\n\`\`\`\n"; do
+    "\n**Whole diff read: @KEYS@**\n$block\n\n" \
+    "$keys\n\n\`\`\`json\n[{\"file\": \"bin/fm-review-diff.sh\", \"line\": 2, \"summary\": \"gh pr view <n> is \`different\`\", \"failure_scenario\": \"x\"}]\n\`\`\`\n" \
+    "$keys\n\`\`\`json\n[]\n\`\`\`\n"; do
     reply_rc "$limit"
     expect_code 0 "$RC" "review-oversized-reply: a whole read must count: $limit: $ERR"
-    assert_contains "$OUT" 'posted: 1 inline' "review-oversized-reply: the finding did not post: $limit"
   done
-  for limit in \
-    "$keys\n**Whole diff read**: no, I read piece 3 only in part.\n\n$block\n" \
-    "**Whole diff read**: no, I read piece 3 only in part.\n\n$keys\n\n$block\n" \
-    "$keys\n\`Whole diff read\`: no.\n\n$block\n" \
-    "$keys\n__Whole__ *diff* read: no.\n\n$block\n" \
-    "$keys\n## WHOLE DIFF READ: no.\n\n$block\n" \
-    "## Whole-Diff read: in part.\n\n$keys\n\n$block\n" \
-    "W**hole di**ff read: in part.\n\n$keys\n\n$block\n" \
-    "<b>Whole</b>&nbsp;diff read: in part.\n\n$keys\n\n$block\n" \
-    "Whole\ndi\nff read: in part.\n\n$keys\n\n$block\n" \
-    "I did not read the whole diff.\n\n$keys\n\n$block\n" \
-    "I skimmed the end of the diff. I could not finish it.\n\n$keys\n\n$block\n" \
-    "I skimmed the end of the diff.\nErrors cut it off.\n\n$keys\n\n$block\n" \
-    "$keys\n\nI read piece 3 only in part.\n\n$block\n" \
-    "$keys\n\n$block\n\nI read piece 3 only in part.\n" \
-    "$keys\n\n$block\n\nWhole diff read: no.\n" \
-    "$keys\n\n\`\`\`json\n[]\n\`\`\`\n\nI read piece 3 only in part.\n\n$block\n" \
-    "$block\n\n$keys\n\nI read piece 3 only in part.\n\n\`\`\`json\n{}\n\`\`\`\n" \
-    "$block\n\n$keys\n" \
-    "$keys\n\n\`\`\`json\n[{\"file\": \"bin/tool.sh\", \"line\": 2, \"summary\": \"**Whole diff read**: no\", \"failure_scenario\": \"x\"}]\n\`\`\`\n" \
-    "$keys\n$keys\n\n$block\n" \
-    "Whole d&#105;ff read: no, I read piece 3 only in part.\n$keys\n$block\n" \
-    "Whole d<b></b>iff read: in part.\n\n$keys\n\n$block\n" \
-    "Whole d[](x)iff read: in part.\n\n$keys\n\n$block\n" \
-    "$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"x\",\"failure_scenario\":\"I only skimmed the diff for piece 3.\"}]\n\`\`\`\n" \
-    "$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"x\",\"failure_scenario\":\"I only skimmed the d\\\\u0069ff.\"}]\n\`\`\`\n" \
-    "I only skimmed the d[^scope]iff.\n\n[^scope]: Piece 3 was read only in part.\n\n$keys\n$block\n" \
-    "$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"I only skimmed the d[i](review(v1)notes)ff.\",\"failure_scenario\":\"x\"}]\n\`\`\`\n" \
-    "$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"I only skimmed the d[^x]iff.\",\"failure_scenario\":\"x\"}]\n\`\`\`\n" \
-    "I skimmed the d[i][review]ff for piece 3.\n\n[review]: #review\n\n$keys\n$block\n" \
-    "$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"I only skimmed the d[i](#review)ff.\",\"failure_scenario\":\"x\"}]\n\`\`\`\n" \
-    "$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"I only skimmed the d[i][review]ff.\",\"failure_scenario\":\"x\"}]\n\`\`\`\n" \
-    "$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"I only skimmed the d<b></b>iff.\",\"failure_scenario\":\"x\"}]\n\`\`\`\n" \
-    "$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"I only read piece 3 in part.\",\"failure_scenario\":\"x\"}]\n\`\`\`\n" \
-    "$keys\n\`\`\`json\n[{\"file\":\"I skimmed the diff\",\"line\":2,\"summary\":\"x\",\"failure_scenario\":\"y\"}]\n\`\`\`\n" \
-    "**Whole diff read**: @KEYS@\n\n$block\n"; do
+  while IFS='|' read -r why limit; do
     reply_rc "$limit"
-    expect_code 1 "$RC" "review-oversized-reply: a read taken back or qualified must not count: $limit"
+    expect_code 1 "$RC" "review-oversized-reply: a reply in any other shape must not count: $limit"
+    assert_contains "$ERR" "$why" "review-oversized-reply: the refusal did not say which rule: $limit"
     [ ! -e "$dir/inline.json" ] || fail "review-oversized-reply: it posted findings: $limit"
-  done
+  done <<CASES
+stands before the Whole diff read: line|I read piece 3 only in part.\n\n$keys\n\n$block\n
+stands before the Whole diff read: line|I read all 4 pieces in full.\n\n$keys\n\n$block\n
+stands before the Whole diff read: line|**Whole diff read**: no, I read piece 3 only in part.\n\n$keys\n\n$block\n
+stands before the Whole diff read: line|Whole d&#105;ff read: in part.\n$keys\n$block\n
+stands before the Whole diff read: line|d[^s]iff\n\n[^s]: Piece 3 was read only in part.\n\n$keys\n$block\n
+line 1 stands before the Whole diff read: line, and nothing may: \`\`\`json|$block\n\n$keys\n
+stands between the Whole diff read: line and the json|$keys\n**Whole diff read**: no, I read piece 3 only in part.\n\n$block\n
+stands between the Whole diff read: line and the json|$keys\n## WHOLE DIFF READ: no.\n\n$block\n
+line 3 stands between the Whole diff read: line and the json|$keys\n\nI read piece 3 only in part.\n\n$block\n
+stands between the Whole diff read: line and the json|$keys\n$keys\n\n$block\n
+line 7 follows the findings block|$keys\n\n$block\n\nI read piece 3 only in part.\n
+follows the findings block|$keys\n\n$block\n\n\`\`\`json\n[]\n\`\`\`\n
+has no closing fence|$keys\n\n\`\`\`json\n[]\n
+no json findings block follows|$keys\n
+line 1, its last Whole diff read: line, is not just|$keys and no more\n\n$block\n
+line 5, its last Whole diff read: line, is missing|$keys\n\n$keys\n\nWhole diff read: no.\n
+line 1, its last Whole diff read: line, is missing the key of a piece of the diff, piece 0002|Whole diff read: @KEYS1@\n\n$block\n
+it has no Whole diff read: line|**Whole diff read**: @KEYS@\n\n$block\n
+finding 1's failure_scenario uses the word diff or piece|$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"x\",\"failure_scenario\":\"I only skimmed the diff for piece 3.\"}]\n\`\`\`\n
+finding 1's summary uses the word diff or piece|$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"I only read piece 3 in part.\",\"failure_scenario\":\"x\"}]\n\`\`\`\n
+finding 1's failure_scenario uses the word diff or piece|$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"x\",\"failure_scenario\":\"I only skimmed the d\\\\u0069ff.\"}]\n\`\`\`\n
+finding 1's file uses the word diff or piece|$keys\n\`\`\`json\n[{\"file\":\"I skimmed the diff\",\"line\":2,\"summary\":\"x\",\"failure_scenario\":\"y\"}]\n\`\`\`\n
+finding 1's summary uses the word diff or piece|$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"The Diff was skimmed\",\"failure_scenario\":\"x\"}]\n\`\`\`\n
+finding 1's summary holds an entity, a link, a footnote or a tag|$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"I only skimmed the d[i](review(v1)notes)ff.\",\"failure_scenario\":\"x\"}]\n\`\`\`\n
+finding 1's summary holds an entity, a link, a footnote or a tag|$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"I only skimmed the d[i][review]ff.\",\"failure_scenario\":\"x\"}]\n\`\`\`\n
+finding 1's summary holds an entity, a link, a footnote or a tag|$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"I only skimmed the d[^x]iff.\",\"failure_scenario\":\"x\"}]\n\`\`\`\n
+finding 1's summary holds an entity, a link, a footnote or a tag|$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"I only skimmed the d<b></b>iff.\",\"failure_scenario\":\"x\"}]\n\`\`\`\n
+finding 1's summary holds an entity, a link, a footnote or a tag|$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"Whole d&#105;ff read: no\",\"failure_scenario\":\"x\"}]\n\`\`\`\n
+finding 1's note uses the word diff or piece|$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"x\",\"note\":\"I skimmed the diff\",\"note\":\"x\"}]\n\`\`\`\n
+CASES
+  # Keys that are whole in the wrong shape ask for a rerun, not a split.
+  reply_rc "I read it.\n\n$keys\n\n$block\n"
+  assert_contains "$ERR" 'run the review again' "review-oversized-reply: a shape refusal did not say to run again"
+  assert_not_contains "$ERR" 'Split the pull request' "review-oversized-reply: a shape refusal was called partial"
   # A run that failed, or returned every key with no findings block, says to
   # run again; only a partial read calls for a split or the captain's word.
   for limit in no-findings stopped; do
