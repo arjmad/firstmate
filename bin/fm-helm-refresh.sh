@@ -73,13 +73,19 @@
 # the request is replaced or removed, the lock moves to another pid or process,
 # the session id in state/.lock-session changes, away mode starts, restart=1
 # leaves config/stow-guard, the captain submits a prompt after the request,
-# the pane leaves idle after a first proof for anything but a fleet wake (a
+# a fleet turn since the request ended with a message for the captain, the
+# pane leaves idle after a first proof for anything but a fleet wake (a
 # draft, a question, or a turn with no fleet prompt record), or the wait runs
 # out. A fleet wake after a proof is routine: when
 # state/.helm-refresh-last-prompt, which bin/fm-stow-guard.sh's prompt hook
 # writes while the request is pending, names a fleet prompt for this session
 # since that proof, run logs `retry`, drops its proofs and waits for that turn
-# to end too, inside the same deadline. Then it types /clear through the backend's submit primitive, logs
+# to end too, inside the same deadline. The same script's Stop hook then marks
+# how that turn ended: fleet-quiet for a no-op reply, and fleet-said for any
+# other final message, which may be an ask the captain sees only in chat, so
+# run gives up on it. It never types /clear while a fleet turn since the
+# request has no such mark (still running, or its Stop record never came): it
+# drops its proofs and waits inside the same deadline. Then it types /clear through the backend's submit primitive, logs
 # `typed`, waits up to FM_HELM_REFRESH_CLEAR_WAIT seconds (default 60) for
 # state/.lock-session to name a new session under the same lock pid, and then,
 # once the pane proves idle twice again (up to FM_HELM_REFRESH_KICK_WAIT, default 120),
@@ -341,7 +347,8 @@ QUEUE_LOCKED=0
 finish() {  # <status> <event> <detail>
   [ "$QUEUE_LOCKED" = 0 ] || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; QUEUE_LOCKED=0; }
   log "$2" "token=$TOKEN $3"
-  [ "$(pending_field token)" != "$TOKEN" ] || rm -f "$PENDING" "$STATE/.helm-refresh-last-prompt"
+  [ "$(pending_field token)" != "$TOKEN" ] \
+    || rm -f "$PENDING" "$STATE/.helm-refresh-last-prompt" "$STATE/.helm-refresh-last-reply"
   [ "$(cut -f1 "$OWNER" 2>/dev/null)" != "$$" ] || rm -f "$OWNER"
   exit "$1"
 }
@@ -395,6 +402,10 @@ stop_reason() {
     || { echo "the session changed before the clear"; return; }
   ! away_mode_on || { echo "away mode turned on"; return; }
   opted_in "$MODE" || { echo "config/stow-guard no longer holds $(opt_line "$MODE")"; return; }
+  case "$(prompt_record_since "$REQUESTED_AT")" in
+    *' captain') echo "the captain sent a new prompt after the request"; return ;;
+    *' fleet-said') echo "a fleet wake's turn ended with a message for the captain"; return ;;
+  esac
   # A captain prompt the stow guard stamped after the daily ask, including one
   # that landed before this request was recorded, may be unanswered.
   if [ "$MODE" = daily ]; then
@@ -456,15 +467,22 @@ send_submit() {
 }
 
 # The prompt record bin/fm-stow-guard.sh writes for this session at or after
-# <epoch>, as "<at> <kind>", or nothing.
-prompt_since() {  # <epoch>
+# <epoch>, as "<at> <kind>", or nothing. Its Stop hook rewrites a fleet
+# record's kind to fleet-quiet or fleet-said once that turn ends.
+prompt_record_since() {  # <epoch>
   local at kind sid
   IFS=$'\t' read -r at kind sid 2>/dev/null < "$STATE/.helm-refresh-last-prompt" || return 0
   case "$at" in ''|*[!0-9]*) return 0 ;; esac
   [ "$sid" = "$SID" ] && [ "$at" -ge "$1" ] || return 0
-  # A fleet record one retry already waited through is not new again.
-  [ "$at $kind" != "${RETRIED_RECORD:-}" ] || return 0
   printf '%s %s\n' "$at" "$kind"
+}
+
+# The same record when it names a turn no retry has waited through yet.
+prompt_since() {  # <epoch>
+  local record
+  record=$(prompt_record_since "$1")
+  [ -n "$record" ] && [ "${record%% *}" != "${RETRIED_AT:-}" ] || return 0
+  printf '%s\n' "$record"
 }
 
 REQUESTED_AT=$(pending_field at)
@@ -476,18 +494,20 @@ proof_at=0
 # turn had ended, so a fleet wake (a doorbell, a from-firstmate message or a
 # rewake) that started a turn since that proof is routine: drop the proofs
 # and wait for that turn to end too. Anything else, such as a draft or a
-# question, is new work the reset-safe receipt does not cover. Returns 0 on
-# a retry; exits otherwise.
+# question, is new work the reset-safe receipt does not cover, and so is a
+# fleet turn that ended with a message for the captain. Returns 0 on a retry;
+# exits otherwise.
 retry_or_give_up() {  # <give-up detail>
   local record
   record=$(prompt_since "$proof_at")
   case "$record" in
-    *' fleet')
-      RETRIED_RECORD=$record
+    *' fleet'|*' fleet-quiet')
+      RETRIED_AT=${record%% *}
       log retry "token=$TOKEN sid=$SID a fleet wake started a turn after the idle proof; waiting for it to end"
       proofs=0
       return 0
       ;;
+    *' fleet-said') finish 1 gave-up "a fleet wake's turn ended with a message for the captain; nothing was typed" ;;
     *' captain') finish 1 gave-up "the captain sent a new prompt after the request; nothing was typed" ;;
   esac
   finish 1 gave-up "$1; nothing was typed"
@@ -496,9 +516,6 @@ while :; do
   why=$(stop_reason)
   [ -z "$why" ] || finish 1 gave-up "$why; nothing was typed"
   [ "$SECONDS" -lt "$deadline" ] || finish 1 gave-up "the turn did not end within ${WAIT}s; nothing was typed"
-  case "$(prompt_since "$REQUESTED_AT")" in
-    *' captain') finish 1 gave-up "the captain sent a new prompt after the request; nothing was typed" ;;
-  esac
   # Stamped before the probe, one second early: a prompt recorded while the
   # proof ran still counts as after it, and an extra retry costs one poll.
   probe_at=$(( $(date +%s) - 1 ))
@@ -533,11 +550,19 @@ while :; do
       [ -z "$why" ] || finish 1 gave-up "$why; nothing was typed"
       if pane_ready && [ -z "$(prompt_since "$proof_at")" ]; then
         [ "$SECONDS" -lt "$deadline" ] || finish 1 gave-up "the turn did not end within ${WAIT}s; nothing was typed"
-        if [ "$MODE" != daily ] || ! wakes_waiting; then
+        # One read of the record after the last probe, so a verdict written
+        # during it counts even on a retried turn: a fleet turn the stow guard
+        # has not judged yet waits like a queued wake.
+        unjudged=0
+        case "$(prompt_record_since "$REQUESTED_AT")" in
+          *' fleet-said') finish 1 gave-up "a fleet wake's turn ended with a message for the captain; nothing was typed" ;;
+          *' captain') finish 1 gave-up "the captain sent a new prompt after the request; nothing was typed" ;;
+          *' fleet') unjudged=1 ;;
+        esac
+        if { [ "$MODE" != daily ] || ! wakes_waiting; } && [ "$unjudged" = 0 ]; then
           break
         fi
-        fm_lock_release "$FM_WAKE_QUEUE_LOCK"
-        QUEUE_LOCKED=0
+        [ "$QUEUE_LOCKED" = 0 ] || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; QUEUE_LOCKED=0; }
         proofs=0
         sleep "$POLL"
         continue

@@ -310,6 +310,96 @@ test_pending_refresh_records_each_prompt_kind() {
   pass "while a refresh is pending for this session, each prompt is recorded as fleet or captain"
 }
 
+stop_reply_payload() {  # <final message>
+  jq -nc --arg sid "$PROMPT_SID" --arg m "$1" \
+    '{hook_event_name:"Stop", session_id:$sid, stop_hook_active:false, last_assistant_message:$m}'
+}
+
+# record_kind: the kind field of the case's prompt record, or nothing.
+record_kind() {
+  cut -f2 "$CASE_STATE/.helm-refresh-last-prompt" 2>/dev/null
+}
+
+test_pending_refresh_judges_each_fleet_turn_end() {
+  local mark=$'\xE2\x81\xA3' fleet n=0 entry want reply
+  fleet="${mark}FIRSTMATE_OP: v1 watcher: one event"
+  # Each entry: <expected kind>|<final message of a fleet turn after the stow
+  # turn, whose own reply was "Receipt: reset-safe.\nDetails follow.">.
+  local -a cases=(
+    "fleet-quiet|Captain, shipshape."
+    $'fleet-quiet|  Captain, shipshape.\n'
+    "fleet-quiet|Receipt: reset-safe."
+    "fleet-said|Captain, PR ready: https://github.com/example/repo/pull/9 - merge it?"
+    $'fleet-said|Captain, shipshape.\nAlso: one question.'
+    "fleet-said|captain, shipshape."
+    "fleet-said|"
+  )
+  for entry in "${cases[@]}"; do
+    n=$((n + 1))
+    want=${entry%%|*}
+    reply=${entry#*|}
+    prepare_prompt_case "turn-end-$n"
+    jq -nc --arg sid "$PROMPT_SID" '{token:"t", sid:$sid, at:1}' > "$CASE_STATE/.helm-refresh-pending"
+    invoke_stop_as_session "$(stop_reply_payload $'Receipt: reset-safe.\nDetails follow.')"
+    [ ! -e "$CASE_STATE/.helm-refresh-last-prompt" ] || fail "the stow turn's own Stop wrote a prompt record"
+    invoke_prompt "$PRIMARY" "$(prompt_payload "$fleet")"
+    [ "$(record_kind)" = fleet ] || fail "turn end $n: the fleet prompt recorded '$(record_kind)'"
+    invoke_stop_as_session "$(stop_reply_payload "$reply")"
+    [ "$(record_kind)" = "$want" ] || fail "turn end $n ($(printf '%s' "$reply" | head -c 40)) recorded '$(record_kind)', want $want"
+  done
+
+  # A turn that ends with a message for the captain stays recorded: a later
+  # fleet prompt and its quiet end do not hide it.
+  prepare_prompt_case turn-end-latch
+  jq -nc --arg sid "$PROMPT_SID" '{token:"t", sid:$sid, at:1}' > "$CASE_STATE/.helm-refresh-pending"
+  invoke_prompt "$PRIMARY" "$(prompt_payload "$fleet")"
+  invoke_stop_as_session "$(stop_reply_payload "Captain, which design?")"
+  invoke_prompt "$PRIMARY" "$(prompt_payload "$fleet")"
+  invoke_stop_as_session "$(stop_reply_payload "Captain, shipshape.")"
+  [ "$(record_kind)" = fleet-said ] || fail "a later quiet fleet turn hid a message for the captain: $(record_kind)"
+
+  # A fleet turn that never reached a Stop, such as an interrupted one, is not
+  # hidden by the next fleet turn's quiet end.
+  prepare_prompt_case turn-end-interrupted
+  jq -nc --arg sid "$PROMPT_SID" '{token:"t", sid:$sid, at:1}' > "$CASE_STATE/.helm-refresh-pending"
+  invoke_prompt "$PRIMARY" "$(prompt_payload "$fleet")"
+  invoke_prompt "$PRIMARY" "$(prompt_payload "$fleet")"
+  invoke_stop_as_session "$(stop_reply_payload "Captain, shipshape.")"
+  [ "$(record_kind)" = fleet-said ] || fail "a quiet turn hid an earlier fleet turn that never ended: $(record_kind)"
+
+  # A no-op reply keeps the line a later no-op may repeat.
+  prepare_prompt_case turn-end-repeat-after-quiet
+  jq -nc --arg sid "$PROMPT_SID" '{token:"t", sid:$sid, at:1}' > "$CASE_STATE/.helm-refresh-pending"
+  invoke_stop_as_session "$(stop_reply_payload "Receipt: reset-safe.")"
+  invoke_prompt "$PRIMARY" "$(prompt_payload "$fleet")"
+  invoke_stop_as_session "$(stop_reply_payload "Captain, shipshape.")"
+  invoke_prompt "$PRIMARY" "$(prompt_payload "$fleet")"
+  invoke_stop_as_session "$(stop_reply_payload "Receipt: reset-safe.")"
+  [ "$(record_kind)" = fleet-quiet ] || fail "a repeat after a no-op reply was not quiet: $(record_kind)"
+
+  # A turn that a Stop hook continued is judged again at its last Stop.
+  prepare_prompt_case turn-end-two-stops
+  jq -nc --arg sid "$PROMPT_SID" '{token:"t", sid:$sid, at:1}' > "$CASE_STATE/.helm-refresh-pending"
+  invoke_prompt "$PRIMARY" "$(prompt_payload "$fleet")"
+  invoke_stop_as_session "$(stop_reply_payload "Captain, shipshape.")"
+  [ "$(record_kind)" = fleet-quiet ] || fail "the first Stop was not quiet: $(record_kind)"
+  invoke_stop_as_session "$(stop_reply_payload "Captain, which design?")"
+  [ "$(record_kind)" = fleet-said ] || fail "a later Stop with a message for the captain stayed quiet: $(record_kind)"
+
+  # A captain record is never rewritten by a Stop, and nothing is judged
+  # without a refresh pending for this session.
+  prepare_prompt_case turn-end-captain
+  jq -nc --arg sid "$PROMPT_SID" '{token:"t", sid:$sid, at:1}' > "$CASE_STATE/.helm-refresh-pending"
+  invoke_prompt "$PRIMARY" "$(prompt_payload "what is next")"
+  invoke_stop_as_session "$(stop_reply_payload "Captain, shipshape.")"
+  [ "$(record_kind)" = captain ] || fail "a Stop rewrote a captain record: $(record_kind)"
+  prepare_prompt_case turn-end-other
+  jq -nc '{token:"t", sid:"other", at:1}' > "$CASE_STATE/.helm-refresh-pending"
+  invoke_stop_as_session "$(stop_reply_payload "Captain, shipshape.")"
+  [ ! -e "$CASE_STATE/.helm-refresh-last-reply" ] || fail "a refresh pending for another session got a reply record"
+  pass "while a refresh is pending for this session, each fleet turn's end is judged quiet only for a no-op reply, and a message for the captain stays recorded"
+}
+
 # invoke_stop_as_session <payload> [env assignments...]: the Stop hook run as
 # the lock-owning session, like invoke_prompt.
 invoke_stop_as_session() {
@@ -858,6 +948,7 @@ fm_test_run \
   test_typed_stow_quick_records_no_offer \
   test_fleet_sent_stow_records_no_offer \
   test_pending_refresh_records_each_prompt_kind \
+  test_pending_refresh_judges_each_fleet_turn_end \
   test_daily_age_ask_records_the_daily_pass \
   test_daily_prompt_records_captain_prompts \
   test_typed_stow_outside_the_primary_session_records_no_offer \
