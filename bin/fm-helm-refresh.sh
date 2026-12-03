@@ -485,13 +485,6 @@ prompt_since() {  # <epoch>
   printf '%s\n' "$record"
 }
 
-# A fleet turn since the request whose end the stow guard has not judged:
-# still running, or its Stop record never came.
-fleet_turn_unjudged() {
-  case "$(prompt_record_since "$REQUESTED_AT")" in *' fleet') return 0 ;; esac
-  return 1
-}
-
 REQUESTED_AT=$(pending_field at)
 case "$REQUESTED_AT" in ''|*[!0-9]*) REQUESTED_AT=$(date +%s) ;; esac
 deadline=$((SECONDS + WAIT))
@@ -557,12 +550,16 @@ while :; do
       [ -z "$why" ] || finish 1 gave-up "$why; nothing was typed"
       if pane_ready && [ -z "$(prompt_since "$proof_at")" ]; then
         [ "$SECONDS" -lt "$deadline" ] || finish 1 gave-up "the turn did not end within ${WAIT}s; nothing was typed"
-        # A verdict written during the last probe counts, even on a retried turn.
+        # One read of the record after the last probe, so a verdict written
+        # during it counts even on a retried turn: a fleet turn the stow guard
+        # has not judged yet waits like a queued wake.
+        unjudged=0
         case "$(prompt_record_since "$REQUESTED_AT")" in
           *' fleet-said') finish 1 gave-up "a fleet wake's turn ended with a message for the captain; nothing was typed" ;;
+          *' captain') finish 1 gave-up "the captain sent a new prompt after the request; nothing was typed" ;;
+          *' fleet') unjudged=1 ;;
         esac
-        # A fleet turn the stow guard has not judged waits like a queued wake.
-        if { [ "$MODE" != daily ] || ! wakes_waiting; } && ! fleet_turn_unjudged; then
+        if { [ "$MODE" != daily ] || ! wakes_waiting; } && [ "$unjudged" = 0 ]; then
           break
         fi
         [ "$QUEUE_LOCKED" = 0 ] || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; QUEUE_LOCKED=0; }

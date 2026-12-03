@@ -1638,7 +1638,7 @@ Only "Start fresh now" runs `bin/fm-helm-refresh.sh request`, and once its turn 
 The process, its session lock, its parked supervision, its Remote Control session, and its session name stay the same, while the context drops back to the fresh-start set.
 Without a reset-safe receipt, or when any refresh check fails, the session keeps its context and compacts as it does today.
 A fleet wake that starts a turn while the refresh waits, such as a doorbell, a from-firstmate message, or a watcher rewake, does not cancel it: the refresh waits for that turn to end too, within the same deadline.
-That turn must end with a no-op reply, exactly `Captain, shipshape.` or the first line of the reply before it repeated alone; any other final message may be an ask the captain sees only in chat, so it cancels the refresh.
+That turn must end with a no-op reply, exactly `Captain, shipshape.` or the first line of the stow's own reply repeated alone; any other final message may be an ask the captain sees only in chat, so it cancels the refresh.
 A prompt the captain sends, a draft in the composer, or a busy pane with no recorded fleet prompt still cancels it, and nothing is typed.
 The refreshed session proves it works by running `bin/fm-helm-refresh.sh drain`, which runs the wake drain and records that it did; when that record does not come within 15 minutes, or `/clear` or its doorbell fails, the same helm process stays in its pane and the captain gets one alert through `notify_command`.
 `notify_command` names a command that takes one message as its last argument and sends it to the captain, the same contract as `notify_command` in [Account drain](#account-drain-configaccount-drain); without it the refresh log records that no alert went out.

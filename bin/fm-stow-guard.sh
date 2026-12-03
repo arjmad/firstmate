@@ -81,13 +81,15 @@
 # captain for anything else; a later fleet prompt never replaces a captain or
 # fleet-said record, and one that finds a fleet turn no Stop judged (an
 # interrupted turn) records fleet-said. While that request is pending, the Stop hook judges the
-# fleet turn's end from the payload's last_assistant_message: exactly
-# `Captain, shipshape.`, or the first line of the turn-end message before it
-# repeated alone (the no-op replies of AGENTS.md section 9), rewrites the
-# record's kind to fleet-quiet; any other message, or none, to fleet-said.
-# Every other Stop keeps its message's first line in
-# state/.helm-refresh-last-reply as `<sid> <line>` (tab-separated) for a later
-# turn's repeat; the first is the stow turn's own reply. With daily=1 it writes every captain prompt to the
+# fleet turn's end from the payload's last_assistant_message, with its
+# surrounding whitespace trimmed: exactly `Captain, shipshape.`, or the first
+# line of the last reply that was not a no-op repeated alone (the no-op
+# replies of AGENTS.md section 9), rewrites the record's kind to fleet-quiet;
+# any other message, or none, to fleet-said. Every Stop that is not judged
+# quiet keeps its message's first line in state/.helm-refresh-last-reply as
+# `<sid> <line>` (tab-separated) for a later turn's repeat; the first is the
+# stow turn's own reply, and since every later one is fleet-said or follows a
+# captain prompt, the stow receipt is the only line a quiet repeat can carry. With daily=1 it writes every captain prompt to the
 # session state/.lock-session names, at any time, to
 # state/.helm-refresh-last-captain as `<epoch> <sid>`
 # (tab-separated). bin/fm-helm-refresh.sh reads both. This
@@ -287,10 +289,10 @@ fi
 
 # While a helm refresh waits for this session, judge how each fleet turn
 # ended, from the turn's final message: a no-op reply (exactly
-# `Captain, shipshape.`, or the first line of the reply before it repeated
-# alone, AGENTS.md section 9) is fleet-quiet, and anything else is fleet-said,
-# which may be an ask the captain sees only in chat. Every other reply's first
-# line is kept for the next turn's repeat.
+# `Captain, shipshape.`, or the first line of the last reply that was not a
+# no-op repeated alone, AGENTS.md section 9) is fleet-quiet, and anything else
+# is fleet-said, which may be an ask the captain sees only in chat. The header
+# owns the records.
 pending="$STATE/.helm-refresh-pending"
 if { [ "$restart" -eq 1 ] || [ "$daily" -eq 1 ]; } && [ "$sid" != session ] && [ -f "$pending" ] \
   && [ "$(jq -r '.sid // empty' "$pending" 2>/dev/null)" = "$sid" ]; then
