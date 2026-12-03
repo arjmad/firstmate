@@ -655,13 +655,20 @@ git remote set-url origin /nonexistent
 git diff "${target%%..*}" "${target##*..}" > "$FM_TEST_DIR/claude.diff" || exit 4
 pieces=$(grep -o '[^ ]*/fm-code-review-diff' "$FM_TEST_DIR/claude.prompt" | sed -n 1p)
 for piece in "$pieces"/[0-9]*; do
-  [ "$(wc -c < "$piece")" -le 28000 ] || exit 5
-  cat "$piece"
+  [ "$(wc -c < "$piece")" -le 28100 ] || exit 5
+  sed '$d' "$piece"
+  sed -n 's/^=== end of piece, key \([0-9]*:[0-9a-f]*\) ===$/\1/p' "$piece" >> "$FM_TEST_DIR/claude.keys"
 done > "$FM_TEST_DIR/claude.pieces"
 printf '%s\n' "$pieces"/[0-9]* | wc -l | tr -d ' ' > "$FM_TEST_DIR/claude.piece-count"
 [ ! -f "$FM_TEST_DIR/push-during" ] || cp "$FM_TEST_DIR/push-during" "$FM_TEST_DIR/head"
 printf 'I read it.\n\n'
-[ -f "$FM_TEST_DIR/partial" ] || grep -o 'Whole diff read: [0-9a-f]* to [0-9a-f]*, [0-9]* files, [0-9]* lines' "$FM_TEST_DIR/claude.prompt" | sed -n 1p
+if [ -f "$FM_TEST_DIR/partial" ]; then
+  printf 'Whole diff read: is the line I may not write: I read only the first piece. Whole diff read: %s\n' "$(sed -n 1p "$FM_TEST_DIR/claude.keys")"
+else
+  printf 'Whole diff read: %s\n' "$(tr '\n' ' ' < "$FM_TEST_DIR/claude.keys")"
+fi
+[ ! -f "$FM_TEST_DIR/no-findings" ] || exit 0
+[ ! -f "$FM_TEST_DIR/stopped" ] || exit 3
 printf '\n```json\n[{"file": "bin/tool.sh", "line": 2, "summary": "wrong word", "failure_scenario": "x"}]\n```\n'
 SH
   }
@@ -691,20 +698,28 @@ SH
     assert_contains "$OUT" "reviewed: diff $head of $URL" "review-oversized: the record is not keyed by the reviewed head"
   done
 
-  # The reviewer that does not state it read the whole diff reviewed nothing.
+  # A reviewer that quotes the completion line but holds one key read nothing.
   make_oversized review-oversized-partial
   : > "$dir/partial"
   run_review "$dir" "$URL" --model claude-opus-5-5
   expect_code 1 "$RC" "review-oversized-partial: a partial read must fail"
-  assert_contains "$ERR" 'did not state that it read the whole diff' "review-oversized-partial: the error did not say why"
+  assert_contains "$ERR" 'is missing the key of a piece' "review-oversized-partial: the error did not say why"
   head=$(cat "$dir/head")
   base=$(git -C "$work" merge-base "$head" moved)
-  assert_contains "$ERR" "$(git -C "$work" diff "$base" "$head" | wc -c | tr -d ' ') bytes)" "review-oversized-partial: the refusal did not state the diff's size"
+  assert_contains "$ERR" "$(git -C "$work" diff "$base" "$head" | wc -c | tr -d ' ') bytes, " "review-oversized-partial: the refusal did not state the diff's size"
   assert_contains "$ERR" 'read a 2.5 MB diff whole and left a 3.9 MB one partial' "review-oversized-partial: the refusal did not state the measured reach"
   assert_contains "$ERR" "Split the pull request, or ask for the captain's explicit word" "review-oversized-partial: the refusal named no way forward"
   [ ! -e "$dir/inline.json" ] || fail "review-oversized-partial: a partial review posted findings"
   run_case "$dir" status "$URL"
   expect_code 1 "$RC" "review-oversized-partial: a partial read must stay unreviewed"
+  # A run that stops early says the same.
+  for limit in no-findings stopped; do
+    make_oversized "review-oversized-$limit"
+    : > "$dir/$limit"
+    run_review "$dir" "$URL" --model claude-opus-5-5
+    expect_code 1 "$RC" "review-oversized-$limit: the run must fail"
+    assert_contains "$ERR" "Split the pull request, or ask for the captain's explicit word" "review-oversized-$limit: the refusal named no way forward"
+  done
 
   # A pull request ref that lags the head would review another diff.
   make_oversized review-oversized-stale-ref

@@ -522,7 +522,7 @@ ATTENDED_OVERRIDE=false
 UPDATE_BRANCH=false
 ALLOW_NO_PIPELINE=false
 ALLOW_RED=()
-RED_WAIVED=()
+RED_WAIVED=
 ALLOW_MISSING=()
 WAIVE_REVIEW=
 ONE_WAY_APPROVED=false
@@ -1684,17 +1684,19 @@ EOF
   fi
 
   # The waivers this read used, for log_allow_red_waivers below.
-  RED_WAIVED=()
-  for check in ${ALLOW_RED[@]+"${ALLOW_RED[@]}"}; do
-    ! grep -qxF -- "$check" <<< "$red" || RED_WAIVED+=("$check")
-  done
+  RED_WAIVED=
   uncovered=''
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     covered=0
     if [ "${#ALLOW_RED[@]}" -gt 0 ]; then
       for check in "${ALLOW_RED[@]}"; do
-        [ "$check" = "$name" ] && covered=1
+        [ "$check" = "$name" ] || continue
+        covered=1
+        case $'\n'$RED_WAIVED in
+          *$'\n'"$name"$'\n'*) ;;
+          *) RED_WAIVED=$RED_WAIVED$name$'\n' ;;
+        esac
       done
     fi
     [ "$covered" -eq 1 ] || {
@@ -2845,12 +2847,15 @@ log_code_review_waiver() {
 # One line per red check a waiver let through, on the same terms.
 log_allow_red_waivers() {
   local check
-  for check in ${RED_WAIVED[@]+"${RED_WAIVED[@]}"}; do
+  while IFS= read -r check; do
+    [ -n "$check" ] || continue
     printf '%s\t%s\t%s\thead=%s\t%s\n' "$(date +%s)" "$ID" "$URL" "$FM_PR_MERGE_HEAD" "$check" \
       >> "$STATE/allow-red-waivers.log" 2>/dev/null && continue
     printf 'actionable: the forge accepted the merge of %s, but its --allow-red waiver could not be logged: %s\n' \
       "$URL" "$check" >&2
-  done
+  done <<EOF
+$RED_WAIVED
+EOF
 }
 
 # Observe mode's record of a merge enforce mode would have refused, on the
@@ -3260,6 +3265,7 @@ case "$PROVIDER" in
         else
           # Landed or queued is not a refusal: never send it back to main to merge.
           FM_PR_FORGE_TOOK_MERGE=true
+          log_allow_red_waivers
           printf 'actionable: the merge command for %s failed, but the pull request reads back as state=%s, merged=%s, isInMergeQueue=%s\n' \
             "$URL" "$FM_PR_GITHUB_STATE" "$FM_PR_GITHUB_MERGED" "$FM_PR_GITHUB_QUEUED" >&2
           [ "$FM_PR_GITHUB_MERGED" != true ] || github_report_merged_reverts

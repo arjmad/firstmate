@@ -58,8 +58,8 @@
 # the merge base of the base branch and that head against that head, whole and
 # fetched before the review starts. It refuses when the fetched pull request
 # ref is not that head, and it fails, posting nothing, when the reviewer does
-# not state that it read every line; a head that moved during the review fails
-# it too. Only a comment
+# not return the key at the end of every piece of it; a head that moved during
+# the review fails it too. Only a comment
 # whose author is the repository's owner, a member, or a collaborator counts,
 # so a stranger's comment on a public repository cannot pose as a record. The
 # record is the reviewer's attestation; nothing here re-derives the review.
@@ -590,8 +590,8 @@ code_review_checkout() {
 }
 
 CODE_REVIEW_TARGET=
-CODE_REVIEW_LOCAL_READ=
-CODE_REVIEW_LOCAL_BYTES=
+CODE_REVIEW_LOCAL_SIZE=
+CODE_REVIEW_LOCAL_KEYS=
 # The bytes one piece of the diff holds, under what a reviewer's shell tool
 # prints in one call.
 CODE_REVIEW_PIECE_BYTES=28000
@@ -600,9 +600,11 @@ CODE_REVIEW_PIECE_BYTES=28000
 # the pull request's head as the API reports it, the commit its record is
 # keyed by, against that head. The whole diff is written here first, in pieces
 # one tool call can print (a line over 4000 bytes wraps), so an unreadable blob
-# fails before a review runs and no read is cut short.
+# fails before a review runs and no read is cut short. Each piece ends in a
+# random key only that piece holds, and the review counts only when its reply
+# carries every key, so quoting the prompt proves nothing.
 code_review_local_target() {
-  local head fetched merge_base files lines pieces count
+  local head fetched merge_base files lines pieces keys count
   if ! head=$(code_review_head) || ! fm_pr_head_valid "$head"; then
     echo "error: could not read the head commit of $FM_PR_URL, so no review ran" >&2
     return 1
@@ -621,19 +623,47 @@ code_review_local_target() {
     || ! code_review_clone_git diff "$merge_base" "$head" > "$pieces.full" \
     || ! files=$(set -o pipefail; code_review_clone_git diff --name-only "$merge_base" "$head" | wc -l | tr -d ' ') \
     || [ "$files" -eq 0 ] \
-    || ! count=$(set -o pipefail; LC_ALL=C fold -b -w 4000 "$pieces.full" | LC_ALL=C awk -v dir="$pieces" -v max="$CODE_REVIEW_PIECE_BYTES" '
+    || ! keys=$(set -o pipefail; LC_ALL=C fold -b -w 4000 "$pieces.full" | LC_ALL=C awk -v dir="$pieces" -v max="$CODE_REVIEW_PIECE_BYTES" -v seed="$RANDOM$RANDOM" '
+        function finish(  key) {
+          key = sprintf("%04d:%06x", n, int(rand() * 16777216))
+          print "=== end of piece, key " key " ===" > out
+          close(out)
+          print key
+        }
+        BEGIN { srand(seed) }
         { size = length($0) + 1 }
-        n == 0 || used + size > max { if (n) close(out); n++; used = 0; out = sprintf("%s/%04d", dir, n) }
+        n == 0 || used + size > max { if (n) finish(); n++; used = 0; out = sprintf("%s/%04d", dir, n) }
         { used += size; print > out }
-        END { print n + 0 }'); then
+        END { if (n) finish() }'); then
     echo "error: could not read the whole diff of $FM_PR_URL in its throwaway clone, so no review ran" >&2
     return 1
   fi
   lines=$(wc -l < "$pieces.full" | tr -d ' ')
-  CODE_REVIEW_LOCAL_BYTES=$(wc -c < "$pieces.full" | tr -d ' ')
+  count=$(printf '%s\n' "$keys" | wc -l | tr -d ' ')
+  CODE_REVIEW_LOCAL_SIZE="$files files, $lines lines, $(wc -c < "$pieces.full" | tr -d ' ') bytes, $count pieces"
+  CODE_REVIEW_LOCAL_KEYS=$keys
   CODE_REVIEW_LOCAL_HEAD=$head
-  CODE_REVIEW_LOCAL_READ="Whole diff read: $merge_base to $head, $files files, $lines lines"
-  CODE_REVIEW_TARGET="$merge_base..$head Review target for this run: the pull request $FM_PR_URL. GitHub refuses to serve its diff for its size, so never run gh pr diff: its whole diff is what the command git diff $merge_base $head prints in this repository, $files files and $lines lines, and that replaces every other diff command. Every line of it is in scope: the same diff is already split, in order, into $count files $(printf %04d 1) to $(printf %04d "$count") in $pieces, each short enough for one cat (a diff line over 4000 bytes continues on the next line), and the review reads all $count of them in full, each with its own cat, vendored, generated and test files included, before it reports; a search, a summary, or an excerpt does not count as reading. Give each subagent this same target and the pieces it must read. The checkout stays at the base branch: read a file as the pull request has it with git show $head:<path>. Only when every line of that diff was read, write this line, word for word and alone, just before the JSON findings block: $CODE_REVIEW_LOCAL_READ. Otherwise leave that line out and name what was not read."
+  CODE_REVIEW_TARGET="$merge_base..$head Review target for this run: the pull request $FM_PR_URL. GitHub refuses to serve its diff for its size, so never run gh pr diff: its whole diff is what the command git diff $merge_base $head prints in this repository, $files files and $lines lines, and that replaces every other diff command. Every line of it is in scope: the same diff is already split, in order, into $count files $(printf %04d 1) to $(printf %04d "$count") in $pieces, each short enough for one cat (a diff line over 4000 bytes continues on the next line), and the review reads all $count of them in full, each with its own cat, vendored, generated and test files included, before it reports; a search, a summary, or an excerpt does not count as reading. Give each subagent this same target and the pieces it must read. The checkout stays at the base branch: read a file as the pull request has it with git show $head:<path>. Each piece ends in a line giving its key, as 0001: and six characters. Just before the JSON findings block, write one line starting Whole diff read: with the key of every piece you read in full, in order, separated by spaces and copied exactly; note each key as you read its piece, and leave out and name any piece you did not read in full. A reply missing a key reviews nothing."
+}
+
+# Says on stderr why a run over a diff read from the clone does not count.
+code_review_local_unread() {
+  [ -n "$CODE_REVIEW_LOCAL_KEYS" ] || return 0
+  echo "error: the review did not show that it read the whole diff ($CODE_REVIEW_LOCAL_SIZE), and a partial read never counts as reviewed. Measured 2026-12-03, one session read a 2.5 MB diff whole and left a 3.9 MB one partial; nothing between was measured. Split the pull request, or ask for the captain's explicit word to merge it unreviewed" >&2
+}
+
+# Whether the review's output carries the key of every piece of the diff.
+code_review_local_read_whole() {  # <output-file>
+  local found key
+  found=$(tr -cs '0-9a-f:' '\n' < "$1")
+  while IFS= read -r key; do
+    case $'\n'$found$'\n' in
+      *$'\n'"$key"$'\n'*) ;;
+      *) return 1 ;;
+    esac
+  done <<EOF
+$CODE_REVIEW_LOCAL_KEYS
+EOF
 }
 
 # git in the throwaway clone, without the caller's repository variables.
@@ -675,6 +705,7 @@ code_review_run() {  # <model>
   if [ "$rc" -ne 0 ]; then
     rm -f "$findings"
     echo "error: the headless /code-review exited $rc, so no finding was posted; its output is in $out" >&2
+    code_review_local_unread
     return 1
   fi
   # The last fenced json block that parses as an array is the findings list;
@@ -694,14 +725,13 @@ code_review_run() {  # <model>
   if ! jq -e 'type == "array"' "$findings" >/dev/null 2>&1; then
     rm -f "$findings"
     echo "error: the review printed no JSON findings block, so no finding was posted; its output is in $out" >&2
+    code_review_local_unread
     return 1
   fi
-  # shellcheck disable=SC2016  # the backticks are Markdown, not expansion
-  if [ -n "$CODE_REVIEW_LOCAL_READ" ] \
-    && ! sed 's/^[[:space:]*`]*//; s/[[:space:]*`.]*$//' "$out" | grep -xF -- "$CODE_REVIEW_LOCAL_READ" > /dev/null; then
+  if [ -n "$CODE_REVIEW_LOCAL_KEYS" ] && ! code_review_local_read_whole "$out"; then
     rm -f "$findings"
-    echo "error: the review did not state that it read the whole diff ($CODE_REVIEW_LOCAL_READ, $CODE_REVIEW_LOCAL_BYTES bytes), so it reviewed nothing and no finding was posted; its output is in $out" >&2
-    echo "error: a partial read never counts as reviewed. Measured 2026-12-03, one session read a 2.5 MB diff whole and left a 3.9 MB one partial; nothing between was measured. Split the pull request, or ask for the captain's explicit word to merge it unreviewed" >&2
+    echo "error: the review's reply is missing the key of a piece of the diff, so no finding was posted; its output is in $out" >&2
+    code_review_local_unread
     return 1
   fi
   rc=0
