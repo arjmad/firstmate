@@ -1,7 +1,6 @@
 2026-12-03: two noticed merge-gate rows.
 Decision: a pull request whose diff GitHub refuses to serve for its size is reviewed from the review's throwaway clone, as one run over its whole diff, because `/code-review` stops when `gh pr diff` is refused and such a pull request could land only on a waiver.
-The record stays keyed by the head commit, as before; the run refuses a fetched ref that is not that head, fails when the head moves, and posts nothing unless the reviewer states that it read every line of the diff.
-The run writes the diff into pieces one tool call can print.
+The record stays keyed by the head commit, as before; the run refuses a fetched ref that is not that head, fails when the head moves, and posts nothing unless the reviewer returns the random key at the end of every piece the diff is written in, in order, on its last completion line.
 Firstmate's ruling the same day: one session reads the whole diff, a partial read never counts as reviewed, and there are no batches; measured live, one session read a 2.5 MB diff whole and left a 3.9 MB one partial, so a larger pull request is split or waits for the captain's explicit word.
 Decision: each red check an accepted merge used `--allow-red` for is logged; repeating the flag itself landed in the 2026-12-01 identity batch.
 No upstream proposal yet: the review is fork machinery, and the waiver log extends the fork's repeated `--allow-red`.
