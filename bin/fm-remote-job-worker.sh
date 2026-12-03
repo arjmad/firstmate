@@ -34,9 +34,11 @@
 # for that quiet scan. Newly staged or cancelled work, a lane that died, an
 # orphaned claim, or an expired queue deadline can wait that interval plus
 # scan work and scheduling time. The one exception is a command queued behind
-# a running long poll it preempts: that poll's lane ends within its scan and
-# grace bound, so the loop keeps rescanning every FM_REMOTE_JOB_POLL_SECONDS
-# until the lane is reaped instead of sleeping through its end. A separate heartbeat process refreshes readiness
+# a running long poll it preempts: once a pass has seen that command, the loop
+# rescans every FM_REMOTE_JOB_POLL_SECONDS until the poll's lane is reaped. A
+# command staged during a quiet sleep can still wait out the rest of that
+# sleep, even when the lane preempts the poll and ends first. A separate
+# heartbeat process refreshes readiness
 # about once per second, including during slow scans and sweeps, only while the
 # serving process is alive and its recorded lock ownership still verifies.
 # The heartbeat recreates a missing ready file with the serving process's PID
