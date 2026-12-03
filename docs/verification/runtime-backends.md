@@ -2147,6 +2147,27 @@ So `fm_tmux_keys_args` puts `--` before text that starts with `-`, after the `;`
 Against Claude Code 2.1.333 on the same tmux, `- run this;` typed before the `--` failed with `invalid flag -` and left the composer empty; with it the composer shows `- run this;` and the payload proof accepts it, with extended keys off and on.
 Regressions: `tests/fm-tmux-type-text.test.sh` (each tmux literal send, on any tmux), `tests/fm-live-lab.test.sh` (`say`), and the bullet case of the composer-matrix live guard's Claude payload leg.
 
+### Key name in a tmux line send
+
+Measured 2026-12-03 on Linux (Omarchy) on tmux 3.7c, in an isolated server with a raw byte-recording pane.
+A send-keys argument without `-l` that is a whole tmux key name is pressed as that key; any other text is typed:
+
+| Sent | Arrived |
+| --- | --- |
+| `send-keys Enter Enter` | `\n\n` |
+| `send-keys Escape Enter` | `\033\n` |
+| `send-keys Up Enter` | `\033[A\n` |
+| `send-keys F1 Enter` | `\033OP\n` |
+| `send-keys M-x Enter` | `\033x\n` |
+| `send-keys C-c Enter`, `send-keys ^C Enter` | nothing recorded; the recorder's window was gone before the closing send |
+| `send-keys 'cd -- /tmp' Enter` | `cd -- /tmp\n` |
+| `send-keys -l Enter \; send-keys Enter` | `Enter\n` |
+| `send-keys -l C-c \; send-keys Enter` | `C-c\n` |
+| `send-keys -l 'cd -- /tmp' \; send-keys Enter` | `cd -- /tmp\n` |
+
+So `fm_backend_tmux_send_text_line` types its text with `-l` through `fm_tmux_keys_args` and presses Enter in the same tmux call; fm-spawn's shell lines arrive byte for byte as they did without `-l`.
+Regression: `tests/fm-tmux-type-text.test.sh` (key-name and spawn-line cases, on any tmux).
+
 ### Claude exit behind the slash-command popup
 
 Measured 2026-09-26 against Herdr 0.9.0 and Claude Code 2.1.283 in an isolated `fm-lab-` session.

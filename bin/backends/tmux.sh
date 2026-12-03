@@ -136,12 +136,15 @@ fm_backend_tmux_current_path() {  # <target>
 # fm_backend_tmux_send_text_line: send one line of TEXT then Enter, with no
 # composer verification - used for the fixed spawn-time commands
 # (`treehouse get`, the GOTMPDIR export) that already ran this exact sequence
-# inline in fm-spawn.sh. Mirrors `tmux send-keys -t "$T" "<text>" Enter`, with
-# the text passed through fm_tmux_keys_args so a trailing `;` or a leading `-`
-# is typed.
+# inline in fm-spawn.sh. Mirrors `tmux send-keys -t "$T" -l "<text>" \;
+# send-keys -t "$T" Enter`, one tmux call as before: the text is literal,
+# because a send-keys without -l presses a whole text that is a key name
+# (`Enter`, `C-c`) as that key, and it is passed through fm_tmux_keys_args so a
+# trailing `;` or a leading `-` is typed. tmux skips the Enter when the typing
+# fails.
 fm_backend_tmux_send_text_line() {  # <target> <text>
   fm_tmux_keys_args "$2"
-  tmux send-keys -t "$1" "${FM_TMUX_KEYS_ARGS[@]}" Enter
+  tmux send-keys -t "$1" -l "${FM_TMUX_KEYS_ARGS[@]}" \; send-keys -t "$1" Enter
 }
 
 # fm_backend_tmux_send_literal: send TEXT as literal bytes with no

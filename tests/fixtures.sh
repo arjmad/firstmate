@@ -96,8 +96,8 @@ fm_test_fake_gh_axi() {
 # Spawn-world tmux: pane_current_path from FM_FAKE_PANE_PATH, session named
 # firstmate, window ops succeed, send-keys succeed. When FM_FAKE_LAUNCH_LOG is
 # set, each send-keys -l payload is appended one per line. When FM_FAKE_PANE_LOG
-# is set, each send-keys TEXT-LINE payload (the pre-launch pane exports, which
-# carry no -l) is appended there instead, one per line in send order. Optional
+# is set, each TEXT-LINE payload (the pre-launch pane lines, which type and press
+# Enter in one call) is appended there instead, one per line in send order. Optional
 # FM_FAKE_DUPLICATE_WINDOW is printed from list-windows. A staged OpenCode 2
 # launch simulates its busy-state plugin per FM_FAKE_OPENCODE_TURN (see below),
 # and FM_FAKE_ENTER_LOG records each bare Enter key.
@@ -260,7 +260,28 @@ case "${1:-}" in
     ;;
   has-session|new-session|set-window-option) exit 0 ;;
   send-keys)
+    # The pre-launch pane lines ride the text-line form, one call that types
+    # the text and then presses Enter
+    # (`send-keys -t <target> -l [--] <text> \; send-keys -t <target> Enter`),
+    # told apart from a launch literal by its standalone `;`. A suite that
+    # asserts on what the pane shell received opts in with its own log, which
+    # records only the payload, one per line, in send order.
     prev=
+    for a in "$@"; do
+      if [ "$a" = ';' ]; then
+        if [ -n "${FM_FAKE_PANE_LOG:-}" ]; then
+          prev=
+          for a in "$@"; do
+            case "$prev" in
+              -l) [ "$a" = -- ] || { printf '%s\n' "$a" >> "$FM_FAKE_PANE_LOG"; break; } ;;
+              --) printf '%s\n' "$a" >> "$FM_FAKE_PANE_LOG"; break ;;
+            esac
+            prev=$a
+          done
+        fi
+        exit 0
+      fi
+    done
     for a in "$@"; do
       if [ "$prev" = "-l" ]; then
         case "$a" in
@@ -313,25 +334,6 @@ case "${1:-}" in
           printf '%s\n' "$a" >> "$FM_FAKE_LAUNCH_LOG"
         fi
         prev=$a
-      done
-    fi
-    # The pre-launch pane exports ride the text-line form
-    # (`send-keys -t <target> <text> Enter`), which carries no -l flag, so a
-    # suite that asserts on what the pane shell received opts in with its own
-    # log. Skip the flags, the target, and the trailing key so only the payload
-    # is recorded, one per line, in send order.
-    if [ -n "${FM_FAKE_PANE_LOG:-}" ]; then
-      shift
-      skip_next=
-      literal=
-      for a in "$@"; do
-        if [ -n "$skip_next" ]; then skip_next=; continue; fi
-        case "$a" in
-          -t) skip_next=1; continue ;;
-          -l) literal=1; continue ;;
-          Enter|C-m) continue ;;
-          *) [ -n "$literal" ] || printf '%s\n' "$a" >> "$FM_FAKE_PANE_LOG" ;;
-        esac
       done
     fi
     exit 0
