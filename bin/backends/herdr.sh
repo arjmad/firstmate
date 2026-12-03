@@ -3660,10 +3660,11 @@ fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep>
   baseline=$(fm_backend_herdr_classify_submit_agent_status "$raw_status")
   confirm_sleep=$(fm_backend_herdr_submit_confirm_budget "$sleep_s")
   # Typing never starts a turn, so a footer read taken after the literal send
-  # and before the first Enter is still a pre-submission baseline.
+  # and before the first Enter is still a pre-submission baseline. A Claude
+  # Enter is decided from the composer's content, so Claude needs no footer.
   if [ "$baseline" = idle ]; then
     allow_rendered=1
-  else
+  elif [ "$proof" != 1 ]; then
     footer_baseline=$(fm_backend_herdr_rendered_busy_state "$target" "$busy_harness")
   fi
   while :; do
