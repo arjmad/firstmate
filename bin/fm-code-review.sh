@@ -652,19 +652,19 @@ code_review_local_unread() {
   echo "error: the review did not show that it read the whole diff ($CODE_REVIEW_LOCAL_SIZE), and a partial read never counts as reviewed. Measured 2026-12-03, one session read a 2.5 MB diff whole and left a 3.9 MB one partial; nothing between was measured. Split the pull request, or ask for the captain's explicit word to merge it unreviewed" >&2
 }
 
-# Whether a `Whole diff read:` line of the review's output carries the key of
-# every piece of the diff.
+# Whether a line of the review's output is `Whole diff read:` and then the key
+# of every piece of the diff, in order, and nothing else.
 code_review_local_read_whole() {  # <output-file>
-  local found key
-  found=$(grep -E "^[[:space:]*\`]*Whole diff read:" "$1" | tail -n 1 | tr -cs '0-9a-f:' '\n') || return 1
-  while IFS= read -r key; do
-    case $'\n'$found$'\n' in
-      *$'\n'"$key"$'\n'*) ;;
-      *) return 1 ;;
-    esac
+  local line want
+  want="Whole diff read: $(printf '%s\n' "$CODE_REVIEW_LOCAL_KEYS" | tr '\n' ' ' | sed 's/ *$//')"
+  while IFS= read -r line; do
+    # Markdown around the line is not part of it.
+    line=$(printf '%s\n' "$line" | tr -d '*`' | tr -s '[:space:]' ' ' | sed 's/^ //; s/[ .]*$//')
+    [ "$line" != "$want" ] || return 0
   done <<EOF
-$CODE_REVIEW_LOCAL_KEYS
+$(grep -F 'Whole diff read:' "$1")
 EOF
+  return 1
 }
 
 # git in the throwaway clone, without the caller's repository variables.

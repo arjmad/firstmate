@@ -666,6 +666,8 @@ if [ -f "$FM_TEST_DIR/partial" ]; then
   printf 'Whole diff read: is the line I may not write: I read only the first piece. Whole diff read: %s\n' "$(sed -n 1p "$FM_TEST_DIR/claude.keys")"
 elif [ -f "$FM_TEST_DIR/loose" ]; then
   printf 'I skimmed it; the keys are: %s\nWhole diff read: not stated.\n' "$(tr '\n' ' ' < "$FM_TEST_DIR/claude.keys")"
+elif [ -f "$FM_TEST_DIR/caveat" ]; then
+  printf 'Whole diff read: no, I only skimmed it. Keys: %s\n' "$(tr '\n' ' ' < "$FM_TEST_DIR/claude.keys")"
 else
   printf 'Whole diff read: %s\n' "$(tr '\n' ' ' < "$FM_TEST_DIR/claude.keys")"
 fi
@@ -714,12 +716,14 @@ SH
   [ ! -e "$dir/inline.json" ] || fail "review-oversized-partial: a partial review posted findings"
   run_case "$dir" status "$URL"
   expect_code 1 "$RC" "review-oversized-partial: a partial read must stay unreviewed"
-  # Nor do all the keys outside the completion line count.
-  make_oversized review-oversized-loose-keys
-  : > "$dir/loose"
-  run_review "$dir" "$URL" --model claude-opus-5-5
-  expect_code 1 "$RC" "review-oversized-loose-keys: keys outside the completion line must not count"
-  [ ! -e "$dir/inline.json" ] || fail "review-oversized-loose-keys: a partial review posted findings"
+  # Nor do all the keys outside the completion line, or after a caveat on it.
+  for limit in loose caveat; do
+    make_oversized "review-oversized-$limit"
+    : > "$dir/$limit"
+    run_review "$dir" "$URL" --model claude-opus-5-5
+    expect_code 1 "$RC" "review-oversized-$limit: keys that do not make the completion line must not count"
+    [ ! -e "$dir/inline.json" ] || fail "review-oversized-$limit: a partial review posted findings"
+  done
   # A run that stops early says the same.
   for limit in no-findings stopped; do
     make_oversized "review-oversized-$limit"
