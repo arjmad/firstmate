@@ -190,7 +190,9 @@ until_true 50 pid_gone "$GAMMA_LISTENER" || fail "the retired board's poll survi
 [ ! -e "$HOME_DIR/state/procevent/$(source_id gamma).source" ] || fail "the retired board stayed registered"
 assert_equals "$ALPHA_LISTENER" "$(listener_pid alpha)" "retiring one board must not restart a sibling's poll"
 assert_equals "$BETA_LISTENER" "$(listener_pid beta)" "retiring one board must not restart a sibling's poll"
-listening alpha && listening beta || fail "a sibling board stopped listening when another was retired"
+for board in alpha beta; do
+  listening "$board" || fail "$board: a sibling board stopped listening when another was retired"
+done
 pass "retiring one board stops only that board"
 
 # --- each board's answer reaches its own owner -----------------------------
@@ -202,7 +204,9 @@ assert_contains "$(cat "$HOME_DIR/state/procevent-inbox/$(source_id beta).1.resu
   "beta's captured round must hold beta's answer"
 [ ! -e "$HOME_DIR/state/worker-a.inbox/001.msg" ] || fail "beta's answer reached worker-a"
 [ -z "$(wake_queue)" ] || fail "a task-owned board's answer woke firstmate: $(wake_queue)"
-listening alpha && listening epsilon || fail "one board's answer stopped a sibling's poll"
+for board in alpha epsilon; do
+  listening "$board" || fail "$board: one board's answer stopped a sibling's poll"
+done
 printf 'alpha answer\n' > "$BOARDS/alpha.answer"
 until_true 100 test -e "$HOME_DIR/state/worker-a.inbox/001.msg" \
   || fail "alpha's answer did not reach worker-a's inbox"
