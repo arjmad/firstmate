@@ -209,6 +209,39 @@ first_run code out err --harness pi
 expect_code 2 "$code" "--harness without --project is a usage error"
 pass "a Pi harness keeps a first-rule project in this home with no probe and no notice"
 
+# Work off the first rule still spills, but a remote secondmate carries no Pi
+# sign-in, so a Pi harness never spills to one. Every other harness, and a run
+# that names none, keeps its verdict.
+printf '%s\n' 'to offbox' 'workers 3' 'first offbox firstmate' > "$DECL"
+workers 3
+for h in '' codex claude; do
+  FM_INTAKE_SPILL_LOADAVG=1 first_run code out err --project alpha ${h:+--harness "$h"}
+  assert_contains "$out" "spill: yes" "a ${h:-unnamed} launch past a threshold still spills"
+  assert_contains "$out" "reason: 3 worker records reach the 3-worker threshold" "a ${h:-unnamed} spill keeps its reason"
+done
+FM_INTAKE_SPILL_LOADAVG=1 first_run code out err
+assert_contains "$out" "spill: yes" "a run that names no project still spills"
+for h in pi pi-signed; do
+  for p in alpha firstmate; do
+    FM_INTAKE_SPILL_LOADAVG=1 first_run code out err --project "$p" --harness "$h"
+    expect_code 0 "$code" "a $h launch of $p past a threshold exits 0"
+    assert_contains "$out" "spill: no" "a $h launch of $p stays off the remote spill target"
+    assert_contains "$out" "reason: harness $h work stays in this home, because offbox runs on another machine (3 worker records reach the 3-worker threshold)" "the reason names the harness and the threshold it passed over"
+    assert_not_contains "$out" "spill: yes" "a $h launch of $p spilled"
+  done
+  [ ! -s "$SSH_LOG" ] || fail "a $h launch reached the remote host: $(cat "$SSH_LOG")"
+done
+printf '%s\n' 'to nextdoor' 'workers 3' > "$DECL"
+FM_INTAKE_SPILL_LOADAVG=1 first_run code out err --project alpha --harness pi
+assert_contains "$out" "spill: yes" "a Pi launch still spills to a secondmate on this machine"
+workers 2
+printf '%s\n' 'to offbox' 'workers 3' > "$DECL"
+FM_INTAKE_SPILL_LOADAVG=1 first_run code out err --project alpha --harness pi
+assert_contains "$out" "reason: below every declared threshold" "a Pi launch under every threshold keeps the plain reason"
+printf '%s\n' 'first offbox firstmate skills offline-business' > "$DECL"
+workers 3
+pass "a Pi harness never spills to a remote secondmate, and every other placement is unchanged"
+
 auto_doc 2 null
 first_run code out err --project skills
 assert_contains "$out" "first: offbox" "cpu load, a reserve flag, and captain presence never close the rule"
