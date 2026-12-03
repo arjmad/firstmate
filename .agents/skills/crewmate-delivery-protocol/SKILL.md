@@ -50,8 +50,10 @@ This step applies to a direct-PR worker on a GitHub PR, after the code review an
 
 1. Wait for the PR's checks at your pushed HEAD: run `gh-axi pr checks <number> --watch --fail-fast`, and while it waits append `gate-wait [at=<epoch>]: checks on PR {url}` instead of reporting done.
    A PR held as a draft until reviewed is marked ready (`gh-axi pr ready <number>`) before this wait, as your brief says; on such a repository a failing draft-only check, such as firstmate's `Ready for review`, is that hold, not a defect to fix.
+   Where the draft's run skipped checks, the watch right after `ready` can exit 0 at once on those skipped checks, and that is not green.
+   Note the time just before `ready`, hold your brief's condition wait until `gh run list --commit <head sha> --json databaseId,createdAt` shows a run created after it that ran its jobs (`gh-axi run view <id>`), then watch; when none shows, report `blocked:`.
 2. A failing check is yours to fix: append `working [at=<epoch>]: fixing {check}`, push the fix, and wait again.
-3. A required check that has never reported is missing from that list rather than pending, so also read `gh-axi pr view <number>`: a `merge_state` of blocked while every listed check is green means a required check has not posted, so watch again until it posts and passes.
+3. A required check that has never reported is missing from that list rather than pending, so always read `gh-axi pr view <number>` after the watch: a `merge_state` of unknown is read again until it settles, and a `merge_state` of blocked while every listed check is green means a required check has not posted, so watch again until it posts and passes.
 4. When that check's Actions run, found with `gh-axi run list --branch <branch>`, stays `queued` with no jobs in `gh-axi run view <id>` for over 10 minutes, as after a GitHub Actions outage, GitHub refuses to cancel or rerun it.
    Run `gh-axi pr close <number>` then `gh-axi pr reopen <number>`, which starts a fresh `pull_request` run at the same head, and wait again.
    That close keeps the branch, so never close this way with `bin/fm-pr-close.sh` or `--delete-branch`.

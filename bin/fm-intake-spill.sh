@@ -26,7 +26,10 @@
 # Harness exception: with --harness pi or --harness pi-signed, a project the
 # first rule names stays in this home with no probe (`first: home`), because a
 # first-rule secondmate carries no Pi sign-in or Pi packages; the rule never
-# sends Pi work.
+# sends Pi work. For the same reason Pi work never spills to a remote `to`
+# secondmate: the verdict prints `spill: no`, with the threshold it passed over
+# in its reason. A local `to` shares this machine's Pi, so it still takes the
+# spill.
 #
 # Usage: fm-intake-spill.sh [--project <name> [--harness <name>]]
 #
@@ -251,6 +254,14 @@ else
     [ -z "$load_max" ] || [ -n "$load" ] || reason="load could not be measured and the worker count is below its threshold"
     [ -n "$workers_max" ] || [ -n "$load" ] || reason="load could not be measured, so no threshold applies"
   fi
+
+  # The registry lookup above left the remoteness of `to`.
+  case "$spill:$SECONDMATE_REGISTRY_REMOTE:$harness" in
+    yes:1:pi | yes:1:pi-signed)
+      spill=no
+      reason="harness $harness work stays in this home, because $to runs on another machine ($reason)"
+      ;;
+  esac
 
   printf 'spill: %s\nreason: %s\nto: %s\n' "$spill" "$reason" "$to"
   if [ -z "$load" ]; then

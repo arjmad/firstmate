@@ -1715,6 +1715,7 @@ Free slots come from the secondmate home's own lane capacity, read live over the
 CPU load, GPU use, a reserve flag, and the machine's owner being at it never count, so a machine its owner is gaming on stays available.
 `bin/fm-spawn.sh` judges the rule before every fresh ship or scout: it refuses a local spawn the rule sends to an available secondmate, and on a fallback it launches here and records the reason in the task record.
 The rule never sends Pi work: a ship or scout launched on `pi` or `pi-signed` stays in the main home with no probe and records `placement=harness`, because a first-rule secondmate carries no Pi sign-in or Pi packages.
+The spill skips Pi work the same way when its `to` secondmate is remote.
 Projects the `first` line does not name never meet the rule, so their spawns need no `--placement-override`.
 `--placement-override <reason>` skips the probe and prints the home's live worker count against `workers`, with a `placement-warning:` line when the spawn goes past it; it warns only and refuses nothing.
 At teardown, a task whose record carries a placement or an override keeps it as one line in `state/placement.log`, so fallbacks and overrides can be counted after the record is gone; [`bin/fm-teardown.sh`](../bin/fm-teardown.sh)'s header owns the line's fields.
