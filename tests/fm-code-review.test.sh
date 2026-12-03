@@ -521,7 +521,7 @@ test_review_runs_in_a_throwaway_checkout() {
     [ "$rc_file" = 3 ] && expect_code 1 "$RC" "review-throwaway: a failed review run must fail"
     reviewed=$(cat "$dir/claude.pwd")
     [ "$reviewed" != "$(cd "$dir/work" && pwd -P)" ] || fail "review-throwaway: the review ran in the caller's checkout"
-    case "$reviewed" in "$(cd "$dir/tmp" && pwd -P)"/fm-code-review-checkout.*) ;; *) fail "review-throwaway: the review ran outside a throwaway checkout: $reviewed" ;; esac
+    case "$reviewed" in "$(cd "$dir/tmp" && pwd -P)"/fm-code-review-run.*/fm-code-review-checkout.*) ;; *) fail "review-throwaway: the review ran outside a throwaway checkout in its run's directory: $reviewed" ;; esac
     [ ! -e "$reviewed" ] || fail "review-throwaway: the throwaway checkout was left behind (claude rc $rc_file)"
     [ "$(git -C "$dir/work" symbolic-ref --short HEAD)" = ship ] || fail "review-throwaway: the caller's checkout left its branch"
     [ "$(git -C "$dir/work" rev-parse HEAD)" = "$head" ] || fail "review-throwaway: the caller's HEAD moved"
@@ -567,7 +567,7 @@ SH
   run_review "$dir" "$URL" --model claude-opus-5-5
   expect_code 1 "$RC" "review-throwaway-base: an unreachable remote must fail rather than review in place"
   assert_contains "$ERR" 'could not make a throwaway checkout' "review-throwaway-base: the error did not say why"
-  [ -z "$(find "$dir/tmp" -maxdepth 1 -name 'fm-code-review-checkout.*')" ] || fail "review-throwaway-base: a failed clone was left behind"
+  [ -z "$(find "$dir/tmp" -mindepth 1 -maxdepth 1)" ] || fail "review-throwaway-base: a failed clone was left behind: $(find "$dir/tmp" -mindepth 1 -maxdepth 1)"
   pass "fm-code-review review runs in a throwaway checkout at the base branch and leaves the caller's checkout alone"
 }
 
@@ -613,6 +613,88 @@ test_review_fails_closed() {
   expect_code 2 "$RC" "review-gitlab: a GitLab URL gets no review"
   [ ! -e "$dir/claude.log" ] || fail "review-usage: a refused review still ran claude"
   pass "fm-code-review review fails closed on a failed run, a missing findings block, an unposted finding, and bad usage"
+}
+
+# A review run keeps its scratch, the reviewer's own included, in one directory
+# it removes when it ends: a run that succeeds, fails, or is stopped by a
+# signal leaves nothing under the caller's TMPDIR or a ship worker's GOTMPDIR
+# and removes nothing it did not make there. The fake reviewer writes a scratch
+# file where its TMPDIR and GOTMPDIR point, as a reviewer's shell commands and
+# a go build do, and the prompt names that directory.
+# shellcheck disable=SC2016  # the backticks are Markdown fences, not expansion
+test_review_leaves_no_scratch() {
+  local dir case pid left sig
+  for case in ok fails no-block; do
+    dir=$(make_case "review-scratch-$case" bin/tool.sh)
+    make_claude "$dir"
+    cat > "$dir/fakebin/claude" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$FM_TEST_DIR/claude.log"
+printf '%s\n' "$TMPDIR" > "$FM_TEST_DIR/claude.tmpdir"
+mktemp "${TMPDIR:-/tmp}/reviewer-scratch.XXXXXX" > /dev/null || exit 9
+mktemp "${GOTMPDIR:-/tmp}/go-build.XXXXXX" > /dev/null || exit 9
+cat "$FM_TEST_DIR/claude-out"
+exit "$(cat "$FM_TEST_DIR/claude-rc" 2>/dev/null || echo 0)"
+SH
+    printf 'No defects.\n\n```json\n[]\n```\n' > "$dir/claude-out"
+    [ "$case" != fails ] || printf '3\n' > "$dir/claude-rc"
+    [ "$case" != no-block ] || printf 'I could not finish the review.\n' > "$dir/claude-out"
+    printf 'keep\n' > "$dir/tmp/caller-file"
+    mkdir -p "$dir/gotmp"
+    GOTMPDIR="$dir/gotmp" run_review "$dir" "$URL" --model claude-opus-5-5
+    if [ "$case" = ok ]; then
+      expect_code 0 "$RC" "review-scratch-$case: the review should succeed: $ERR"
+    else
+      expect_code 1 "$RC" "review-scratch-$case: the review must fail"
+    fi
+    left=$(find "$dir/tmp" -mindepth 1 -maxdepth 1 ! -name caller-file)
+    [ -z "$left" ] || fail "review-scratch-$case: the run left scratch under its caller's TMPDIR: $left"
+    [ "$(cat "$dir/tmp/caller-file" 2>/dev/null)" = keep ] || fail "review-scratch-$case: the run removed a file it did not make"
+    [ -z "$(find "$dir/gotmp" -mindepth 1)" ] || fail "review-scratch-$case: the reviewer's go build scratch landed in the caller's GOTMPDIR: $(find "$dir/gotmp" -mindepth 1)"
+    assert_contains "$(sed -n 6p "$dir/claude.log")" "$(cat "$dir/claude.tmpdir")" \
+      "review-scratch-$case: the prompt does not name the reviewer's TMPDIR"
+  done
+  # Stopped by a signal while the reviewer runs: the run's process group gets
+  # it, as a closed terminal or a shell tool's time limit sends it. The
+  # reviewer still writes scratch as it shuts down, so the run removes its
+  # directory only once the reviewer has exited. A Ctrl-C's INT is not driven
+  # here: a runner that starts this suite in the background leaves INT ignored,
+  # and bash cannot trap a signal ignored on entry.
+  for sig in HUP TERM; do
+  dir=$(make_case "review-scratch-$sig" bin/tool.sh)
+  make_claude "$dir"
+  cat > "$dir/fakebin/claude" <<'SH'
+#!/usr/bin/env bash
+trap 'sleep 1; mkdir -p "$TMPDIR" && : > "$TMPDIR/shutdown"; : > "$FM_TEST_DIR/claude.done"; exit 1' HUP INT TERM
+mktemp "${TMPDIR:-/tmp}/reviewer-scratch.XXXXXX" > /dev/null || exit 9
+: > "$FM_TEST_DIR/claude.started"
+sleep 30
+SH
+  printf 'keep\n' > "$dir/tmp/caller-file"
+  set -m
+  (cd "$dir/work" && FM_TEST_DIR="$dir" PATH="$dir/fakebin:$PATH" TMPDIR="$dir/tmp" \
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$dir/remote.git.insteadOf" \
+    GIT_CONFIG_VALUE_0=https://github.com/example/repo.git \
+    exec "$CODE_REVIEW" review "$URL" --model claude-opus-5-5) > "$dir/out" 2> "$dir/err" &
+  pid=$!
+  set +m
+  for _ in $(seq 1 100); do
+    [ ! -e "$dir/claude.started" ] || break
+    sleep 0.1
+  done
+  [ -e "$dir/claude.started" ] || { kill -- -"$pid" 2>/dev/null; fail "review-scratch-$sig: the reviewer never started: $(cat "$dir/err")"; }
+  kill -"$sig" -- -"$pid"
+  wait "$pid" 2>/dev/null || true
+  for _ in $(seq 1 50); do
+    [ ! -e "$dir/claude.done" ] || break
+    sleep 0.1
+  done
+  [ -e "$dir/claude.done" ] || fail "review-scratch-$sig: the reviewer did not finish shutting down"
+  left=$(find "$dir/tmp" -mindepth 1 -maxdepth 1 ! -name caller-file)
+  [ -z "$left" ] || fail "review-scratch-$sig: a run stopped by $sig left scratch under its caller's TMPDIR: $left"
+  [ "$(cat "$dir/tmp/caller-file" 2>/dev/null)" = keep ] || fail "review-scratch-$sig: the run removed a file it did not make"
+  done
+  pass "fm-code-review review leaves no scratch behind when it succeeds, fails, or is stopped by a signal"
 }
 
 # The skill stops when `gh pr diff` is refused, so a pull request GitHub will
@@ -1492,8 +1574,12 @@ test_review_reads_review_md_from_the_base_branch() {
   focus=${OUT#"medium --comment $URL "}
   run_review "$dir" "$URL" --model claude-opus-5-5
   expect_code 0 "$RC" "review-rules-none: a base with no REVIEW.md should review as before: $ERR"
-  [ "$(sed -n 6p "$dir/claude.log")" = "/code-review medium $URL $focus" ] \
-    || fail "review-rules-none: the prompt changed without a REVIEW.md: $(sed -n 6p "$dir/claude.log")"
+  # The prompt is the focus and then only the sentence that names the
+  # reviewer's scratch directory.
+  case "$(sed -n 6p "$dir/claude.log")" in
+    "/code-review medium $URL $focus Scratch: your TMPDIR is "*) ;;
+    *) fail "review-rules-none: the prompt changed without a REVIEW.md: $(sed -n 6p "$dir/claude.log")" ;;
+  esac
   case "$focus" in *REVIEW.md*) fail "review-rules-none: the focus names a REVIEW.md that does not exist" ;; esac
 
   dir=$(make_case review-rules bin/tool.sh REVIEW.md)
@@ -1505,7 +1591,7 @@ test_review_reads_review_md_from_the_base_branch() {
   run_review "$dir" "$URL" --model claude-opus-5-5
   expect_code 0 "$RC" "review-rules: the review should run with the base rules: $ERR"
   case "$(sed -n 6p "$dir/claude.log")" in
-    "/code-review medium $URL Merge-gate focus for this review: "*"Repository review rules: the REVIEW.md text below is as committed on the base branch release, with the files it includes in place; "*"Check only the items whose trigger matches this diff"*"REVIEW.md begins: # Review rules - When the diff touches bin/: every new script has a test. REVIEW.md ends.") ;;
+    "/code-review medium $URL Merge-gate focus for this review: "*"Repository review rules: the REVIEW.md text below is as committed on the base branch release, with the files it includes in place; "*"Check only the items whose trigger matches this diff"*"REVIEW.md begins: # Review rules - When the diff touches bin/: every new script has a test. REVIEW.md ends. Scratch: your TMPDIR is "*) ;;
     *) fail "review-rules: the prompt does not carry the base branch's REVIEW.md: $(sed -n 6p "$dir/claude.log")" ;;
   esac
   assert_grep 'api repos/example/repo/contents/REVIEW.md?ref=release ' "$dir/gh.log" "review-rules: REVIEW.md was not read at the base branch"
@@ -1610,6 +1696,7 @@ test_args_carry_the_merge_gate_focus
 test_review_posts_every_finding_itself
 test_review_runs_in_a_throwaway_checkout
 test_review_fails_closed
+test_review_leaves_no_scratch
 test_review_reads_an_oversized_diff_from_its_clone
 test_record_posts_once_for_the_current_diff
 test_record_carry_covers_a_small_follow_up

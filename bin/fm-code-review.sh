@@ -147,9 +147,14 @@
 #       or its diff could not be read, printed no findings
 #       block, did not read the whole of an oversized diff, or a finding
 #       could not be posted
-#       (the output file is named, and nothing is retried), and 2 for a usage
-#       error or a URL that is not a GitHub pull request. The run takes many
-#       minutes, longer than a shell tool's default time limit.
+#       (once the reviewer has run, its output is printed above the error,
+#       and nothing is retried), and 2 for a usage error or a URL that is not
+#       a GitHub pull request. The run takes many minutes, longer than a
+#       shell tool's default time limit. Everything the run writes, the clone and the
+#       reviewer's own scratch included, lives in one fm-code-review-run.*
+#       directory under the caller's TMPDIR, which the run removes when it
+#       exits, fails, or is stopped by HUP, INT or TERM; the reviewer gets a
+#       TMPDIR and GOTMPDIR inside it, and the prompt names that directory.
 #   fm-code-review.sh args <pr-url>
 #       Prints, on one line, the arguments a hand-run /code-review takes for
 #       the pull request: `medium --comment <pr-url>` and then the merge-gate
@@ -547,8 +552,8 @@ CODE_REVIEW_CHECKOUT=
 # pull request's head fetched as refs/remotes/origin/pr/<n>, and gh's
 # credentials kept in the clone for the blobs it reads later. Starting on the
 # base keeps the pull request's own Claude settings and hooks from loading,
-# as REVIEW.md is read from the base. The clone is removed on exit, failure
-# and signals included.
+# as REVIEW.md is read from the base. The clone lives in the run's directory,
+# which code_review_run_dir removes.
 code_review_drop_repo_env() {
   unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
     GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_IMPLICIT_WORK_TREE GIT_PREFIX
@@ -565,9 +570,6 @@ code_review_checkout() {
   # so finding paths strip to repository paths.
   dir=$(cd "$dir" && pwd -P) || return 1
   CODE_REVIEW_CHECKOUT=$dir
-  trap 'rm -rf "$CODE_REVIEW_CHECKOUT"' EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
   # A caller's GIT_DIR or GIT_WORK_TREE (a git hook sets them) would point
   # these git commands back at the caller's repository, so drop them here.
   if (
@@ -772,6 +774,25 @@ code_review_clone_git() {
   (code_review_drop_repo_env && GIT_TERMINAL_PROMPT=0 exec git -C "$CODE_REVIEW_CHECKOUT" "$@")
 }
 
+CODE_REVIEW_RUN=
+# Makes the one directory a review run writes in and removes it when the run
+# exits, failure and HUP, INT or TERM included; a SIGKILL leaves it. Each of
+# those signals is trapped, so bash removes the directory only once the
+# reviewer it waits on has exited and can write no more. TMPDIR points there
+# for the rest of the run, so every temporary file and the clone land inside
+# it, and the reviewer gets its own TMPDIR and GOTMPDIR at tmp/ within it.
+code_review_run_dir() {
+  local dir
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/fm-code-review-run.XXXXXX") || return 1
+  CODE_REVIEW_RUN=$dir
+  trap 'rm -rf "$CODE_REVIEW_RUN"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  mkdir "$dir/tmp" || return 1
+  export TMPDIR=$dir
+}
+
 # Runs the merge-gate review headless and posts its findings. The skill's own
 # --comment posting is optional by its prompt, so a reviewer may print its
 # findings and post none; the run here passes no --comment and posts every
@@ -779,6 +800,7 @@ code_review_clone_git() {
 code_review_run() {  # <model>
   local model=$1 out findings rc=0 blocks tail now
   local -a piped
+  code_review_run_dir || { echo "error: could not make the review's scratch directory, so no review ran" >&2; return 1; }
   tail=$(code_review_prompt_tail) || { echo "error: no review ran" >&2; return 1; }
   CODE_REVIEW_TARGET=$FM_PR_URL
   code_review_served_diff > /dev/null || rc=$?
@@ -797,23 +819,21 @@ code_review_run() {  # <model>
   # primary-home test its hooks use, so no hook may run in the review session;
   # the clone's CLAUDE.md and other project settings still load, as they did
   # when the review ran in the caller's checkout.
-  (cd "$CODE_REVIEW_CHECKOUT" && code_review_drop_repo_env && exec claude -p --settings '{"disableAllHooks":true}' --model "$model" "/code-review medium $CODE_REVIEW_TARGET $tail") \
+  (cd "$CODE_REVIEW_CHECKOUT" && code_review_drop_repo_env && TMPDIR=$CODE_REVIEW_RUN/tmp GOTMPDIR=$CODE_REVIEW_RUN/tmp exec claude -p --settings '{"disableAllHooks":true}' --model "$model" "/code-review medium $CODE_REVIEW_TARGET $tail Scratch: your TMPDIR is $CODE_REVIEW_RUN/tmp, which this run removes when it ends; put any temporary file or directory you make there, never anywhere else under /tmp.") \
     < /dev/null | tee "$out"
   piped=("${PIPESTATUS[@]}")
   set -e
   rc=${piped[0]}
   [ "$rc" -ne 0 ] || rc=${piped[1]}
   if [ "$rc" -ne 0 ]; then
-    rm -f "$findings"
-    echo "error: the headless /code-review exited $rc, so no finding was posted; its output is in $out; run the review again" >&2
+    echo "error: the headless /code-review exited $rc, so no finding was posted; its output is above; run the review again" >&2
     return 1
   fi
   # A reply over a diff read from the clone is parsed once, by its check, which
   # leaves the findings to post.
   if [ -n "$CODE_REVIEW_LOCAL_KEYS" ]; then
     if ! code_review_local_read_whole "$out" "$findings"; then
-      rm -f "$findings"
-      echo "error: no finding was posted; the review's output is in $out" >&2
+      echo "error: no finding was posted; the review's output is above" >&2
       code_review_local_refused
       return 1
     fi
@@ -833,8 +853,7 @@ code_review_run() {  # <model>
       blocks=$((blocks - 1))
     done
     if ! jq -e 'type == "array"' "$findings" >/dev/null 2>&1; then
-      rm -f "$findings"
-      echo "error: the review printed no JSON findings block, so no finding was posted; its output is in $out" >&2
+      echo "error: the review printed no JSON findings block, so no finding was posted; its output is above" >&2
       echo "error: run the review again" >&2
       return 1
     fi
@@ -842,9 +861,8 @@ code_review_run() {  # <model>
   rc=0
   code_review_post_findings "$findings" || rc=1
   echo "posted: $CODE_REVIEW_POSTED_INLINE inline, $CODE_REVIEW_POSTED_FILE file and $CODE_REVIEW_POSTED_GENERAL general comments for $(jq 'length' "$findings") findings on $FM_PR_URL"
-  rm -f "$findings"
   if [ "$rc" -ne 0 ]; then
-    echo "error: a finding could not be posted; the review output is in $out" >&2
+    echo "error: a finding could not be posted; the review output is above" >&2
     return 1
   fi
   if [ -n "$CODE_REVIEW_LOCAL_HEAD" ]; then
@@ -854,7 +872,6 @@ code_review_run() {  # <model>
       return 1
     fi
   fi
-  rm -f "$out"
 }
 
 code_review_focus_line() {
