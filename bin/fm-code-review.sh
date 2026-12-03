@@ -53,7 +53,13 @@
 # while any change to the diff, indentation included, needs a new review and a
 # new record. GitHub refuses to serve the diff of a very large pull request
 # (about 20,000 lines or 300 files); its <diff-id> is then the head commit
-# itself, so every push to it needs a new review. Only a comment
+# itself, so every push to it needs a new review. /code-review stops on such a
+# pull request, so `review` points it at the same diff in its throwaway clone,
+# the merge base of the base branch and that head against that head, whole and
+# fetched before the review starts. It refuses when the fetched pull request
+# ref is not that head, and it fails, posting nothing, when the reviewer does
+# not state that it read every line; a head that moved during the review fails
+# it too. Only a comment
 # whose author is the repository's owner, a member, or a collaborator counts,
 # so a stranger's comment on a public repository cannot pose as a record. The
 # record is the reviewer's attestation; nothing here re-derives the review.
@@ -133,11 +139,14 @@
 #       detached at the base branch, never in the caller's checkout, with no
 #       hooks run,
 #       printing its output, then posts each finding of its
-#       JSON findings block and prints one `posted:` line.
+#       JSON findings block and prints one `posted:` line. A diff GitHub
+#       refuses for its size replaces the URL with that diff's range in the
+#       clone.
 #       Exits 0 when every finding posted (none is fine), 1 when the review
 #       failed, its throwaway clone could not be made, its base REVIEW.md
-#       could not be read, printed no findings
-#       block, or a finding could not be posted
+#       or its diff could not be read, printed no findings
+#       block, did not read the whole of an oversized diff, or a finding
+#       could not be posted
 #       (the output file is named, and nothing is retried), and 2 for a usage
 #       error or a URL that is not a GitHub pull request. The run takes many
 #       minutes, longer than a shell tool's default time limit.
@@ -466,6 +475,7 @@ EOF
 CODE_REVIEW_POSTED_INLINE=0
 CODE_REVIEW_POSTED_FILE=0
 CODE_REVIEW_POSTED_GENERAL=0
+CODE_REVIEW_LOCAL_HEAD=
 # Posts each finding of a JSON findings array file as an inline comment on
 # the PR's head. When GitHub refuses that (a line outside the diff), the
 # finding becomes a comment on the file, which keeps a thread, and when GitHub
@@ -475,7 +485,11 @@ CODE_REVIEW_POSTED_GENERAL=0
 # not be posted at all.
 code_review_post_findings() {  # <findings-file>
   local findings=$1 head top count i finding path line body err failed=0
-  if ! head=$(code_review_head) || ! fm_pr_head_valid "$head"; then
+  # A review from the clone posts on the head it read, and the run then fails
+  # if the pull request moved past it.
+  if [ -n "$CODE_REVIEW_LOCAL_HEAD" ]; then
+    head=$CODE_REVIEW_LOCAL_HEAD
+  elif ! head=$(code_review_head) || ! fm_pr_head_valid "$head"; then
     echo "error: could not read the head commit of $FM_PR_URL, so no finding was posted" >&2
     return 1
   fi
@@ -575,15 +589,63 @@ code_review_checkout() {
   return 1
 }
 
+CODE_REVIEW_TARGET=
+CODE_REVIEW_LOCAL_READ=
+# Points the review of a pull request GitHub refuses to serve the diff of at
+# the same diff in the throwaway clone: the merge base of the base branch and
+# the pull request's head as the API reports it, the commit its record is
+# keyed by, against that head. The whole diff is computed here first, so every
+# blob it needs is in the clone and an unreadable one fails before a review
+# runs instead of shortening what it reads.
+code_review_local_target() {
+  local head fetched merge_base files lines
+  if ! head=$(code_review_head) || ! fm_pr_head_valid "$head"; then
+    echo "error: could not read the head commit of $FM_PR_URL, so no review ran" >&2
+    return 1
+  fi
+  if ! fetched=$(code_review_clone_git rev-parse --verify "refs/remotes/origin/pr/$FM_PR_NUMBER") \
+    || [ "$fetched" != "$head" ]; then
+    echo "error: the pull request ref of $FM_PR_URL names ${fetched:-nothing}, not its head $head yet, so no review ran; run the review again" >&2
+    return 1
+  fi
+  if ! merge_base=$(code_review_clone_git merge-base "refs/remotes/origin/$CODE_REVIEW_BASE" "$head"); then
+    echo "error: $FM_PR_URL shares no commit with its base branch $CODE_REVIEW_BASE, so no review ran" >&2
+    return 1
+  fi
+  if ! lines=$(set -o pipefail; code_review_clone_git diff "$merge_base" "$head" | wc -l | tr -d ' ') \
+    || ! files=$(set -o pipefail; code_review_clone_git diff --name-only "$merge_base" "$head" | wc -l | tr -d ' ') \
+    || [ "$files" -eq 0 ]; then
+    echo "error: could not read the whole diff of $FM_PR_URL in its throwaway clone, so no review ran" >&2
+    return 1
+  fi
+  CODE_REVIEW_LOCAL_HEAD=$head
+  CODE_REVIEW_LOCAL_READ="Whole diff read: $merge_base to $head, $files files, $lines lines"
+  CODE_REVIEW_TARGET="$merge_base..$head Review target for this run: the pull request $FM_PR_URL. GitHub refuses to serve its diff for its size, so never run gh pr diff: its whole diff is what the command git diff $merge_base $head prints in this repository, $files files and $lines lines, and that replaces every other diff command. Every line of it is in scope: list its files with git diff --stat, read the diff in pieces until no line is left, and give each subagent this same target and the part it must read. The checkout stays at the base branch: read a file as the pull request has it with git show $head:<path>. Only when every line of that diff was read, write this line, word for word and alone, just before the JSON findings block: $CODE_REVIEW_LOCAL_READ. Otherwise leave that line out and name what was not read."
+}
+
+# git in the throwaway clone, without the caller's repository variables.
+code_review_clone_git() {
+  (code_review_drop_repo_env && GIT_TERMINAL_PROMPT=0 exec git -C "$CODE_REVIEW_CHECKOUT" "$@")
+}
+
 # Runs the merge-gate review headless and posts its findings. The skill's own
 # --comment posting is optional by its prompt, so a reviewer may print its
 # findings and post none; the run here passes no --comment and posts every
 # finding of the JSON findings block the skill always ends its reply with.
 code_review_run() {  # <model>
-  local model=$1 out findings rc blocks tail
+  local model=$1 out findings rc=0 blocks tail now
   local -a piped
   tail=$(code_review_prompt_tail) || { echo "error: no review ran" >&2; return 1; }
+  CODE_REVIEW_TARGET=$FM_PR_URL
+  code_review_served_diff > /dev/null || rc=$?
+  case $rc in
+    0|3) ;;
+    *) echo "error: could not read the diff of $FM_PR_URL, so no review ran" >&2; return 1 ;;
+  esac
   code_review_checkout || return 1
+  if [ "$rc" = 3 ]; then
+    code_review_local_target || return 1
+  fi
   out=$(mktemp "${TMPDIR:-/tmp}/fm-code-review-output.XXXXXX") || return 1
   findings=$(mktemp "${TMPDIR:-/tmp}/fm-code-review-findings.XXXXXX") || return 1
   set +e
@@ -591,7 +653,7 @@ code_review_run() {  # <model>
   # primary-home test its hooks use, so no hook may run in the review session;
   # the clone's CLAUDE.md and other project settings still load, as they did
   # when the review ran in the caller's checkout.
-  (cd "$CODE_REVIEW_CHECKOUT" && code_review_drop_repo_env && exec claude -p --settings '{"disableAllHooks":true}' --model "$model" "/code-review medium $FM_PR_URL $tail") \
+  (cd "$CODE_REVIEW_CHECKOUT" && code_review_drop_repo_env && exec claude -p --settings '{"disableAllHooks":true}' --model "$model" "/code-review medium $CODE_REVIEW_TARGET $tail") \
     < /dev/null | tee "$out"
   piped=("${PIPESTATUS[@]}")
   set -e
@@ -621,6 +683,12 @@ code_review_run() {  # <model>
     echo "error: the review printed no JSON findings block, so no finding was posted; its output is in $out" >&2
     return 1
   fi
+  if [ -n "$CODE_REVIEW_LOCAL_READ" ] \
+    && ! sed 's/^[[:space:]*`]*//; s/[[:space:]*`.]*$//' "$out" | grep -xF -- "$CODE_REVIEW_LOCAL_READ" > /dev/null; then
+    rm -f "$findings"
+    echo "error: the review did not state that it read the whole diff ($CODE_REVIEW_LOCAL_READ), so it reviewed nothing and no finding was posted; its output is in $out" >&2
+    return 1
+  fi
   rc=0
   code_review_post_findings "$findings" || rc=1
   echo "posted: $CODE_REVIEW_POSTED_INLINE inline, $CODE_REVIEW_POSTED_FILE file and $CODE_REVIEW_POSTED_GENERAL general comments for $(jq 'length' "$findings") findings on $FM_PR_URL"
@@ -628,6 +696,13 @@ code_review_run() {  # <model>
   if [ "$rc" -ne 0 ]; then
     echo "error: a finding could not be posted; the review output is in $out" >&2
     return 1
+  fi
+  if [ -n "$CODE_REVIEW_LOCAL_HEAD" ]; then
+    now=$(code_review_head) || now=
+    if [ "$now" != "$CODE_REVIEW_LOCAL_HEAD" ]; then
+      echo "error: the head of $FM_PR_URL moved from $CODE_REVIEW_LOCAL_HEAD to ${now:-an unreadable one} during the review, so its current diff is not reviewed; run the review again" >&2
+      return 1
+    fi
   fi
   rm -f "$out"
 }
@@ -759,26 +834,39 @@ code_review_files() {
     --jq '.[] | ("F " + .filename), (.previous_filename // empty | "P " + .)'
 }
 
-# A failed diff read falls back to the head only when GitHub refused the diff
-# for its size (HTTP 406); any other failure leaves the review state unreadable.
+# Prints the pull request's diff as GitHub serves it. Returns 3 when GitHub
+# refused it for its size (HTTP 406), the one refusal the diff id falls back to
+# the head for and `review` reads its clone for, and 1 on any other failure,
+# which leaves the review state unreadable.
 # gh refuses to print a diff carrying terminal escape sequences, which test
 # fixtures legitimately hold; the diff only ever reaches git patch-id here, so
 # --allow-escape-sequences is passed whenever this gh offers it, read from its
 # local help because older gh lacks the flag and would reject it.
-code_review_diff_id() {
-  local diff='' err id head
+code_review_served_diff() {
+  local err rc=0
   local -a flags=()
   if gh pr diff --help 2>/dev/null | grep -q -- '--allow-escape-sequences'; then
     flags=(--allow-escape-sequences)
   fi
   err=$(mktemp "${TMPDIR:-/tmp}/fm-code-review.XXXXXX") || return 1
-  if ! diff=$(gh pr diff "$FM_PR_NUMBER" --repo "$FM_PR_OWNER/$FM_PR_REPO" ${flags[@]+"${flags[@]}"} 2>"$err"); then
+  if ! gh pr diff "$FM_PR_NUMBER" --repo "$FM_PR_OWNER/$FM_PR_REPO" ${flags[@]+"${flags[@]}"} 2>"$err"; then
     case "$(cat "$err")" in
-      *"HTTP 406"*|*"too_large"*|*"exceeded the maximum"*) diff= ;;
-      *) cat "$err" >&2; rm -f "$err"; return 1 ;;
+      *"HTTP 406"*|*"too_large"*|*"exceeded the maximum"*) rc=3 ;;
+      *) cat "$err" >&2; rc=1 ;;
     esac
   fi
   rm -f "$err"
+  return "$rc"
+}
+
+code_review_diff_id() {
+  local diff id head rc=0
+  diff=$(code_review_served_diff) || rc=$?
+  case $rc in
+    0) ;;
+    3) diff= ;;
+    *) return 1 ;;
+  esac
   if [ -z "$diff" ]; then
     head=$(code_review_head) && fm_pr_head_valid "$head" || return 1
     printf '%s\n' "$head"

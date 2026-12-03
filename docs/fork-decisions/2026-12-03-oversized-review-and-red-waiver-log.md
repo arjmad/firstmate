@@ -1,0 +1,11 @@
+2026-12-03: two noticed merge-gate rows.
+Decision: a pull request whose diff GitHub refuses to serve for its size is reviewed from the review's throwaway clone, as one run over its whole diff, because `/code-review` stops when `gh pr diff` is refused and such a pull request could land only on a waiver.
+The record stays keyed by the head commit, as before; the run refuses a fetched ref that is not that head, fails when the head moves, and posts nothing unless the reviewer states that it read every line of the diff.
+Decision: the diff is not split into batches, because a live run on a 58,294-line diff showed every changed line to the reviewer in one session.
+Decision: each red check an accepted merge used `--allow-red` for is logged; repeating the flag itself landed in the 2026-12-01 identity batch.
+No upstream proposal yet: the review is fork machinery, and the waiver log extends the fork's repeated `--allow-red`.
+
+| What | Files or functions | Upstream code touched | Status | Last checked sync |
+| --- | --- | --- | --- | --- |
+| `review` reads a diff GitHub refuses for its size whole from its clone, bound to the head its record is keyed by | `bin/fm-code-review.sh` (header, `code_review_served_diff`, `code_review_local_target`, `code_review_run`, `code_review_post_findings`), `tests/fm-code-review.test.sh` | none (fork-only script) | carried | f6e4915f |
+| Each red check waived with `--allow-red` is logged once the forge accepts the merge | `bin/fm-pr-merge.sh` (header, `github_verify_mergeable`, `log_allow_red_waivers`), `docs/configuration.md` (operational state list), `tests/fm-pr-merge.test.sh` | upstream's `--allow-red` red-check waiver | carried | f6e4915f |
