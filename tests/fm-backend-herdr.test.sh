@@ -5847,7 +5847,8 @@ test_send_text_submit_claude_native_busy_unreadable_composer_is_unknown() {
 
 # The busy-queued-Enter conversion is for harnesses that keep queued text in
 # the composer. Claude clears it on a queued Enter, so a Claude composer still
-# holding the payload after the retry budget is a swallowed Enter.
+# holding the payload after the retry budget is a swallowed Enter. Nothing on a
+# Claude pane uses the rendered busy footer, so it is not read.
 test_send_text_submit_claude_pending_while_working_is_not_queued() {
   local dir log resp fb out
   dir="$TMP_ROOT/submit-claude-working-pending"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
@@ -5855,12 +5856,12 @@ test_send_text_submit_claude_pending_while_working_is_not_queued() {
   printf '  \xe2\x9d\xaf\n' > "$resp/2.out"
   printf '  \xe2\x9d\xaf hello captain\n' > "$resp/4.out"
   printf '{"result":{"agent":{"agent_status":"working"}}}\n' > "$resp/5.out"
-  printf '  ready\n' > "$resp/6.out"
-  printf '  \xe2\x9d\xaf hello captain\n' | tee "$resp/8.out" > "$resp/9.out"
+  printf '  \xe2\x9d\xaf hello captain\n' | tee "$resp/7.out" "$resp/8.out" > "$resp/9.out"
   fb=$(make_herdr_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
     bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_send_text_submit default:w1:p2 "hello captain" 1 0.01 0.01' "$ROOT" )
   [ "$out" = pending ] || fail "a Claude composer still holding the payload after Enter is not a queued Enter, got '$out'; log: $(cat "$log")"
+  [ "$(grep -c $'\x1f''--source'$'\x1f''recent' "$log")" -eq 0 ] || fail "a Claude submit must not read the rendered busy footer; log: $(cat "$log")"
   pass "fm_backend_herdr_send_text_submit: on Claude a pending composer while working stays pending, not queued delivery"
 }
 
