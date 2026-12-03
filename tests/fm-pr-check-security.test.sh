@@ -5687,8 +5687,10 @@ SH
     FM_TEST_ACQUIRED="$PR_POLL_HOLDER_ACQUIRED" FM_TEST_RELEASE="$PR_POLL_HOLDER_RELEASE" \
     "$dir/poll-publish-holder.sh" &
   PR_POLL_HOLDER_PID=$!
-  for i in $(seq 1 100); do
+  # Startup slows with host load, so this cap is generous; a dead holder ends it.
+  for i in $(seq 1 1500); do
     [ -e "$PR_POLL_HOLDER_ACQUIRED" ] && return 0
+    process_is_live_non_zombie "$PR_POLL_HOLDER_PID" || break
     sleep 0.02
   done
   kill "$PR_POLL_HOLDER_PID" 2>/dev/null || true
@@ -5716,10 +5718,12 @@ test_device_rerecord_serializes_direct_rearm() {
   FM_ROOT_OVERRIDE="$dir/root" FM_HOME="$dir/home" FM_TEST_GUARD_LOG="$dir/guard.log" FM_TEST_JQ="$REAL_JQ" \
     PATH="$dir/fakebin:$BASE_PATH" "$PR_CHECK" task-a "$url_b" > "$dir/rearm.out" 2> "$dir/rearm.err" &
   rearm_pid=$!
-  for i in $(seq 1 100); do
+  # Generous for the same reason; a re-arm that exited cannot rewrite it later.
+  for i in $(seq 1 1500); do
     if fm_pr_metadata_identity_parse "$state/task-a.meta" && [ "$FM_PR_META_URL" = "$url_b" ]; then
       break
     fi
+    process_is_live_non_zombie "$rearm_pid" || break
     sleep 0.02
   done
   [ "$FM_PR_META_URL" = "$url_b" ] || fail "direct re-arm did not rewrite metadata before publication"
