@@ -595,7 +595,7 @@ test_legacy_cleanup_preserves_supported_failure() {
   [ -z "$out" ] || fail "an existing GitHub failure episode re-alerted: $out"
   grep -Fxq 'api repos/o/r/pulls/8' "$home/forge/calls" || fail 'supported ownership was not retried'
   # The transient 502 core read is retried once; unsupported records add no reads.
-  [ "$(wc -l < "$home/forge/calls")" -eq 2 ] || fail 'unsupported mixed records triggered forge reads'
+  [ "$(grep -c '^api ' "$home/forge/calls")" -eq 2 ] || fail 'unsupported mixed records triggered forge reads'
   [ ! -s "$home/state/.wake-queue" ] || fail 'mixed legacy cleanup enqueued a wake'
   jq -e --slurpfile expected "$home/unsupported.expected.json" '.records | length == 4
     and all(.[]; .observation == null)
@@ -869,7 +869,7 @@ case "$fault:$*" in
     printf '%s\n' "$FORGE_ERROR_TEXT" >&2
     exit "${FORGE_ERROR_RC:-1}"
     ;;
-  down:*) printf 'gh: Bad Gateway (HTTP 502)\n' >&2; exit 1 ;;
+  down:'api '*|down:'pr '*) printf 'gh: Bad Gateway (HTTP 502)\n' >&2; exit 1 ;;
   signed-out-refused:'auth token '*) printf 'no oauth token found for github.com\n' >&2; exit 1 ;;
   signed-out-empty:'auth token '*) exit 0 ;;
   probe-killed:'auth token '*) exit 124 ;;
@@ -998,7 +998,7 @@ test_signed_out_gh_records_nothing() { # gh answers with no token; a private rep
       || fail "a signed-out poll changed the record ($mode): $(jq -c '.records[0].error' "$home/data/delivery/contributions.json")"
     [ "$rc" -eq 1 ] || fail "a signed-out poll exited $rc, expected 1 ($mode)"
     [ -z "$out" ] || fail "a signed-out poll printed to the watcher's wake channel ($mode): $out"
-    [ "$(cat "$home/poll.err")" = 'fm-contributions: gh is not signed in in this session; nothing was recorded' ] \
+    [ "$(cat "$home/poll.err")" = 'fm-contributions: gh is not signed in in this session; no contribution was read' ] \
       || fail "a signed-out poll did not name the cause ($mode): $(cat "$home/poll.err")"
     if grep -E '^(api|pr) ' "$home/forge/calls" >/dev/null; then fail "a signed-out poll read the forge ($mode)"; fi
     for pass_number in 1 2; do

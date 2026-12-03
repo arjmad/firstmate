@@ -81,6 +81,7 @@ case "$1 $2" in
       *headRefOid,reviewDecision*) model "${3##*/}" | jq '{headRefOid:.head,reviewDecision:""}' ;;
       *) printf 'https://github.com/o/r/pull/%s\n' "$3" ;;
     esac ;;
+  'auth token') printf 'signed-in\n' ;;
   'api repos/o/r') printf '{"permissions":{"push":false}}\n' ;;
   'api repos/o/r/pulls/'*)
     rest=${2#repos/o/r/pulls/}
