@@ -254,35 +254,35 @@ test_session_change_stops_the_owner() {
 }
 
 # A pane probe for FM_HELM_REFRESH_PANE_PROBE: each call takes the next line of
-# $PROBE_SEQ. idle passes; busy fails; busy-fleet and busy-captain fail and
-# first write the stow guard's prompt record for SID with that kind, as the
-# prompt hook does when that turn's prompt is submitted; idle-fleet writes the
-# fleet record and passes. fleet-prompt submits a from-firstmate message
+# $PROBE_SEQ. idle passes; busy fails; busy-captain fails and first writes the
+# stow guard's captain prompt record for SID, as the prompt hook does when the
+# captain submits a prompt. fleet-prompt submits a from-firstmate message
 # through the real stow guard's prompt hook and fails, as the turn it starts is
-# busy; end:<text> ends that turn through the real stow guard's Stop hook with
-# <text> as its final message and passes. An empty sequence reads busy.
+# busy; end:<text> ends a turn through the real stow guard's Stop hook with
+# <text> as its final message and passes; quick:<text> is a fleet-prompt and
+# its end:<text> between two polls, and passes. An empty sequence reads busy.
 PROBE="$FAKEBIN/pane-probe"
 cat > "$PROBE" <<'PROBE_EOF'
 #!/usr/bin/env bash
 line=$(head -n 1 "$PROBE_SEQ" 2>/dev/null)
 tail -n +2 "$PROBE_SEQ" > "$PROBE_SEQ.tmp" 2>/dev/null && mv -f "$PROBE_SEQ.tmp" "$PROBE_SEQ"
+fleet_prompt() {
+  jq -nc --arg sid "$PROBE_SID" --arg p "[fm-from-firstmate]"$'\xE2\x81\xA3'"check the board" \
+    '{hook_event_name:"UserPromptSubmit", session_id:$sid, prompt:$p}' \
+    | env -u GROK_AGENT -u GROK_HOOK_EVENT FM_ROOT_OVERRIDE="$PROBE_GUARD_ROOT" "$PROBE_GUARD" prompt >/dev/null 2>&1
+}
+turn_end() {  # <final message>
+  jq -nc --arg sid "$PROBE_SID" --arg m "$1" \
+    '{hook_event_name:"Stop", session_id:$sid, stop_hook_active:false, last_assistant_message:$m}' \
+    | env -u GROK_AGENT -u GROK_HOOK_EVENT FM_ROOT_OVERRIDE="$PROBE_GUARD_ROOT" "$PROBE_GUARD" >/dev/null 2>&1
+}
 case "$line" in
   idle) exit 0 ;;
-  fleet-prompt)
-    jq -nc --arg sid "$PROBE_SID" --arg p "[fm-from-firstmate]"$'\xE2\x81\xA3'"check the board" \
-      '{hook_event_name:"UserPromptSubmit", session_id:$sid, prompt:$p}' \
-      | env -u GROK_AGENT -u GROK_HOOK_EVENT FM_ROOT_OVERRIDE="$PROBE_GUARD_ROOT" "$PROBE_GUARD" prompt >/dev/null 2>&1
-    exit 1 ;;
-  end:*)
-    jq -nc --arg sid "$PROBE_SID" --arg m "${line#end:}" \
-      '{hook_event_name:"Stop", session_id:$sid, stop_hook_active:false, last_assistant_message:$m}' \
-      | env -u GROK_AGENT -u GROK_HOOK_EVENT FM_ROOT_OVERRIDE="$PROBE_GUARD_ROOT" "$PROBE_GUARD" >/dev/null 2>&1
-    exit 0 ;;
-  idle-fleet)
-    printf '%s\t%s\t%s\n' "$(date +%s)" fleet "$PROBE_SID" > "$PROBE_STATE/.helm-refresh-last-prompt"
-    exit 0 ;;
-  busy-fleet|busy-captain)
-    printf '%s\t%s\t%s\n' "$(date +%s)" "${line#busy-}" "$PROBE_SID" > "$PROBE_STATE/.helm-refresh-last-prompt" ;;
+  fleet-prompt) fleet_prompt; exit 1 ;;
+  end:*) turn_end "${line#end:}"; exit 0 ;;
+  quick:*) fleet_prompt; turn_end "${line#quick:}"; exit 0 ;;
+  busy-captain)
+    printf '%s\t%s\t%s\n' "$(date +%s)" captain "$PROBE_SID" > "$PROBE_STATE/.helm-refresh-last-prompt" ;;
 esac
 exit 1
 PROBE_EOF
@@ -295,7 +295,7 @@ run_probed() {
   shift
   prepare_case "$name"
   printf '%s\n' "$@" > "$CASE_HOME/seq"
-  run_as_session request FM_HELM_REFRESH_WAIT=30 FM_HELM_REFRESH_POLL=1 FM_HELM_REFRESH_CLEAR_WAIT=1 \
+  run_as_session request FM_HELM_REFRESH_WAIT="${PROBED_WAIT:-30}" FM_HELM_REFRESH_POLL=1 FM_HELM_REFRESH_CLEAR_WAIT=1 \
     FM_HELM_REFRESH_PANE_PROBE="$PROBE" PROBE_SEQ="$CASE_HOME/seq" PROBE_STATE="$CASE_STATE" PROBE_SID="$SID" \
     PROBE_GUARD="$GUARD" PROBE_GUARD_ROOT="$GUARD_ROOT" FM_HELM_REFRESH_SEND="$SEND" SEND_LOG="$CASE_HOME/sent" SEND_NO_REKEY=1 || rc=$?
   [ "$rc" -eq 0 ] || fail "$name: request must exit 0, got $rc: $(cat "$ERR")"
@@ -303,20 +303,29 @@ run_probed() {
 }
 
 test_fleet_wake_after_proof_retries() {
-  run_probed fleet-wake idle busy-fleet busy busy idle idle idle
+  run_probed fleet-wake idle fleet-prompt busy busy "end:Captain, shipshape." idle idle idle
   local log="$CASE_STATE/.helm-refresh.log"
   grep -q $'\tretry\t.*a fleet wake started a turn' "$log" || fail "a fleet wake did not log a retry: $(cat "$log")"
   grep -q $'\ttyped\t' "$log" || fail "the owner did not go on to /clear after the fleet turn ended: $(cat "$log")"
   ! grep -q $'\tgave-up\t' "$log" || fail "a fleet wake made the owner give up: $(cat "$log")"
   wait_until 10 test ! -e "$CASE_STATE/.helm-refresh-last-prompt" || fail "the owner left the prompt record behind"
+  wait_until 10 test ! -e "$CASE_STATE/.helm-refresh-last-reply" || fail "the owner left the reply record behind"
 
   # A fleet turn that starts and ends between two polls leaves the pane idle;
   # its record still starts the proofs over.
-  run_probed quick-fleet idle idle-fleet idle idle idle
+  run_probed quick-fleet idle "quick:Captain, shipshape." idle idle idle
   log="$CASE_STATE/.helm-refresh.log"
   grep -q $'\tretry\t' "$log" || fail "a fleet turn between polls did not retry: $(cat "$log")"
   grep -q $'\ttyped\t' "$log" || fail "the owner did not go on to /clear after a quick fleet turn: $(cat "$log")"
-  pass "a fleet wake after the idle proof resets the proof, logs a retry, and the clear goes on"
+
+  # The other no-op reply repeats the first line of the reply before it, here
+  # the stow turn's own.
+  run_probed repeat-fleet "end:Receipt: reset-safe; starting fresh." idle fleet-prompt \
+    "end:Receipt: reset-safe; starting fresh." idle idle idle
+  log="$CASE_STATE/.helm-refresh.log"
+  grep -q $'\tretry\t' "$log" || fail "a repeating fleet turn did not retry: $(cat "$log")"
+  grep -q $'\ttyped\t' "$log" || fail "the owner did not go on to /clear after a repeating fleet turn: $(cat "$log")"
+  pass "a fleet wake that ends with a no-op reply resets the proof, logs a retry, and the clear goes on"
 }
 
 # A fleet turn whose final message is not a no-op reply may hold an ask the
@@ -336,7 +345,15 @@ test_fleet_turn_reply_for_the_captain_keeps_the_session() {
   assert_kept_for_the_captain "after the proof"
   run_probed reply-before-proof fleet-prompt busy "$ASK" idle idle idle
   assert_kept_for_the_captain "before any proof"
-  pass "a fleet turn that ends with a message for the captain keeps the session, before or after the idle proof"
+
+  # A fleet turn whose end the Stop hook never recorded is never cleared over.
+  local log
+  PROBED_WAIT=5 run_probed unjudged idle fleet-prompt idle idle idle idle idle idle idle idle idle idle
+  log="$CASE_STATE/.helm-refresh.log"
+  ! grep -q $'\ttyped\t' "$log" || fail "/clear was typed over a fleet turn with no recorded end: $(cat "$log")"
+  grep -q $'\tgave-up\t.*did not end within 5s; nothing was typed' "$log" \
+    || fail "a fleet turn with no recorded end did not run out the wait: $(cat "$log")"
+  pass "a fleet turn that ends with a message for the captain, or with no recorded end, keeps the session"
 }
 
 test_captain_prompt_or_draft_gives_up() {
@@ -351,7 +368,7 @@ test_captain_prompt_or_draft_gives_up() {
   ! grep -q $'\tretry\t' "$CASE_STATE/.helm-refresh.log" || fail "a draft was retried"
 
   # A fleet record older than the proof does not explain a new busy pane.
-  run_probed stale-fleet idle busy-fleet busy idle busy idle idle
+  run_probed stale-fleet idle fleet-prompt busy "end:Captain, shipshape." busy idle idle
   grep -q $'\tretry\t' "$CASE_STATE/.helm-refresh.log" || fail "stale-fleet: the first fleet wake did not retry"
   grep -q $'\tgave-up\t.*the pane left idle' "$CASE_STATE/.helm-refresh.log" \
     || fail "a later busy pane with only an older fleet record did not give up: $(cat "$CASE_STATE/.helm-refresh.log")"

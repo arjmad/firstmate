@@ -1638,6 +1638,7 @@ Only "Start fresh now" runs `bin/fm-helm-refresh.sh request`, and once its turn 
 The process, its session lock, its parked supervision, its Remote Control session, and its session name stay the same, while the context drops back to the fresh-start set.
 Without a reset-safe receipt, or when any refresh check fails, the session keeps its context and compacts as it does today.
 A fleet wake that starts a turn while the refresh waits, such as a doorbell, a from-firstmate message, or a watcher rewake, does not cancel it: the refresh waits for that turn to end too, within the same deadline.
+That turn must end with a no-op reply, exactly `Captain, shipshape.` or the first line of the reply before it repeated alone; any other final message may be an ask the captain sees only in chat, so it cancels the refresh.
 A prompt the captain sends, a draft in the composer, or a busy pane with no recorded fleet prompt still cancels it, and nothing is typed.
 The refreshed session proves it works by running `bin/fm-helm-refresh.sh drain`, which runs the wake drain and records that it did; when that record does not come within 15 minutes, or `/clear` or its doorbell fails, the same helm process stays in its pane and the captain gets one alert through `notify_command`.
 `notify_command` names a command that takes one message as its last argument and sends it to the captain, the same contract as `notify_command` in [Account drain](#account-drain-configaccount-drain); without it the refresh log records that no alert went out.
@@ -1647,7 +1648,7 @@ It waits until the captain has sent the primary nothing for 30 minutes, and reco
 When no quiet spell comes within 6 hours of the age line, the plain age ask fires instead, so the full `/stow` is never skipped, and the daily refresh waits for the next day.
 When that pass's receipt says reset-safe, the primary runs `bin/fm-helm-refresh.sh daily`, which clears the session as above.
 The daily refresh refuses, and the session keeps its context, while a captain question is open, after a captain prompt during the pass or within 30 minutes, in away mode, or when it already ran in the last 20 hours.
-It never clears while a wake is queued and not acknowledged: it waits for that wake's turn to end, and gives up with nothing typed when the turn does not end within the refresh's wait.
+It never clears while a wake is queued and not acknowledged: it waits for that wake's turn to end, gives up with nothing typed when the turn does not end within the refresh's wait, and gives up as above when that turn ends with anything but a no-op reply.
 It needs neither `restart=1` nor a typed `/stow`, and `restart=1` alone never starts it.
 Because `/clear` keeps the process, the lock, and the Remote Control session, the captain sees the same Remote Control entry each morning with its conversation reset, and the app's session list does not grow.
 Open calls, held rows, and work carry over through the backlog, which the fresh session reads in its startup digest.

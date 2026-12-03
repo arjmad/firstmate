@@ -78,7 +78,15 @@
 # writes state/.helm-refresh-last-prompt, one line `<epoch> <kind> <sid>`
 # (tab-separated) for every submitted prompt: kind fleet for a from-firstmate
 # marker, an operational envelope or doorbell, or a <task-notification>, and
-# captain for anything else. With daily=1 it writes every captain prompt to the
+# captain for anything else; a later fleet prompt never replaces a captain or
+# fleet-said record. While that request is pending, the Stop hook judges the
+# fleet turn's end from the payload's last_assistant_message: exactly
+# `Captain, shipshape.`, or the first line of the turn-end message before it
+# repeated alone (the no-op replies of AGENTS.md section 9), rewrites the
+# record's kind to fleet-quiet; any other message, or none, to fleet-said. Each
+# Stop keeps that message's first line in state/.helm-refresh-last-reply as
+# `<sid> <line>` (tab-separated) for the next turn's repeat; the first is the
+# stow turn's own reply. With daily=1 it writes every captain prompt to the
 # session state/.lock-session names, at any time, to
 # state/.helm-refresh-last-captain as `<epoch> <sid>`
 # (tab-separated). bin/fm-helm-refresh.sh reads both. This
@@ -214,13 +222,14 @@ if [ "$mode" = prompt ]; then
   if [ -f "$pending" ] \
     && [ "$(jq -r '.sid // empty' "$pending" 2>/dev/null)" = "$sid" ]; then
     record="$STATE/.helm-refresh-last-prompt"
-    # A captain prompt since the request stays recorded, so a later fleet
-    # prompt never hides it from the owner.
+    # A captain prompt, or a fleet turn that ended with a message for the
+    # captain, since the request stays recorded, so a later fleet prompt
+    # never hides it from the owner.
     pending_at=$(jq -r '.at // 0' "$pending" 2>/dev/null) || pending_at=0
     IFS=$'\t' read -r last_at last_kind last_sid 2>/dev/null < "$record" || last_kind=
     case "$pending_at" in ''|*[!0-9]*) pending_at=0 ;; esac
     case "${last_at:-}" in ''|*[!0-9]*) last_at=0 ;; esac
-    if [ "$prompt_kind" = fleet ] && [ "$last_kind" = captain ] \
+    if [ "$prompt_kind" = fleet ] && { [ "$last_kind" = captain ] || [ "$last_kind" = fleet-said ]; } \
       && [ "${last_sid:-}" = "$sid" ] && [ "$last_at" -ge "$pending_at" ]; then
       prompt_kind=
     fi
@@ -267,6 +276,41 @@ if [ "$mode" = prompt ]; then
     rm -f "$tmp"
   fi
   exit 0
+fi
+
+# While a helm refresh waits for this session, judge how each fleet turn
+# ended, from the turn's final message: a no-op reply (exactly
+# `Captain, shipshape.`, or the first line of the reply before it repeated
+# alone, AGENTS.md section 9) is fleet-quiet, and anything else is fleet-said,
+# which may be an ask the captain sees only in chat. Every reply's first line
+# is kept for the next turn's repeat.
+pending="$STATE/.helm-refresh-pending"
+if { [ "$restart" -eq 1 ] || [ "$daily" -eq 1 ]; } && [ "$sid" != session ] && [ -f "$pending" ] \
+  && [ "$(jq -r '.sid // empty' "$pending" 2>/dev/null)" = "$sid" ]; then
+  reply=$(jq -r '.last_assistant_message // empty | strings' <<<"$payload" 2>/dev/null) || reply=
+  reply=${reply#"${reply%%[![:space:]]*}"}
+  reply=${reply%"${reply##*[![:space:]]}"}
+  record="$STATE/.helm-refresh-last-prompt"
+  replied="$STATE/.helm-refresh-last-reply"
+  pending_at=$(jq -r '.at // 0' "$pending" 2>/dev/null) || pending_at=0
+  case "$pending_at" in ''|*[!0-9]*) pending_at=0 ;; esac
+  last_at='' last_kind='' last_sid=''
+  IFS=$'\t' read -r last_at last_kind last_sid 2>/dev/null < "$record" || last_kind=
+  case "$last_at" in ''|*[!0-9]*) last_at=0 last_kind= ;; esac
+  if [ "$last_sid" = "$sid" ] && [ "$last_at" -ge "$pending_at" ] \
+    && { [ "$last_kind" = fleet ] || [ "$last_kind" = fleet-quiet ]; }; then
+    before='' before_sid=''
+    IFS=$'\t' read -r before_sid before 2>/dev/null < "$replied" || before=
+    [ "$before_sid" = "$sid" ] || before=
+    verdict=fleet-said
+    if [ "$reply" = 'Captain, shipshape.' ] || { [ -n "$before" ] && [ "$reply" = "$before" ]; }; then
+      verdict=fleet-quiet
+    fi
+    write_line "$record" "$last_at"$'\t'"$verdict"$'\t'"$sid"
+  fi
+  first=${reply%%$'\n'*}
+  first=${first%"${first##*[![:space:]]}"}
+  [ -z "$first" ] || write_line "$replied" "$sid"$'\t'"$first"
 fi
 
 if [ -n "${FM_STOW_CONTEXT_TOKENS:-}" ]; then
