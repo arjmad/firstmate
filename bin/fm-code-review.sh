@@ -674,12 +674,13 @@ CODE_REVIEW_REPLY_WHY=
 CODE_REVIEW_REPLY_RERUN=
 # The first line of a review's reply that breaks its fixed shape, or nothing:
 # one completion line, then one fenced json block, and only blank lines around
-# and between them.
-code_review_local_shape() {  # <output-file>
+# and between them. The payload file gets the text between the block's fences.
+code_review_local_shape() {  # <output-file> <payload-file>
   # shellcheck disable=SC2016  # the backticks are Markdown fences, not expansion
-  awk 'function bad(why) { print "line " NR " " why ": " substr($0, 1, 200); done = 1; exit }
+  awk -v payload="$2" 'BEGIN { printf "" > payload }
+       function bad(why) { print "line " NR " " why ": " substr($0, 1, 200); done = 1; exit }
        state == 1 && /^```json[[:space:]]*$/ { state = 2; next }
-       state == 2 { if (/^```[[:space:]]*$/) state = 3; next }
+       state == 2 { if (/^```[[:space:]]*$/) state = 3; else print > payload; next }
        !/[^[:space:]]/ { next }
        state == 3 { bad("follows the findings block, and nothing may") }
        state == 0 && index($0, "Whole diff read:") { state = 1; next }
@@ -699,8 +700,9 @@ code_review_local_shape() {  # <output-file>
 # excepted) or a piece, or holds markup that can split a word. A diff GitHub
 # served has no pieces and passes. When it does not, CODE_REVIEW_REPLY_WHY
 # says which line and which rule, and CODE_REVIEW_REPLY_RERUN is set when the
-# keys are whole and only the shape is wrong.
-code_review_local_read_whole() {  # <output-file>
+# keys are whole and only the shape is wrong. The findings file gets the one
+# array of the block, the text this check read, for the caller to post.
+code_review_local_read_whole() {  # <output-file> <findings-file>
   local line want at key fields field name text
   CODE_REVIEW_REPLY_WHY=
   CODE_REVIEW_REPLY_RERUN=
@@ -727,15 +729,19 @@ code_review_local_read_whole() {  # <output-file>
     return 1
   fi
   CODE_REVIEW_REPLY_RERUN=1
-  CODE_REVIEW_REPLY_WHY=$(code_review_local_shape "$1")
+  CODE_REVIEW_REPLY_WHY=$(code_review_local_shape "$1" "$2")
   [ -z "$CODE_REVIEW_REPLY_WHY" ] || return 1
+  if ! jq -es 'length == 1 and (.[0] | type) == "array"' "$2" >/dev/null 2>&1; then
+    # shellcheck disable=SC2016  # the backticks are Markdown fences, not expansion
+    at=$(grep -nE '^```json[[:space:]]*$' "$1" | sed -n '1s/:.*//p')
+    CODE_REVIEW_REPLY_WHY="line $at, the json findings block, must hold exactly one array"
+    return 1
+  fi
   # One line per value of the findings: the finding, its field, and the text.
   # --stream keeps a key given twice. Only a path may hold the word.
-  # shellcheck disable=SC2016  # the backticks are Markdown fences, not expansion
-  if ! fields=$(sed -n '/^```json[[:space:]]*$/,/^```[[:space:]]*$/p' "$1" | sed '/^```/d' \
-    | jq -r --stream 'select(length == 2) | . as [$p, $v]
+  if ! fields=$(jq -r --stream 'select(length == 2) | . as [$p, $v]
         | select(($p | length) == 2 and $p[1] == "file" and ($v | type) == "string" and ($v | test("^[^\\s]*$")) | not)
-        | "\($p[0] | if type == "number" then . + 1 else . end)\t\($p[1:] | map(tostring) | join(".") | gsub("[\n\r\t]"; " "))\t\($v | tostring | gsub("[\n\r\t]"; " "))"'); then
+        | "\($p[0] | if type == "number" then . + 1 else . end)\t\($p[1:] | map(tostring) | join(".") | gsub("[\n\r\t]"; " "))\t\($v | tostring | gsub("[\n\r\t]"; " "))"' "$2"); then
     CODE_REVIEW_REPLY_WHY='the json findings block does not parse'
     return 1
   fi
@@ -796,35 +802,36 @@ code_review_run() {  # <model>
     echo "error: the headless /code-review exited $rc, so no finding was posted; its output is in $out; run the review again" >&2
     return 1
   fi
-  # The last fenced json block that parses as an array is the findings list;
-  # awk writes each block to its own numbered file, read back from the last.
-  blocks=$(awk -v base="$findings" '/^```json[[:space:]]*$/ { inblock = 1; n++; printf "" > (base "." n); next }
-       /^```[[:space:]]*$/ && inblock { inblock = 0; close(base "." n); next }
-       inblock { print > (base "." n) }
-       END { print n + 0 }' "$out")
-  : > "$findings"
-  while [ "$blocks" -gt 0 ]; do
-    if [ ! -s "$findings" ] && jq -e 'type == "array"' "$findings.$blocks" >/dev/null 2>&1; then
-      cp "$findings.$blocks" "$findings"
-    fi
-    rm -f "$findings.$blocks"
-    blocks=$((blocks - 1))
-  done
-  if ! jq -e 'type == "array"' "$findings" >/dev/null 2>&1; then
-    rm -f "$findings"
-    echo "error: the review printed no JSON findings block, so no finding was posted; its output is in $out" >&2
-    if code_review_local_read_whole "$out"; then
-      echo "error: run the review again" >&2
-    else
+  # A reply over a diff read from the clone is parsed once, by its check, which
+  # leaves the findings to post.
+  if [ -n "$CODE_REVIEW_LOCAL_KEYS" ]; then
+    if ! code_review_local_read_whole "$out" "$findings"; then
+      rm -f "$findings"
+      echo "error: no finding was posted; the review's output is in $out" >&2
       code_review_local_refused
+      return 1
     fi
-    return 1
-  fi
-  if ! code_review_local_read_whole "$out"; then
-    rm -f "$findings"
-    echo "error: no finding was posted; the review's output is in $out" >&2
-    code_review_local_refused
-    return 1
+  else
+    # The last fenced json block that parses as an array is the findings list;
+    # awk writes each block to its own numbered file, read back from the last.
+    blocks=$(awk -v base="$findings" '/^```json[[:space:]]*$/ { inblock = 1; n++; printf "" > (base "." n); next }
+         /^```[[:space:]]*$/ && inblock { inblock = 0; close(base "." n); next }
+         inblock { print > (base "." n) }
+         END { print n + 0 }' "$out")
+    : > "$findings"
+    while [ "$blocks" -gt 0 ]; do
+      if [ ! -s "$findings" ] && jq -e 'type == "array"' "$findings.$blocks" >/dev/null 2>&1; then
+        cp "$findings.$blocks" "$findings"
+      fi
+      rm -f "$findings.$blocks"
+      blocks=$((blocks - 1))
+    done
+    if ! jq -e 'type == "array"' "$findings" >/dev/null 2>&1; then
+      rm -f "$findings"
+      echo "error: the review printed no JSON findings block, so no finding was posted; its output is in $out" >&2
+      echo "error: run the review again" >&2
+      return 1
+    fi
   fi
   rc=0
   code_review_post_findings "$findings" || rc=1
