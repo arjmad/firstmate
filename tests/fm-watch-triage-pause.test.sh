@@ -2011,7 +2011,7 @@ test_pause_ceiling_dated_overdue_pause_opens_one_decision() {
   local dir state class
   dir=$(paused_until_fixture until-overdue "$(( $(date +%s) - 90000 ))" 90000); state="$dir/state"
   arm_pause_ceiling "$dir"
-  class=$(FM_STATE_OVERRIDE="$state" FM_HOME="$dir" FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" FM_FAKE_CREW_STATE='state: working · source: active run' bash -c '. "$1"; pause_state_class test:fm-until until' _ "$WATCH")
+  class=$(FM_STATE_OVERRIDE="$state" FM_HOME="$dir" FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" FM_FAKE_CREW_STATE='state: working · source: run-step' bash -c '. "$1"; pause_state_class test:fm-until until' _ "$WATCH")
   [ "$class" = paused ] || fail "overdue dated pause classified as working: $class"
   until_watch "$dir" 240
   wait_for_exit "$UNTIL_PID" 100 || { reap "$UNTIL_PID"; fail "a declared wait whose until time passed was not rechecked ahead of the cadence"; }
@@ -2202,7 +2202,7 @@ test_reused_task_id_does_not_inherit_overdue_pause() {
   dir=$(paused_until_fixture reused-overdue-task "" 90000); state="$dir/state"; statusf="$state/until.status"
   arm_pause_ceiling "$dir"
   printf 'paused: waiting for an external dependency\n' > "$statusf"
-  FM_STATE_OVERRIDE="$state" FM_HOME="$dir" FM_FAKE_CREW_STATE='state: working · source: active run' bash -c '
+  FM_STATE_OVERRIDE="$state" FM_HOME="$dir" FM_FAKE_CREW_STATE='state: working · source: run-step' bash -c '
     . "$1"
     fm_wake_status_append_self_announced() { printf "%s\n" "$3" >> "$2"; }
     fm_wake_append() { :; }
