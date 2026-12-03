@@ -144,7 +144,12 @@ test_paste_leaves_no_buffer_and_reports_a_failure() {
 # `;` and pins that other text is typed as before.
 # shellcheck disable=SC1003 # the backslashes are literal case text
 SEMI_CASES=('do x;' 'a; b' ';' 'a;;' 'a\;' 'tail \' 'no semicolon here')
+# Text that starts with `-` reads as send-keys flags: a markdown bullet fails
+# with "invalid flag", `--` or a flag tmux knows types nothing, and an unknown
+# flag fails. Each must arrive exactly, a trailing `;` included.
+DASH_CASES=('- run this' '-' '--' '-l' '-t x' '--foo' '- run this;' '-;' '-- a;')
 SEMI=
+CASE_N=0
 
 type_plain() { fm_tmux_type_text "$1" "$SEMI"; }
 type_claude() { fm_tmux_type_text "$1" "$SEMI" 1; }
@@ -152,13 +157,14 @@ send_literal() { fm_backend_tmux_send_literal "$1" "$SEMI"; }
 send_text_line() { fm_backend_tmux_send_text_line "$1" "$SEMI"; }
 raw_semi_send() { tmux send-keys -t "$1" -l "$SEMI"; }
 
-test_semicolon_text_arrives_exactly() {
-  local send got i=0
+# typed_exactly <case>...: every literal send must type each case exactly.
+typed_exactly() {
+  local send got
   for send in type_plain type_claude send_literal send_text_line; do
-    for SEMI in "${SEMI_CASES[@]}"; do
-      i=$((i + 1))
+    for SEMI in "$@"; do
+      CASE_N=$((CASE_N + 1))
       # The trailing x keeps the Enter byte that $(...) would strip.
-      got=$(record off "semi-$i" "$send"; printf x)
+      got=$(record off "case-$CASE_N" "$send"; printf x)
       got=${got%x}
       # send_text_line also presses Enter, which reaches the pane as CR or LF.
       [ "$send" != send_text_line ] || case "$got" in
@@ -169,6 +175,11 @@ test_semicolon_text_arrives_exactly() {
         || fail "$TMUX_VERSION: $send must type $(printf '%q' "$SEMI") exactly, got $(printf '%q' "$got")"
     done
   done
+}
+
+test_semicolon_text_arrives_exactly() {
+  local got
+  typed_exactly "${SEMI_CASES[@]}"
   SEMI=$'first line\nrun this;'
   got=$(record on semi-paste type_claude)
   [ "$got" = $'\033[200~'"$SEMI"$'\033[201~' ] \
@@ -190,9 +201,41 @@ test_raw_literal_send_loses_a_trailing_semicolon() {
   fi
 }
 
+test_dash_text_arrives_exactly() {
+  local got
+  typed_exactly "${DASH_CASES[@]}"
+  SEMI=$'- first bullet\n- second bullet'
+  got=$(record on dash-paste type_claude)
+  [ "$got" = $'\033[200~'"$SEMI"$'\033[201~' ] \
+    || fail "$TMUX_VERSION: a Claude multi-line send opening with - must paste the exact text, got $(printf '%q' "$got")"
+  pass "every tmux literal send types text that starts with - exactly"
+}
+
+# The divergence the dash fix rests on: a raw `send-keys -l` reads text that
+# starts with `-` as its own flags, so a bullet fails and `--` types nothing.
+# A tmux that types them is reported, not passed over.
+test_raw_literal_send_reads_a_leading_dash_as_flags() {
+  local got err
+  err=$(tmux send-keys -t lab: -l '- run this' 2>&1) && err=
+  SEMI='--'
+  got=$(record off raw-dash raw_semi_send)
+  if [ -z "$err" ] && [ "$got" = '--' ]; then
+    printf '# %s types a leading - through send-keys -l; the divergence is not shown here\n' "$TMUX_VERSION"
+  else
+    case "$err" in
+      *'invalid flag'*) ;;
+      *) fail "$TMUX_VERSION: send-keys -l '- run this' gave $(printf '%q' "$err")" ;;
+    esac
+    [ -z "$got" ] || fail "$TMUX_VERSION: send-keys -l '--' sent $(printf '%q' "$got")"
+    pass "send-keys -l reads a leading - as flags ($TMUX_VERSION), which is why the sends end their options first"
+  fi
+}
+
 test_claude_multiline_send_keeps_every_newline
 test_raw_literal_send_loses_newlines_under_extended_keys
 test_semicolon_text_arrives_exactly
 test_raw_literal_send_loses_a_trailing_semicolon
+test_dash_text_arrives_exactly
+test_raw_literal_send_reads_a_leading_dash_as_flags
 test_other_panes_keep_the_literal_send
 test_paste_leaves_no_buffer_and_reports_a_failure

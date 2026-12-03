@@ -180,7 +180,7 @@ check_claude_leftover_refused() {  # <version> <target>
 check_claude_payload_shapes() {  # <version> <target>
   local version=$1 target=$2 name text content key_mode
   key_mode=$(tmux display-message -p -t "$target" '#{pane_key_mode}' 2>/dev/null) || key_mode=
-  for name in soft-wrap hard-wrap long-line few-lines many-lines semicolon; do
+  for name in soft-wrap hard-wrap long-line few-lines many-lines semicolon bullet; do
     case "$name" in
       soft-wrap) text=$(printf '%0.sword ' $(seq 1 60))end ;;
       hard-wrap) text="read $(printf '%0.sa' $(seq 1 300)) end" ;;
@@ -188,6 +188,7 @@ check_claude_payload_shapes() {  # <version> <target>
       few-lines) text=$'line 01 some words\nline 02 run this;\nline 03 end' ;;
       many-lines) text=$(printf 'steer line %02d with enough words to be a real instruction\n' $(seq 1 42)) ;;
       semicolon) text='run this;' ;;  # tmux reads a trailing ; as a separator
+      bullet) text='- run this;' ;;  # tmux reads a leading - as a send-keys flag
     esac
     fm_tmux_type_text "$target" "$text" 1
     if ! fm_composer_await_payload fm_tmux_composer_rows "$target" "$text" kept; then
@@ -201,7 +202,7 @@ check_claude_payload_shapes() {  # <version> <target>
       long-line) [[ $content == '[Pasted text #'*']' ]] ;;
       many-lines) [[ $content == '[Pasted text #'*' +41 lines]' ]] ;;
       few-lines) [ "$(fm_tmux_composer_rows "$target")" = "$text" ] ;;
-      semicolon) [ "$content" = "$text" ] ;;
+      semicolon | bullet) [ "$content" = "$text" ] ;;
       hard-wrap) [[ $content == *'a a'* ]] ;;
       *) [[ $content == *' end' ]] ;;
     esac || {
@@ -215,6 +216,7 @@ check_claude_payload_shapes() {  # <version> <target>
       *-wrap) ! fm_composer_payload_shown "$text" "${content/ /}" ;;
       few-lines) ! fm_composer_payload_shown "$text" "$content" kept ;;  # the rows on one row
       semicolon) ! fm_composer_payload_shown "$text" "${content%;}" ;;  # the ; lost
+      bullet) ! fm_composer_payload_shown "$text" "${content#- }" ;;  # the bullet lost
       *) ! fm_composer_payload_shown 'git checkout topic' "$content" ;;
     esac || {
       FAILED=1
