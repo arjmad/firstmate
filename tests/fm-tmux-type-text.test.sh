@@ -148,6 +148,14 @@ SEMI_CASES=('do x;' 'a; b' ';' 'a;;' 'a\;' 'tail \' 'no semicolon here')
 # with "invalid flag", `--` or a flag tmux knows types nothing, and an unknown
 # flag fails. Each must arrive exactly, a trailing `;` included.
 DASH_CASES=('- run this' '-' '--' '-l' '-t x' '--foo' '- run this;' '-;' '-- a;')
+# A whole text that is a tmux key name presses that key unless the send is
+# literal, so `Enter` would submit an empty line instead of typing the word.
+KEY_CASES=('Enter' 'Escape' 'C-c' 'Up' 'Space' 'BSpace' 'F1' 'M-x' '^C')
+# The fixed lines fm-spawn sends with send_text_line, in their real shapes.
+SPAWN_CASES=("cd -- '/tmp/fm wt/firstmate'" 'treehouse get'
+  "treehouse --root '/tmp/fm-root' get" 'export GOTMPDIR=/tmp/fm-x/gotmp'
+  'export COMPACT_ADVISER_DISABLE=1' "export LAVISH_AXI_HOST='127.0.0.1'"
+  'export FM_TASK_ID=task-1203' 'export TRACEPARENT=00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01')
 SEMI=
 CASE_N=0
 
@@ -231,8 +239,42 @@ test_raw_literal_send_reads_a_leading_dash_as_flags() {
   fi
 }
 
+test_key_name_text_arrives_exactly() {
+  typed_exactly "${KEY_CASES[@]}"
+  pass "every tmux literal send types text that is a tmux key name exactly"
+}
+
+# The divergence the key-name fix rests on: a send-keys without -l presses a
+# key-name argument as that key. A tmux that types the word is reported, not
+# passed over.
+raw_key_send() { tmux send-keys -t "$1" "$SEMI"; }
+
+test_raw_key_send_presses_a_key_name() {
+  local got
+  SEMI='Enter'
+  got=$(record off raw-key raw_key_send; printf x)
+  got=${got%x}
+  if [ "$got" = 'Enter' ]; then
+    printf '# %s types the word Enter through send-keys without -l; the divergence is not shown here\n' "$TMUX_VERSION"
+  else
+    case "$got" in
+      $'\r' | $'\n') ;;
+      *) fail "$TMUX_VERSION: send-keys 'Enter' sent $(printf '%q' "$got")" ;;
+    esac
+    pass "send-keys without -l presses a key-name text as that key ($TMUX_VERSION), which is why the line send is literal"
+  fi
+}
+
+test_spawn_lines_arrive_exactly() {
+  typed_exactly "${SPAWN_CASES[@]}"
+  pass "every tmux literal send types fm-spawn's shell lines exactly"
+}
+
 test_claude_multiline_send_keeps_every_newline
 test_raw_literal_send_loses_newlines_under_extended_keys
+test_spawn_lines_arrive_exactly
+test_raw_key_send_presses_a_key_name
+test_key_name_text_arrives_exactly
 test_semicolon_text_arrives_exactly
 test_raw_literal_send_loses_a_trailing_semicolon
 test_dash_text_arrives_exactly
