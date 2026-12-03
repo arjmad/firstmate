@@ -50,8 +50,11 @@ This step applies to a direct-PR worker on a GitHub PR, after the code review an
 
 1. Wait for the PR's checks at your pushed HEAD: run `gh-axi pr checks <number> --watch --fail-fast`, and while it waits append `gate-wait [at=<epoch>]: checks on PR {url}` instead of reporting done.
    A PR held as a draft until reviewed is marked ready (`gh-axi pr ready <number>`) before this wait, as your brief says; on such a repository a failing draft-only check, such as firstmate's `Ready for review`, is that hold, not a defect to fix.
+   Right after `ready` the watch can exit 0 at once on the checks the draft run skipped, so an exit 0 from it is green only once a check that ran has passed (its summary is not `0 passed`).
+   On `0 passed`, hold rule 4's condition wait on `[ "$(gh pr checks <number> --json bucket --jq 'any(.[]; .bucket != "skipping")')" = true ]`, then watch again; a ready run that `gh-axi run list --branch <branch>` shows finished with every check skipped is the whole result.
 2. A failing check is yours to fix: append `working [at=<epoch>]: fixing {check}`, push the fix, and wait again.
-3. A required check that has never reported is missing from that list rather than pending, so also read `gh-axi pr view <number>`: a `merge_state` of blocked while every listed check is green means a required check has not posted, so watch again until it posts and passes.
+3. A required check that has never reported is missing from that list rather than pending, so always read `gh-axi pr view <number>` after the watch: a `merge_state` of blocked while every listed check is green means a required check has not posted, so watch again until it posts and passes.
+   That watch returns at once while nothing is pending, so first hold the condition wait until `gh pr view <number> --json mergeStateStatus --jq .mergeStateStatus` prints something other than BLOCKED or UNKNOWN, or `gh pr checks <number> --json bucket --jq 'any(.[]; .bucket == "pending" or .bucket == "fail")'` prints true.
 4. When that check's Actions run, found with `gh-axi run list --branch <branch>`, stays `queued` with no jobs in `gh-axi run view <id>` for over 10 minutes, as after a GitHub Actions outage, GitHub refuses to cancel or rerun it.
    Run `gh-axi pr close <number>` then `gh-axi pr reopen <number>`, which starts a fresh `pull_request` run at the same head, and wait again.
    That close keeps the branch, so never close this way with `bin/fm-pr-close.sh` or `--delete-branch`.
