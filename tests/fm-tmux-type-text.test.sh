@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
-# tests/fm-tmux-type-text.test.sh - real tmux regression for fm_tmux_type_text
-# (bin/fm-tmux-lib.sh), the send a tmux submit types its text with.
+# tests/fm-tmux-type-text.test.sh - real tmux regression for every send that
+# types literal text through tmux: fm_tmux_type_text (bin/fm-tmux-lib.sh), the
+# send a tmux submit types its text with, and the tmux adapter's
+# fm_backend_tmux_send_literal and fm_backend_tmux_send_text_line
+# (bin/backends/tmux.sh), which type fm-spawn's launch command and shell lines.
+# tests/fm-live-lab.test.sh covers the last such send, fm-live-lab.sh say.
 #
 # Claude Code asks tmux for extended keys, and under `extended-keys on` tmux
 # drops every newline a `send-keys -l` types, so a multi-line steer reached a
-# Claude pane with its lines glued together. The pane here is a byte recorder
-# that asks for extended keys and bracketed paste the way Claude does, so the
-# bytes tmux delivers are read exactly, with no harness. The bundled live guard
-# (tests/fm-composer-matrix-live-e2e.test.sh) proves the same send against the
-# real Claude composer.
+# Claude pane with its lines glued together. tmux also reads an argument that
+# ends in `;` as a command separator, so `do x;` arrived as `do x`. The pane
+# here is a byte recorder that asks for extended keys and bracketed paste the
+# way Claude does, so the bytes tmux delivers are read exactly, with no harness.
+# The bundled live guard (tests/fm-composer-matrix-live-e2e.test.sh) proves the
+# same send against the real Claude composer.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -36,7 +41,8 @@ PATH="$TMP_ROOT/shim:$PATH"
 export PATH
 
 # shellcheck source=/dev/null
-. "$ROOT/bin/fm-tmux-lib.sh"
+. "$ROOT/bin/fm-backend.sh"
+fm_backend_source tmux || fail "fm_backend_source tmux failed"
 
 # The recorder turns on bracketed paste and modifyOtherKeys 2, says it is
 # ready, then keeps every byte up to the first `@` (no payload here has one).
@@ -133,7 +139,60 @@ test_paste_leaves_no_buffer_and_reports_a_failure() {
   pass "fm_tmux_type_text: a paste leaves no buffer behind, and a failed one reports tmux's error"
 }
 
+# Text that ends in `;`, holds one elsewhere, or is only `;` must arrive
+# exactly, through every send that types literal text; the last case holds no
+# `;` and pins that other text is typed as before.
+# shellcheck disable=SC1003 # the backslashes are literal case text
+SEMI_CASES=('do x;' 'a; b' ';' 'a;;' 'a\;' 'tail \' 'no semicolon here')
+SEMI=
+
+type_plain() { fm_tmux_type_text "$1" "$SEMI"; }
+type_claude() { fm_tmux_type_text "$1" "$SEMI" 1; }
+send_literal() { fm_backend_tmux_send_literal "$1" "$SEMI"; }
+send_text_line() { fm_backend_tmux_send_text_line "$1" "$SEMI"; }
+raw_semi_send() { tmux send-keys -t "$1" -l "$SEMI"; }
+
+test_semicolon_text_arrives_exactly() {
+  local send got i=0
+  for send in type_plain type_claude send_literal send_text_line; do
+    for SEMI in "${SEMI_CASES[@]}"; do
+      i=$((i + 1))
+      # The trailing x keeps the Enter byte that $(...) would strip.
+      got=$(record off "semi-$i" "$send"; printf x)
+      got=${got%x}
+      # send_text_line also presses Enter, which reaches the pane as CR or LF.
+      [ "$send" != send_text_line ] || case "$got" in
+        "$SEMI"$'\r' | "$SEMI"$'\n') got=${got%?} ;;
+        *) fail "$TMUX_VERSION: send_text_line must type $(printf '%q' "$SEMI") and Enter, got $(printf '%q' "$got")" ;;
+      esac
+      [ "$got" = "$SEMI" ] \
+        || fail "$TMUX_VERSION: $send must type $(printf '%q' "$SEMI") exactly, got $(printf '%q' "$got")"
+    done
+  done
+  SEMI=$'first line\nrun this;'
+  got=$(record on semi-paste type_claude)
+  [ "$got" = $'\033[200~'"$SEMI"$'\033[201~' ] \
+    || fail "$TMUX_VERSION: a Claude multi-line send ending in ; must paste the exact text, got $(printf '%q' "$got")"
+  pass "every tmux literal send types text with ; at its end, inside, or alone exactly"
+}
+
+# The divergence the semicolon fix rests on: a raw `send-keys -l` loses a
+# trailing `;`. A tmux that keeps it is reported, not passed over.
+test_raw_literal_send_loses_a_trailing_semicolon() {
+  local got
+  SEMI='do x;'
+  got=$(record off raw-semi raw_semi_send)
+  if [ "$got" = "$SEMI" ]; then
+    printf '# %s keeps a trailing ; through send-keys -l; the divergence is not shown here\n' "$TMUX_VERSION"
+  else
+    [ "$got" = 'do x' ] || fail "$TMUX_VERSION: send-keys -l of 'do x;' sent $(printf '%q' "$got")"
+    pass "send-keys -l drops a trailing ; ($TMUX_VERSION), which is why the sends escape it"
+  fi
+}
+
 test_claude_multiline_send_keeps_every_newline
 test_raw_literal_send_loses_newlines_under_extended_keys
+test_semicolon_text_arrives_exactly
+test_raw_literal_send_loses_a_trailing_semicolon
 test_other_panes_keep_the_literal_send
 test_paste_leaves_no_buffer_and_reports_a_failure

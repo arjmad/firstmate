@@ -2104,6 +2104,24 @@ Each payload below was sent fresh into an empty composer, with the same composer
 Through `fm_tmux_submit_core` with Enter, a 3-line and an 8-line steer were submitted with every line separate under both settings, where the previous typed send submitted them glued with extended keys on.
 Regressions: `tests/fm-tmux-type-text.test.sh` (the bytes tmux delivers, on any tmux) and the `claude-extkeys` leg of the live guard above, which refuses to count unless the pane reports extended keys.
 
+### Trailing `;` in a tmux literal send
+
+Measured 2026-12-03 on Linux (Omarchy) on tmux 3.7c, in an isolated server with a plain `cat` pane, before any escaping.
+tmux reads a command-line argument that ends in `;` as a command separator, with or without `-l`:
+
+| Typed with `send-keys -l` | Arrived |
+| --- | --- |
+| `do x;` | `do x` |
+| `a; b` | `a; b` |
+| `;` | nothing |
+| `a;;` | `a;` |
+| `a\;` | `a;` |
+
+`send-keys 'do y;' Enter` typed nothing and failed with `unknown command: Enter`.
+So `fm_tmux_keys_arg` puts one backslash before a final `;`, which tmux reads back as that `;`, and leaves any other text unchanged.
+Against Claude Code 2.1.333 on the same tmux, `run this;` typed before the escape left `run this` in the composer and the payload proof refused it; with the escape the composer shows `run this;` and the proof accepts it, with extended keys off and on.
+Regressions: `tests/fm-tmux-type-text.test.sh` (each tmux literal send, on any tmux), `tests/fm-live-lab.test.sh` (`say`), and the semicolon case of the composer-matrix live guard's Claude payload leg.
+
 ### Claude exit behind the slash-command popup
 
 Measured 2026-09-26 against Herdr 0.9.0 and Claude Code 2.1.283 in an isolated `fm-lab-` session.
