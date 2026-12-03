@@ -643,7 +643,7 @@ code_review_local_target() {
   CODE_REVIEW_LOCAL_SIZE="$files files, $lines lines, $(wc -c < "$pieces.full" | tr -d ' ') bytes, $count pieces"
   CODE_REVIEW_LOCAL_KEYS=$keys
   CODE_REVIEW_LOCAL_HEAD=$head
-  CODE_REVIEW_TARGET="$merge_base..$head Review target for this run: the pull request $FM_PR_URL. GitHub refuses to serve its diff for its size, so never run gh pr diff: its whole diff is what the command git diff $merge_base $head prints in this repository, $files files and $lines lines, and that replaces every other diff command. Every line of it is in scope: the same diff is already split, in order, into $count files $(printf %04d 1) to $(printf %04d "$count") in $pieces, each short enough for one cat (a diff line over 4000 bytes continues on the next line), and the review reads all $count of them in full, each with its own cat, vendored, generated and test files included, before it reports; a search, a summary, or an excerpt does not count as reading. Give each subagent this same target and the pieces it must read. The checkout stays at the base branch: read a file as the pull request has it with git show $head:<path>. Each piece ends in a line giving its key, as 0001: and six characters. Just before the JSON findings block, write one line starting Whole diff read: with the key of every piece you read in full, in order, separated by spaces and copied exactly; note each key as you read its piece, and leave out and name any piece you did not read in full. A reply missing a key reviews nothing. That line is the only place in the whole reply, findings included, that names the diff, a finding's file path excepted; no finding names a piece; the reply outside the findings block holds no HTML or link, it holds one fenced json block, and nothing follows it."
+  CODE_REVIEW_TARGET="$merge_base..$head Review target for this run: the pull request $FM_PR_URL. GitHub refuses to serve its diff for its size, so never run gh pr diff: its whole diff is what the command git diff $merge_base $head prints in this repository, $files files and $lines lines, and that replaces every other diff command. Every line of it is in scope: the same diff is already split, in order, into $count files $(printf %04d 1) to $(printf %04d "$count") in $pieces, each short enough for one cat (a diff line over 4000 bytes continues on the next line), and the review reads all $count of them in full, each with its own cat, vendored, generated and test files included, before it reports; a search, a summary, or an excerpt does not count as reading. Give each subagent this same target and the pieces it must read. The checkout stays at the base branch: read a file as the pull request has it with git show $head:<path>. Each piece ends in a line giving its key, as 0001: and six characters. Just before the JSON findings block, write one line starting Whole diff read: with the key of every piece you read in full, in order, separated by spaces and copied exactly; note each key as you read its piece, and leave out and name any piece you did not read in full. A reply missing a key reviews nothing. That line is the only place in the whole reply, findings included, that names the diff, a finding's file path excepted; no finding names a piece; the reply outside the findings block is plain sentences with no brackets, HTML or links, and findings hold no links or footnotes; the reply holds one fenced json block, and nothing follows it."
 }
 
 # Says on stderr why a run over a diff read from the clone does not count.
@@ -668,7 +668,7 @@ code_review_letters_count() {  # <letters>
 # beyond a text check.
 # A diff GitHub served has no pieces and passes.
 code_review_local_read_whole() {  # <output-file>
-  local line want fences at prose text plain
+  local line want fences at prose text
   [ -n "$CODE_REVIEW_LOCAL_KEYS" ] || return 0
   want="Whole diff read: $(printf '%s\n' "$CODE_REVIEW_LOCAL_KEYS" | tr '\n' ' ' | sed 's/ *$//')"
   # Markdown around the line is not part of it.
@@ -686,22 +686,21 @@ code_review_local_read_whole() {  # <output-file>
   [ "$at" -gt 0 ] && sed -n "${at}p" "$1" | grep -qF 'Whole diff read:' || return 1
   # shellcheck disable=SC2016  # the backticks are Markdown fences, not expansion
   prose=$(sed '/^```json[[:space:]]*$/,/^```[[:space:]]*$/d' "$1")
-  # An entity, a tag or a link could hide the letters of a word.
-  ! printf '%s\n' "$prose" | grep -qiE '&[a-z#][a-z0-9]*;|<[a-z/!?]|\][[(]' || return 1
+  # Plain characters only (the octal bytes are dashes and curly quotes), so no
+  # entity, tag, link, footnote or look-alike letter splits or hides a word.
+  # shellcheck disable=SC2016  # the backtick is a character, not expansion
+  [ -z "$(printf '%s' "$prose" | LC_ALL=C tr -d 'A-Za-z0-9 \t\r\n.,;:()/"*`_#+=%!?~\342\200\220-\237'"'-")" ] || return 1
   [ "$(printf '%s\n' "$prose" | code_review_letters_count diff)" = 1 ] || return 1
   # A finding's path may hold the word.
   # shellcheck disable=SC2016  # the backticks are Markdown fences, not expansion
   text=$(sed -n '/^```json[[:space:]]*$/,/^```[[:space:]]*$/p' "$1" | sed '/^```/d' \
     | jq -c 'if type == "array" then map(if type == "object" and (.file | type) == "string" and (.file | test("^[^\\s]*$")) then del(.file) else . end) else . end') \
     || return 1
-  ! printf '%s\n' "$text" | grep -qiE '&[a-z#][a-z0-9]*;' || return 1
-  # A finding may quote code that reads as a tag or a link, so those are also
-  # taken out and the rest counted again.
-  for plain in "$text" "$(printf '%s\n' "$text" | sed 's/<[^>]*>//g; s/\][[(][^])]*[])]//g')"; do
-    [ "$(printf '%s\n' "$plain" | code_review_letters_count diff)" = 0 ] \
-      && [ "$(printf '%s\n' "$plain" | code_review_letters_count piece)" = 0 ] \
-      || return 1
-  done
+  # Findings quote code, so only markup that can split a word refuses: an
+  # entity, a link, a footnote, or a tag right after a letter.
+  ! printf '%s\n' "$text" | grep -qiE '&[a-z#][a-z0-9]*;|\][[(]|\[\^|[a-z0-9*_~]<[a-z/!?]' || return 1
+  [ "$(printf '%s\n' "$text" | code_review_letters_count diff)" = 0 ] \
+    && [ "$(printf '%s\n' "$text" | code_review_letters_count piece)" = 0 ]
 }
 
 # git in the throwaway clone, without the caller's repository variables.
