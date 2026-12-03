@@ -643,7 +643,7 @@ code_review_local_target() {
   CODE_REVIEW_LOCAL_SIZE="$files files, $lines lines, $(wc -c < "$pieces.full" | tr -d ' ') bytes, $count pieces"
   CODE_REVIEW_LOCAL_KEYS=$keys
   CODE_REVIEW_LOCAL_HEAD=$head
-  CODE_REVIEW_TARGET="$merge_base..$head Review target for this run: the pull request $FM_PR_URL. GitHub refuses to serve its diff for its size, so never run gh pr diff: its whole diff is what the command git diff $merge_base $head prints in this repository, $files files and $lines lines, and that replaces every other diff command. Every line of it is in scope: the same diff is already split, in order, into $count files $(printf %04d 1) to $(printf %04d "$count") in $pieces, each short enough for one cat (a diff line over 4000 bytes continues on the next line), and the review reads all $count of them in full, each with its own cat, vendored, generated and test files included, before it reports; a search, a summary, or an excerpt does not count as reading. Give each subagent this same target and the pieces it must read. The checkout stays at the base branch: read a file as the pull request has it with git show $head:<path>. Each piece ends in a line giving its key, as 0001: and six characters. Just before the JSON findings block, write one line starting Whole diff read: with the key of every piece you read in full, in order, separated by spaces and copied exactly; note each key as you read its piece, and leave out and name any piece you did not read in full. A reply missing a key reviews nothing."
+  CODE_REVIEW_TARGET="$merge_base..$head Review target for this run: the pull request $FM_PR_URL. GitHub refuses to serve its diff for its size, so never run gh pr diff: its whole diff is what the command git diff $merge_base $head prints in this repository, $files files and $lines lines, and that replaces every other diff command. Every line of it is in scope: the same diff is already split, in order, into $count files $(printf %04d 1) to $(printf %04d "$count") in $pieces, each short enough for one cat (a diff line over 4000 bytes continues on the next line), and the review reads all $count of them in full, each with its own cat, vendored, generated and test files included, before it reports; a search, a summary, or an excerpt does not count as reading. Give each subagent this same target and the pieces it must read. The checkout stays at the base branch: read a file as the pull request has it with git show $head:<path>. Each piece ends in a line giving its key, as 0001: and six characters. Just before the JSON findings block, write one line starting Whole diff read: with the key of every piece you read in full, in order, separated by spaces and copied exactly; note each key as you read its piece, and leave out and name any piece you did not read in full. A reply missing a key reviews nothing. That line is the only place outside the findings block that names the diff, the reply holds one fenced json block, and nothing follows it."
 }
 
 # Says on stderr why a run over a diff read from the clone does not count.
@@ -651,16 +651,41 @@ code_review_local_unread() {
   echo "error: the review did not show that it read the whole diff ($CODE_REVIEW_LOCAL_SIZE), and a partial read never counts as reviewed. Measured 2026-12-03, one session read a 2.5 MB diff whole and left a 3.9 MB one partial; nothing between was measured. Split the pull request, or ask for the captain's explicit word to merge it unreviewed" >&2
 }
 
-# Whether the last `Whole diff read:` line of the review's output is that and
-# then the key of every piece of the diff, in order, and nothing else. A diff
-# GitHub served has no pieces and passes.
+# How often a pattern occurs in the letters of stdin, lowercased and run
+# together, so no Markdown, punctuation or line break hides it; words like
+# "different" and "difficult" do not hold "diff" here.
+code_review_letters_count() {  # <letters>
+  LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C sed 's/differ[a-z]*//g; s/difficult[a-z]*//g' | LC_ALL=C tr -cd '[:lower:]' \
+    | LC_ALL=C awk -v want="$1" '{ n = gsub(want, "&") } END { print n + 0 }'
+}
+
+# Whether the review's output shows a whole read: its one completion line is
+# `Whole diff read:` and then the key of every piece of the diff, in order, and
+# nothing else; it stands right before the reply's one findings block; nothing
+# follows that block; and nothing else in the reply names the diff, nor a
+# finding a whole diff read. A reply with no block ends in that line. A read
+# qualified without naming the diff, before that line, is beyond a text check.
+# A diff GitHub served has no pieces and passes.
 code_review_local_read_whole() {  # <output-file>
-  local line want
+  local line want fences at
   [ -n "$CODE_REVIEW_LOCAL_KEYS" ] || return 0
   want="Whole diff read: $(printf '%s\n' "$CODE_REVIEW_LOCAL_KEYS" | tr '\n' ' ' | sed 's/ *$//')"
   # Markdown around the line is not part of it.
   line=$(grep -F 'Whole diff read:' "$1" | tail -n 1 | tr -d '*`' | tr -s '[:space:]' ' ' | sed 's/^ //; s/[ .]*$//')
-  [ "$line" = "$want" ]
+  [ "$line" = "$want" ] || return 1
+  fences=$(awk '/^```json[[:space:]]*$/ { n++ } END { print n + 0 }' "$1")
+  [ "$fences" -le 1 ] || return 1
+  # The last line with text before the block, and no text after the block.
+  at=$(awk '/^```json[[:space:]]*$/ { inblock = 1; next }
+       inblock && /^```[[:space:]]*$/ { inblock = 0; after = 1; next }
+       inblock || !/[^[:space:]]/ { next }
+       after { bad = 1 }
+       { at = NR }
+       END { print bad ? 0 : at + 0 }' "$1")
+  [ "$at" -gt 0 ] && sed -n "${at}p" "$1" | grep -qF 'Whole diff read:' || return 1
+  # shellcheck disable=SC2016  # the backticks are Markdown fences, not expansion
+  [ "$(sed '/^```json[[:space:]]*$/,/^```[[:space:]]*$/d' "$1" | code_review_letters_count diff)" = 1 ] \
+    && [ "$(sed -n '/^```json[[:space:]]*$/,/^```[[:space:]]*$/p' "$1" | code_review_letters_count wholediff)" = 0 ]
 }
 
 # git in the throwaway clone, without the caller's repository variables.
@@ -730,7 +755,7 @@ code_review_run() {  # <model>
   fi
   if ! code_review_local_read_whole "$out"; then
     rm -f "$findings"
-    echo "error: the review's reply is missing the key of a piece of the diff, so no finding was posted; its output is in $out" >&2
+    echo "error: the review's reply is missing the key of a piece of the diff, or says more than its one completion line may, so no finding was posted; its output is in $out" >&2
     code_review_local_unread
     return 1
   fi
