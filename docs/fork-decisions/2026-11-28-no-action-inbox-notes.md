@@ -5,10 +5,10 @@ Why not an engine turn: the supervision host's offer rule keeps every `check:` w
 The silent path runs only where that routine row reaches main (a live session-lock holder whose ancestry names a non-Pi harness, on a home that runs the supervision host); everywhere else, and on any failed step, the note is announced as before.
 "Still open" means firstmate acknowledged a note with the key through `drain --ack` less than a day ago and no clear note for the key arrived since, so a still-firing alert reaches the helm at least once a day.
 The producers live in the jobs repository, which sets the markers in a companion change; until it does, every note reaches the helm as today.
-When the drain's routine byte cap folds rows into its count line, that line names how many of them are such inbox notes; a drain that lists every folded note individually is a follow-up firstmate files after the helm-context-6 drain change lands.
+The drain lists every such inbox note on its own line and its routine byte cap folds only the other rows (2026-12-03); until then the cap folded them too, into a count line that named how many it held.
 No upstream proposal: the producers and their markers are this fleet's.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
 | `fm-inbox.sh note --no-action`, `--alert-key`, `--alert-clear` acknowledge a marked note or a repeat of an open alert without a wake and record a visible routine outcome; `drain --ack` opens a keyed alert | `bin/fm-inbox.sh` (header, `silent_ack_note`, `silent_ack_presented`, alert helpers, `finish_note_result`, `cmd_note`, `cmd_drain`), `tests/fm-inbox.test.sh`, `docs/scripts.md` | `bin/fm-inbox.sh` (header, `finish_note_result`, `cmd_note`, `cmd_drain`), `tests/fm-inbox.test.sh`, `docs/scripts.md` | carried | f6e4915f |
-| The drain's routine overflow count names how many folded rows are inbox notes acknowledged without a turn | `bin/fm-wake-drain.sh` (`print_branch_outcomes_section`), `tests/fm-inbox.test.sh` | `bin/fm-wake-drain.sh` (`print_branch_outcomes_section`) | carried | f6e4915f |
+| The drain lists every inbox note acknowledged without a turn, outside the routine byte cap that folds older rows into a count | `bin/fm-wake-drain.sh` (`print_branch_outcomes_section`), `tests/fm-inbox.test.sh` | `bin/fm-wake-drain.sh` (`print_branch_outcomes_section`) | carried | f6e4915f |

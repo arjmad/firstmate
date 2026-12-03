@@ -1003,14 +1003,31 @@ pass "a no-action note is acknowledged with no wake and listed in the next drain
 
 home=$(primary_home no-action-overflow)
 long=$(printf 'finance pull: %0100d' 0)
+ids=
 for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do
-  run_inbox "$home" note --no-action -- "$n $long" >/dev/null || fail "no-action note $n should succeed"
+  out=$(run_inbox "$home" note --no-action -- "$n $long") || fail "no-action note $n should succeed"
+  ids="$ids $(note_id_of "$out")"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append --task "lane-$n" --verdict routine \
+    --silent false --wake "signal: lane-$n" --summary "$n $long $long" >/dev/null \
+    || fail "routine outcome $n should be recorded"
 done
 # shellcheck disable=SC2016 # $0 expands inside the fake harness's own shell.
 drained=$(FM_HOME="$home" "$FAKEBIN/claude" -c '"$0" 2>&1' "$ROOT/bin/fm-wake-drain.sh")
-printf '%s\n' "$drained" | grep -Eq '^\([0-9]+ earlier routine outcome\(s\) not shown, [0-9]+ of them inbox notes acknowledged without a turn; bin/fm-branch-outcome.sh list keeps them\)$' \
-  || fail "the drain's overflow count should name the folded inbox notes: $drained"
-pass "the drain's routine overflow count names how many inbox notes it folded"
+listed=0
+last=0
+for id in $ids; do
+  line=$(printf '%s\n' "$drained" | grep -n "captain-inbox: inbox note $id acknowledged without a turn") \
+    || fail "past the byte cap the drain should still list inbox note $id: $drained"
+  [ "${line%%:*}" -gt "$last" ] || fail "inbox note $id is listed out of order: $drained"
+  last=${line%%:*}
+  listed=$((listed + 1))
+done
+assert_equals "14" "$listed" "every silently acknowledged note should be listed on its own line"
+lanes=$(printf '%s\n' "$drained" | grep -c '^\[seq [0-9]*\] lane-')
+[ "$lanes" -lt 14 ] || fail "other routine outcomes should still fold past the byte cap"
+printf '%s\n' "$drained" | grep -qxF "($((14 - lanes)) earlier routine outcome(s) not shown; bin/fm-branch-outcome.sh list keeps them)" \
+  || fail "the drain's overflow count should name only the folded other outcomes: $drained"
+pass "the drain lists every silently acknowledged inbox note past the routine byte cap and folds the rest"
 
 home=$(primary_home no-action-prose)
 out=$(run_inbox "$home" note "Mail digest: nothing to look at (no action)") || fail "plain note should succeed"

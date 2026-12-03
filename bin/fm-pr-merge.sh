@@ -35,7 +35,8 @@
 # live at merge time rather than taken from recorded metadata: the pull request
 # is open, not a draft, mergeable, free of conflicts, every unwaived check
 # is green at the exact current head commit, where github_checks_not_green below
-# owns what makes a check green and judges each one by its current run, and
+# owns what makes a check green and judges each one by its current run, apart
+# from the cancelled run github_drop_superseded_cancellations sets aside, and
 # every unwaived check the forge requires for the base branch has reported at
 # that head. When mergeable is the only failing condition and reads UNKNOWN,
 # meaning GitHub has not finished recomputing it, the caller re-reads and
@@ -1574,6 +1575,85 @@ github_checks_not_green() {
   ' 2>/dev/null || return 1
 }
 
+# A run cancelled before its jobs start reports them under their unexpanded
+# names (docs/fork-decisions/2026-12-03-cancelled-run-unexpanded-names.md), which
+# no later run ever repeats, so github_checks_not_green can never see them
+# superseded by name. Sets FM_PR_GITHUB_CHECKS_JSON to the given live
+# pull-request JSON without the CANCELLED checks of each workflow run R at the
+# head that a newer run S replaced. Every one of these must hold, read live from
+# the runs GitHub lists at that head, and names take no part:
+#   - the check run is COMPLETED and CANCELLED, and its link names R in this
+#     repository;
+#   - R completed and concluded cancelled;
+#   - GitHub lists this pull request, and no other, for R and for S, so a run
+#     against another base never counts (a fork's run, which lists none, neither);
+#   - S has R's workflow and event, a higher run number, and a strictly later
+#     start of its current attempt, so a rerun of R after S is never dropped;
+#   - S completed and concluded success, and the jobs of its current attempt
+#     hold a FM_PR_GITHUB_FULL_SUITE job that succeeded, so a run that skipped
+#     its jobs (a draft's, or an unrelated label's) never counts.
+# Any other check, such as a failure R reported before it was cancelled, stays,
+# and a required check only R reported then counts as never reported.
+# Runs that cannot be read drop nothing, so the cancelled check still refuses.
+FM_PR_GITHUB_FULL_SUITE='Full suite'
+FM_PR_GITHUB_CHECKS_JSON=
+github_drop_superseded_cancellations() {  # <json> <head>
+  local json=$1 head=$2 runs id jobs passed='' result dropped
+  FM_PR_GITHUB_CHECKS_JSON=$json
+  printf '%s' "$json" | jq -e 'any(.statusCheckRollup[]?;
+    .__typename == "CheckRun" and .status == "COMPLETED" and .conclusion == "CANCELLED")' >/dev/null 2>&1 || return 0
+  runs=$(gh api --paginate "repos/$PR_OWNER/$PR_REPO/actions/runs?head_sha=$head&per_page=100" 2>/dev/null) || return 0
+  for id in $(printf '%s' "$runs" | jq -r '.workflow_runs[] | select(.conclusion == "success") | .id' 2>/dev/null); do
+    jobs=$(gh api --paginate "repos/$PR_OWNER/$PR_REPO/actions/runs/$id/jobs?filter=latest&per_page=100" 2>/dev/null) || continue
+    printf '%s' "$jobs" | jq -se --argjson id "$id" --arg head "$head" --arg suite "$FM_PR_GITHUB_FULL_SUITE" '
+      any(.[].jobs[]; .name == $suite and .run_id == $id and .head_sha == $head
+        and .status == "completed" and .conclusion == "success")' >/dev/null 2>&1 || continue
+    passed="${passed:+$passed,}$id"
+  done
+  [ -n "$passed" ] || return 0
+  result=$(printf '%s' "$json" | jq -c --arg head "$head" --argjson passed "[$passed]" \
+    --argjson number "$PR_NUMBER" --arg prefix "https://$PR_HOST/$PR_OWNER/$PR_REPO/actions/runs/" --slurpfile pages <(printf '%s' "$runs") '
+    . as $pr | ($prefix | ascii_downcase) as $prefix
+    | def run_id:
+        (.detailsUrl // "" | tostring | ascii_downcase)
+        | select(startswith($prefix))
+        | .[($prefix | length):]
+        | select(test("^[0-9]+/job/[0-9]+$"))
+        | split("/")[0] | tonumber;
+      def started:
+        .run_started_at
+        | select(type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"));
+      def same_source($r):
+        .workflow_id == $r.workflow_id and .event == $r.event;
+    [$pages[].workflow_runs[]
+      | select(.head_sha == $head and .status == "completed"
+          and ([.id, .run_number, .workflow_id] | all(type == "number")) and (.event | type) == "string"
+          and [.pull_requests[]?.number] == [$number])] as $runs
+    | [$runs[]
+        | select(.conclusion == "cancelled") as $r
+        | ($r | started) as $at
+        | select(any($runs[]; . as $s
+            | ($s | same_source($r))
+              and $s.run_number > $r.run_number
+              and any($s | started; . > $at)
+              and any($passed[]; . == $s.id)))
+        | $r.id] as $superseded
+    | [$pr.statusCheckRollup[]
+        | select(.__typename == "CheckRun" and .status == "COMPLETED" and .conclusion == "CANCELLED")
+        | run_id
+        | select(. as $id | any($superseded[]; . == $id))] as $dropped
+    | {dropped: ($dropped | unique | map(tostring) | join(", ")),
+       json: ($pr | .statusCheckRollup |= map(select(
+         (.__typename == "CheckRun" and .status == "COMPLETED" and .conclusion == "CANCELLED"
+          and any(run_id; . as $id | any($dropped[]; . == $id))) | not)))}' 2>/dev/null) || return 0
+  dropped=$(printf '%s' "$result" | jq -r '.dropped' 2>/dev/null) || return 0
+  [ -n "$dropped" ] || return 0
+  result=$(printf '%s' "$result" | jq -c '.json' 2>/dev/null) && [ -n "$result" ] || return 0
+  FM_PR_GITHUB_CHECKS_JSON=$result
+  printf 'note: %s: the cancelled checks of cancelled workflow run(s) %s are set aside, because a newer run of the same workflow at head %s passed with its %s check\n' \
+    "$URL" "$dropped" "$head" "$FM_PR_GITHUB_FULL_SUITE" >&2
+}
+
 # Pre-merge conditions from a live PR view, base requirements, and head producers.
 # Sets FM_PR_MERGE_HEAD to the verified head on success. Returns 3, rather than
 # the usual 1, when mergeable=UNKNOWN is the only failing condition, so the
@@ -1633,12 +1713,13 @@ FIELDS
   fi
   FM_PR_GITHUB_LIVE_HEAD=$live_head
   [ "$merge_state" != BEHIND ] || FM_PR_GITHUB_BEHIND=true
-  if ! red=$(github_checks_not_green "$json"); then
+  github_drop_superseded_cancellations "$json" "$live_head"
+  if ! red=$(github_checks_not_green "$FM_PR_GITHUB_CHECKS_JSON"); then
     echo "error: could not read the GitHub pull request state before merging" >&2
     return 1
   fi
   # Reuse current-run supersession when separating settled failures from waits.
-  if ! failed=$(github_checks_not_green "$json" true); then
+  if ! failed=$(github_checks_not_green "$FM_PR_GITHUB_CHECKS_JSON" true); then
     echo "error: could not read the GitHub pull request checks before merging" >&2
     return 1
   fi
@@ -1724,7 +1805,7 @@ EOF
 "
   fi
   producers=$FM_PR_GITHUB_PRODUCERS
-  if ! missing=$(github_required_checks_missing "$json" "$FM_PR_GITHUB_REQUIRED" "$producers"); then
+  if ! missing=$(github_required_checks_missing "$FM_PR_GITHUB_CHECKS_JSON" "$FM_PR_GITHUB_REQUIRED" "$producers"); then
     FM_PR_GITHUB_OTHER_REFUSAL=true
     refusals="$refusals  - the GitHub pull request check rollup could not be read
 "
