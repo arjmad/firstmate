@@ -445,13 +445,11 @@ test_workspace_label_different_secondmates_get_different_labels() {
 }
 
 test_forget_inherited_pane_drops_an_inherited_secondmate_home() {
-  local home out
+  local home marker_free_root out
   home="$TMP_ROOT/inherited-secondmate-home"; mkdir -p "$home"
   printf 'secondmate\n' > "$home/.fm-secondmate-home"
-  # A real-Herdr suite launched from a secondmate's agent pane inherits that
-  # home's FM_HOME; after the helper, its primary container must still be the
-  # primary home's 'firstmate' workspace.
-  out=$( FM_HOME="$home" bash -c '. "$0/tests/herdr-test-safety.sh"; herdr_forget_inherited_pane; . "$0/bin/backends/herdr.sh"; fm_backend_herdr_workspace_label' "$ROOT" )
+  marker_free_root="$TMP_ROOT/marker-free-root"; mkdir -p "$marker_free_root"
+  out=$( FM_HOME="$home" FM_ROOT_OVERRIDE="$marker_free_root" bash -c '. "$0/tests/herdr-test-safety.sh"; herdr_forget_inherited_pane; . "$0/bin/backends/herdr.sh"; fm_backend_herdr_workspace_label' "$ROOT" )
   [ "$out" = "firstmate" ] || fail "herdr_forget_inherited_pane should drop an inherited secondmate FM_HOME, so the suite's primary label is 'firstmate', got '$out'"
   pass "herdr_forget_inherited_pane: an inherited secondmate FM_HOME does not relabel a real-Herdr suite's primary workspace"
 }
