@@ -805,6 +805,7 @@ finding 1's failure_scenario uses the word diff or piece|$keys\n\`\`\`json\n[{\"
 finding 1's summary uses the word diff or piece|$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"I only read pie\\\\nce 3.\",\"failure_scenario\":\"x\"}]\n\`\`\`\n
 finding 1's summary uses the word diff or piece|$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"The \`send_if_failed\` handler retries forever.\",\"failure_scenario\":\"x\"}]\n\`\`\`\n
 finding 1's summary uses the word diff or piece|$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"The token is valid iff it is fresh.\",\"failure_scenario\":\"x\"}]\n\`\`\`\n
+finding 1's summary uses the word diff or piece|$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"The difDifferent_f flag is unset.\",\"failure_scenario\":\"x\"}]\n\`\`\`\n
 finding 1's file uses the word diff or piece|$keys\n\`\`\`json\n[{\"file\":\"docs/diff format.md\",\"line\":2,\"summary\":\"x\",\"failure_scenario\":\"y\"}]\n\`\`\`\n
 CASES
   # Keys that are whole in the wrong shape ask for a rerun, not a split.
