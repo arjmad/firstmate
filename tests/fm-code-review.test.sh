@@ -697,7 +697,14 @@ SH
   run_review "$dir" "$URL" --model claude-opus-5-5
   expect_code 1 "$RC" "review-oversized-partial: a partial read must fail"
   assert_contains "$ERR" 'did not state that it read the whole diff' "review-oversized-partial: the error did not say why"
+  head=$(cat "$dir/head")
+  base=$(git -C "$work" merge-base "$head" moved)
+  assert_contains "$ERR" "$(git -C "$work" diff "$base" "$head" | wc -c | tr -d ' ') bytes)" "review-oversized-partial: the refusal did not state the diff's size"
+  assert_contains "$ERR" 'read a 2.5 MB diff whole and left a 3.9 MB one partial' "review-oversized-partial: the refusal did not state the measured reach"
+  assert_contains "$ERR" "Split the pull request, or ask for the captain's explicit word" "review-oversized-partial: the refusal named no way forward"
   [ ! -e "$dir/inline.json" ] || fail "review-oversized-partial: a partial review posted findings"
+  run_case "$dir" status "$URL"
+  expect_code 1 "$RC" "review-oversized-partial: a partial read must stay unreviewed"
 
   # A pull request ref that lags the head would review another diff.
   make_oversized review-oversized-stale-ref

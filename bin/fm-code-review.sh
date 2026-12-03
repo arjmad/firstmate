@@ -591,6 +591,7 @@ code_review_checkout() {
 
 CODE_REVIEW_TARGET=
 CODE_REVIEW_LOCAL_READ=
+CODE_REVIEW_LOCAL_BYTES=
 # The bytes one piece of the diff holds, under what a reviewer's shell tool
 # prints in one call.
 CODE_REVIEW_PIECE_BYTES=28000
@@ -629,6 +630,7 @@ code_review_local_target() {
     return 1
   fi
   lines=$(wc -l < "$pieces.full" | tr -d ' ')
+  CODE_REVIEW_LOCAL_BYTES=$(wc -c < "$pieces.full" | tr -d ' ')
   CODE_REVIEW_LOCAL_HEAD=$head
   CODE_REVIEW_LOCAL_READ="Whole diff read: $merge_base to $head, $files files, $lines lines"
   CODE_REVIEW_TARGET="$merge_base..$head Review target for this run: the pull request $FM_PR_URL. GitHub refuses to serve its diff for its size, so never run gh pr diff: its whole diff is what the command git diff $merge_base $head prints in this repository, $files files and $lines lines, and that replaces every other diff command. Every line of it is in scope: the same diff is already split, in order, into $count files $(printf %04d 1) to $(printf %04d "$count") in $pieces, each short enough for one cat (a diff line over 4000 bytes continues on the next line), and the review reads all $count of them in full, each with its own cat, vendored, generated and test files included, before it reports; a search, a summary, or an excerpt does not count as reading. Give each subagent this same target and the pieces it must read. The checkout stays at the base branch: read a file as the pull request has it with git show $head:<path>. Only when every line of that diff was read, write this line, word for word and alone, just before the JSON findings block: $CODE_REVIEW_LOCAL_READ. Otherwise leave that line out and name what was not read."
@@ -698,7 +700,8 @@ code_review_run() {  # <model>
   if [ -n "$CODE_REVIEW_LOCAL_READ" ] \
     && ! sed 's/^[[:space:]*`]*//; s/[[:space:]*`.]*$//' "$out" | grep -xF -- "$CODE_REVIEW_LOCAL_READ" > /dev/null; then
     rm -f "$findings"
-    echo "error: the review did not state that it read the whole diff ($CODE_REVIEW_LOCAL_READ), so it reviewed nothing and no finding was posted; its output is in $out" >&2
+    echo "error: the review did not state that it read the whole diff ($CODE_REVIEW_LOCAL_READ, $CODE_REVIEW_LOCAL_BYTES bytes), so it reviewed nothing and no finding was posted; its output is in $out" >&2
+    echo "error: a partial read never counts as reviewed. Measured 2026-12-03, one session read a 2.5 MB diff whole and left a 3.9 MB one partial; nothing between was measured. Split the pull request, or ask for the captain's explicit word to merge it unreviewed" >&2
     return 1
   fi
   rc=0
