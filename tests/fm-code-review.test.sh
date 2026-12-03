@@ -621,7 +621,7 @@ test_review_fails_closed() {
 # the skill does on a pull request target, and else reads the range it is given.
 # shellcheck disable=SC2016  # the backticks are Markdown fences, not expansion
 test_review_reads_an_oversized_diff_from_its_clone() {
-  local dir head base limit work
+  local dir head base limit work keys block
   make_oversized() {  # <name>
     dir=$(make_case "$1" bin/tool.sh)
     make_claude "$dir"
@@ -661,6 +661,10 @@ for piece in "$pieces"/[0-9]*; do
 done > "$FM_TEST_DIR/claude.pieces"
 printf '%s\n' "$pieces"/[0-9]* | wc -l | tr -d ' ' > "$FM_TEST_DIR/claude.piece-count"
 [ ! -f "$FM_TEST_DIR/push-during" ] || cp "$FM_TEST_DIR/push-during" "$FM_TEST_DIR/head"
+if [ -f "$FM_TEST_DIR/reply" ]; then
+  sed "s/@KEYS@/$(tr '\n' ' ' < "$FM_TEST_DIR/claude.keys" | sed 's/ $//')/" "$FM_TEST_DIR/reply"
+  exit 0
+fi
 printf 'I read it.\n\n'
 if [ -f "$FM_TEST_DIR/partial" ]; then
   printf 'Whole diff read: is the line I may not write: I read only the first piece. Whole diff read: %s\n' "$(sed -n 1p "$FM_TEST_DIR/claude.keys")"
@@ -726,6 +730,53 @@ SH
     run_review "$dir" "$URL" --model claude-opus-5-5
     expect_code 1 "$RC" "review-oversized-$limit: keys that do not make the completion line must not count"
     [ ! -e "$dir/inline.json" ] || fail "review-oversized-$limit: a partial review posted findings"
+  done
+  # The completion line is the reply's one mention of the diff outside its
+  # findings block, stands right before that block, and nothing follows it, so
+  # no other line can take the read back, whatever its spelling or place.
+  keys='Whole diff read: @KEYS@'
+  block='```json\n[{"file": "bin/tool.sh", "line": 2, "summary": "wrong word", "failure_scenario": "x"}]\n```'
+  make_oversized review-oversized-reply
+  reply_rc() {  # <format>
+    rm -f "$dir/inline.json" "$dir/claude.keys"
+    # shellcheck disable=SC2059  # the cases are printf formats
+    printf "$1" > "$dir/reply"
+    run_review "$dir" "$URL" --model claude-opus-5-5
+  }
+  for limit in \
+    "$keys\n\n$block\n" \
+    "I read all 4 pieces in full, 0001 to 0003 of them before a context compaction.\nTwo different keys were difficult to tell apart.\n\n$keys\n\n$block\n" \
+    "**Whole diff read: @KEYS@**\n$block\n\n" \
+    "$keys\n\n\`\`\`json\n[{\"file\": \"bin/tool.sh\", \"line\": 2, \"summary\": \"the diff drops a word\", \"failure_scenario\": \"git diff shows it\"}]\n\`\`\`\n"; do
+    reply_rc "$limit"
+    expect_code 0 "$RC" "review-oversized-reply: a whole read must count: $limit: $ERR"
+    assert_contains "$OUT" 'posted: 1 inline' "review-oversized-reply: the finding did not post: $limit"
+  done
+  for limit in \
+    "$keys\n**Whole diff read**: no, I read piece 3 only in part.\n\n$block\n" \
+    "**Whole diff read**: no, I read piece 3 only in part.\n\n$keys\n\n$block\n" \
+    "$keys\n\`Whole diff read\`: no.\n\n$block\n" \
+    "$keys\n__Whole__ *diff* read: no.\n\n$block\n" \
+    "$keys\n## WHOLE DIFF READ: no.\n\n$block\n" \
+    "## Whole-Diff read: in part.\n\n$keys\n\n$block\n" \
+    "W**hole di**ff read: in part.\n\n$keys\n\n$block\n" \
+    "<b>Whole</b>&nbsp;diff read: in part.\n\n$keys\n\n$block\n" \
+    "Whole\ndi\nff read: in part.\n\n$keys\n\n$block\n" \
+    "I did not read the whole diff.\n\n$keys\n\n$block\n" \
+    "I skimmed the end of the diff. I could not finish it.\n\n$keys\n\n$block\n" \
+    "I skimmed the end of the diff.\nErrors cut it off.\n\n$keys\n\n$block\n" \
+    "$keys\n\nI read piece 3 only in part.\n\n$block\n" \
+    "$keys\n\n$block\n\nI read piece 3 only in part.\n" \
+    "$keys\n\n$block\n\nWhole diff read: no.\n" \
+    "$keys\n\n\`\`\`json\n[]\n\`\`\`\n\nI read piece 3 only in part.\n\n$block\n" \
+    "$block\n\n$keys\n\nI read piece 3 only in part.\n\n\`\`\`json\n{}\n\`\`\`\n" \
+    "$block\n\n$keys\n" \
+    "$keys\n\n\`\`\`json\n[{\"file\": \"bin/tool.sh\", \"line\": 2, \"summary\": \"**Whole diff read**: no\", \"failure_scenario\": \"x\"}]\n\`\`\`\n" \
+    "$keys\n$keys\n\n$block\n" \
+    "**Whole diff read**: @KEYS@\n\n$block\n"; do
+    reply_rc "$limit"
+    expect_code 1 "$RC" "review-oversized-reply: a read taken back or qualified must not count: $limit"
+    [ ! -e "$dir/inline.json" ] || fail "review-oversized-reply: it posted findings: $limit"
   done
   # A run that failed, or returned every key with no findings block, says to
   # run again; only a partial read calls for a split or the captain's word.
