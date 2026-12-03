@@ -2200,6 +2200,7 @@ steer line 01 words\nsteer line 02 words\nsteer line 03 words|steer line 01 word
 EOF
   ! fm_composer_payload_shown $'first line\nsecond line' $'first line\nsecond line\nleftover' kept \
     || fail "kept: a row left after the last line is not proof"
+  ! fm_composer_payload_shown $' \n  ' '' kept || fail "kept: a blank multi-line payload against an empty composer is not proof"
   multi=$(printf 'steer line %02d with enough words to be a real instruction\n' $(seq 1 42))
   fm_composer_payload_shown "$multi" '[Pasted text #1 +41 lines]' kept || fail "kept: a placeholder counting every line break proves it"
   fm_composer_payload_shown "$multi" $'[Pasted text #1 +20 lines]\n[Pasted text #2 +21 lines]' kept \

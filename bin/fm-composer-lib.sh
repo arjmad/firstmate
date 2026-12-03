@@ -2689,10 +2689,14 @@ fm_composer_payload_shown() {  # <text> <after> [newlines]
 # fills several rows, and no row holds the end of one line and the start of the
 # next. Blank lines and blank rows are skipped, as the read skips blank rows.
 _fm_composer_payload_rows_shown() {  # <text> <rows>
-  local line seg want have i=0
-  local -a lines rowv
-  mapfile -t lines <<< "${1//$'\r\n'/$'\n'}"
-  mapfile -t rowv <<< "$2"
+  local line seg want have i=0 matched=0
+  local -a lines=() rowv=()
+  while IFS= read -r line; do
+    lines+=("$line")
+  done <<< "${1//$'\r\n'/$'\n'}"
+  while IFS= read -r line; do
+    rowv+=("$line")
+  done <<< "$2"
   for line in "${lines[@]}"; do
     _fm_composer_letters_var want "$line"
     [ -n "$want" ] || continue
@@ -2704,12 +2708,14 @@ _fm_composer_payload_rows_shown() {  # <text> <rows>
       _fm_composer_letters_var have "$seg"
     done
     fm_composer_payload_shown "$line" "$seg" || return 1
+    matched=1
   done
   while [ "$i" -lt "${#rowv[@]}" ]; do
     _fm_composer_letters_var have "${rowv[i]}"
     [ -z "$have" ] || return 1
     i=$((i + 1))
   done
+  [ "$matched" = 1 ]
 }
 
 # _fm_composer_letters_var: <text> without the whitespace and U+2063 the
