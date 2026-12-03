@@ -583,6 +583,31 @@ test_hung_pending_check_ends_within_the_tick() {
   pass "a hung agent check on a pending park ends within the tick, and the next tick resumes and settles it"
 }
 
+# The tick's glob lists lane-2.review-park before lane.review-park in every
+# collation, while the id lane-2 sorts after lane, so a resume that trusts the
+# glob order would start each tick at the hung lane-2 again. A last tick that
+# ran out of time at lane-2 makes the next one start at the hung lane.
+test_hung_lane_cannot_starve_the_lane_beside_it() {
+  local w
+  w=$(make_world park-pending-starve "$GH_URL")
+  gh_fixture "$w/gh.1.json"
+  kill_park_during_stop "$w"
+  sed 's/^window=.*/window=fmhang:fm-lane-2/' "$w/state/lane.meta" > "$w/state/lane-2.meta"
+  cp "$w/state/lane.review-park" "$w/state/lane-2.review-park"
+  mv "$w/fakebin/tmux" "$w/tmux.real"
+  printf '#!/usr/bin/env bash\ncase "$*" in *fmhang*) sleep 30 ;; esac\nexec "%s/tmux.real" "$@"\n' "$w" > "$w/fakebin/tmux"
+  chmod +x "$w/fakebin/tmux"
+  printf 'lane-2\n' > "$w/state/.review-park-tick-next"
+  # Parked lanes get half of each tick: lane's quick check must fit in that half under load.
+  FM_PARK_TICK_SECS=4 run_park "$w" tick >/dev/null 2>&1
+  grep -qx 'pending=1' "$w/state/lane.review-park" || fail "starve: the first tick did not start at the hung lane"
+  FM_PARK_TICK_SECS=4 run_park "$w" tick >/dev/null 2>&1
+  grep -qx 'pending=1' "$w/state/lane-2.review-park" || fail "starve: the hung lane's pending record settled"
+  ! grep -q '^pending=' "$w/state/lane.review-park" \
+    || fail "starve: two ticks never settled the lane beside a hung one"
+  pass "a lane whose agent check hangs every tick cannot starve the lane beside it"
+}
+
 test_failed_park_record_write_leaves_the_agent_running() {
   local w out rc=0
   w=$(make_world park-record-fail "$GH_URL")
@@ -1264,6 +1289,7 @@ fm_test_run \
   test_park_does_not_hold_metadata_lock_through_control_exit \
   test_interrupted_park_reads_as_parking_and_the_tick_settles_it \
   test_hung_pending_check_ends_within_the_tick \
+  test_hung_lane_cannot_starve_the_lane_beside_it \
   test_failed_park_record_write_leaves_the_agent_running \
   test_park_preflight_refusals_leave_the_agent_running \
   test_repark_reuses_its_own_lease_and_refuses_a_foreign_one \

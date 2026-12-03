@@ -875,17 +875,21 @@ settle_pending() {  # <id>
   esac
 }
 
-# visit_lanes <cursor> <visit> <id>... runs <visit> on each lane, starting at
-# the lane saved in <cursor> and wrapping around. When the tick runs out of time
-# it saves the next lane there, so a slow early lane cannot starve later ones.
+# visit_lanes <cursor> <visit> <id>... runs <visit> on each lane in byte order
+# of the ids, starting at the lane saved in <cursor> and wrapping around. When
+# the tick runs out of time it saves the next lane there, so a slow early lane
+# cannot starve later ones. It sorts the ids itself: the callers list them in
+# glob order of their record files, which can differ from the id order
+# (lane-2.meta globs before lane.meta), so a saved lane would not come first.
 visit_lanes() {  # <cursor> <visit> <id>...
   local cursor=$1 visit=$2 start id
   local -a first=() rest=()
   shift 2
   start=$(cat "$cursor" 2>/dev/null || true)
-  for id in "$@"; do
-    if [[ "$id" < "$start" ]]; then rest+=("$id"); else first+=("$id"); fi
-  done
+  # [ \< ] compares bytes as LC_ALL=C sort does; [[ < ]] would follow the locale.
+  [ "$#" -eq 0 ] || while read -r id; do
+    if [ "$id" \< "$start" ]; then rest+=("$id"); else first+=("$id"); fi
+  done < <(printf '%s\n' "$@" | LC_ALL=C sort)
   for id in ${first[@]+"${first[@]}"} ${rest[@]+"${rest[@]}"}; do
     if [ "$(date +%s)" -ge "$DEADLINE" ]; then
       printf '%s\n' "$id" > "$cursor"
