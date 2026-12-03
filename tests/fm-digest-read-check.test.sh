@@ -428,6 +428,13 @@ test_stow_guard_ask_passes_while_unread() {
   done
   expect_deny "Bash carrying the stow input" "$(skill_payload Bash '{"skill":"stow"}')"
   expect_deny "an MCP tool carrying the stow input" "$(skill_payload mcp__x__Skill '{"skill":"stow"}')"
+  # The ask is lost the same way when only the supervision copy is unread.
+  rm -rf "$STATE/.digest-read"
+  write_digest "$COPY" 20
+  write_doc 90
+  arm "$DOC"
+  expect_allow "Skill stow with only the supervision copy unread" "$(skill_payload Skill '{"skill":"stow"}')"
+  expect_deny_doc "Bash after it" "$(payload "$SID" Bash)"
   pass "an unread session may run exactly the stow guard's Skill call, and nothing else it asks for"
 }
 
