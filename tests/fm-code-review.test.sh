@@ -615,6 +615,166 @@ test_review_fails_closed() {
   pass "fm-code-review review fails closed on a failed run, a missing findings block, an unposted finding, and bad usage"
 }
 
+# The skill stops when `gh pr diff` is refused, so a pull request GitHub will
+# not serve the diff of is reviewed from the throwaway clone: its whole diff,
+# base to head, at the head its record is keyed by. The fake reviewer stops as
+# the skill does on a pull request target, and else reads the range it is given.
+# shellcheck disable=SC2016  # the backticks are Markdown fences, not expansion
+test_review_reads_an_oversized_diff_from_its_clone() {
+  local dir head base limit work
+  make_oversized() {  # <name>
+    dir=$(make_case "$1" bin/tool.sh)
+    make_claude "$dir"
+    printf 'could not find pull request diff: HTTP 406: Sorry, the diff exceeded the maximum number of files (300).\nPullRequest.diff too_large\n' > "$dir/diff-fail"
+    # The base moved on after the pull request branched, so base and merge base differ.
+    work="$dir/remote-work"
+    seq 1 12000 > "$work/second file.txt"
+    head -c 9000 /dev/zero | tr '\0' x > "$work/long.txt"
+    git -C "$work" add -A
+    git -C "$work" -c user.name=t -c user.email=t@example.com commit -q -m second
+    git -C "$work" checkout -q -b moved HEAD~2
+    printf 'later\n' > "$work/later.txt"
+    git -C "$work" add -A
+    git -C "$work" -c user.name=t -c user.email=t@example.com commit -q -m later
+    git -C "$work" push -q -f "$dir/remote.git" moved:refs/heads/main main:refs/pull/12/head
+    git --git-dir="$dir/remote.git" rev-parse refs/pull/12/head > "$dir/head"
+    cat > "$dir/fakebin/claude" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "${@: -1}" > "$FM_TEST_DIR/claude.prompt"
+target=$(sed -n 's#^/code-review medium \([^ ]*\) .*#\1#p' "$FM_TEST_DIR/claude.prompt")
+case $target in
+  https://*)
+    gh pr diff 12 --repo example/repo > /dev/null 2>&1 || { echo 'Could not read GitHub pull request: `gh pr diff` was refused or failed, so nothing was reviewed.'; exit 0; }
+    printf 'Done.\n\n```json\n[]\n```\n'
+    exit 0
+    ;;
+esac
+git rev-parse HEAD > "$FM_TEST_DIR/claude.head"
+# A file the script did not fetch must not be fetched lazily here.
+git remote set-url origin /nonexistent
+git diff "${target%%..*}" "${target##*..}" > "$FM_TEST_DIR/claude.diff" || exit 4
+pieces=$(grep -o '[^ ]*/fm-code-review-diff' "$FM_TEST_DIR/claude.prompt" | sed -n 1p)
+for piece in "$pieces"/[0-9]*; do
+  [ "$(wc -c < "$piece")" -le 28100 ] || exit 5
+  sed '$d' "$piece"
+  sed -n 's/^=== end of piece, key \([0-9]*:[0-9a-f]*\) ===$/\1/p' "$piece" >> "$FM_TEST_DIR/claude.keys"
+done > "$FM_TEST_DIR/claude.pieces"
+printf '%s\n' "$pieces"/[0-9]* | wc -l | tr -d ' ' > "$FM_TEST_DIR/claude.piece-count"
+[ ! -f "$FM_TEST_DIR/push-during" ] || cp "$FM_TEST_DIR/push-during" "$FM_TEST_DIR/head"
+printf 'I read it.\n\n'
+if [ -f "$FM_TEST_DIR/partial" ]; then
+  printf 'Whole diff read: is the line I may not write: I read only the first piece. Whole diff read: %s\n' "$(sed -n 1p "$FM_TEST_DIR/claude.keys")"
+elif [ -f "$FM_TEST_DIR/loose" ]; then
+  printf 'I skimmed it; the keys are: %s\nWhole diff read: not stated.\n' "$(tr '\n' ' ' < "$FM_TEST_DIR/claude.keys")"
+elif [ -f "$FM_TEST_DIR/caveat" ]; then
+  printf 'Whole diff read: no, I only skimmed it. Keys: %s\n' "$(tr '\n' ' ' < "$FM_TEST_DIR/claude.keys")"
+elif [ -f "$FM_TEST_DIR/retracted" ]; then
+  printf 'Whole diff read: %s\nWhole diff read: no, only part of it.\n' "$(tr '\n' ' ' < "$FM_TEST_DIR/claude.keys")"
+else
+  printf 'Whole diff read: %s\n' "$(tr '\n' ' ' < "$FM_TEST_DIR/claude.keys")"
+fi
+[ ! -f "$FM_TEST_DIR/no-findings" ] || exit 0
+[ ! -f "$FM_TEST_DIR/stopped" ] || exit 3
+printf '\n```json\n[{"file": "bin/tool.sh", "line": 2, "summary": "wrong word", "failure_scenario": "x"}]\n```\n'
+SH
+  }
+  for limit in 'the diff exceeded the maximum number of files (300)' 'the diff exceeded the maximum number of lines (20000)'; do
+    make_oversized "review-oversized-$(printf '%s' "$limit" | tr -dc '0-9')"
+    printf 'could not find pull request diff: HTTP 406: Sorry, %s\n' "$limit" > "$dir/diff-fail"
+    head=$(cat "$dir/head")
+    base=$(git -C "$work" merge-base "$head" moved)
+    run_review "$dir" "$URL" --model claude-opus-5-5
+    expect_code 0 "$RC" "review-oversized: the review should run from the clone: $OUT $ERR"
+    git -C "$work" diff "$base" "$head" > "$dir/want.diff"
+    cmp -s "$dir/want.diff" "$dir/claude.diff" || fail "review-oversized: the reviewer's diff is not the pull request's whole diff: $(cat "$dir/claude.diff")"
+    [ "$(cat "$dir/claude.head")" = "$(git --git-dir="$dir/remote.git" rev-parse main)" ] \
+      || fail "review-oversized: the review did not stay at the base branch"
+    LC_ALL=C fold -b -w 4000 "$dir/want.diff" | cmp -s - "$dir/claude.pieces" \
+      || fail "review-oversized: the pieces are not the whole diff"
+    [ "$(cat "$dir/claude.piece-count")" -gt 1 ] || fail "review-oversized: the fixture did not need more than one piece"
+    assert_grep "into $(cat "$dir/claude.piece-count") files 0001 to " "$dir/claude.prompt" "review-oversized: the prompt does not name every piece"
+    assert_grep "$URL" "$dir/claude.prompt" "review-oversized: the prompt lost the pull request URL"
+    assert_grep 'Merge-gate focus for this review: ' "$dir/claude.prompt" "review-oversized: the prompt lost the focus"
+    assert_contains "$OUT" 'posted: 1 inline, 0 file and 0 general comments for 1 findings' "review-oversized: the finding did not post"
+    [ "$(jq -r '.[0].commit_id' "$dir/inline.json")" = "$head" ] || fail "review-oversized: the finding is not on the reviewed head"
+    run_case "$dir" status "$URL"
+    expect_code 1 "$RC" "review-oversized: a review alone must not read as a record"
+    run_case "$dir" record "$URL" --note 'Sol: none'
+    expect_code 0 "$RC" "review-oversized: the record should post: $ERR"
+    assert_contains "$OUT" "reviewed: diff $head of $URL" "review-oversized: the record is not keyed by the reviewed head"
+  done
+
+  # A reviewer that quotes the completion line but holds one key read nothing.
+  make_oversized review-oversized-partial
+  : > "$dir/partial"
+  run_review "$dir" "$URL" --model claude-opus-5-5
+  expect_code 1 "$RC" "review-oversized-partial: a partial read must fail"
+  assert_contains "$ERR" 'is missing the key of a piece' "review-oversized-partial: the error did not say why"
+  head=$(cat "$dir/head")
+  base=$(git -C "$work" merge-base "$head" moved)
+  assert_contains "$ERR" "$(git -C "$work" diff "$base" "$head" | wc -c | tr -d ' ') bytes, " "review-oversized-partial: the refusal did not state the diff's size"
+  assert_contains "$ERR" 'read a 2.5 MB diff whole and left a 3.9 MB one partial' "review-oversized-partial: the refusal did not state the measured reach"
+  assert_contains "$ERR" "Split the pull request, or ask for the captain's explicit word" "review-oversized-partial: the refusal named no way forward"
+  [ ! -e "$dir/inline.json" ] || fail "review-oversized-partial: a partial review posted findings"
+  run_case "$dir" status "$URL"
+  expect_code 1 "$RC" "review-oversized-partial: a partial read must stay unreviewed"
+  # Nor do all the keys outside the completion line, after a caveat on it, or
+  # on an earlier one a later one takes back.
+  for limit in loose caveat retracted; do
+    make_oversized "review-oversized-$limit"
+    : > "$dir/$limit"
+    run_review "$dir" "$URL" --model claude-opus-5-5
+    expect_code 1 "$RC" "review-oversized-$limit: keys that do not make the completion line must not count"
+    [ ! -e "$dir/inline.json" ] || fail "review-oversized-$limit: a partial review posted findings"
+  done
+  # A run that failed, or returned every key with no findings block, says to
+  # run again; only a partial read calls for a split or the captain's word.
+  for limit in no-findings stopped; do
+    make_oversized "review-oversized-$limit"
+    : > "$dir/$limit"
+    run_review "$dir" "$URL" --model claude-opus-5-5
+    expect_code 1 "$RC" "review-oversized-$limit: the run must fail"
+    assert_contains "$ERR" 'run the review again' "review-oversized-$limit: the error did not say to run again"
+    assert_not_contains "$ERR" 'Split the pull request' "review-oversized-$limit: a whole or failed read was called partial"
+  done
+  make_oversized review-oversized-partial-no-findings
+  : > "$dir/partial"
+  : > "$dir/no-findings"
+  run_review "$dir" "$URL" --model claude-opus-5-5
+  expect_code 1 "$RC" "review-oversized-partial-no-findings: the run must fail"
+  assert_contains "$ERR" 'Split the pull request' "review-oversized-partial-no-findings: the refusal named no way forward"
+
+  # A pull request ref that lags the head would review another diff.
+  make_oversized review-oversized-stale-ref
+  printf '%s\n' "$HEAD_SHA" > "$dir/head"
+  run_review "$dir" "$URL" --model claude-opus-5-5
+  expect_code 1 "$RC" "review-oversized-stale-ref: a ref that is not the head must refuse"
+  assert_contains "$ERR" "not its head $HEAD_SHA" "review-oversized-stale-ref: the error did not say why"
+  [ ! -e "$dir/claude.prompt" ] || fail "review-oversized-stale-ref: a review ran"
+
+  # A push while the review ran leaves the new head unreviewed.
+  make_oversized review-oversized-push
+  head=$(cat "$dir/head")
+  printf '%s\n' "$HEAD_SHA" > "$dir/push-during"
+  run_review "$dir" "$URL" --model claude-opus-5-5
+  expect_code 1 "$RC" "review-oversized-push: a head that moved during the review must fail"
+  assert_contains "$ERR" "moved from $head to $HEAD_SHA" "review-oversized-push: the error did not name the heads"
+  [ "$(jq -r '.[0].commit_id' "$dir/inline.json")" = "$head" ] || fail "review-oversized-push: the finding is not on the head it was found at"
+
+  # Only GitHub's size refusal takes the clone route.
+  make_oversized review-diff-unreadable
+  printf 'could not find pull request diff: HTTP 401: Bad credentials\n' > "$dir/diff-fail"
+  run_review "$dir" "$URL" --model claude-opus-5-5
+  expect_code 1 "$RC" "review-diff-unreadable: an unreadable diff must refuse"
+  [ ! -e "$dir/claude.prompt" ] || fail "review-diff-unreadable: a review ran"
+  make_oversized review-served
+  rm -f "$dir/diff-fail"
+  run_review "$dir" "$URL" --model claude-opus-5-5
+  expect_code 0 "$RC" "review-served: a served diff should review as before: $ERR"
+  assert_grep "/code-review medium $URL Merge-gate focus" "$dir/claude.prompt" "review-served: the prompt is not the pull request URL and the focus"
+  pass "fm-code-review review reads a diff GitHub refuses for its size whole from its clone, bound to its head"
+}
+
 test_record_posts_once_for_the_current_diff() {
   local dir id
   dir=$(make_case record bin/tool.sh)
@@ -1365,6 +1525,7 @@ test_args_carry_the_merge_gate_focus
 test_review_posts_every_finding_itself
 test_review_runs_in_a_throwaway_checkout
 test_review_fails_closed
+test_review_reads_an_oversized_diff_from_its_clone
 test_record_posts_once_for_the_current_diff
 test_record_carry_covers_a_small_follow_up
 test_record_carry_refuses_what_it_cannot_cover

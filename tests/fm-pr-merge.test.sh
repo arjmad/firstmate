@@ -5392,7 +5392,7 @@ test_allow_red_requires_one_separate_name() {
 # The captain may waive several red checks for one merge: each is named, and a
 # red check nobody named, a roll-up of the waived ones included, still refuses.
 test_allow_red_waives_each_named_check_and_nothing_else() {
-  local case_dir rc head
+  local case_dir rc head check
   head=a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2
 
   case_dir=$(make_case github-allow-red-two-named)
@@ -5407,6 +5407,50 @@ test_allow_red_waives_each_named_check_and_nothing_else() {
     > "$case_dir/stdout" 2> "$case_dir/stderr" \
     || fail "github-allow-red-two-named: two named waivers should merge"$'\n'"$(cat "$case_dir/stderr")"
   assert_logged_gh_merge "$case_dir" 89 example/repo --squash
+  for check in 'Behavior portable serial 3' 'Full suite'; do
+    printf 'task-x1\thttps://github.com/example/repo/pull/89\thead=%s\t%s\n' "$head" "$check"
+  done > "$case_dir/want-log"
+  [ "$(cut -f2- "$case_dir/state/allow-red-waivers.log" 2>/dev/null)" = "$(cat "$case_dir/want-log")" ] \
+    || fail "github-allow-red-two-named: each waived check was not logged: $(cat "$case_dir/state/allow-red-waivers.log" 2>&1)"
+
+  # A waiver no red check used is not logged, nor one whose merge the forge refused.
+  case_dir=$(make_case github-allow-red-unused)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  write_github_rollup_json "$case_dir" "$head" \
+    "$(check_run unit COMPLETED FAILURE)" "$(check_run lint COMPLETED SUCCESS)"
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/92 \
+    --allow-red unit --allow-red lint > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "github-allow-red-unused: the named waivers should merge"$'\n'"$(cat "$case_dir/stderr")"
+  [ "$(cut -f5 "$case_dir/state/allow-red-waivers.log" 2>/dev/null)" = unit ] \
+    || fail "github-allow-red-unused: the log is not the one waived check: $(cat "$case_dir/state/allow-red-waivers.log" 2>&1)"
+  case_dir=$(make_case github-allow-red-merge-fails)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks_merge_fails "$case_dir" "$head"
+  write_github_outcome "$case_dir" OPEN false false main
+  write_github_red_json "$case_dir" "$head" lint
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/93 \
+    --allow-red lint > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "github-allow-red-merge-fails: a failed merge must fail"
+  [ ! -e "$case_dir/state/allow-red-waivers.log" ] || fail "github-allow-red-merge-fails: a waiver was logged for a merge the forge refused"
+  # A merge command that failed on a pull request that reads back merged landed it.
+  case_dir=$(make_case github-allow-red-failed-but-merged)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  printf '1\n' > "$case_dir/github-merge-rc"
+  write_github_red_json "$case_dir" "$head" lint
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/94 \
+    --allow-red lint > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "github-allow-red-failed-but-merged: a failed merge command must fail"
+  assert_grep 'reads back as state=MERGED' "$case_dir/stderr" "github-allow-red-failed-but-merged: the read-back was not reported"
+  [ "$(cut -f5 "$case_dir/state/allow-red-waivers.log" 2>/dev/null)" = lint ] \
+    || fail "github-allow-red-failed-but-merged: the landed waiver was not logged"
 
   case_dir=$(make_case github-allow-red-unnamed-rollup)
   mkdir -p "$case_dir/wt"

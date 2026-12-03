@@ -135,7 +135,7 @@ In every other home, everything else under `data/` follows one retention rule on
 - Parent-owned secondmate pending-reply records under `state/pending-replies/` (`bin/fm-pending-reply-lib.sh`).
 - Live-checkout post-update and capture records under `state/live-checkouts/`, and the scheduled sync's log, pending `fleet-sync-stuck` lines, and surfaced set (`bin/fm-fleet-sync.sh`).
 - Per-gate overdue markers under `state/backlog-overdue/` (the gate date, the time the re-fire week starts - the first scan after the wake was handled - and a `queued` flag while the wake waits), pending `backlog-overdue-woke` lines, and the `.last-backlog-overdue` cadence marker of the watcher's overdue backlog scan (`bin/fm-backlog-overdue.sh`).
-- The log of captain-waived code reviews, `state/code-review-waivers.log` (`bin/fm-pr-merge.sh`).
+- The log of captain-waived code reviews, `state/code-review-waivers.log`, and of red checks waived by name, `state/allow-red-waivers.log` (`bin/fm-pr-merge.sh`).
 - The log of where torn-down tasks ran by the placement rule, `state/placement.log` (`bin/fm-teardown.sh`).
 
 Two `state/` record kinds have a retention rule, and neither deletes text:
