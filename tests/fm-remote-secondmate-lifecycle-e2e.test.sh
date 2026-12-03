@@ -358,6 +358,19 @@ await_reply_result() { # <result-path>
   return 1
 }
 
+# A reply listener left running makes every later remote command preempt its
+# long poll, and whether it survives a captured reply is a race between its own
+# re-arm and the explicit handle call, so one that happens to survive slows every
+# later case. Stop it once its reply is ingested and re-arm the source with no
+# listener; the next reply case starts one itself.
+quiet_reply_source() {
+  remote_env "$ROOT/bin/fm-procevent.sh" retire "$SID" >/dev/null \
+    || fail "the remote reply listener did not stop after its reply was ingested"
+  remote_env "$ROOT/bin/fm-procevent-remote-reply.sh" arm ios >/dev/null \
+    || fail "the remote reply source did not re-arm"
+  [ "$(reply_owner)" != live ] || fail "the re-armed remote reply source still has a live listener"
+}
+
 sha256_file() {
   if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{print $1}'; else sha256sum "$1" | awk '{print $1}'; fi
 }
@@ -1113,6 +1126,7 @@ await_reply_result "$PARENT/state/procevent-inbox/$SID.1.result" \
 RESULT="$PARENT/state/procevent-inbox/$SID.1.result"
 remote_env "$ROOT/bin/fm-procevent-remote-reply.sh" handle ios 1 "$RESULT" >/dev/null \
   || fail "remote reply ingest failed"
+quiet_reply_source
 assert_grep "done [corr=$CORR]: remote build passed" "$PARENT/state/ios.status" "correlated remote reply did not reach the parent status channel"
 phase=$(grep '^phase=' "$PARENT/state/pending-replies/$CORR" | cut -d= -f2-)
 [ "$phase" = resolved ] || fail "correlated remote reply did not resolve the parent expectation"
@@ -1146,6 +1160,7 @@ await_reply_result "$PARENT/state/procevent-inbox/$SID.2.result" \
 PARTIAL_CONFIG_RESULT="$PARENT/state/procevent-inbox/$SID.2.result"
 remote_env "$ROOT/bin/fm-procevent-remote-reply.sh" handle ios 2 "$PARTIAL_CONFIG_RESULT" >/dev/null \
   || fail "converged remote config acknowledgment was not ingested"
+quiet_reply_source
 pass "partial remote inheritance retains reread intent through bootstrap convergence"
 
 rm -f "$TMP_ROOT/inherit.entered" "$TMP_ROOT/inherit.release" "$TMP_ROOT/inherit.payload"
@@ -1215,6 +1230,7 @@ await_reply_result "$PARENT/state/procevent-inbox/$SID.3.result" \
 CONFIG_RESULT="$PARENT/state/procevent-inbox/$SID.3.result"
 remote_env "$ROOT/bin/fm-procevent-remote-reply.sh" handle ios 3 "$CONFIG_RESULT" >/dev/null \
   || fail "remote config reread acknowledgement was not ingested"
+quiet_reply_source
 pass "remote inherited config retains and retries a failed live reread nudge"
 
 resolve_ios_pending() {
@@ -1248,6 +1264,7 @@ resolve_ios_pending() {
     pending_seq=${pending_seq##*.}
     remote_env "$ROOT/bin/fm-procevent-remote-reply.sh" handle ios "$pending_seq" "$pending_result" >/dev/null \
       || fail "concurrent inheritance acknowledgment was not ingested"
+    quiet_reply_source
   done
 }
 resolve_ios_pending
