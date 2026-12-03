@@ -55,7 +55,11 @@ case "${1:-}" in
   kill-window) : > "$window_file"; exit 0 ;;
   has-session|new-session) exit 0 ;;
   send-keys)
-    case " $* " in *' -l '*) : > "$window_file.launch-pending" ;; esac
+    # A shell line types its text and presses Enter in one call
+    # (`-l <text> \; send-keys -t <target> Enter`); only a lone -l send is the launch.
+    text_line=
+    for a in "$@"; do [ "$a" != ';' ] || text_line=1; done
+    [ -n "$text_line" ] || case " $* " in *' -l '*) : > "$window_file.launch-pending" ;; esac
     if [ "${FM_FAKE_TRACEPARENT_SEND_FAIL:-0}" = 1 ]; then
       for a in "$@"; do
         case "$a" in
@@ -81,8 +85,9 @@ case "${1:-}" in
     fi
     # Capture the text payload of both send forms: the literal launch
     # (`send-keys -t <target> -l <text>`) and a text line
-    # (`send-keys -t <target> <text> Enter`). Skip the flags, the target, and
-    # the trailing key so only the payload is logged, one per line, in order.
+    # (`send-keys -t <target> -l <text> \; send-keys -t <target> Enter`). Skip
+    # the flags, the target, and everything from the `;` on, so only the payload
+    # is logged, one per line, in order.
     if [ -n "${FM_FAKE_LAUNCH_LOG:-}" ]; then
       shift
       skip_next=
@@ -90,7 +95,8 @@ case "${1:-}" in
         if [ -n "$skip_next" ]; then skip_next=; continue; fi
         case "$a" in
           -t) skip_next=1; continue ;;
-          -l) continue ;;
+          -l|--) continue ;;
+          ';') break ;;
           Enter|C-m) continue ;;
           *)
             case "$a" in

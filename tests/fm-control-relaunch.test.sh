@@ -69,10 +69,14 @@ case "${1:-}" in
       case "$1" in
         -t) shift 2 ;;
         -l) literal=1; shift ;;
+        --) shift; break ;;
         *) break ;;
       esac
     done
     payload=${1:-}
+    # A shell line types its text and presses Enter in one call
+    # (`-l <text> \; send-keys -t <target> Enter`), so it is logged with the keys.
+    for a in "$@"; do [ "$a" != ';' ] || literal=0; done
     if [ "$literal" = 1 ]; then
       case "$payload" in
         ". '"*"'") staged=${payload#". '"}; staged=${staged%"'"}; [ ! -f "$staged" ] || payload=$(cat "$staged") ;;

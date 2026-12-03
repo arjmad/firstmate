@@ -133,6 +133,9 @@ case "${1:-}" in
       if [ "$prev" = -l ]; then literal=$arg; break; fi
       prev=$arg
     done
+    # A shell line types its text and presses Enter in one call
+    # (`-l <text> \; send-keys -t <target> Enter`); it is not a harness literal.
+    for arg in "$@"; do [ "$arg" != ';' ] || literal=; done
     if [ -n "$literal" ]; then
       case "$literal" in
         ". '"*"'") staged=${literal#". '"}; staged=${staged%"'"}; [ ! -f "$staged" ] || literal=$(cat "$staged") ;;
