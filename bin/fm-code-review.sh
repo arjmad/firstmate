@@ -43,8 +43,8 @@
 # head, or as a comment on the file or else a general PR comment, each naming
 # the file and line, when GitHub refuses the one before. `args` still prints
 # the hand-run form with --comment for a worker briefed before `review`
-# existed. Once every finding is fixed or answered in its thread and the last push is in, `record`
-# posts one PR comment carrying the marker line
+# existed. Once every finding is fixed or answered in its thread and the last
+# push is in, `record` posts one PR comment carrying the marker line
 #   <!-- fm-code-review v1 diff=<diff-id> head=<sha> -->
 # where <diff-id> is `git patch-id --verbatim` of the PR's diff as GitHub
 # serves it (a hash of the diff text when patch-id yields nothing, as for a
@@ -470,9 +470,9 @@ CODE_REVIEW_POSTED_GENERAL=0
 # the PR's head. When GitHub refuses that (a line outside the diff), the
 # finding becomes a comment on the file, which keeps a thread, and when GitHub
 # refuses that too (a file outside the diff), a general PR comment; both name
-# its file and line. A `<!--` in the reviewer's text becomes `< !--`, so a finding can
-# never pose as a record marker. Returns 1 when any finding could not be
-# posted either way.
+# its file and line. A `<!--` in the reviewer's text becomes `< !--`, so a
+# finding can never pose as a record marker. Returns 1 when any finding could
+# not be posted at all.
 code_review_post_findings() {  # <findings-file>
   local findings=$1 head top count i finding path line body err failed=0
   if ! head=$(code_review_head) || ! fm_pr_head_valid "$head"; then

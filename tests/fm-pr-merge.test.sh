@@ -7671,7 +7671,7 @@ test_upstream_sync_refuses_squash_and_rebase() {
 test_method_flag_with_a_value_is_refused() {
   local case_dir args method n=0
   for args in '--merge --merge=false --squash=true' '--merge --merge=false -s' '--merge -m=false -s' \
-    '--merge -sm=false' '--merge --merge=false --rebase=true' '--merge=true' '--squash=true'; do
+    '--merge -sm=false' '--rebase=true' '--merge=true' '--squash=true'; do
     n=$((n + 1))
     case_dir=$(make_case "method-value-$n")
     mkdir -p "$case_dir/wt"
