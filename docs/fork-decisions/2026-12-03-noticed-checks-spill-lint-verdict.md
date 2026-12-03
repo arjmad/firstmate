@@ -1,5 +1,5 @@
 2026-12-03: three noticed rows, each fixed in its owner.
-Decision: the checks step says a just-readied PR's watch can exit 0 on the draft run's skipped checks, so `0 passed` is not green, and a blocked `merge_state` is waited on instead of re-watched, because the watch returns at once while nothing is pending.
+Decision: the checks step says a just-readied PR's watch can exit 0 on the draft run's results, so it is green only once the runs the ready event started have finished, and a blocked `merge_state` is waited on instead of re-watched, because the watch returns at once while nothing is pending.
 Decision: `pi` and `pi-signed` work never spills to a remote secondmate, as the 2026-12-01 record already keeps it home under a first rule; the intake rule now passes the launch harness on every placement check.
 Decision: `bin/fm-lint.sh` ends its stdout with a PASS or FAIL line, because a pipe through `tail` drops the exit status and left a passing workflow line last.
 No upstream proposal yet: the spill and the fork's draft gate are fork-only, and the lint line is small enough to offer upstream with the next batch.

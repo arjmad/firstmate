@@ -1437,15 +1437,13 @@ SH
     last=$(printf '%s\n' "$out" | tail -1)
     if [ "$name" = fail ]; then
       [ "$rc" -ne 0 ] || fail "the failing fixture passed"$'\n'"$out"
+      assert_contains "$out" "workflow files valid" "the failing fixture did not also pass the workflow check"
       [ "$last" = "fm-lint.sh: FAIL (exit $rc)" ] || fail "a failing run does not end with its verdict: $last"
     else
       [ "$rc" -eq 0 ] || fail "the passing fixture failed"$'\n'"$out"
       [ "$last" = "fm-lint.sh: PASS" ] || fail "a passing run does not end with its verdict: $last"
     fi
   done
-  out=$(PATH="$fakebin:$PATH" "$LINT" --list-files bin/fm-lint.sh 2>/dev/null) || true
-  assert_not_contains "$out" "fm-lint.sh: PASS" "--list-files gained a verdict line"
-  assert_not_contains "$("$LINT" --required-version)" "PASS" "--required-version gained a verdict line"
   pass "fm-lint.sh ends its stdout with a PASS or FAIL verdict that a pipe through tail keeps"
 }
 

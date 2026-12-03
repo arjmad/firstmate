@@ -944,7 +944,7 @@ test_direct_pr_dod_waits_for_checks_green() {
   assert_grep 'a `merge_state` of blocked while every listed check is green means a required check has not posted' "$proto" \
     "the protocol does not catch a required check that never reported"
   # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
-  assert_grep 'the watch can exit 0 at once on the checks the draft run skipped, so an exit 0 from it is green only once a check that ran has passed (its summary is not `0 passed`)' "$proto" \
+  assert_grep 'an exit 0 is green only once the runs the ready event started at this head have finished' "$proto" \
     "the protocol lets a just-readied draft's skipped runs read as green"
   # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
   assert_grep 'so always read `gh-axi pr view <number>` after the watch' "$proto" "the protocol does not require the merge_state read after the watch"
