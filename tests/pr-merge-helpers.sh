@@ -7,11 +7,6 @@
 #   . "$(dirname "${BASH_SOURCE[0]}")/pr-merge-helpers.sh"
 set -u
 
-if [ -n "${FM_PR_MERGE_HELPERS_SOURCED:-}" ]; then
-  return 0
-fi
-FM_PR_MERGE_HELPERS_SOURCED=1
-
 fm_git_identity fmtest fmtest@example.invalid
 
 PR_MERGE="$ROOT/bin/fm-pr-merge.sh"

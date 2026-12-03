@@ -10,5 +10,5 @@ No upstream proposal yet: upstream's gate has the same gap, but the draft gate a
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| A cancelled run's checks yield to a newer fully green run of the same workflow at the same head, matched by run id | `bin/fm-pr-merge.sh` (header, `github_drop_superseded_cancellations`, `github_verify_mergeable`), `tests/fm-pr-merge.test.sh` | `bin/fm-pr-merge.sh`, `tests/fm-pr-merge.test.sh` | carried | f6e4915f |
+| A cancelled run's checks yield to a newer fully green run of the same workflow at the same head, matched by run id | `bin/fm-pr-merge.sh` (header, `github_drop_superseded_cancellations`, `github_verify_mergeable`), `tests/fm-pr-merge-gates.test.sh` | `bin/fm-pr-merge.sh`, `tests/fm-pr-merge.test.sh` | carried | f6e4915f |
 | The `full-ci` label is added while the pull request is a draft | `.agents/skills/firstmate-coding-guidelines/SKILL.md` (Repo style rules) | `.agents/skills/firstmate-coding-guidelines/SKILL.md` | carried | f6e4915f |
