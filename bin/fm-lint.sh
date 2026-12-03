@@ -455,14 +455,14 @@ if [ "${1:-}" = "--internal-root" ]; then
   fi
   if [ "$(uname -s -m)" = 'Linux x86_64' ]; then
     # Syscall 98 is getrusage there and -1 is RUSAGE_CHILDREN; ru_maxrss (KiB)
-    # is the fifth 64-bit word. Like time, the wrapper reports the child's own
-    # status, or 128+n for a child killed by signal n.
+    # is the fifth 64-bit word. The wrapper outlives a signal to the group, so it
+    # reports the child's own status, or 128+n for a child killed by signal n.
     # shellcheck disable=SC2016 # Perl expands these names.
     exec "${FM_LINT_PERL_BIN:-perl}" -e '
       my $rss_file = shift @ARGV;
       defined(my $pid = fork) or die "fork: $!\n";
       if ($pid == 0) { exec { $ARGV[0] } @ARGV or do { warn "exec: $!\n"; exit 127 } }
-      $SIG{INT} = $SIG{QUIT} = "IGNORE";
+      $SIG{$_} = "IGNORE" for qw(HUP INT QUIT TERM);
       waitpid($pid, 0);
       my $status = $?;
       my $usage = "\0" x 144;
