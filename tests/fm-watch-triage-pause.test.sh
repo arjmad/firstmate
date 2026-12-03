@@ -2250,7 +2250,7 @@ test_undated_pause_overdue_bound() {
   # Classify before any watcher runs: a live one appends its blocked line, which
   # ends the declared wait, before it writes the overdue marker that restores it.
   set_mtime "$(( $(date +%s) - 61 ))" "$statusf"
-  class=$(FM_STATE_OVERRIDE="$state" FM_HOME="$dir" FM_PAUSE_UNDATED_MAX_SECS=60 FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" FM_FAKE_CREW_STATE='state: working · source: active run' bash -c '. "$1"; pause_state_class test:fm-until until' _ "$WATCH")
+  class=$(FM_STATE_OVERRIDE="$state" FM_HOME="$dir" FM_PAUSE_UNDATED_MAX_SECS=60 FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" FM_FAKE_CREW_STATE='state: working · source: run-step' bash -c '. "$1"; pause_state_class test:fm-until until' _ "$WATCH")
   [ "$class" = paused ] || fail "overdue undated pause classified as working: $class"
   set_mtime "$(( $(date +%s) - 30 ))" "$statusf"
   printf '%s' "$(seen_sig "$statusf")" > "$state/.seen-until_status"
