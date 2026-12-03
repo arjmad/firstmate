@@ -80,7 +80,10 @@
 # `(unnamed check)` label a check with no name is reported under, are
 # refused); a red
 # roll-up such as a Full suite check is waived only when it is itself named,
-# never because the shards it mirrors were. Its
+# never because the shards it mirrors were. Once the forge accepts the merge,
+# each waiver a red check used is appended to state/allow-red-waivers.log, one
+# tab-separated line per check of epoch, task id, URL, verified head, and check
+# name. Its
 # twin, an attended --allow-missing <check-name>, follows the same rules for one
 # required check that has not reported: it waives only that exact name, still
 # requires every other required check to have reported and every check to be
@@ -519,6 +522,7 @@ ATTENDED_OVERRIDE=false
 UPDATE_BRANCH=false
 ALLOW_NO_PIPELINE=false
 ALLOW_RED=()
+RED_WAIVED=()
 ALLOW_MISSING=()
 WAIVE_REVIEW=
 ONE_WAY_APPROVED=false
@@ -1679,6 +1683,11 @@ EOF
 "
   fi
 
+  # The waivers this read used, for log_allow_red_waivers below.
+  RED_WAIVED=()
+  for check in ${ALLOW_RED[@]+"${ALLOW_RED[@]}"}; do
+    ! grep -qxF -- "$check" <<< "$red" || RED_WAIVED+=("$check")
+  done
   uncovered=''
   while IFS= read -r name; do
     [ -n "$name" ] || continue
@@ -2833,6 +2842,17 @@ log_code_review_waiver() {
     "$URL" "$WAIVE_REVIEW" >&2
 }
 
+# One line per red check a waiver let through, on the same terms.
+log_allow_red_waivers() {
+  local check
+  for check in ${RED_WAIVED[@]+"${RED_WAIVED[@]}"}; do
+    printf '%s\t%s\t%s\thead=%s\t%s\n' "$(date +%s)" "$ID" "$URL" "$FM_PR_MERGE_HEAD" "$check" \
+      >> "$STATE/allow-red-waivers.log" 2>/dev/null && continue
+    printf 'actionable: the forge accepted the merge of %s, but its --allow-red waiver could not be logged: %s\n' \
+      "$URL" "$check" >&2
+  done
+}
+
 # Observe mode's record of a merge enforce mode would have refused, on the
 # same terms as the waiver log; a failed write is reported, never a failed merge.
 log_gate_self_edit_observed() {
@@ -3223,6 +3243,7 @@ case "$PROVIDER" in
     if [ "$merge_status" -eq 0 ]; then
       FM_PR_GITHUB_MERGE_ACCEPTED=true
       log_code_review_waiver
+      log_allow_red_waivers
       log_gate_self_edit_observed
       persist_accepted_merge_authority || exit 1
       fm_afk_contract_lock_release || true
