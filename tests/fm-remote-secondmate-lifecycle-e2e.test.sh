@@ -364,8 +364,17 @@ await_reply_result() { # <result-path>
 # later case. Stop it once its reply is ingested and re-arm the source with no
 # listener; the next reply case starts one itself.
 quiet_reply_source() {
-  remote_env "$ROOT/bin/fm-procevent.sh" retire "$SID" >/dev/null \
-    || fail "the remote reply listener did not stop after its reply was ingested"
+  local retired=0 _
+  assert_present "$PARENT/state/procevent/$SID.source" "handling a reply did not re-arm its source"
+  # The runner may be exiting on its own just then, which a retry settles.
+  for _ in $(seq 1 50); do
+    if remote_env "$ROOT/bin/fm-procevent.sh" retire "$SID" >/dev/null 2>&1; then
+      retired=1
+      break
+    fi
+    sleep 0.1
+  done
+  [ "$retired" -eq 1 ] || fail "the remote reply listener did not stop after its reply was ingested"
   remote_env "$ROOT/bin/fm-procevent-remote-reply.sh" arm ios >/dev/null \
     || fail "the remote reply source did not re-arm"
   [ "$(reply_owner)" != live ] || fail "the re-armed remote reply source still has a live listener"
