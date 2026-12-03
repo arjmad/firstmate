@@ -732,13 +732,33 @@ test_near_selects_only_named_suites_and_ci_unexercised_ones() {
   pass "--near selects the suites named for each change plus the ones CI cannot exercise"
 }
 
+# Fake a host for the runner's CPU probes: <cores> processors, an nproc that
+# prints <allowed> (or fails, for "none"), and no CPU quota until a case writes one.
+make_cpu_host() {
+  local host=$1 cores=$2 allowed=$3 system=${4:-Linux} nproc_body
+  nproc_body="echo \"\${OMP_NUM_THREADS:-$allowed}\""
+  [ "$allowed" != none ] || nproc_body='exit 127'
+  mkdir -p "$host/bin" "$host/proc/self" "$host/sys/fs/cgroup"
+  printf '#!/usr/bin/env bash\necho %s\n' "$cores" >"$host/bin/getconf"
+  printf '#!/usr/bin/env bash\necho %s\n' "$system" >"$host/bin/uname"
+  printf '#!/usr/bin/env bash\n%s\n' "$nproc_body" >"$host/bin/nproc"
+  chmod +x "$host/bin/getconf" "$host/bin/uname" "$host/bin/nproc"
+}
+
+on_cpu_host() {
+  local host=$1
+  shift
+  env PATH="$host/bin:$PATH" FM_PROC_ROOT_OVERRIDE="$host/proc" FM_SYS_ROOT_OVERRIDE="$host/sys" "$@"
+}
+
 # Exercise begin/end markers from real fixture processes to prove the automatic
 # changed-suite default and its explicit serial override.
 test_changed_uses_bounded_automatic_concurrency() {
-  local tmp repo script serial_shape parallel_shape timeout_repo timeout_script expected_jobs rc
+  local tmp repo script serial_shape parallel_shape timeout_repo timeout_script rc
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-changed-consent.XXXXXX")
   repo="$tmp/repo"
   init_changed_fixture_repo "$repo"
+  make_cpu_host "$tmp/host" 4 4
   cp "$ROOT/bin/fm-timeout-lib.sh" "$repo/bin/fm-timeout-lib.sh"
   for script in fm-backend-herdr-smoke.test.sh fm-daemon.test.sh fm-pi-watch-extension.test.sh; do
     cat >"$repo/tests/$script" <<'SH'
@@ -752,7 +772,7 @@ SH
   git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm fixtures
   printf '\n' >>"$repo/bin/shared-probe-lib.sh"
 
-  (cd "$repo" && bin/fm-test-run.sh --changed --base HEAD --json "$tmp/parallel.json") \
+  (cd "$repo" && on_cpu_host "$tmp/host" bin/fm-test-run.sh --changed --base HEAD --json "$tmp/parallel.json") \
     >"$tmp/parallel.out" 2>"$tmp/parallel.err" \
     || fail "default changed fixture run failed: $(cat "$tmp/parallel.err")"
   parallel_shape=$(grep -E '^FM_TEST_(BEGIN|END)' "$tmp/parallel.out" | head -n 2 | awk '{print $1}' | paste -sd, -)
@@ -765,19 +785,12 @@ SH
   serial_shape=$(grep -E '^FM_TEST_(BEGIN|END)' "$tmp/serial.out" | head -n 2 | awk '{print $1}' | paste -sd, -)
   [ "$serial_shape" = FM_TEST_BEGIN,FM_TEST_END ] \
     || fail "explicit --jobs 1 did not force serial execution: $serial_shape"
-  expected_jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1)
-  case "$expected_jobs" in
-    ''|*[!0-9]*) expected_jobs=1 ;;
-  esac
-  [ "$expected_jobs" -le 4 ] || expected_jobs=4
-  [ "$expected_jobs" -ge 1 ] || expected_jobs=1
-  python3 - "$tmp/parallel.json" "$tmp/serial.json" "$expected_jobs" <<'PY' \
+  python3 - "$tmp/parallel.json" "$tmp/serial.json" <<'PY' \
     || fail "changed timing artifacts did not record their resolved worker counts"
 import json, sys
 automatic = json.load(open(sys.argv[1], encoding="utf-8"))
 serial = json.load(open(sys.argv[2], encoding="utf-8"))
-expected = int(sys.argv[3])
-assert automatic["selection"].split(";")[-1] == f"jobs={expected}"
+assert automatic["selection"].split(";")[-1] == "jobs=4"
 assert serial["selection"].split(";")[-1] == "jobs=1"
 PY
 
@@ -860,16 +873,92 @@ SH
   pass "Windows emulation exempts only synthetic POSIX modes"
 }
 
+# The automatic worker count is the CPUs the affinity mask and cgroup quota
+# grant, not the host's. A host that grants every CPU keeps min(4, cpus).
+test_automatic_jobs_stay_within_the_granted_cpus() {
+  local tmp repo unit
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-granted-cpus.XXXXXX")
+  repo="$tmp/repo"
+  unit=user/firstmate.slice/worker.scope
+  init_changed_fixture_repo "$repo"
+
+  expect_jobs() {
+    local want=$1 host=$2 what=$3 got
+    shift 3
+    (cd "$repo" && OMP_NUM_THREADS=2 on_cpu_host "$host" bin/fm-test-run.sh \
+        tests/fm-cd-pretool-check.test.sh tests/fm-pr-merge.test.sh "$@" --json "$tmp/out.json") \
+      >"$tmp/out" 2>"$tmp/err" || fail "$what: the run failed: $(cat "$tmp/err")"
+    [ "$(cat "$tmp/err")" = "fm-test-run: wrote timing artifact: $tmp/out.json" ] \
+      || fail "$what: the run wrote to stderr: $(cat "$tmp/err")"
+    got=$(jq -r '.selection | split(";") | last' "$tmp/out.json")
+    [ "$got" = "jobs=$want" ] || fail "$what: wanted jobs=$want, got $got"
+  }
+  put_in_group() { printf '%s\n' "$2" >"$1/proc/self/cgroup"; }
+  cap_group() {
+    mkdir -p "$1/sys/fs/cgroup/$2"
+    printf '%s\n' "$3" >"$1/sys/fs/cgroup/$2/cpu.max"
+  }
+
+  make_cpu_host "$tmp/mask" 16 3
+  expect_jobs 3 "$tmp/mask" "an affinity mask of three CPUs"
+  expect_jobs 4 "$tmp/mask" "an explicit --jobs under a mask of three CPUs" --jobs 4
+
+  make_cpu_host "$tmp/ancestor" 16 16
+  put_in_group "$tmp/ancestor" "0::/$unit"
+  cap_group "$tmp/ancestor" "$unit" "max 100000"
+  cap_group "$tmp/ancestor" user/firstmate.slice "300000 100000"
+  expect_jobs 3 "$tmp/ancestor" "an ancestor group's quota of three CPUs"
+  expect_jobs 4 "$tmp/ancestor" "an explicit --jobs under a quota of three CPUs" --jobs 4
+  cap_group "$tmp/ancestor" "$unit" "200000 100000"
+  expect_jobs 2 "$tmp/ancestor" "a lower quota on the process's own group"
+
+  make_cpu_host "$tmp/both" 16 1
+  put_in_group "$tmp/both" "0::/$unit"
+  cap_group "$tmp/both" "$unit" "300000 100000"
+  expect_jobs 1 "$tmp/both" "a mask below the quota"
+
+  make_cpu_host "$tmp/fraction" 16 16
+  put_in_group "$tmp/fraction" "0::/$unit"
+  cap_group "$tmp/fraction" "$unit" "250000 100000"
+  expect_jobs 2 "$tmp/fraction" "a quota of two and a half CPUs"
+  cap_group "$tmp/fraction" "$unit" "50000 100000"
+  expect_jobs 1 "$tmp/fraction" "a quota below one CPU"
+
+  make_cpu_host "$tmp/free" 3 3
+  expect_jobs 3 "$tmp/free" "a host with no cgroup membership"
+  put_in_group "$tmp/free" "0::/"
+  expect_jobs 3 "$tmp/free" "the root group"
+  put_in_group "$tmp/free" "4:cpu:/$unit"
+  cap_group "$tmp/free" "$unit" "100000 100000"
+  expect_jobs 3 "$tmp/free" "a cgroup v1 membership"
+  put_in_group "$tmp/free" "0::/$unit"
+  cap_group "$tmp/free" "$unit" "max 100000"
+  expect_jobs 3 "$tmp/free" "an unlimited quota"
+  make_cpu_host "$tmp/large" 16 16
+  expect_jobs 4 "$tmp/large" "an uncapped host above the automatic limit"
+  make_cpu_host "$tmp/no-nproc" 3 none
+  expect_jobs 3 "$tmp/no-nproc" "a Linux host without nproc"
+
+  make_cpu_host "$tmp/macos" 3 1 Darwin
+  rm -r "$tmp/macos/proc" "$tmp/macos/sys"
+  expect_jobs 3 "$tmp/macos" "macOS with a Nix nproc"
+
+  unset -f expect_jobs put_in_group cap_group
+  rm -rf "$tmp"
+  pass "automatic jobs stay within the CPUs granted and an uncapped host keeps its count"
+}
+
 # A local verification round names the subjects it cares about. Exercise begin/end
 # markers from real fixture processes to prove that a plain list of script paths
 # gets bounded automatic scheduling without changing its per-script timeout
 # contract, so verifying several subjects is one bounded concurrent run rather
 # than a serial chain of separate `bash tests/X.test.sh` invocations.
 test_script_list_uses_bounded_automatic_concurrency() {
-  local tmp repo script parallel_shape serial_shape mixed_shape expected_jobs
+  local tmp repo script parallel_shape serial_shape mixed_shape
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-script-list.XXXXXX")
   repo="$tmp/repo"
   init_changed_fixture_repo "$repo"
+  make_cpu_host "$tmp/host" 4 4
   rm -f "$repo/bin/fm-timeout-lib.sh"
   # fm-cd-pretool-check and fm-pr-merge are individually proven isolated;
   # fm-backend-orca is not, so it must still land in the serial tail.
@@ -882,8 +971,8 @@ SH
     chmod +x "$repo/tests/$script"
   done
 
-  (cd "$repo" && bin/fm-test-run.sh tests/fm-cd-pretool-check.test.sh tests/fm-pr-merge.test.sh \
-      --json "$tmp/parallel.json") >"$tmp/parallel.out" 2>"$tmp/parallel.err" \
+  (cd "$repo" && on_cpu_host "$tmp/host" bin/fm-test-run.sh \
+      tests/fm-cd-pretool-check.test.sh tests/fm-pr-merge.test.sh --json "$tmp/parallel.json") >"$tmp/parallel.out" 2>"$tmp/parallel.err" \
     || fail "default script-list run failed: $(cat "$tmp/parallel.err")"
   parallel_shape=$(grep -E '^FM_TEST_(BEGIN|END)' "$tmp/parallel.out" | head -n 2 | awk '{print $1}' | paste -sd, -)
   [ "$parallel_shape" = FM_TEST_BEGIN,FM_TEST_BEGIN ] \
@@ -898,26 +987,19 @@ SH
 
   # An unproven script in the list is scheduled around, never refused and never
   # run beside another script.
-  (cd "$repo" && bin/fm-test-run.sh tests/fm-cd-pretool-check.test.sh tests/fm-pr-merge.test.sh \
-      tests/fm-backend-orca.test.sh) >"$tmp/mixed.out" 2>"$tmp/mixed.err" \
+  (cd "$repo" && on_cpu_host "$tmp/host" bin/fm-test-run.sh \
+      tests/fm-cd-pretool-check.test.sh tests/fm-pr-merge.test.sh tests/fm-backend-orca.test.sh) >"$tmp/mixed.out" 2>"$tmp/mixed.err" \
     || fail "mixed proven/unproven script list failed: $(cat "$tmp/mixed.err")"
   mixed_shape=$(grep -E '^FM_TEST_(BEGIN|END)' "$tmp/mixed.out" | awk '{print $1}' | paste -sd, -)
   [ "$mixed_shape" = FM_TEST_BEGIN,FM_TEST_BEGIN,FM_TEST_END,FM_TEST_END,FM_TEST_BEGIN,FM_TEST_END ] \
     || fail "an unproven script was not kept in the serial tail: $mixed_shape"
 
-  expected_jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1)
-  case "$expected_jobs" in
-    ''|*[!0-9]*) expected_jobs=1 ;;
-  esac
-  [ "$expected_jobs" -le 4 ] || expected_jobs=4
-  [ "$expected_jobs" -ge 1 ] || expected_jobs=1
-  python3 - "$tmp/parallel.json" "$tmp/serial.json" "$expected_jobs" <<'PYJSON' \
+  python3 - "$tmp/parallel.json" "$tmp/serial.json" <<'PYJSON' \
     || fail "script-list timing artifacts did not record their resolved worker counts"
 import json, sys
 automatic = json.load(open(sys.argv[1], encoding="utf-8"))
 serial = json.load(open(sys.argv[2], encoding="utf-8"))
-expected = int(sys.argv[3])
-assert automatic["selection"].split(";")[-1] == f"jobs={expected}"
+assert automatic["selection"].split(";")[-1] == "jobs=4"
 assert serial["selection"].split(";")[-1] == "jobs=1"
 PYJSON
 
@@ -2301,6 +2383,7 @@ test_changed_documentation_selects_its_readers_and_tree_checkers
 test_near_selects_only_named_suites_and_ci_unexercised_ones
 test_only_file_narrows_a_selection_and_refuses_strangers
 test_changed_uses_bounded_automatic_concurrency
+test_automatic_jobs_stay_within_the_granted_cpus
 test_windows_posix_mode_emulation_does_not_fail_parallel_runs
 test_script_list_uses_bounded_automatic_concurrency
 test_family_proofs_run_in_separate_concurrent_phases
