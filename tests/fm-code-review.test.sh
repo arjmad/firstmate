@@ -778,6 +778,11 @@ SH
     "Whole d[](x)iff read: in part.\n\n$keys\n\n$block\n" \
     "$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"x\",\"failure_scenario\":\"I only skimmed the diff for piece 3.\"}]\n\`\`\`\n" \
     "$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"x\",\"failure_scenario\":\"I only skimmed the d\\\\u0069ff.\"}]\n\`\`\`\n" \
+    "I skimmed the d[i][review]ff for piece 3.\n\n[review]: #review\n\n$keys\n$block\n" \
+    "$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"I only skimmed the d[i](#review)ff.\",\"failure_scenario\":\"x\"}]\n\`\`\`\n" \
+    "$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"I only skimmed the d[i][review]ff.\",\"failure_scenario\":\"x\"}]\n\`\`\`\n" \
+    "$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"I only skimmed the d<b></b>iff.\",\"failure_scenario\":\"x\"}]\n\`\`\`\n" \
+    "$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"I only read piece 3 in part.\",\"failure_scenario\":\"x\"}]\n\`\`\`\n" \
     "$keys\n\`\`\`json\n[{\"file\":\"I skimmed the diff\",\"line\":2,\"summary\":\"x\",\"failure_scenario\":\"y\"}]\n\`\`\`\n" \
     "**Whole diff read**: @KEYS@\n\n$block\n"; do
     reply_rc "$limit"
