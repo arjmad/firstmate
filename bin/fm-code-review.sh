@@ -591,14 +591,17 @@ code_review_checkout() {
 
 CODE_REVIEW_TARGET=
 CODE_REVIEW_LOCAL_READ=
+# The bytes one piece of the diff holds, under what a reviewer's shell tool
+# prints in one call.
+CODE_REVIEW_PIECE_BYTES=28000
 # Points the review of a pull request GitHub refuses to serve the diff of at
 # the same diff in the throwaway clone: the merge base of the base branch and
 # the pull request's head as the API reports it, the commit its record is
-# keyed by, against that head. The whole diff is computed here first, so every
-# blob it needs is in the clone and an unreadable one fails before a review
-# runs instead of shortening what it reads.
+# keyed by, against that head. The whole diff is written here first, in pieces
+# one tool call can print (a line over 4000 bytes wraps), so an unreadable blob
+# fails before a review runs and no read is cut short.
 code_review_local_target() {
-  local head fetched merge_base files lines
+  local head fetched merge_base files lines pieces count
   if ! head=$(code_review_head) || ! fm_pr_head_valid "$head"; then
     echo "error: could not read the head commit of $FM_PR_URL, so no review ran" >&2
     return 1
@@ -612,15 +615,23 @@ code_review_local_target() {
     echo "error: $FM_PR_URL shares no commit with its base branch $CODE_REVIEW_BASE, so no review ran" >&2
     return 1
   fi
-  if ! lines=$(set -o pipefail; code_review_clone_git diff "$merge_base" "$head" | wc -l | tr -d ' ') \
+  pieces=$CODE_REVIEW_CHECKOUT/.git/fm-code-review-diff
+  if ! mkdir "$pieces" \
+    || ! code_review_clone_git diff "$merge_base" "$head" > "$pieces.full" \
     || ! files=$(set -o pipefail; code_review_clone_git diff --name-only "$merge_base" "$head" | wc -l | tr -d ' ') \
-    || [ "$files" -eq 0 ]; then
+    || [ "$files" -eq 0 ] \
+    || ! count=$(set -o pipefail; LC_ALL=C fold -b -w 4000 "$pieces.full" | LC_ALL=C awk -v dir="$pieces" -v max="$CODE_REVIEW_PIECE_BYTES" '
+        { size = length($0) + 1 }
+        n == 0 || used + size > max { if (n) close(out); n++; used = 0; out = sprintf("%s/%04d", dir, n) }
+        { used += size; print > out }
+        END { print n + 0 }'); then
     echo "error: could not read the whole diff of $FM_PR_URL in its throwaway clone, so no review ran" >&2
     return 1
   fi
+  lines=$(wc -l < "$pieces.full" | tr -d ' ')
   CODE_REVIEW_LOCAL_HEAD=$head
   CODE_REVIEW_LOCAL_READ="Whole diff read: $merge_base to $head, $files files, $lines lines"
-  CODE_REVIEW_TARGET="$merge_base..$head Review target for this run: the pull request $FM_PR_URL. GitHub refuses to serve its diff for its size, so never run gh pr diff: its whole diff is what the command git diff $merge_base $head prints in this repository, $files files and $lines lines, and that replaces every other diff command. Every line of it is in scope: list its files with git diff --stat, read the diff in pieces until no line is left, and give each subagent this same target and the part it must read. The checkout stays at the base branch: read a file as the pull request has it with git show $head:<path>. Only when every line of that diff was read, write this line, word for word and alone, just before the JSON findings block: $CODE_REVIEW_LOCAL_READ. Otherwise leave that line out and name what was not read."
+  CODE_REVIEW_TARGET="$merge_base..$head Review target for this run: the pull request $FM_PR_URL. GitHub refuses to serve its diff for its size, so never run gh pr diff: its whole diff is what the command git diff $merge_base $head prints in this repository, $files files and $lines lines, and that replaces every other diff command. Every line of it is in scope: the same diff is already split, in order, into $count files $(printf %04d 1) to $(printf %04d "$count") in $pieces, each short enough for one cat (a diff line over 4000 bytes continues on the next line), and the review reads all $count of them in full, each with its own cat, vendored, generated and test files included, before it reports; a search, a summary, or an excerpt does not count as reading. Give each subagent this same target and the pieces it must read. The checkout stays at the base branch: read a file as the pull request has it with git show $head:<path>. Only when every line of that diff was read, write this line, word for word and alone, just before the JSON findings block: $CODE_REVIEW_LOCAL_READ. Otherwise leave that line out and name what was not read."
 }
 
 # git in the throwaway clone, without the caller's repository variables.
@@ -683,6 +694,7 @@ code_review_run() {  # <model>
     echo "error: the review printed no JSON findings block, so no finding was posted; its output is in $out" >&2
     return 1
   fi
+  # shellcheck disable=SC2016  # the backticks are Markdown, not expansion
   if [ -n "$CODE_REVIEW_LOCAL_READ" ] \
     && ! sed 's/^[[:space:]*`]*//; s/[[:space:]*`.]*$//' "$out" | grep -xF -- "$CODE_REVIEW_LOCAL_READ" > /dev/null; then
     rm -f "$findings"

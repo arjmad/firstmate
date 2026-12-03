@@ -5392,7 +5392,7 @@ test_allow_red_requires_one_separate_name() {
 # The captain may waive several red checks for one merge: each is named, and a
 # red check nobody named, a roll-up of the waived ones included, still refuses.
 test_allow_red_waives_each_named_check_and_nothing_else() {
-  local case_dir rc head
+  local case_dir rc head check
   head=a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2
 
   case_dir=$(make_case github-allow-red-two-named)
@@ -5407,9 +5407,10 @@ test_allow_red_waives_each_named_check_and_nothing_else() {
     > "$case_dir/stdout" 2> "$case_dir/stderr" \
     || fail "github-allow-red-two-named: two named waivers should merge"$'\n'"$(cat "$case_dir/stderr")"
   assert_logged_gh_merge "$case_dir" 89 example/repo --squash
-  [ "$(sed $'s/^[0-9][0-9]*\t//' "$case_dir/state/allow-red-waivers.log" 2>/dev/null)" = \
-    "task-x1"$'\t'"https://github.com/example/repo/pull/89"$'\t'"head=$head"$'\t'"Behavior portable serial 3
-task-x1"$'\t'"https://github.com/example/repo/pull/89"$'\t'"head=$head"$'\t'"Full suite" ] \
+  for check in 'Behavior portable serial 3' 'Full suite'; do
+    printf 'task-x1\thttps://github.com/example/repo/pull/89\thead=%s\t%s\n' "$head" "$check"
+  done > "$case_dir/want-log"
+  [ "$(cut -f2- "$case_dir/state/allow-red-waivers.log" 2>/dev/null)" = "$(cat "$case_dir/want-log")" ] \
     || fail "github-allow-red-two-named: each waived check was not logged: $(cat "$case_dir/state/allow-red-waivers.log" 2>&1)"
 
   # A waiver no red check used is not logged, nor one whose merge the forge refused.

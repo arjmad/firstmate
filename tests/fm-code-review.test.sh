@@ -628,7 +628,8 @@ test_review_reads_an_oversized_diff_from_its_clone() {
     printf 'could not find pull request diff: HTTP 406: Sorry, the diff exceeded the maximum number of files (300).\nPullRequest.diff too_large\n' > "$dir/diff-fail"
     # The base moved on after the pull request branched, so base and merge base differ.
     work="$dir/remote-work"
-    printf 'two\n' > "$work/second file.txt"
+    seq 1 12000 > "$work/second file.txt"
+    head -c 9000 /dev/zero | tr '\0' x > "$work/long.txt"
     git -C "$work" add -A
     git -C "$work" -c user.name=t -c user.email=t@example.com commit -q -m second
     git -C "$work" checkout -q -b moved HEAD~2
@@ -652,6 +653,12 @@ git rev-parse HEAD > "$FM_TEST_DIR/claude.head"
 # A file the script did not fetch must not be fetched lazily here.
 git remote set-url origin /nonexistent
 git diff "${target%%..*}" "${target##*..}" > "$FM_TEST_DIR/claude.diff" || exit 4
+pieces=$(grep -o '[^ ]*/fm-code-review-diff' "$FM_TEST_DIR/claude.prompt" | sed -n 1p)
+for piece in "$pieces"/[0-9]*; do
+  [ "$(wc -c < "$piece")" -le 28000 ] || exit 5
+  cat "$piece"
+done > "$FM_TEST_DIR/claude.pieces"
+printf '%s\n' "$pieces"/[0-9]* | wc -l | tr -d ' ' > "$FM_TEST_DIR/claude.piece-count"
 [ ! -f "$FM_TEST_DIR/push-during" ] || cp "$FM_TEST_DIR/push-during" "$FM_TEST_DIR/head"
 printf 'I read it.\n\n'
 [ -f "$FM_TEST_DIR/partial" ] || grep -o 'Whole diff read: [0-9a-f]* to [0-9a-f]*, [0-9]* files, [0-9]* lines' "$FM_TEST_DIR/claude.prompt" | sed -n 1p
@@ -669,7 +676,10 @@ SH
     cmp -s "$dir/want.diff" "$dir/claude.diff" || fail "review-oversized: the reviewer's diff is not the pull request's whole diff: $(cat "$dir/claude.diff")"
     [ "$(cat "$dir/claude.head")" = "$(git --git-dir="$dir/remote.git" rev-parse main)" ] \
       || fail "review-oversized: the review did not stay at the base branch"
-    [ "$(git -C "$work" diff --name-only "$base" "$head" | wc -l | tr -d ' ')" = 2 ] || fail "review-oversized: the fixture is not a two-file diff"
+    LC_ALL=C fold -b -w 4000 "$dir/want.diff" | cmp -s - "$dir/claude.pieces" \
+      || fail "review-oversized: the pieces are not the whole diff"
+    [ "$(cat "$dir/claude.piece-count")" -gt 1 ] || fail "review-oversized: the fixture did not need more than one piece"
+    assert_grep "into $(cat "$dir/claude.piece-count") files 0001 to " "$dir/claude.prompt" "review-oversized: the prompt does not name every piece"
     assert_grep "$URL" "$dir/claude.prompt" "review-oversized: the prompt lost the pull request URL"
     assert_grep 'Merge-gate focus for this review: ' "$dir/claude.prompt" "review-oversized: the prompt lost the focus"
     assert_contains "$OUT" 'posted: 1 inline, 0 file and 0 general comments for 1 findings' "review-oversized: the finding did not post"
