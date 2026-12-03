@@ -698,7 +698,7 @@ SH
     assert_grep "into $(cat "$dir/claude.piece-count") files 0001 to " "$dir/claude.prompt" "review-oversized: the prompt does not name every piece"
     # The prompt names what the reply check refuses, so a reviewer that
     # follows it is never refused without being told why.
-    for rule in 'only its letters and spaces kept' 'joined to the next' 'send_if_failed' 'valid iff' 'a file field with no whitespace' '&#62;' '&#x3e;' 'written unbroken'; do
+    for rule in 'lowercased and cut into words' 'alone or joined to the next' 'send_if_failed' 'valid iff' 'diff**erent**' 'but a file field with no whitespace' '&#62;' '&#x3e;'; do
       assert_grep "$rule" "$dir/claude.prompt" "review-oversized: the prompt does not say the reply check refuses: $rule"
     done
     assert_grep "$URL" "$dir/claude.prompt" "review-oversized: the prompt lost the pull request URL"
