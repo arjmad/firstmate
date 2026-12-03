@@ -147,10 +147,10 @@
 #       or its diff could not be read, printed no findings
 #       block, did not read the whole of an oversized diff, or a finding
 #       could not be posted
-#       (the review's output is printed above the error, and nothing is
-#       retried), and 2 for a usage error or a URL that is not a GitHub pull
-#       request. The run takes many minutes, longer than a shell tool's
-#       default time limit. Everything the run writes, the clone and the
+#       (once the reviewer has run, its output is printed above the error,
+#       and nothing is retried), and 2 for a usage error or a URL that is not
+#       a GitHub pull request. The run takes many minutes, longer than a
+#       shell tool's default time limit. Everything the run writes, the clone and the
 #       reviewer's own scratch included, lives in one fm-code-review-run.*
 #       directory under the caller's TMPDIR, which the run removes when it
 #       exits, fails, or is stopped by HUP, INT or TERM; the reviewer gets a
