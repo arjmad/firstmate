@@ -2064,6 +2064,106 @@ test_payload_proof_survives_a_failed_read() {
   pass "a failed composer read counts against the payload proof's polls instead of ending it"
 }
 
+# The wrap shapes are recorded from Claude Code 2.1.333 on tmux 3.7c at 42
+# columns and Herdr 0.9.5: a soft wrap breaks at a space, a hard wrap breaks
+# inside a word, and the content read joins either with one space. A typed tab
+# is not drawn at all.
+test_payload_proof_reads_wraps_but_not_a_missing_space() {
+  local top rule screen out text shown
+  top='──────────────────────────── ship: probe ─'
+  rule='──────────────────────────────────────────'
+  text='read and act on /home/arjmad/code/agents/secondmate/state/firstmate-noticed-composer-1203.inbox/001.msg and then stop please'
+  screen="$top"$'\n❯'"$NBSP"$'read and act on\n  /home/arjmad/code/agents/secondmate/st\n  ate/firstmate-noticed-composer-1203.in\n  box/001.msg and then stop please\n'"$rule"$'\n  ⏵⏵ bypass permissions on'
+  out=$(fm_composer_extract_selected_content "$CAPS_STYLED_NOID" "$screen") \
+    || fail "the recorded hard-wrapped composer must be extractable"
+  assert_contains "$out" 'secondmate/st ate/' "the hard wrap fixture must break inside a word"
+  fm_composer_payload_shown "$text" "$out" || fail "a hard wrap must prove its payload, read '$out'"
+  # shellcheck disable=SC2016 # the doorbell names $FM_TASK_INBOX literally
+  text=': Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your '\''probe-task-name-1203.inbox'\'' steering inbox, read and act on each in numeric order, then mv each into its handled/.'
+  # shellcheck disable=SC2016 # the doorbell names $FM_TASK_INBOX literally
+  screen="$top"$'\n❯'"$NBSP"$': Firstmate instruction waiting: list\n  "$FM_TASK_INBOX"/*.msg in your\n  \'probe-task-name-1203.inbox\' steering\n  inbox, read and act on each in numeric\n  order, then mv each into its\n  handled/.\n'"$rule"$'\n  ⏵⏵ bypass permissions on'
+  out=$(fm_composer_extract_selected_content "$CAPS_STYLED_NOID" "$screen") \
+    || fail "the recorded soft-wrapped composer must be extractable"
+  fm_composer_payload_shown "$text" "$out" || fail "a soft wrap must prove its payload, read '$out'"
+  while IFS='|' read -r text shown; do
+    printf -v text '%b' "$text"
+    fm_composer_payload_shown "$text" "$shown" || fail "'$text' shown as '$shown' must prove it"
+  done <<'EOF'
+git checkout topic|git checkout topic
+alpha  beta   gamma|alpha beta gamma
+\040 leading and trailing \040|leading and trailing
+steer with newline\n|steer with newline
+list:\n  - one\n    - two|list: - one - two
+alpha\tbeta\tgamma tabbed|alphabetagamma tabbed
+alpha\tbeta|alpha beta
+\xE2\x81\xA3FIRSTMATE_OP: v1 probe: hello \xE2\x81\xA3 there|FIRSTMATE_OP: v1 probe: hello there
+漢字 と 仮名 mixed|漢字 と 仮名 mixed
+EOF
+  while IFS='|' read -r text shown; do
+    printf -v text '%b' "$text"
+    ! fm_composer_payload_shown "$text" "$shown" || fail "'$shown' must not prove '$text'"
+  done <<'EOF'
+git checkout topic|gitcheckout topic
+git checkout topic|git checkouttopic
+git checkout topic|gitcheckouttopic
+first line\nsecond line|first linesecond line
+git checkout topic|git checkout
+git checkout topic|git checkout topics
+git checkout topic|leftover git checkout topic
+EOF
+  pass "payload proof: a soft or hard wrap proves its payload, a missing space does not"
+}
+
+# The paste shapes are recorded from Claude Code 2.1.333 on tmux 3.7c and Herdr
+# 0.9.5: a burst over 800 UTF-16 units collapses to one placeholder whose
+# `+M lines` counts every line break in the paste, trailing ones included.
+test_payload_proof_accepts_only_a_placeholder_the_payload_can_produce() {
+  local locale long multi emoji crlf
+  long=$(printf '%0.sm' $(seq 1 801))
+  multi=$(printf 'steer line %02d with enough words to be a real instruction\n' $(seq 1 42))
+  emoji=$(printf '%0.s👍' $(seq 1 500))
+  crlf=${multi//$'\n'/$'\r\n'}
+  for locale in C "${LC_ALL:-C.UTF-8}"; do
+    (
+      export LC_ALL=$locale
+      fm_composer_payload_shown "$long" '[Pasted text #1]' || fail "$locale: an 801-character burst collapses to one placeholder"
+      fm_composer_payload_shown "$multi" '[Pasted text #19 +41 lines]' || fail "$locale: 42 lines collapse to +41 lines"
+      fm_composer_payload_shown "$multi"$'\n' '[Pasted text #1 +42 lines]' || fail "$locale: a trailing newline is counted"
+      fm_composer_payload_shown "$crlf" '[Pasted text #7 +41 lines]' || fail "$locale: a CRLF counts once"
+      fm_composer_payload_shown "$emoji" '[Pasted text #5]' || fail "$locale: 500 two-unit emoji are 1000 units"
+      fm_composer_payload_shown "$multi" '[Pasted text #1 +20 lines][Pasted text #2 +21 lines]' \
+        || fail "$locale: a split burst's placeholders add up to its line breaks"
+      fm_composer_payload_shown "$long$long$long" '[Pasted text #1] [Pasted text #2] [Pasted text #3]' \
+        || fail "$locale: three placeholders for a 2403-character burst"
+      fm_composer_payload_shown $'one\ntwo\nthree\nfour' '[Pasted text #1 +3 lines]' \
+        || fail "$locale: a short paste of more than two line breaks may collapse"
+      ! fm_composer_payload_shown 'git checkout topic' '[Pasted text #1]' || fail "$locale: a placeholder must not prove a short payload"
+      ! fm_composer_payload_shown "${long%m}" '[Pasted text #1]' || fail "$locale: an 800-character burst does not collapse"
+      ! fm_composer_payload_shown 'git checkout topic' '[Pasted text #1 +3 lines]' || fail "$locale: a multi-line placeholder must not prove a one-line payload"
+      ! fm_composer_payload_shown "$multi" '[Pasted text #1 +40 lines]' || fail "$locale: a placeholder one line short is a truncated payload"
+      ! fm_composer_payload_shown "$multi" '[Pasted text #1]' || fail "$locale: a one-line placeholder must not prove 42 lines"
+      ! fm_composer_payload_shown "$long" '[Pasted text #1][Pasted text #2]' || fail "$locale: 801 characters cannot fill two placeholders"
+      ! fm_composer_payload_shown "$long" '[Pasted text #1] tail' || fail "$locale: a placeholder plus a literal remainder is not proof"
+    ) || exit 1
+  done
+  pass "payload proof: a paste placeholder proves only a payload that can produce it"
+}
+
+# After Enter the same matcher decides whether to press it again, so a held
+# wrapped payload and a held placeholder must still read pending.
+fm_test_held_content() { printf '%s' "$FM_TEST_HELD"; }
+test_held_wrap_and_placeholder_stay_pending_after_enter() {
+  local out
+  FM_TEST_HELD='act on /long/pa th now'
+  out=$(fm_composer_claude_after_enter fm_test_held_content win 'act on /long/path now')
+  [ "$out" = pending ] || fail "a held hard-wrapped payload must stay pending, got '$out'"
+  FM_TEST_HELD='[Pasted text #2]'
+  out=$(fm_composer_claude_after_enter fm_test_held_content win "$(printf '%0.sm' $(seq 1 801))")
+  [ "$out" = pending ] || fail "a held paste placeholder must stay pending, got '$out'"
+  unset FM_TEST_HELD
+  pass "after Enter, a held wrapped payload or placeholder stays pending"
+}
+
 # A starved Claude applies an early Ctrl+U before a typed block that is still
 # landing, so the clear's first blank read is not the end: the block that lands
 # during the settle gets another press.
@@ -2096,6 +2196,9 @@ test_clear_presses_again_for_a_block_that_lands_after_a_blank_read() {
 }
 
 test_payload_proof_survives_a_failed_read
+test_payload_proof_reads_wraps_but_not_a_missing_space
+test_payload_proof_accepts_only_a_placeholder_the_payload_can_produce
+test_held_wrap_and_placeholder_stay_pending_after_enter
 test_clear_presses_again_for_a_block_that_lands_after_a_blank_read
 test_background_exit_picker_stays_pending_and_blocks_retry
 test_dialog_heading_and_footer_must_be_the_recorded_lines
