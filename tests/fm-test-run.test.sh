@@ -890,7 +890,7 @@ test_automatic_jobs_stay_within_the_granted_cpus() {
       >"$tmp/out" 2>"$tmp/err" || fail "$what: the run failed: $(cat "$tmp/err")"
     [ "$(cat "$tmp/err")" = "fm-test-run: wrote timing artifact: $tmp/out.json" ] \
       || fail "$what: the run wrote to stderr: $(cat "$tmp/err")"
-    got=$(jq -r '.selection | split(";") | last' "$tmp/out.json")
+    got=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["selection"].split(";")[-1])' "$tmp/out.json")
     [ "$got" = "jobs=$want" ] || fail "$what: wanted jobs=$want, got $got"
   }
   put_in_group() { printf '%s\n' "$2" >"$1/proc/self/cgroup"; }
@@ -923,6 +923,13 @@ test_automatic_jobs_stay_within_the_granted_cpus() {
   expect_jobs 2 "$tmp/fraction" "a quota of two and a half CPUs"
   cap_group "$tmp/fraction" "$unit" "50000 100000"
   expect_jobs 1 "$tmp/fraction" "a quota below one CPU"
+
+  make_cpu_host "$tmp/container" 16 16
+  put_in_group "$tmp/container" "0::/"
+  cap_group "$tmp/container" . "200000 100000"
+  expect_jobs 2 "$tmp/container" "a container's quota at its cgroup mount"
+  put_in_group "$tmp/container" "0::/$unit"
+  expect_jobs 2 "$tmp/container" "a quota at the mount above the process's own group"
 
   make_cpu_host "$tmp/free" 3 3
   expect_jobs 3 "$tmp/free" "a host with no cgroup membership"

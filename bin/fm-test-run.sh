@@ -348,14 +348,17 @@ granted_cpus() {
   if [ -r "$membership" ]; then
     group=$(sed -n 's|^0::/|/|p' "$membership") # cgroup v2's one line
   fi
-  while [ -n "$group" ] && [ "$group" != / ]; do
-    limit="${FM_SYS_ROOT_OVERRIDE:-/sys}/fs/cgroup$group/cpu.max"
+  while [ -n "$group" ]; do
+    # A container's own group is "/" there, and its cpu.max sits at the mount.
+    limit="${FM_SYS_ROOT_OVERRIDE:-/sys}/fs/cgroup${group%/}/cpu.max"
     if [ -r "$limit" ] && read -r quota period <"$limit" \
       && [[ "$quota" =~ ^[0-9]+$ && "$period" =~ ^[1-9][0-9]*$ ]] \
       && [ $((quota / period)) -lt "$n" ]; then
       n=$((quota / period))
     fi
+    [ "$group" != / ] || break
     group=${group%/*}
+    group=${group:-/}
   done
 
   [ "$n" -ge 1 ] || n=1
