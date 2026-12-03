@@ -2617,25 +2617,22 @@ fm_composer_queued_enter_verdict() {  # <composer-state> <busy|idle|unknown>
 # is a dropped byte, not a wrap. Any other whitespace of <text> may be gone or
 # drawn as a space: Claude does not draw a typed tab, tmux with `extended-keys
 # on` types newlines Claude does not insert, and no capture rules the rest out.
-# U+2063, the invisible mark that starts
-# operational inputs and separates the from-firstmate label, is ignored on both
-# sides: Claude's composer read-back on Herdr never shows it, and it carries no
-# instruction text.
+# U+2063, the invisible mark that starts operational inputs and separates the
+# from-firstmate label, is ignored on both sides: Claude's composer read-back on
+# Herdr never shows it, and it carries no instruction text.
 # A composer that holds only `[Pasted text #N]` or `[Pasted text #N +M lines]`
 # placeholders, with no literal remainder, is proof when <text> can have
 # produced them: M counts every line break of the collapsed paste, so the Ms add
 # up to the line breaks in <text>, or to none when tmux lost them, and a
-# placeholder without lines stands for
-# more than FM_COMPOSER_CLAUDE_PASTE_OVER UTF-16 units (a shorter one collapses
-# only for its lines). Bytes stand in for units, because no text has fewer
-# bytes than units; a locale cannot change them. A shorter
-# literal suffix, or a placeholder followed by a literal remainder, is the
-# head-truncation shape and is not proof. A leftover in front of the payload is
-# not proof either. Recorded shapes: docs/verification/runtime-backends.md
-# "Claude payload wrap and paste shapes".
-FM_COMPOSER_CLAUDE_PASTE_OVER=800
+# placeholder without lines stands for at least FM_COMPOSER_CLAUDE_PASTE_MIN
+# UTF-16 units that are not line breaks (a shorter paste collapses only for its
+# lines). A shorter literal suffix, or a placeholder followed by a literal
+# remainder, is the head-truncation shape and is not proof. A leftover in front
+# of the payload is not proof either. Recorded shapes:
+# docs/verification/runtime-backends.md "Claude payload wrap and paste shapes".
+FM_COMPOSER_CLAUDE_PASTE_MIN=801
 fm_composer_payload_shown() {  # <text> <after>
-  local text=$1 after=$2 literal space word piece breaks bytes shown_breaks=0 plain=0 i=0
+  local text=$1 after=$2 literal space word piece breaks units shown_breaks=0 plain=0 i=0
   local -a words pieces
   for space in "${FM_COMPOSER_UNICODE_SPACES[@]}" $'\t' $'\r' $'\n' $'\v' $'\f' $'\xE2\x81\xA3'; do
     text=${text//"$space"/}
@@ -2667,19 +2664,23 @@ fm_composer_payload_shown() {  # <text> <after>
     literal=${literal#"${BASH_REMATCH[0]}"}
   done
   [ -z "$literal" ] || return 1
-  fm_composer_payload_size_vars "$1" breaks bytes
+  fm_composer_payload_size_vars "$1" breaks units
   [ "$shown_breaks" -eq "$breaks" ] || [ "$shown_breaks" -eq 0 ] || return 1
-  [ "$plain" -eq 0 ] || [ "$bytes" -gt $((plain * FM_COMPOSER_CLAUDE_PASTE_OVER)) ]
+  [ "$units" -ge $((plain * FM_COMPOSER_CLAUDE_PASTE_MIN)) ]
 }
 
 # fm_composer_payload_size_vars: <text>'s line breaks (a CRLF is one) and its
-# bytes, a tab counting as the four spaces Claude turns a pasted one into.
-fm_composer_payload_size_vars() {  # <text> <breaks-varname> <bytes-varname>
-  local LC_ALL=C __fmps_text=${1//$'\r\n'/$'\n'} __fmps_rest
-  __fmps_rest=${__fmps_text//[!$'\r\n']/}
-  printf -v "$2" '%s' "${#__fmps_rest}"
-  __fmps_rest=${__fmps_text//[!$'\t']/}
-  printf -v "$3" '%s' "$((${#__fmps_text} + 3 * ${#__fmps_rest}))"
+# other UTF-16 units, a tab counting as the four spaces Claude turns a pasted
+# one into. Units are counted from UTF-8 bytes, so no locale changes them: one
+# per byte that is not a continuation byte, and one more per four-byte lead.
+fm_composer_payload_size_vars() {  # <text> <breaks-varname> <units-varname>
+  local LC_ALL=C __fmps_text=${1//$'\r\n'/$'\n'} __fmps_breaks __fmps_tabs __fmps_wide __fmps_chars
+  __fmps_breaks=${__fmps_text//[!$'\r\n']/}
+  __fmps_tabs=${__fmps_text//[!$'\t']/}
+  __fmps_wide=${__fmps_text//[!$'\xf0'-$'\xf7']/}
+  __fmps_chars=${__fmps_text//[$'\r\n\x80'-$'\xbf']/}
+  printf -v "$2" '%s' "${#__fmps_breaks}"
+  printf -v "$3" '%s' "$((${#__fmps_chars} + ${#__fmps_wide} + 3 * ${#__fmps_tabs}))"
 }
 
 # fm_composer_await_payload: poll <content-fn> <target> until the composer

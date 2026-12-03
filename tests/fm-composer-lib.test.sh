@@ -2148,6 +2148,11 @@ test_payload_proof_accepts_only_a_placeholder_the_payload_can_produce() {
       ! fm_composer_payload_shown $'one\ntwo\nthree\nfour' '[Pasted text #1]' || fail "$locale: a short payload that lost its newlines does not collapse"
       ! fm_composer_payload_shown "$multi" '[Pasted text #1 +0 lines]' || fail "$locale: Claude never counts zero lines"
       ! fm_composer_payload_shown "$long" '[Pasted text #1][Pasted text #2]' || fail "$locale: 801 characters cannot fill two placeholders"
+      fm_composer_payload_shown "$long${long%m}m" '[Pasted text #1][Pasted text #2]' || fail "$locale: 1602 characters can fill two placeholders"
+      ! fm_composer_payload_shown "$long${long%m}" '[Pasted text #1][Pasted text #2]' || fail "$locale: 1601 characters cannot fill two placeholders"
+      ! fm_composer_payload_shown "${long%m}"$'\n' '[Pasted text #1]' || fail "$locale: a lost newline does not fill a placeholder"
+      ! fm_composer_payload_shown "${emoji:0:$((${#emoji} * 4 / 5))}" '[Pasted text #5]' || fail "$locale: 400 two-unit emoji are 800 units"
+      ! fm_composer_payload_shown "${long//mm/é}" '[Pasted text #1]' || fail "$locale: 401 two-byte characters are 401 units"
       ! fm_composer_payload_shown "$long" '[Pasted text #1] tail' || fail "$locale: a placeholder plus a literal remainder is not proof"
     ) || exit 1
   done

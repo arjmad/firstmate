@@ -184,17 +184,22 @@ check_claude_payload_shapes() {  # <version> <target>
     content=$(fm_tmux_composer_content "$target") || content='(unreadable)'
     case "$name" in
       long-line|many-lines) [[ $content == '[Pasted text #'*']' ]] ;;
-      *) [[ $content == *' '*' end' ]] ;;
+      hard-wrap) [[ $content == *'a a'* ]] ;;
+      *) [[ $content == *' end' ]] ;;
     esac || {
       FAILED=1
       printf "not ok - claude (%s): a typed %s payload did not render its shape, composer '%s'\n" "$version" "$name" "$content" >&2
       return 0
     }
-    if fm_composer_payload_shown 'git checkout topic' "$content"; then
+    # A composer that lost its first space, or a placeholder for a short text.
+    case "$name" in
+      *-wrap) ! fm_composer_payload_shown "$text" "${content/ /}" ;;
+      *) ! fm_composer_payload_shown 'git checkout topic' "$content" ;;
+    esac || {
       FAILED=1
       printf "not ok - claude (%s): a %s composer proved another payload, '%s'\n" "$version" "$name" "$content" >&2
       return 0
-    fi
+    }
     if ! fm_composer_clear fm_tmux_send_key fm_tmux_composer_content "$target" "$text"; then
       FAILED=1
       printf 'not ok - claude (%s): the shared clear did not empty a %s payload\n' "$version" "$name" >&2

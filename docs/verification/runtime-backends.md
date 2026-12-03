@@ -2080,7 +2080,7 @@ The composer content read was recorded for 626 typed payloads; the 585 that the 
 | 42 lines after two leading newlines, in one of two tmux runs | `[Pasted text #N +37 lines]` followed by a literal remainder, which is refused |
 
 Claude 2.1.333 also collapses a bracketed paste of more than two line breaks whatever its length, so a placeholder with lines has no length bound.
-A run of placeholders is accepted when its lines add up to the payload's line breaks, or to none, and each placeholder without lines has more than 800 bytes to stand for.
+A run of placeholders is accepted when its lines add up to the payload's line breaks, or to none, and each placeholder without lines has 801 units to stand for, line breaks not counted.
 
 Live guard: `FM_COMPOSER_MATRIX_LIVE=1 tests/fm-composer-matrix-live-e2e.test.sh` (`check_claude_payload_shapes`, no tokens).
 
