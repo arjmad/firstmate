@@ -2118,9 +2118,34 @@ tmux reads a command-line argument that ends in `;` as a command separator, with
 | `a\;` | `a;` |
 
 `send-keys 'do y;' Enter` typed nothing and failed with `unknown command: Enter`.
-So `fm_tmux_keys_arg` puts one backslash before a final `;`, which tmux reads back as that `;`, and leaves any other text unchanged.
+So `fm_tmux_keys_args` puts one backslash before a final `;`, which tmux reads back as that `;`.
 Against Claude Code 2.1.333 on the same tmux, `run this;` typed before the escape left `run this` in the composer and the payload proof refused it; with the escape the composer shows `run this;` and the proof accepts it, with extended keys off and on.
 Regressions: `tests/fm-tmux-type-text.test.sh` (each tmux literal send, on any tmux), `tests/fm-live-lab.test.sh` (`say`), and the semicolon case of the composer-matrix live guard's Claude payload leg.
+
+### Leading `-` in a tmux literal send
+
+Measured 2026-12-03 on Linux (Omarchy) on tmux 3.7c, in an isolated server with a byte-recording pane.
+tmux reads a send-keys argument that starts with `-` as its own flags, with or without `-l`, and a `--` before the text ends them:
+
+| Sent | Arrived |
+| --- | --- |
+| `send-keys -l '- run this'` | nothing, `command send-keys: invalid flag -`, exit 1 |
+| `send-keys -l '-x'` | nothing, `command send-keys: unknown flag -x`, exit 1 |
+| `send-keys -l '--'` | nothing, exit 0 |
+| `send-keys -l '-l'` | nothing, exit 0 |
+| `send-keys -l '-'` | `-` |
+| `send-keys -l -- '- run this'` | `- run this` |
+| `send-keys -l -- '--'` | `--` |
+| `send-keys -l -- '-l'` | `-l` |
+| `send-keys -l -- '-t x'` | `-t x` |
+| `send-keys -l -- '- x\;'` | `- x;` |
+| `send-keys -l -- 'do x;'` | `do x` |
+| `send-keys '- x' Enter` | nothing, `command send-keys: invalid flag -`, exit 1 |
+| `send-keys -- '- x' Enter` | `- x` and Enter |
+
+So `fm_tmux_keys_args` puts `--` before text that starts with `-`, after the `;` escape, which still applies behind it; any other text stays one unchanged argument.
+Against Claude Code 2.1.333 on the same tmux, `- run this;` typed before the `--` failed with `invalid flag -` and left the composer empty; with it the composer shows `- run this;` and the payload proof accepts it, with extended keys off and on.
+Regressions: `tests/fm-tmux-type-text.test.sh` (each tmux literal send, on any tmux), `tests/fm-live-lab.test.sh` (`say`), and the bullet case of the composer-matrix live guard's Claude payload leg.
 
 ### Claude exit behind the slash-command popup
 

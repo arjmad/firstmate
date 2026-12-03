@@ -325,6 +325,16 @@ assert_equals "run this;" "$(cat "$C/said" 2>/dev/null)" "say types a trailing ;
 lab_tmux "$C" kill-window -t firstmate:=say-rec
 pass "say keeps a trailing ; in the text it types"
 
+# say: tmux reads an argument that starts with `-` as send-keys flags, so a
+# markdown bullet must still be typed as text.
+lab_tmux "$C" new-window -d -t firstmate: -n say-dash -c "$C" "exec cat > '$C/said-dash'"
+out=$("$LIVE_LAB" say "$C" --window say-dash '- run this;' 2>&1)
+expect_code 0 "$?" "say types a line that starts with - into a lab window: $out"
+for _ in $(seq 50); do [ -s "$C/said-dash" ] && break; sleep 0.1; done
+assert_equals "- run this;" "$(cat "$C/said-dash" 2>/dev/null)" "say types a leading - and submits the line"
+lab_tmux "$C" kill-window -t firstmate:=say-dash
+pass "say types a line that starts with -"
+
 # ---- Pi lab: extensions and the session-only trust store -------------------
 
 P=$(make_lab p pi)

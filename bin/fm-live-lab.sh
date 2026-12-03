@@ -425,11 +425,11 @@ run_checks() {
 # ---- up ---------------------------------------------------------------------
 
 say_text() {  # <window> <text>
-  local id arg
+  local id
   id=$(window_id "$1")
   [ -n "$id" ] || { echo "fm-live-lab: no lab window named '$1'" >&2; return 1; }
-  fm_tmux_keys_arg arg "$2"
-  lab_tmux send-keys -t "$id" -l "$arg" || return 1
+  fm_tmux_keys_args "$2"
+  lab_tmux send-keys -t "$id" -l "${FM_TMUX_KEYS_ARGS[@]}" || return 1
   sleep 1
   lab_tmux send-keys -t "$id" Enter
 }
