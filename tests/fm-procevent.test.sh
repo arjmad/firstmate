@@ -4842,14 +4842,23 @@ pass "an orphaned runner is reaped within the lease plus ONE check interval"
 # Asserted through the executable interface rather than by reading the source:
 # a real listener is started at each value, and the guard's actual sleep
 # argument is observed. Reading `10#` out of the script would prove nothing.
+# The guard normally waits with a bash builtin, so a mkfifo that refuses its
+# wait FIFO drives it onto its `sleep` fallback, whose argument is the same
+# half interval; every other FIFO, such as the runner's launch pipe, is made.
 INTERVAL_BIN=$(fm_fakebin "$TMP_ROOT/decimal-interval-bin")
 REAL_SLEEP=$(command -v sleep) || fail "this host has no sleep to observe guard intervals"
+REAL_MKFIFO=$(command -v mkfifo) || fail "this host has no mkfifo"
 cat > "$INTERVAL_BIN/sleep" <<SH
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "\$INTERVAL_SLEEP_LOG"
 exec "$REAL_SLEEP" "\$@"
 SH
-chmod +x "$INTERVAL_BIN/sleep"
+cat > "$INTERVAL_BIN/mkfifo" <<SH
+#!/usr/bin/env bash
+case "\${*: -1}" in */.owner-guard-wait.*) exit 1 ;; esac
+exec "$REAL_MKFIFO" "\$@"
+SH
+chmod +x "$INTERVAL_BIN/sleep" "$INTERVAL_BIN/mkfifo"
 for interval in 08 010; do
   case "$interval" in
     08) expected_half=4 ;;
