@@ -769,6 +769,11 @@ stands between the Whole diff read: line and the json|$keys\n$keys\n\n$block\n
 line 7 follows the findings block|$keys\n\n$block\n\nI read piece 3 only in part.\n
 follows the findings block|$keys\n\n$block\n\n\`\`\`json\n[]\n\`\`\`\n
 has no closing fence|$keys\n\n\`\`\`json\n[]\n
+line 2, the json findings block, must hold exactly one array|$keys\n\`\`\`json\n\`\`\` I only skimmed piece 3.\n\`\`\`json\n[]\n\`\`\`\n
+line 3, the json findings block, must hold exactly one array|$keys\n\n\`\`\`json\n[]\n[]\n\`\`\`\n
+line 2, the json findings block, must hold exactly one array|$keys\n\`\`\`json\n{}\n\`\`\`\n
+line 2, the json findings block, must hold exactly one array|$keys\n\`\`\`json\n\`\`\`\n
+line 2, the json findings block, must hold exactly one array|$keys\n\`\`\`json\n[] I only skimmed it.\n\`\`\`\n
 no json findings block follows|$keys\n
 line 1, its last Whole diff read: line, is not just|$keys and no more\n\n$block\n
 line 5, its last Whole diff read: line, is missing|$keys\n\n$keys\n\nWhole diff read: no.\n
