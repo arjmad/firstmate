@@ -107,6 +107,11 @@
 # lines also stream to stderr, and an abnormal root end is always reported
 # there.
 #
+# Every completed lint run ends its stdout with `fm-lint.sh: PASS` or
+# `fm-lint.sh: FAIL (exit <n>)`, because a caller that pipes the run through
+# tail or head loses its exit status. A run that prints neither line did not
+# complete and is not a pass.
+#
 # Optional quiet telemetry writes one bounded TSV snapshot of content and source
 # graph identity, wall/CPU/RSS, shard load, and competing ShellCheck processes.
 # source_followed_directives counts directives only for roots whose final
@@ -1578,6 +1583,13 @@ fi
 
 if [ -s "$ROOTS_LOG" ]; then
   printf 'meta\t%s\t%s\n' 'result_exit' "$overall_rc" >> "$ROOTS_LOG"
+fi
+
+# The last stdout line names the verdict, which a pipe through tail keeps.
+if [ "$overall_rc" -eq 0 ]; then
+  printf 'fm-lint.sh: PASS\n'
+else
+  printf 'fm-lint.sh: FAIL (exit %s)\n' "$overall_rc"
 fi
 
 exit "$overall_rc"

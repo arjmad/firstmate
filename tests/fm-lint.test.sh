@@ -1414,6 +1414,41 @@ SH
   pass "fm-lint.sh catches a real lint defect the old no-op gate passed"
 }
 
+# A caller that pipes the run through tail loses its exit status, and a passing
+# workflow check is otherwise the last line a failing default run prints, so the
+# last line of the run's stdout must name the verdict.
+test_last_stdout_line_names_the_verdict() {
+  local tmp fakebin diff_file name rc out last
+  tmp=$(fm_test_tmproot fm-lint-verdict)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_git "$fakebin"
+  diff_file="$tmp/diff.nul"
+  fm_lint_write_diff_file "$diff_file" bin/fm-afk-launch.sh
+  for name in fail pass; do
+    cat > "$fakebin/shellcheck" <<SH
+#!/usr/bin/env bash
+case "\${1:-}" in --version) printf 'version: $REQUIRED\\n'; exit 0 ;; esac
+[ $name = pass ] || { printf 'In fixture line 1: SC1007\\n'; exit 1; }
+SH
+    chmod +x "$fakebin/shellcheck"
+    rc=0
+    out=$(PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=1 FM_TEST_GIT_BRANCH=feature \
+      FM_TEST_GIT_DIFF_FILE="$diff_file" "$LINT" 2>/dev/null) || rc=$?
+    last=$(printf '%s\n' "$out" | tail -1)
+    if [ "$name" = fail ]; then
+      [ "$rc" -ne 0 ] || fail "the failing fixture passed"$'\n'"$out"
+      [ "$last" = "fm-lint.sh: FAIL (exit $rc)" ] || fail "a failing run does not end with its verdict: $last"
+    else
+      [ "$rc" -eq 0 ] || fail "the passing fixture failed"$'\n'"$out"
+      [ "$last" = "fm-lint.sh: PASS" ] || fail "a passing run does not end with its verdict: $last"
+    fi
+  done
+  out=$(PATH="$fakebin:$PATH" "$LINT" --list-files bin/fm-lint.sh 2>/dev/null) || true
+  assert_not_contains "$out" "fm-lint.sh: PASS" "--list-files gained a verdict line"
+  assert_not_contains "$("$LINT" --required-version)" "PASS" "--required-version gained a verdict line"
+  pass "fm-lint.sh ends its stdout with a PASS or FAIL verdict that a pipe through tail keeps"
+}
+
 test_rejects_direct_beads_cli_invocations() {
   local tmp fakebin log lint_copy invocation out rc
   tmp=$(fm_test_tmproot fm-lint-backend-purity)
@@ -2313,6 +2348,7 @@ test_installer_rejects_unsupported_platform
 test_missing_shellcheck_fails_closed
 test_rejects_wrong_shellcheck_version
 test_catches_a_real_lint_defect
+test_last_stdout_line_names_the_verdict
 test_rejects_direct_beads_cli_invocations
 test_rejects_direct_beads_cli_in_explicit_core_path
 test_ignores_ambient_shellcheck_opts
