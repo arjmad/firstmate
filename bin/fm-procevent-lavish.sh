@@ -553,6 +553,7 @@ listener_active_payload() {  # <file>
 # Run as `perl -e "$POLL_RESPONSE_FILTER" <response-file> <cap>` straight in the
 # poll pipeline, so bash execs perl in the pipeline's child; a shell function
 # there would keep an extra bash process alive beside every board's poll.
+# shellcheck disable=SC2016 # Perl owns every $ expression in this literal program.
 POLL_RESPONSE_FILTER='
     use strict;
     use warnings;
