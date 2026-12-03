@@ -5407,6 +5407,33 @@ test_allow_red_waives_each_named_check_and_nothing_else() {
     > "$case_dir/stdout" 2> "$case_dir/stderr" \
     || fail "github-allow-red-two-named: two named waivers should merge"$'\n'"$(cat "$case_dir/stderr")"
   assert_logged_gh_merge "$case_dir" 89 example/repo --squash
+  [ "$(sed $'s/^[0-9][0-9]*\t//' "$case_dir/state/allow-red-waivers.log" 2>/dev/null)" = \
+    "task-x1"$'\t'"https://github.com/example/repo/pull/89"$'\t'"head=$head"$'\t'"Behavior portable serial 3
+task-x1"$'\t'"https://github.com/example/repo/pull/89"$'\t'"head=$head"$'\t'"Full suite" ] \
+    || fail "github-allow-red-two-named: each waived check was not logged: $(cat "$case_dir/state/allow-red-waivers.log" 2>&1)"
+
+  # A waiver no red check used is not logged, nor one whose merge the forge refused.
+  case_dir=$(make_case github-allow-red-unused)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  write_github_rollup_json "$case_dir" "$head" \
+    "$(check_run unit COMPLETED FAILURE)" "$(check_run lint COMPLETED SUCCESS)"
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/92 \
+    --allow-red unit --allow-red lint > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "github-allow-red-unused: the named waivers should merge"$'\n'"$(cat "$case_dir/stderr")"
+  [ "$(cut -f5 "$case_dir/state/allow-red-waivers.log" 2>/dev/null)" = unit ] \
+    || fail "github-allow-red-unused: the log is not the one waived check: $(cat "$case_dir/state/allow-red-waivers.log" 2>&1)"
+  case_dir=$(make_case github-allow-red-merge-fails)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks_merge_fails "$case_dir" "$head"
+  write_github_red_json "$case_dir" "$head" lint
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/93 \
+    --allow-red lint > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "github-allow-red-merge-fails: a failed merge must fail"
+  [ ! -e "$case_dir/state/allow-red-waivers.log" ] || fail "github-allow-red-merge-fails: a waiver was logged for a merge the forge refused"
 
   case_dir=$(make_case github-allow-red-unnamed-rollup)
   mkdir -p "$case_dir/wt"
