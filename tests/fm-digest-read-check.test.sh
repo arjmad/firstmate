@@ -405,6 +405,39 @@ test_supervision_copy_is_required_whatever_the_digest_size() {
   pass "the supervision copy is required on its own, whatever the digest's size, and fails open when missing"
 }
 
+skill_payload() {  # <tool> <tool_input json>
+  jq -cn --arg s "$SID" --arg t "$1" --argjson i "$2" \
+    '{session_id: $s, hook_event_name: "PreToolUse", tool_name: $t, tool_input: $i}'
+}
+
+# The stow guard asks for /stow from a Stop hook, so a session that has not read
+# its digest is asked too. Only that exact call passes, and it clears nothing:
+# every tool the stow skill then needs stays refused until the digest is read.
+test_stow_guard_ask_passes_while_unread() {
+  local call
+  reset_arm 1000
+  for call in '{"skill":"stow"}' '{"skill":"stow","args":""}' '{"skill":"stow","args":"quick"}'; do
+    expect_allow "Skill $call while unread" "$(skill_payload Skill "$call")"
+    [ -f "$PENDING" ] || fail "Skill $call disarmed the forced read"
+  done
+  expect_deny "Bash after the stow call" "$(payload "$SID" Bash)"
+  for call in '{"skill":"bearings"}' '{"skill":"Stow"}' '{"skill":"plugin:stow"}' '{"skill":"stow "}' \
+    '{"skill":"stow","args":"all"}' '{"skill":"stow","args":"quick now"}' '{"skill":"stow","file_path":"x"}' \
+    '{"args":"quick"}' '{"skill":["stow"]}' '{}'; do
+    expect_deny "Skill $call while unread" "$(skill_payload Skill "$call")"
+  done
+  expect_deny "Bash carrying the stow input" "$(skill_payload Bash '{"skill":"stow"}')"
+  expect_deny "an MCP tool carrying the stow input" "$(skill_payload mcp__x__Skill '{"skill":"stow"}')"
+  # The ask is lost the same way when only the supervision copy is unread.
+  rm -rf "$STATE/.digest-read"
+  write_digest "$COPY" 20
+  write_doc 90
+  arm "$DOC"
+  expect_allow "Skill stow with only the supervision copy unread" "$(skill_payload Skill '{"skill":"stow"}')"
+  expect_deny_doc "Bash after it" "$(payload "$SID" Bash)"
+  pass "an unread session may run exactly the stow guard's Skill call, and nothing else it asks for"
+}
+
 test_small_digest_never_arms
 test_spilled_digest_refuses_other_tools_until_read
 test_chunked_reads_disarm_only_when_every_line_is_covered
@@ -414,3 +447,4 @@ test_fail_open_paths
 test_runner_saves_and_arms_only_for_claude
 test_runner_reemit_saves_but_does_not_force_the_supervision_copy
 test_supervision_copy_is_required_whatever_the_digest_size
+test_stow_guard_ask_passes_while_unread
