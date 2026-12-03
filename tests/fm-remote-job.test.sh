@@ -27,6 +27,7 @@ STALL_REPLACEMENT_PID=
 STALL_JOB_GROUP=
 QUIET_WORKER_PID=
 SCAN_LANE_PID=
+PREEMPT_WORKER_PID=
 mkdir -p "$REMOTE_ROOT/bin" "$REMOTE_HOME" "$ACCOUNT_HOME" "$RUNTIME_BIN"
 # worker.pid records the serving child, not its restart supervisor, so stopping
 # that pid alone leaves the supervisor to respawn - the leak
@@ -40,6 +41,7 @@ cleanup_remote_job_fixture() {
   [ -z "$REPLACEMENT_OWNER_PID" ] || kill -KILL "$REPLACEMENT_OWNER_PID" 2>/dev/null || true
   [ -z "$QUIET_WORKER_PID" ] || kill -KILL "$QUIET_WORKER_PID" 2>/dev/null || true
   [ -z "$SCAN_LANE_PID" ] || kill -KILL "$SCAN_LANE_PID" 2>/dev/null || true
+  [ -z "$PREEMPT_WORKER_PID" ] || kill -KILL "$PREEMPT_WORKER_PID" 2>/dev/null || true
   local stall_pid
   for stall_pid in "$STALL_WORKER_PID" "$STALL_REPLACEMENT_PID"; do
     [ -n "$stall_pid" ] || continue
@@ -1530,6 +1532,110 @@ done
 wait "$SCAN_LANE_PID" 2>/dev/null || true
 SCAN_LANE_PID=
 pass "the lane scan bounds argv in bytes, not characters, in a UTF-8 locale"
+
+# A command queued behind a long poll it preempts must not also wait out the
+# dispatcher's quiet second: the poll below ignores TERM, so preempting it takes
+# the whole one-second grace, and while its lane ends the dispatcher keeps its
+# fast cadence for the waiter. It never holds that cadence for a queued sibling
+# poll, which waits its turn. Each dispatcher and lane sleep is logged with its
+# length, and the dispatcher's fast interval has a value no other sleep uses.
+PREEMPT_ROOT="$TMP_ROOT/preempt-root"
+PREEMPT_HOME="$TMP_ROOT/preempt-home"
+PREEMPT_STATE="$TMP_ROOT/preempt-state"
+PREEMPT_SHIM="$TMP_ROOT/preempt-shim"
+PREEMPT_SLEEPS="$TMP_ROOT/preempt-sleeps"
+PREEMPT_SNAP="$TMP_ROOT/preempt-snap"
+mkdir -p "$PREEMPT_ROOT/bin" "$PREEMPT_HOME/state" "$PREEMPT_SHIM"
+cp "$ROOT/bin/fm-remote-job-lib.sh" "$ROOT/bin/fm-remote-job-worker.sh" "$PREEMPT_ROOT/bin/"
+printf 'fixture\n' > "$PREEMPT_ROOT/AGENTS.md"
+cat > "$PREEMPT_ROOT/bin/fm-remote-delta-read.sh" <<'SH'
+#!/bin/bash
+trap '' TERM
+for _ in $(seq 1 1200); do /bin/sleep 0.1; done
+SH
+cat > "$PREEMPT_ROOT/bin/fm-snap-job.sh" <<'SH'
+#!/bin/bash
+cat "$1" > "$2"
+SH
+chmod +x "$PREEMPT_ROOT"/bin/fm-*.sh
+git -C "$PREEMPT_ROOT" init -q
+git -C "$PREEMPT_ROOT" add .
+git -C "$PREEMPT_ROOT" -c user.name=Test -c user.email=test@example.com commit -qm fixture
+cat > "$PREEMPT_SHIM/sleep" <<'SH'
+#!/bin/sh
+printf '%s\n' "$1" >> "$FM_PREEMPT_SLEEPS"
+exec /bin/sleep "$@"
+SH
+chmod +x "$PREEMPT_SHIM/sleep"
+preempt_stage() { # <command> [args...]; echoes the staged job id
+  (
+    FM_REMOTE_JOB_STATE_ROOT="$PREEMPT_STATE" FM_REMOTE_JOB_QUEUE_TIMEOUT=60 \
+      FM_REMOTE_JOB_TIMEOUT=120 \
+      fm_remote_job_stage "$QUIET_HOME" "$PREEMPT_ROOT" "$PREEMPT_HOME" "$@" \
+        </dev/null >/dev/null || exit 1
+    printf '%s\n' "$FM_REMOTE_JOB_ID"
+  )
+}
+preempt_state_is() { # <id> <state>
+  [ "$(fm_remote_job_read_state "$PREEMPT_STATE/jobs/$1" 2>/dev/null || true)" = "$2" ]
+}
+preempt_await() { # <id> <state>
+  local _
+  for _ in $(seq 1 300); do
+    preempt_state_is "$1" "$2" && return 0
+    sleep 0.05
+  done
+  return 1
+}
+: > "$PREEMPT_SLEEPS"
+HOME="$QUIET_HOME" PATH="$PREEMPT_SHIM:/usr/bin:/bin:/usr/sbin:/sbin" \
+  FM_PREEMPT_SLEEPS="$PREEMPT_SLEEPS" FM_ROOT_OVERRIDE="$PREEMPT_ROOT" \
+  FM_REMOTE_JOB_STATE_ROOT="$PREEMPT_STATE" FM_REMOTE_JOB_PLATFORM_OVERRIDE=Linux \
+  FM_REMOTE_JOB_POLL_SECONDS=0.06 FM_REMOTE_JOB_ACTIVE_POLL_SECONDS=0.25 \
+  "$PREEMPT_ROOT/bin/fm-remote-job-worker.sh" --serve \
+  > "$TMP_ROOT/preempt-worker.out" 2> "$TMP_ROOT/preempt-worker.err" &
+PREEMPT_WORKER_PID=$!
+quiet_wait_ready "$PREEMPT_STATE" preemption
+PREEMPT_POLL_ID=$(preempt_stage fm-remote-delta-read.sh)
+preempt_await "$PREEMPT_POLL_ID" running || fail "the TERM-ignoring poll did not begin running"
+preempt_settle() {
+  for _ in $(seq 1 200); do
+    [ "$(grep -xE '1|0\.06' "$PREEMPT_SLEEPS" | tail -2 | grep -cx 1)" -eq 2 ] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+# The dispatcher is quiet behind a running poll.
+preempt_settle || fail "the dispatcher never went quiet behind a running poll"
+PREEMPT_SIBLING_ID=$(preempt_stage fm-remote-delta-read.sh)
+[ -n "$PREEMPT_SIBLING_ID" ] || fail "the sibling poll did not stage"
+: > "$PREEMPT_SLEEPS"
+sleep 3
+[ "$(grep -cx 0.06 "$PREEMPT_SLEEPS" || true)" -eq 0 ] \
+  || fail "a queued sibling poll kept the dispatcher polling fast"
+preempt_state_is "$PREEMPT_POLL_ID" running || fail "a queued sibling poll preempted the running poll"
+pass "a queued sibling poll leaves the dispatcher quiet"
+
+( FM_REMOTE_JOB_STATE_ROOT="$PREEMPT_STATE" fm_remote_job_cancel "$QUIET_HOME" "$PREEMPT_SIBLING_ID" ) \
+  || fail "the sibling poll could not be cancelled"
+for _ in $(seq 1 100); do
+  [ -d "$PREEMPT_STATE/jobs/$PREEMPT_SIBLING_ID" ] || break
+  sleep 0.05
+done
+[ ! -d "$PREEMPT_STATE/jobs/$PREEMPT_SIBLING_ID" ] || fail "the cancelled sibling poll was not reaped"
+preempt_settle || fail "the dispatcher never went quiet again behind the running poll"
+PREEMPT_WAITER_ID=$(preempt_stage fm-snap-job.sh "$PREEMPT_SLEEPS" "$PREEMPT_SNAP")
+: > "$PREEMPT_SLEEPS"
+preempt_await "$PREEMPT_WAITER_ID" 'done' || fail "the command behind a TERM-ignoring poll did not run"
+# Without the fast cadence the dispatcher sleeps whole seconds until it reaps
+# the poll, so the waiter runs after at most the four-wait burst its own lane
+# start grants.
+PREEMPT_FAST=$(grep -cx 0.06 "$PREEMPT_SNAP" || true)
+[ "$PREEMPT_FAST" -gt 4 ] \
+  || fail "the dispatcher sampled only $PREEMPT_FAST times at its fast interval for a command behind a preempted poll"
+pass "the dispatcher keeps its fast cadence for a command behind the poll it preempts"
+quiet_stop "$PREEMPT_WORKER_PID"
+PREEMPT_WORKER_PID=
 
 # A child that stays up for FM_REMOTE_JOB_SUPERVISOR_HEALTHY_SECONDS clears the
 # consecutive-failure backoff, so a child that dies just past that threshold
