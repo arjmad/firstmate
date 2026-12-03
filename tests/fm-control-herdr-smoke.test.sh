@@ -250,6 +250,25 @@ mkdir -p "$AGENT_BIN"
 ln -s "$STANDIN_BIN" "$AGENT_BIN/claude"
 printf -v AGENT_Q '%q' "$AGENT_BIN/claude"
 
+# The agent runs under a nested shell, the crew shape issue #4115 came from.
+# Herdr releases a registration at its next process scan once the pane's
+# foreground is the pane's own top shell again, so an agent started straight
+# from that shell left a stale registration that lived only until that scan,
+# and the stale-registration read below raced it. Under a nested shell Herdr
+# keeps the registration after the agent exits.
+NESTED_SHELL=$(command -v bash) || fail "bash is required for the nested shell"
+printf -v NESTED_SHELL_Q '%q' "$NESTED_SHELL"
+fm_backend_herdr_send_text_line "$SESSION:$PANE_ID" "$NESTED_SHELL_Q --norc --noprofile" \
+  || fail "could not start a nested shell in the task pane"
+NESTED_PID=
+for _ in $(seq 1 50); do
+  NESTED_PID=$(herdr pane process-info --pane "$PANE_ID" --session "$SESSION" 2>/dev/null \
+    | jq -r '.result.process_info as $p | [$p.foreground_processes[]? | select(.pid != $p.shell_pid and .name == "bash") | .pid][0] // empty')
+  [ -z "$NESTED_PID" ] || break
+  sleep 0.1
+done
+[ -n "$NESTED_PID" ] || version_fail "a nested shell never became the task pane's foreground process"
+
 wait_process_state() {  # <expected> <tries>
   local expected=$1 tries=$2 i=0
   while [ "$i" -lt "$tries" ]; do
@@ -290,9 +309,9 @@ pass "real herdr: no control verb removed the endpoint or the task's local copy"
 # --- the stale registration (issue #4115): the agent process is gone, the ---
 # --- record is not, and recovery must proceed anyway ------------------------
 #
-# Stopping the agent-named process leaves the pane a plain shell while Herdr
-# keeps the registration, which is exactly the shape a Pi crew leaves behind
-# when it exits under a nested shell. Before the fix this read `alive` forever:
+# Stopping the agent-named process leaves the pane's nested shell in the
+# foreground while Herdr keeps the registration, which is exactly the shape a
+# Pi crew leaves behind when it exits under a nested shell. Before the fix this read `alive` forever:
 # exit waited out its timeout and refused, and relaunch was refused for good.
 AGENT_PID=$(herdr pane process-info --pane "$PANE_ID" --session "$SESSION" 2>/dev/null \
   | jq -r '.result.process_info.foreground_processes[0].pid // empty')
