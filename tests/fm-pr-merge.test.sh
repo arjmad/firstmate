@@ -7693,6 +7693,40 @@ test_method_flag_with_a_value_is_refused() {
   pass "fm-pr-merge refuses a GitHub merge method flag that carries a value"
 }
 
+# gh reads the argument after a value-taking option as that option's value, so
+# a method flag there is a commit text to gh while the guard reads a method.
+# A method flag in any other place, and a value only shaped like one, still merge.
+test_method_flag_as_an_option_value_is_refused() {
+  local case_dir args method n=0
+  for args in '--squash --subject --merge' '--subject --merge -s' '--subject --merge' '-t --merge -s' \
+    '-st --merge' '--body --merge -s' '-b --merge -s' '-F --merge -s' '--body-file --merge -s' \
+    '-A --merge -s' '--author-email --merge -s' '--subject --rebase -s' '--subject --method -s' \
+    '--subject --method=merge -s'; do
+    n=$((n + 1))
+    case_dir=$(make_case "method-as-value-$n")
+    mkdir -p "$case_dir/wt"
+    add_revert_repo "$case_dir" sync
+    read -r -a method <<< "$args"
+    run_revert_merge "$case_dir" -- "${method[@]}"
+    expect_code 1 "$RC" "method-as-value $args: a method flag gh takes as a value must be refused"$'\n'"$(cat "$case_dir/stderr")"
+    assert_grep 'extra merge arguments must not give a merge method flag as the value of another option' \
+      "$case_dir/stderr" "method-as-value $args: the refusal did not name the swallowed method flag"
+    assert_no_grep 'pr merge' "$case_dir/gh.log" "method-as-value $args: gh pr merge ran"
+  done
+
+  for args in '--merge' '--merge --subject=--squash' '--merge --subject -s' '--merge -tb' '--subject notes --merge'; do
+    n=$((n + 1))
+    case_dir=$(make_case "method-not-value-$n")
+    mkdir -p "$case_dir/wt"
+    add_revert_repo "$case_dir" sync
+    read -r -a method <<< "$args"
+    run_revert_merge "$case_dir" -- "${method[@]}"
+    expect_code 0 "$RC" "method-not-value $args: gh and the guard both read a merge commit"$'\n'"$(cat "$case_dir/stderr")"
+    assert_logged_gh_merge "$case_dir" 90 example/repo "${method[@]}"
+  done
+  pass "fm-pr-merge refuses a GitHub merge method flag that gh takes as another option's value"
+}
+
 # A commit list that cannot be read whole refuses a squash rather than
 # passing it unjudged.
 test_unreadable_sync_list_refuses_squash() {
@@ -7717,6 +7751,7 @@ test_merge_that_undoes_landed_work_is_refused
 test_merge_that_keeps_landed_work_verifies_both_sides
 test_upstream_sync_refuses_squash_and_rebase
 test_method_flag_with_a_value_is_refused
+test_method_flag_as_an_option_value_is_refused
 test_unreadable_sync_list_refuses_squash
 test_merged_commit_that_undoes_landed_work_is_reported
 test_unreadable_landed_work_check_refuses
