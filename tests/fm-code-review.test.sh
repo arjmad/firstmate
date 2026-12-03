@@ -698,7 +698,7 @@ SH
     assert_grep "into $(cat "$dir/claude.piece-count") files 0001 to " "$dir/claude.prompt" "review-oversized: the prompt does not name every piece"
     # The prompt names what the reply check refuses, so a reviewer that
     # follows it is never refused without being told why.
-    for rule in 'only its letters and spaces kept' 'joined to the next' 'send_if_failed' 'valid iff' 'a file field with no whitespace' '&#62;'; do
+    for rule in 'only its letters and spaces kept' 'joined to the next' 'send_if_failed' 'valid iff' 'a file field with no whitespace' '&#62;' '&#x3e;' 'written unbroken'; do
       assert_grep "$rule" "$dir/claude.prompt" "review-oversized: the prompt does not say the reply check refuses: $rule"
     done
     assert_grep "$URL" "$dir/claude.prompt" "review-oversized: the prompt lost the pull request URL"
@@ -752,7 +752,8 @@ SH
     "\n**Whole diff read: @KEYS@**\n$block\n\n" \
     "$keys\n\n\`\`\`json\n[{\"file\": \"bin/fm-review-diff.sh\", \"line\": 2, \"summary\": \"gh pr view <n> is \`different\`\", \"failure_scenario\": \"x\"}]\n\`\`\`\n" \
     "$keys\n\`\`\`json\n[]\n\`\`\`\n" \
-    "$keys\n\`\`\`json\n[{\"file\": \"bin/tool.sh\", \"line\": 2, \"summary\": \"The lock is skipped if files remain\", \"failure_scenario\": \"it crashed if fetch fails, and a cache is read if found\"}]\n\`\`\`\n"; do
+    "$keys\n\`\`\`json\n[{\"file\": \"bin/tool.sh\", \"line\": 2, \"summary\": \"The lock is skipped if files remain\", \"failure_scenario\": \"it crashed if fetch fails, and a cache is read if found\"}]\n\`\`\`\n" \
+    "$keys\n\`\`\`json\n[{\"file\": \"bin/tool.sh\", \"line\": 2, \"summary\": \"Pass \`DIF\` different flags on retry.\", \"failure_scenario\": \"x\"}]\n\`\`\`\n"; do
     reply_rc "$limit"
     expect_code 0 "$RC" "review-oversized-reply: a whole read must count: $limit: $ERR"
   done
@@ -805,7 +806,6 @@ finding 1's summary uses the word diff or piece|$keys\n\`\`\`json\n[{\"file\":\"
 finding 1's summary uses the word diff or piece|$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"The \`send_if_failed\` handler retries forever.\",\"failure_scenario\":\"x\"}]\n\`\`\`\n
 finding 1's summary uses the word diff or piece|$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"The token is valid iff it is fresh.\",\"failure_scenario\":\"x\"}]\n\`\`\`\n
 finding 1's file uses the word diff or piece|$keys\n\`\`\`json\n[{\"file\":\"docs/diff format.md\",\"line\":2,\"summary\":\"x\",\"failure_scenario\":\"y\"}]\n\`\`\`\n
-finding 1's summary holds an entity, a link, a footnote or a tag|$keys\n\`\`\`json\n[{\"file\":\"bin/tool.sh\",\"line\":2,\"summary\":\"The tooltip shows \`&#62;\` instead.\",\"failure_scenario\":\"x\"}]\n\`\`\`\n
 CASES
   # Keys that are whole in the wrong shape ask for a rerun, not a split.
   reply_rc "I read it.\n\n$keys\n\n$block\n"
