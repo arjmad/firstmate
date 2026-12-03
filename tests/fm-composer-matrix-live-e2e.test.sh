@@ -116,7 +116,17 @@ check_harness_idle_empty() {  # <name> <launch-cmd...>
     CHECKED=$((CHECKED + 1))
     pass "$name ($version): real idle composer classifies empty"
     check_harness_idle_cursorless "$name" "$version" "$SESSION:$win"
-    if [ "$name" = claude ]; then
+    if [ "$name" = claude-extkeys ]; then
+      case "$(tmux -L "$SOCKET" display-message -p -t "$SESSION:$win" '#{pane_key_mode}' 2>/dev/null)" in
+        Ext*) ;;
+        *)
+          FAILED=1
+          printf 'not ok - claude (%s) on %s: the pane never asked for extended keys, so this leg proves nothing\n' \
+            "$version" "$(tmux -V)" >&2
+          ;;
+      esac
+    fi
+    if [ "$name" = claude ] || [ "$name" = claude-extkeys ]; then
       check_claude_leftover_refused "$version" "$SESSION:$win"
       check_claude_payload_shapes "$version" "$SESSION:$win"
     fi
@@ -163,19 +173,23 @@ check_claude_leftover_refused() {  # <version> <target>
 }
 
 # The wrap and paste shapes the payload proof is narrowed to, typed for real
-# and never submitted: a vendor change to either would refuse every steer of
-# that shape, so it must fail here first.
+# through the submit's own send and never submitted: a vendor change to either
+# would refuse every steer of that shape, so it must fail here first. Under
+# extended keys it also types three lines the old way, with `send-keys -l`,
+# and requires the proof to refuse the glued lines that leaves.
 check_claude_payload_shapes() {  # <version> <target>
-  local version=$1 target=$2 name text content
-  for name in soft-wrap hard-wrap long-line many-lines; do
+  local version=$1 target=$2 name text content key_mode
+  key_mode=$(tmux display-message -p -t "$target" '#{pane_key_mode}' 2>/dev/null) || key_mode=
+  for name in soft-wrap hard-wrap long-line few-lines many-lines; do
     case "$name" in
       soft-wrap) text=$(printf '%0.sword ' $(seq 1 60))end ;;
       hard-wrap) text="read $(printf '%0.sa' $(seq 1 300)) end" ;;
       long-line) text=$(printf '%0.sm' $(seq 1 801)) ;;
+      few-lines) text=$'line 01 some words\nline 02 run this;\nline 03 end' ;;
       many-lines) text=$(printf 'steer line %02d with enough words to be a real instruction\n' $(seq 1 42)) ;;
     esac
-    tmux send-keys -t "$target" -l "$text"
-    if ! fm_composer_await_payload fm_tmux_composer_content "$target" "$text"; then
+    fm_tmux_type_text "$target" "$text" 1
+    if ! fm_composer_await_payload fm_tmux_composer_rows "$target" "$text" kept; then
       content=$(fm_tmux_composer_content "$target") || content='(unreadable)'
       FAILED=1
       printf "not ok - claude (%s): a typed %s payload was not proven, composer '%s'\n" "$version" "$name" "$content" >&2
@@ -183,7 +197,9 @@ check_claude_payload_shapes() {  # <version> <target>
     fi
     content=$(fm_tmux_composer_content "$target") || content='(unreadable)'
     case "$name" in
-      long-line|many-lines) [[ $content == '[Pasted text #'*']' ]] ;;
+      long-line) [[ $content == '[Pasted text #'*']' ]] ;;
+      many-lines) [[ $content == '[Pasted text #'*' +41 lines]' ]] ;;
+      few-lines) [ "$(fm_tmux_composer_rows "$target")" = "$text" ] ;;
       hard-wrap) [[ $content == *'a a'* ]] ;;
       *) [[ $content == *' end' ]] ;;
     esac || {
@@ -191,9 +207,11 @@ check_claude_payload_shapes() {  # <version> <target>
       printf "not ok - claude (%s): a typed %s payload did not render its shape, composer '%s'\n" "$version" "$name" "$content" >&2
       return 0
     }
-    # A composer that lost its first space, or a placeholder for a short text.
+    # A composer that lost its first space, a placeholder for a short text, or
+    # the lines read as one row.
     case "$name" in
       *-wrap) ! fm_composer_payload_shown "$text" "${content/ /}" ;;
+      few-lines) ! fm_composer_payload_shown "$text" "$content" kept ;;  # the rows on one row
       *) ! fm_composer_payload_shown 'git checkout topic' "$content" ;;
     esac || {
       FAILED=1
@@ -206,7 +224,32 @@ check_claude_payload_shapes() {  # <version> <target>
       return 0
     fi
   done
-  pass "claude ($version): soft-wrapped, hard-wrapped and pasted payloads are proven, and prove no other"
+  case "$key_mode" in
+    Ext*)
+      text=$'line 01 some words\nline 02 more words\nline 03 end'
+      tmux send-keys -t "$target" -l "$text"
+      sleep 1
+      content=$(fm_tmux_composer_rows "$target") || content='(unreadable)'
+      if [ "$content" != "$text" ] \
+        && { [ "$content" != "${text//$'\n'/}" ] || fm_composer_payload_shown "$text" "$content" kept; }; then
+        FAILED=1
+        printf "not ok - claude (%s, %s): send-keys -l must glue the lines and the proof must refuse them, composer '%s'\n" \
+          "$version" "$key_mode" "$content" >&2
+        return 0
+      fi
+      fm_composer_clear fm_tmux_send_key fm_tmux_composer_content "$target" "$text" || {
+        FAILED=1
+        printf 'not ok - claude (%s): the shared clear did not empty the typed lines\n' "$version" >&2
+        return 0
+      }
+      if [ "$content" = "$text" ]; then
+        note "claude ($version, $key_mode): $(tmux -V) kept the newlines send-keys -l typed; the glued read is not shown here"
+      else
+        pass "claude ($version, $key_mode): send-keys -l glues typed lines and the proof refuses them"
+      fi
+      ;;
+  esac
+  pass "claude ($version, key mode ${key_mode:-unknown}): soft-wrapped, hard-wrapped, multi-line and pasted payloads are proven, and prove no other"
 }
 
 # The same proven-idle pane read the way every cursorless backend reads it
@@ -256,9 +299,26 @@ check_harness_idle_cursorless() {  # <name> <version> <target>
   fi
 }
 
+# with_extended_keys: run <command> with the private server's extended-keys
+# set to <on|off>, then put the previous value back. Claude asks tmux for
+# extended keys only when the server has them on, and a typed newline is then
+# dropped, so each Claude leg names its mode rather than inheriting the host's
+# tmux config.
+with_extended_keys() {  # <on|off> <command...>
+  local mode=$1 before
+  shift
+  before=$(tmux -L "$SOCKET" show -sv extended-keys 2>/dev/null) || before=off
+  tmux -L "$SOCKET" set -s extended-keys "$mode"
+  tmux -L "$SOCKET" set -s extended-keys-format csi-u 2>/dev/null || true
+  "$@"
+  tmux -L "$SOCKET" set -s extended-keys "$before"
+}
+
 # --- 1. Every installed verified harness must reach a proven-empty composer --
 for h in claude codex opencode pi grok kimi muse; do
-  if command -v "$h" >/dev/null 2>&1; then
+  if [ "$h" = claude ] && command -v claude >/dev/null 2>&1; then
+    with_extended_keys off check_harness_idle_empty claude claude
+  elif command -v "$h" >/dev/null 2>&1; then
     check_harness_idle_empty "$h" "$h"
   else
     note "harness absent, not verified here: $h"
@@ -271,6 +331,13 @@ if command -v claude >/dev/null 2>&1; then
   CMX_REQUIRE_CURSORLESS_EMPTY=1 check_harness_idle_empty claude-named claude -n fm-cmx-named
 else
   note "harness absent, not verified here: claude-named"
+fi
+# The Claude checks again with extended keys on, which the pane must report,
+# so the leg cannot pass without them.
+if command -v claude >/dev/null 2>&1; then
+  with_extended_keys on check_harness_idle_empty claude-extkeys claude
+else
+  note "harness absent, not verified here: claude-extkeys"
 fi
 
 # --- 2. The strict blank-row posture, live ----------------------------------
