@@ -727,14 +727,22 @@ SH
     expect_code 1 "$RC" "review-oversized-$limit: keys that do not make the completion line must not count"
     [ ! -e "$dir/inline.json" ] || fail "review-oversized-$limit: a partial review posted findings"
   done
-  # A run that stops early says the same.
+  # A run that failed, or returned every key with no findings block, says to
+  # run again; only a partial read calls for a split or the captain's word.
   for limit in no-findings stopped; do
     make_oversized "review-oversized-$limit"
     : > "$dir/$limit"
     run_review "$dir" "$URL" --model claude-opus-5-5
     expect_code 1 "$RC" "review-oversized-$limit: the run must fail"
-    assert_contains "$ERR" "Split the pull request, or ask for the captain's explicit word" "review-oversized-$limit: the refusal named no way forward"
+    assert_contains "$ERR" 'run the review again' "review-oversized-$limit: the error did not say to run again"
+    assert_not_contains "$ERR" 'Split the pull request' "review-oversized-$limit: a whole or failed read was called partial"
   done
+  make_oversized review-oversized-partial-no-findings
+  : > "$dir/partial"
+  : > "$dir/no-findings"
+  run_review "$dir" "$URL" --model claude-opus-5-5
+  expect_code 1 "$RC" "review-oversized-partial-no-findings: the run must fail"
+  assert_contains "$ERR" 'Split the pull request' "review-oversized-partial-no-findings: the refusal named no way forward"
 
   # A pull request ref that lags the head would review another diff.
   make_oversized review-oversized-stale-ref

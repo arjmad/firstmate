@@ -648,14 +648,15 @@ code_review_local_target() {
 
 # Says on stderr why a run over a diff read from the clone does not count.
 code_review_local_unread() {
-  [ -n "$CODE_REVIEW_LOCAL_KEYS" ] || return 0
   echo "error: the review did not show that it read the whole diff ($CODE_REVIEW_LOCAL_SIZE), and a partial read never counts as reviewed. Measured 2026-12-03, one session read a 2.5 MB diff whole and left a 3.9 MB one partial; nothing between was measured. Split the pull request, or ask for the captain's explicit word to merge it unreviewed" >&2
 }
 
 # Whether the last `Whole diff read:` line of the review's output is that and
-# then the key of every piece of the diff, in order, and nothing else.
+# then the key of every piece of the diff, in order, and nothing else. A diff
+# GitHub served has no pieces and passes.
 code_review_local_read_whole() {  # <output-file>
   local line want
+  [ -n "$CODE_REVIEW_LOCAL_KEYS" ] || return 0
   want="Whole diff read: $(printf '%s\n' "$CODE_REVIEW_LOCAL_KEYS" | tr '\n' ' ' | sed 's/ *$//')"
   # Markdown around the line is not part of it.
   line=$(grep -F 'Whole diff read:' "$1" | tail -n 1 | tr -d '*`' | tr -s '[:space:]' ' ' | sed 's/^ //; s/[ .]*$//')
@@ -700,8 +701,7 @@ code_review_run() {  # <model>
   [ "$rc" -ne 0 ] || rc=${piped[1]}
   if [ "$rc" -ne 0 ]; then
     rm -f "$findings"
-    echo "error: the headless /code-review exited $rc, so no finding was posted; its output is in $out" >&2
-    code_review_local_unread
+    echo "error: the headless /code-review exited $rc, so no finding was posted; its output is in $out; run the review again" >&2
     return 1
   fi
   # The last fenced json block that parses as an array is the findings list;
@@ -721,10 +721,14 @@ code_review_run() {  # <model>
   if ! jq -e 'type == "array"' "$findings" >/dev/null 2>&1; then
     rm -f "$findings"
     echo "error: the review printed no JSON findings block, so no finding was posted; its output is in $out" >&2
-    code_review_local_unread
+    if code_review_local_read_whole "$out"; then
+      echo "error: run the review again" >&2
+    else
+      code_review_local_unread
+    fi
     return 1
   fi
-  if [ -n "$CODE_REVIEW_LOCAL_KEYS" ] && ! code_review_local_read_whole "$out"; then
+  if ! code_review_local_read_whole "$out"; then
     rm -f "$findings"
     echo "error: the review's reply is missing the key of a piece of the diff, so no finding was posted; its output is in $out" >&2
     code_review_local_unread
