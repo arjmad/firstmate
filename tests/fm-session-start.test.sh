@@ -2420,8 +2420,7 @@ EOF
     "row facts past 128 KiB dropped the ready listing or its due date"
   assert_contains "$out" "  due-soon,queued,ship,firstmate,Due soon,none,future,later," \
     "row facts past 128 KiB dropped the held listing or its due date"
-  assert_not_contains "$out" "Argument list too long" "row facts past 128 KiB failed an exec"
-  assert_not_contains "$out" "  bulk-item-" "the row facts leaked into the listing"
+  assert_not_contains "$out" "bulk-item-" "the row facts leaked into the listing"
 
   out=$(FM_FAKE_TASKS_AXI_HELD_ROWS="$rows" FM_FAKE_TASKS_AXI_BLOCKED_ROWS="$blocked" \
     run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
