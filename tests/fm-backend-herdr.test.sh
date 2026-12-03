@@ -6398,7 +6398,7 @@ test_send_text_submit_multiline_paste_placeholder_submits_the_long_payload() {
   printf '{"result":{"agent":{"agent_status":"idle"}}}\n' > "$resp/2.out"
   printf '{"result":{"agent":{"agent_status":"working"}}}\n' > "$resp/4.out"
   herdr_submit_claude_prefix "$resp" "$text"
-  printf '  \xe2\x9d\xaf [Pasted text #4 +40 lines]\n' > "$resp/4.out"
+  printf '  \xe2\x9d\xaf [Pasted text #4 +41 lines]\n' > "$resp/4.out"
   printf '  \xe2\x9d\xaf\n' | tee "$resp/8.out" > "$resp/9.out"
   fb=$(make_herdr_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 \

@@ -2058,6 +2058,32 @@ ok - live Herdr submit confirm: Claude Code (2.1.332 (Claude Code)) on herdr 0.9
 ok - claude (2.1.332 (Claude Code)): the tmux submit refuses a leftover draft untouched and the shared clear empties it
 ```
 
+### Claude payload wrap and paste shapes
+
+Measured 2026-12-03 on Linux (Omarchy) against Claude Code 2.1.333 on tmux 3.7c (42, 80 and 130 columns) and Herdr 0.9.5 (80 and 120 columns), each in an isolated lab, with every payload typed through the adapter's own literal send and none submitted.
+tmux ran with its default config, and at 80 columns also with `extended-keys on` (`extended-keys-format csi-u`).
+Most runs used a throwaway Claude config with no login; a signed-in Claude gave the same reads.
+The composer content read was recorded for 626 typed payloads; the 585 that the whitespace-blind matcher accepted are the 585 the current one accepts, under UTF-8 and under `LC_ALL=C`.
+
+| Typed | Composer read |
+| --- | --- |
+| words past the row width | broken at a space; the read shows one space there |
+| one word past the row width | broken inside the word; the read shows a space the payload does not have |
+| a run of spaces, leading or trailing spaces, a newline | one space, nothing, a new row |
+| emoji, CJK, accented text, U+2063 | the same text with every space kept; U+2063 not shown |
+| a tab | not shown: `alpha<tab>beta` reads `alphabeta` |
+| newlines, tmux with `extended-keys on` | not inserted: `line 01 some words<newline>line 02` reads `line 01 some wordsline 02` |
+| up to 800 UTF-16 units in up to 8 lines | literal |
+| 801 to 5000 UTF-16 units on one line, or 500 two-unit emoji | `[Pasted text #N]` |
+| 42 lines of 2393 characters, the same with one trailing newline, with CRLF line ends, 90 lines | `[Pasted text #N +41 lines]`, `+42 lines`, `+41 lines`, `+89 lines` |
+| 42 lines, 90 lines, tmux with `extended-keys on` | `[Pasted text #N]`, `[Pasted text #N][Pasted text #N+1]` |
+| 42 lines after two leading newlines, in one of two tmux runs | `[Pasted text #N +37 lines]` followed by a literal remainder, which is refused |
+
+Claude 2.1.333 also collapses a bracketed paste of more than two line breaks whatever its length, so a placeholder with lines has no length bound.
+A run of placeholders is accepted when its lines add up to the payload's line breaks, or to none, and each placeholder without lines has more than 800 bytes to stand for.
+
+Live guard: `FM_COMPOSER_MATRIX_LIVE=1 tests/fm-composer-matrix-live-e2e.test.sh` (`check_claude_payload_shapes`, no tokens).
+
 ### Claude exit behind the slash-command popup
 
 Measured 2026-09-26 against Herdr 0.9.0 and Claude Code 2.1.283 in an isolated `fm-lab-` session.

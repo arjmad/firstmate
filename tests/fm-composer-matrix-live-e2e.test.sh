@@ -116,7 +116,10 @@ check_harness_idle_empty() {  # <name> <launch-cmd...>
     CHECKED=$((CHECKED + 1))
     pass "$name ($version): real idle composer classifies empty"
     check_harness_idle_cursorless "$name" "$version" "$SESSION:$win"
-    [ "$name" != claude ] || check_claude_leftover_refused "$version" "$SESSION:$win"
+    if [ "$name" = claude ]; then
+      check_claude_leftover_refused "$version" "$SESSION:$win"
+      check_claude_payload_shapes "$version" "$SESSION:$win"
+    fi
   fi
   tmux -L "$SOCKET" kill-window -t "$SESSION:$win" 2>/dev/null || true
 }
@@ -157,6 +160,48 @@ check_claude_leftover_refused() {  # <version> <target>
     return 0
   fi
   pass "claude ($version): the tmux submit refuses a leftover draft untouched and the shared clear empties it"
+}
+
+# The wrap and paste shapes the payload proof is narrowed to, typed for real
+# and never submitted: a vendor change to either would refuse every steer of
+# that shape, so it must fail here first.
+check_claude_payload_shapes() {  # <version> <target>
+  local version=$1 target=$2 name text content
+  for name in soft-wrap hard-wrap long-line many-lines; do
+    case "$name" in
+      soft-wrap) text=$(printf '%0.sword ' $(seq 1 60))end ;;
+      hard-wrap) text="read $(printf '%0.sa' $(seq 1 300)) end" ;;
+      long-line) text=$(printf '%0.sm' $(seq 1 801)) ;;
+      many-lines) text=$(printf 'steer line %02d with enough words to be a real instruction\n' $(seq 1 42)) ;;
+    esac
+    tmux send-keys -t "$target" -l "$text"
+    if ! fm_composer_await_payload fm_tmux_composer_content "$target" "$text"; then
+      content=$(fm_tmux_composer_content "$target") || content='(unreadable)'
+      FAILED=1
+      printf "not ok - claude (%s): a typed %s payload was not proven, composer '%s'\n" "$version" "$name" "$content" >&2
+      return 0
+    fi
+    content=$(fm_tmux_composer_content "$target") || content='(unreadable)'
+    case "$name" in
+      long-line|many-lines) [[ $content == '[Pasted text #'*']' ]] ;;
+      *) [[ $content == *' '*' end' ]] ;;
+    esac || {
+      FAILED=1
+      printf "not ok - claude (%s): a typed %s payload did not render its shape, composer '%s'\n" "$version" "$name" "$content" >&2
+      return 0
+    }
+    if fm_composer_payload_shown 'git checkout topic' "$content"; then
+      FAILED=1
+      printf "not ok - claude (%s): a %s composer proved another payload, '%s'\n" "$version" "$name" "$content" >&2
+      return 0
+    fi
+    if ! fm_composer_clear fm_tmux_send_key fm_tmux_composer_content "$target" "$text"; then
+      FAILED=1
+      printf 'not ok - claude (%s): the shared clear did not empty a %s payload\n' "$version" "$name" >&2
+      return 0
+    fi
+  done
+  pass "claude ($version): soft-wrapped, hard-wrapped and pasted payloads are proven, and prove no other"
 }
 
 # The same proven-idle pane read the way every cursorless backend reads it
