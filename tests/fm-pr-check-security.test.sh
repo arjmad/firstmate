@@ -5740,7 +5740,7 @@ test_device_rerecord_serializes_direct_rearm() {
 }
 
 test_device_rerecord_serializes_rerecord() {
-  local dir state original rc watcher_pid i
+  local dir state original rc watcher_pid deadline
   dir=$(make_case device-rerecord-serialized-rerecord)
   state="$dir/home/state"
   write_poll_meta "$state" task-a https://github.com/o/r/pull/1
@@ -5768,8 +5768,11 @@ SH
     FM_TEST_GH_LOG="$dir/gh.log" FM_TEST_GH_STATE=OPEN \
     run_watcher_bounded "$dir/home" "$dir/fakebin" > "$dir/watch.out" 2> "$dir/watch.err" &
   watcher_pid=$!
-  for i in $(seq 1 100); do
-    [ -d "$state/.control-task-a.lock" ] && break
+  # Watcher startup slows with host load, so this cap is generous; it stays well
+  # under run_watcher_bounded's own bound, which must still cover the release.
+  deadline=$((SECONDS + 30))
+  until [ -d "$state/.control-task-a.lock" ] || [ "$SECONDS" -ge "$deadline" ]; do
+    process_is_live_non_zombie "$watcher_pid" || break
     sleep 0.02
   done
   [ -d "$state/.control-task-a.lock" ] || fail "watcher did not reach its device re-record"
