@@ -23,6 +23,8 @@
 #
 # Merge method on GitHub defaults to --squash when the caller passes none of
 # --squash, --merge, --rebase, or --method after the optional -- separator.
+# On GitHub a method flag with a value, such as --merge=false or -m=false, is
+# refused.
 # With the opt-in config/pr-squash-summary presence flag, a GitHub squash merge
 # whose caller passed no subject or body takes the PR title and the body's
 # "## What Changed" section as its commit text; github_add_squash_summary owns it.
@@ -934,8 +936,26 @@ reject_protected_forge_args() {
   done
 }
 
+# A GitHub merge method flag carrying a value, long (--merge=false) or ending a
+# short-option cluster (-sm=false). gh honors the value, so one could undo the
+# bare flag caller_merge_method reads and squash past the sync gate. gh's
+# value-taking short options (t, b, F, A, R) end the cluster.
+reject_method_flag_values() {
+  local arg short='^-[^-tbFAR=]*[msr]='
+  [ "$PROVIDER" = github ] || return 0
+  for arg in "$@"; do
+    case "$arg" in
+      --squash=*|--merge=*|--rebase=*) ;;
+      *) [[ $arg =~ $short ]] || continue ;;
+    esac
+    echo "error: extra merge arguments must name the merge method as --squash, --merge, or --rebase, without a value" >&2
+    return 1
+  done
+}
+
 reject_repo_overrides "$@" || exit 1
 reject_head_overrides "$@" || exit 1
+reject_method_flag_values "$@" || exit 1
 reject_protected_forge_args "$@" || exit 1
 
 FM_PR_GITHUB_AUTO_REQUESTED=false
