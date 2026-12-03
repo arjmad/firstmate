@@ -315,6 +315,16 @@ CHECK_OUT=$(HOME="$LATER_HOME" "$LIVE_LAB" check "$C" 2>&1)
 expect_code 0 "$?" "the Claude lab is ready again after every restore, even from a shell with another HOME: $CHECK_OUT"
 pass "treehouse fails when a pool lands in the recorded pool storage"
 
+# say: tmux reads an argument that ends in `;` as a command separator, so the
+# typed text must still arrive with its `;`, then Enter submits the line.
+lab_tmux "$C" new-window -d -t firstmate: -n say-rec -c "$C" "exec cat > '$C/said'"
+out=$("$LIVE_LAB" say "$C" --window say-rec 'run this;' 2>&1)
+expect_code 0 "$?" "say types into a lab window: $out"
+for _ in $(seq 50); do [ -s "$C/said" ] && break; sleep 0.1; done
+assert_equals "run this;" "$(cat "$C/said" 2>/dev/null)" "say types a trailing ; and submits the line"
+lab_tmux "$C" kill-window -t firstmate:=say-rec
+pass "say keeps a trailing ; in the text it types"
+
 # ---- Pi lab: extensions and the session-only trust store -------------------
 
 P=$(make_lab p pi)
