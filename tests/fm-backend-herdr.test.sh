@@ -444,6 +444,18 @@ test_workspace_label_different_secondmates_get_different_labels() {
   pass "fm_backend_herdr_workspace_label: two different secondmate homes get two different, non-colliding labels"
 }
 
+test_forget_inherited_pane_drops_an_inherited_secondmate_home() {
+  local home out
+  home="$TMP_ROOT/inherited-secondmate-home"; mkdir -p "$home"
+  printf 'secondmate\n' > "$home/.fm-secondmate-home"
+  # A real-Herdr suite launched from a secondmate's agent pane inherits that
+  # home's FM_HOME; after the helper, its primary container must still be the
+  # primary home's 'firstmate' workspace.
+  out=$( FM_HOME="$home" bash -c '. "$0/tests/herdr-test-safety.sh"; herdr_forget_inherited_pane; . "$0/bin/backends/herdr.sh"; fm_backend_herdr_workspace_label' "$ROOT" )
+  [ "$out" = "firstmate" ] || fail "herdr_forget_inherited_pane should drop an inherited secondmate FM_HOME, so the suite's primary label is 'firstmate', got '$out'"
+  pass "herdr_forget_inherited_pane: an inherited secondmate FM_HOME does not relabel a real-Herdr suite's primary workspace"
+}
+
 # --- fm_backend_herdr_cli: session targeting (2026-07-02 incident fix) -------
 
 test_cli_helper_sets_env_and_appends_trailing_session_flag() {
@@ -7142,6 +7154,7 @@ test_workspace_label_secondmate_home_uses_marker_id
 test_workspace_label_secondmate_marker_trims_whitespace
 test_workspace_label_empty_marker_falls_back_to_primary
 test_workspace_label_different_secondmates_get_different_labels
+test_forget_inherited_pane_drops_an_inherited_secondmate_home
 test_cli_helper_sets_env_and_appends_trailing_session_flag
 test_agent_state_bypasses_a_stale_client_shadowing_a_compatible_one
 test_recovery_grade_read_widens_only_at_its_own_boundary
