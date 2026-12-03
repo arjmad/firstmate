@@ -617,10 +617,10 @@ test_review_fails_closed() {
 
 # A review run keeps its scratch, the reviewer's own included, in one directory
 # it removes when it ends: a run that succeeds, fails, or is stopped by a
-# signal leaves nothing under the caller's TMPDIR and removes nothing it did
-# not make there. The fake reviewer writes a scratch file where its TMPDIR
-# points, as a reviewer's shell commands do, and the prompt names that
-# directory.
+# signal leaves nothing under the caller's TMPDIR or a ship worker's GOTMPDIR
+# and removes nothing it did not make there. The fake reviewer writes a scratch
+# file where its TMPDIR and GOTMPDIR point, as a reviewer's shell commands and
+# a go build do, and the prompt names that directory.
 # shellcheck disable=SC2016  # the backticks are Markdown fences, not expansion
 test_review_leaves_no_scratch() {
   local dir case pid left sig
@@ -631,7 +631,8 @@ test_review_leaves_no_scratch() {
 #!/usr/bin/env bash
 printf '%s\n' "$@" > "$FM_TEST_DIR/claude.log"
 printf '%s\n' "$TMPDIR" > "$FM_TEST_DIR/claude.tmpdir"
-mktemp "${TMPDIR:-/tmp}/reviewer-scratch.XXXXXX" > /dev/null
+mktemp "${TMPDIR:-/tmp}/reviewer-scratch.XXXXXX" > /dev/null || exit 9
+mktemp "${GOTMPDIR:-/tmp}/go-build.XXXXXX" > /dev/null || exit 9
 cat "$FM_TEST_DIR/claude-out"
 exit "$(cat "$FM_TEST_DIR/claude-rc" 2>/dev/null || echo 0)"
 SH
@@ -639,7 +640,8 @@ SH
     [ "$case" != fails ] || printf '3\n' > "$dir/claude-rc"
     [ "$case" != no-block ] || printf 'I could not finish the review.\n' > "$dir/claude-out"
     printf 'keep\n' > "$dir/tmp/caller-file"
-    run_review "$dir" "$URL" --model claude-opus-5-5
+    mkdir -p "$dir/gotmp"
+    GOTMPDIR="$dir/gotmp" run_review "$dir" "$URL" --model claude-opus-5-5
     if [ "$case" = ok ]; then
       expect_code 0 "$RC" "review-scratch-$case: the review should succeed: $ERR"
     else
@@ -648,17 +650,21 @@ SH
     left=$(find "$dir/tmp" -mindepth 1 -maxdepth 1 ! -name caller-file)
     [ -z "$left" ] || fail "review-scratch-$case: the run left scratch under its caller's TMPDIR: $left"
     [ "$(cat "$dir/tmp/caller-file" 2>/dev/null)" = keep ] || fail "review-scratch-$case: the run removed a file it did not make"
+    [ -z "$(find "$dir/gotmp" -mindepth 1)" ] || fail "review-scratch-$case: the reviewer's go build scratch landed in the caller's GOTMPDIR: $(find "$dir/gotmp" -mindepth 1)"
     assert_contains "$(sed -n 6p "$dir/claude.log")" "$(cat "$dir/claude.tmpdir")" \
       "review-scratch-$case: the prompt does not name the reviewer's TMPDIR"
   done
   # Stopped by a signal while the reviewer runs: the run's process group gets
   # it, as a closed terminal, a Ctrl-C, or a shell tool's time limit sends it.
+  # The reviewer still writes scratch as it shuts down, so the run removes its
+  # directory only once the reviewer has exited.
   for sig in HUP INT TERM; do
   dir=$(make_case "review-scratch-$sig" bin/tool.sh)
   make_claude "$dir"
   cat > "$dir/fakebin/claude" <<'SH'
 #!/usr/bin/env bash
-mktemp "${TMPDIR:-/tmp}/reviewer-scratch.XXXXXX" > /dev/null
+trap 'sleep 1; mkdir -p "$TMPDIR" && : > "$TMPDIR/shutdown"; : > "$FM_TEST_DIR/claude.done"; exit 1' HUP INT TERM
+mktemp "${TMPDIR:-/tmp}/reviewer-scratch.XXXXXX" > /dev/null || exit 9
 : > "$FM_TEST_DIR/claude.started"
 sleep 30
 SH
@@ -677,6 +683,11 @@ SH
   [ -e "$dir/claude.started" ] || { kill -- -"$pid" 2>/dev/null; fail "review-scratch-$sig: the reviewer never started: $(cat "$dir/err")"; }
   kill -"$sig" -- -"$pid"
   wait "$pid" 2>/dev/null || true
+  for _ in $(seq 1 50); do
+    [ ! -e "$dir/claude.done" ] || break
+    sleep 0.1
+  done
+  [ -e "$dir/claude.done" ] || fail "review-scratch-$sig: the reviewer did not finish shutting down"
   left=$(find "$dir/tmp" -mindepth 1 -maxdepth 1 ! -name caller-file)
   [ -z "$left" ] || fail "review-scratch-$sig: a run stopped by $sig left scratch under its caller's TMPDIR: $left"
   [ "$(cat "$dir/tmp/caller-file" 2>/dev/null)" = keep ] || fail "review-scratch-$sig: the run removed a file it did not make"

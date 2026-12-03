@@ -154,7 +154,7 @@
 #       reviewer's own scratch included, lives in one fm-code-review-run.*
 #       directory under the caller's TMPDIR, which the run removes when it
 #       exits, fails, or is stopped by HUP, INT or TERM; the reviewer gets a
-#       TMPDIR inside it, and the prompt names that directory.
+#       TMPDIR and GOTMPDIR inside it, and the prompt names that directory.
 #   fm-code-review.sh args <pr-url>
 #       Prints, on one line, the arguments a hand-run /code-review takes for
 #       the pull request: `medium --comment <pr-url>` and then the merge-gate
@@ -776,14 +776,17 @@ code_review_clone_git() {
 
 CODE_REVIEW_RUN=
 # Makes the one directory a review run writes in and removes it when the run
-# exits, failure and HUP, INT or TERM included; a SIGKILL leaves it. TMPDIR
-# points there for the rest of the run, so every temporary file and the clone
-# land inside it, and the reviewer gets its own TMPDIR at tmp/ within it.
+# exits, failure and HUP, INT or TERM included; a SIGKILL leaves it. Each of
+# those signals is trapped, so bash removes the directory only once the
+# reviewer it waits on has exited and can write no more. TMPDIR points there
+# for the rest of the run, so every temporary file and the clone land inside
+# it, and the reviewer gets its own TMPDIR and GOTMPDIR at tmp/ within it.
 code_review_run_dir() {
   local dir
   dir=$(mktemp -d "${TMPDIR:-/tmp}/fm-code-review-run.XXXXXX") || return 1
   CODE_REVIEW_RUN=$dir
   trap 'rm -rf "$CODE_REVIEW_RUN"' EXIT
+  trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
   mkdir "$dir/tmp" || return 1
@@ -816,7 +819,7 @@ code_review_run() {  # <model>
   # primary-home test its hooks use, so no hook may run in the review session;
   # the clone's CLAUDE.md and other project settings still load, as they did
   # when the review ran in the caller's checkout.
-  (cd "$CODE_REVIEW_CHECKOUT" && code_review_drop_repo_env && TMPDIR=$CODE_REVIEW_RUN/tmp exec claude -p --settings '{"disableAllHooks":true}' --model "$model" "/code-review medium $CODE_REVIEW_TARGET $tail Scratch: your TMPDIR is $CODE_REVIEW_RUN/tmp, which this run removes when it ends; put any temporary file or directory you make there, never anywhere else under /tmp.") \
+  (cd "$CODE_REVIEW_CHECKOUT" && code_review_drop_repo_env && TMPDIR=$CODE_REVIEW_RUN/tmp GOTMPDIR=$CODE_REVIEW_RUN/tmp exec claude -p --settings '{"disableAllHooks":true}' --model "$model" "/code-review medium $CODE_REVIEW_TARGET $tail Scratch: your TMPDIR is $CODE_REVIEW_RUN/tmp, which this run removes when it ends; put any temporary file or directory you make there, never anywhere else under /tmp.") \
     < /dev/null | tee "$out"
   piped=("${PIPESTATUS[@]}")
   set -e
