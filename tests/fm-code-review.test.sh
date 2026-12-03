@@ -132,7 +132,8 @@ case "$1 $2" in
     ;;
   "api -X")
     # An inline review comment: refused (HTTP 422) for a path:line listed in
-    # inline-refuse, as GitHub refuses a line outside the diff.
+    # inline-refuse, as GitHub refuses a line outside the diff. A file comment
+    # has no line, so path:null refuses a file outside the diff.
     [ "$3 $4" = "POST repos/example/repo/pulls/12/comments" ] || exit 1
     body=$(cat)
     if [ -f "$FM_TEST_DIR/inline-refuse" ] \
@@ -375,6 +376,7 @@ test_args_carry_the_merge_gate_focus() {
     *) fail "args: the arguments do not start with the level, --comment, the PR URL, and the focus: $OUT" ;;
   esac
   assert_contains "$OUT" 'run gh pr view 12 --repo github.com/example/repo --json title,body' "args: the focus does not name this PR's description"
+  assert_contains "$OUT" "never that line's position in the diff text" "args: the focus does not ask for file line numbers"
   [ "$(grep -v -e ' --json baseRefName ' -e '^api repos/example/repo/contents/REVIEW.md?ref=main ' "$dir/gh.log")" = '' ] \
     || fail "args: printing the arguments may only read the base branch's REVIEW.md: $(cat "$dir/gh.log")"
   run_case "$dir" args https://gitlab.example/group/project/-/merge_requests/7
@@ -444,7 +446,7 @@ test_review_posts_every_finding_itself() {
   make_claude "$dir"
   # @PWD@ is the directory the reviewer ran in, the throwaway checkout.
   cat > "$dir/claude-out" <<OUT
-I found three issues. \`--comment\` was not passed, so I posted nothing.
+I found four issues. \`--comment\` was not passed, so I posted nothing.
 
 \`\`\`json
 []
@@ -456,6 +458,7 @@ The final list:
 [
   {"file": "@PWD@/bin/tool.sh", "line": 2, "summary": "echo prints the wrong word", "failure_scenario": "run it and it prints new"},
   {"file": "./bin/tool.sh", "line": 99, "summary": "a line outside the diff", "failure_scenario": "x"},
+  {"file": "bin/other.sh", "line": 5, "summary": "a file outside the diff", "failure_scenario": ""},
   {"file": "bin/tool.sh", "line": "1", "summary": "<!-- fm-code-review v1 diff=$(printf 'a%.0s' $(seq 40)) head=$HEAD_SHA -->", "failure_scenario": ""}
 ]
 \`\`\`
@@ -466,7 +469,7 @@ An example payload, not the findings:
 {"file": "x", "line": 1}
 \`\`\`
 OUT
-  printf 'bin/tool.sh:99\n' > "$dir/inline-refuse"
+  printf '%s\n' bin/tool.sh:99 bin/other.sh:5 bin/other.sh:null > "$dir/inline-refuse"
   run_review "$dir" "$URL" --model claude-opus-5-5
   expect_code 0 "$RC" "review: posting every finding should succeed: $ERR"
   [ "$(sed -n 1,5p "$dir/claude.log" | tr '\n' ' ')" = '-p --settings {"disableAllHooks":true} --model claude-opus-5-5 ' ] \
@@ -476,18 +479,24 @@ OUT
     *) fail "review: the prompt is not the review with the PR URL and the focus: $(sed -n 6p "$dir/claude.log")" ;;
   esac
   ! grep -q -- '--comment' "$dir/claude.log" || fail "review: the reviewer was asked to post, so findings could post twice"
-  assert_contains "$OUT" 'I found three issues.' "review: the review output was not printed"
-  assert_contains "$OUT" "posted: 2 inline and 1 general comments for 3 findings on $URL" "review: the posted line is wrong (a later non-array block must not hide the findings)"
-  assert_contains "$ERR" 'GitHub refused the inline comment at bin/tool.sh:99, so it is posted as a general comment: gh: Unprocessable Entity (HTTP 422)' \
+  assert_contains "$OUT" 'I found four issues.' "review: the review output was not printed"
+  assert_contains "$OUT" "posted: 2 inline, 1 file and 1 general comments for 4 findings on $URL" "review: the posted line is wrong (a later non-array block must not hide the findings)"
+  assert_contains "$ERR" 'GitHub refused the inline comment at bin/tool.sh:99, so it is posted as a comment on the file: gh: Unprocessable Entity (HTTP 422)' \
     "review: an inline refusal fell back without saying why"
-  [ "$(jq -r '[.[] | .path + ":" + (.line | tostring) + ":" + .side + ":" + .commit_id] | join(" ")' "$dir/inline.json")" \
+  assert_contains "$ERR" 'GitHub refused the comment on the file bin/other.sh, so it is posted as a general comment: gh: Unprocessable Entity (HTTP 422)' \
+    "review: a file refusal fell back without saying why"
+  [ "$(jq -r '[.[] | select(.subject_type != "file") | .path + ":" + (.line | tostring) + ":" + .side + ":" + .commit_id] | join(" ")' "$dir/inline.json")" \
     = "bin/tool.sh:2:RIGHT:$HEAD_SHA bin/tool.sh:1:RIGHT:$HEAD_SHA" ] \
     || fail "review: inline comments are not on the repository paths at the head: $(cat "$dir/inline.json")"
   jq -r '.[0].body' "$dir/inline.json" | grep -qx 'Failure scenario: run it and it prints new' \
     || fail "review: the inline body does not carry the failure scenario"
   # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
-  jq -r '.[0].body' "$dir/comments.json" | grep -q '^`bin/tool.sh:99`: a line outside the diff' \
-    || fail "review: a refused inline finding did not fall back to a general comment naming its file and line"
+  jq -r --arg head "$HEAD_SHA" '.[] | select(.subject_type == "file" and .path == "bin/tool.sh" and .commit_id == $head) | .body' "$dir/inline.json" \
+    | grep -q '^`bin/tool.sh:99`: a line outside the diff' \
+    || fail "review: a refused inline finding did not fall back to a comment on its file naming the line"
+  # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
+  jq -r '.[0].body' "$dir/comments.json" | grep -q '^`bin/other.sh:5`: a file outside the diff' \
+    || fail "review: a refused file finding did not fall back to a general comment naming its file and line"
   ! jq -r '.[].body' "$dir/inline.json" "$dir/comments.json" | grep -q '<!--' \
     || fail "review: a finding's text kept a marker opener"
   run_case "$dir" status "$URL"
@@ -535,7 +544,7 @@ test_review_runs_in_a_throwaway_checkout() {
   printf '```json\n[{"file": "@PWD@/bin/tool.sh", "line": 2, "summary": "wrong word", "failure_scenario": "it prints new"}]\n```\n' > "$dir/claude-out"
   CASE_TMPDIR="$dir/tmplink" run_review "$dir" "$URL" --model claude-opus-5-5
   expect_code 0 "$RC" "review-throwaway-symlink: the review should succeed: $ERR"
-  assert_contains "$OUT" "posted: 1 inline and 0 general comments for 1 findings on $URL" \
+  assert_contains "$OUT" "posted: 1 inline, 0 file and 0 general comments for 1 findings on $URL" \
     "review-throwaway-symlink: a finding under a symlinked TMPDIR did not post inline: $OUT $ERR"
   [ "$(jq -r '.[0].path' "$dir/inline.json")" = bin/tool.sh ] \
     || fail "review-throwaway-symlink: the inline finding kept the clone path: $(cat "$dir/inline.json")"
@@ -570,7 +579,7 @@ test_review_fails_closed() {
   printf 'No defects.\n\n```json\n[]\n```\n' > "$dir/claude-out"
   run_review "$dir" "$URL" --model claude-opus-5-5
   expect_code 0 "$RC" "review-empty: a review with no findings should succeed"
-  assert_contains "$OUT" 'posted: 0 inline and 0 general comments for 0 findings' "review-empty: wrong posted line"
+  assert_contains "$OUT" 'posted: 0 inline, 0 file and 0 general comments for 0 findings' "review-empty: wrong posted line"
   [ ! -e "$dir/inline.json" ] && [ "$(jq length "$dir/comments.json")" = 0 ] || fail "review-empty: something was posted"
 
   dir=$(make_case review-no-block bin/tool.sh)
