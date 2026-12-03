@@ -2159,6 +2159,54 @@ test_payload_proof_accepts_only_a_placeholder_the_payload_can_produce() {
   pass "payload proof: a paste placeholder proves only a payload that can produce it"
 }
 
+# A tmux Claude submit types a multi-line payload as one bracketed paste, which
+# keeps every line break in both `extended-keys` settings (recorded from Claude
+# Code 2.1.333 on tmux 3.7c), so its proof runs with newlines `kept`: a line
+# break must show as a row break, and a multi-line placeholder must count every
+# one. The same reads stay accepted by the default proof Herdr still uses.
+test_payload_proof_with_kept_newlines_refuses_glued_lines() {
+  local text shown multi
+  while IFS='|' read -r text shown; do
+    printf -v text '%b' "$text"
+    fm_composer_payload_shown "$text" "$shown" kept || fail "kept: '$text' shown as '$shown' must prove it"
+  done <<'EOF'
+first line\nsecond line|first line second line
+line 01 some words\nline 02 more words\nline 03 end|line 01 some words line 02 more words line 03 end
+steer with newline\n|steer with newline
+list:\n  - one\n    - two|list: - one - two
+run this;\nthen that;|run this; then that;
+crlf one\r\ncrlf two|crlf one crlf two
+git checkout topic|git checkout topic
+alpha\tbeta|alphabeta
+EOF
+  while IFS='|' read -r text shown; do
+    printf -v text '%b' "$text"
+    ! fm_composer_payload_shown "$text" "$shown" kept || fail "kept: '$shown' must not prove '$text'"
+    fm_composer_payload_shown "$text" "$shown" || fail "default: '$shown' still proves '$text'"
+  done <<'EOF'
+first line\nsecond line|first linesecond line
+line 01 some words\nline 02 more words|line 01 some wordsline 02 more words
+steer line 01 words\nsteer line 02 words\nsteer line 03 words|steer line 01 wordssteer line 02 wordssteer line 03 words
+EOF
+  multi=$(printf 'steer line %02d with enough words to be a real instruction\n' $(seq 1 42))
+  fm_composer_payload_shown "$multi" '[Pasted text #1 +41 lines]' kept || fail "kept: a placeholder counting every line break proves it"
+  fm_composer_payload_shown "$multi" '[Pasted text #1 +20 lines][Pasted text #2 +21 lines]' kept \
+    || fail "kept: split placeholders adding up to the line breaks prove it"
+  ! fm_composer_payload_shown "$multi" '[Pasted text #1]' kept || fail "kept: a placeholder that lost every line break is glued"
+  ! fm_composer_payload_shown "$multi" '[Pasted text #1][Pasted text #2]' kept || fail "kept: placeholders that lost every line break are glued"
+  fm_composer_payload_shown "$multi" '[Pasted text #1]' || fail "default: a placeholder that lost every line break still proves it"
+  FM_TEST_HELD='first linesecond line'
+  ! FM_COMPOSER_PROOF_POLLS=1 fm_composer_await_payload fm_test_held_content win $'first line\nsecond line' kept \
+    || fail "kept: the awaited proof must refuse a glued composer"
+  [ "$(fm_composer_claude_after_enter fm_test_held_content win $'first line\nsecond line' kept)" = unknown ] \
+    || fail "kept: a glued composer after Enter is not the held payload, so no Enter retry"
+  FM_TEST_HELD='first line second line'
+  FM_COMPOSER_PROOF_POLLS=1 fm_composer_await_payload fm_test_held_content win $'first line\nsecond line' kept \
+    || fail "kept: the awaited proof must accept the separate lines"
+  unset FM_TEST_HELD
+  pass "payload proof with kept newlines: a glued line or a placeholder without its lines is refused"
+}
+
 # After Enter the same matcher decides whether to press it again, so a held
 # wrapped payload and a held placeholder must still read pending.
 fm_test_held_content() { printf '%s' "$FM_TEST_HELD"; }
@@ -2208,6 +2256,7 @@ test_clear_presses_again_for_a_block_that_lands_after_a_blank_read() {
 test_payload_proof_survives_a_failed_read
 test_payload_proof_reads_wraps_but_not_a_missing_space
 test_payload_proof_accepts_only_a_placeholder_the_payload_can_produce
+test_payload_proof_with_kept_newlines_refuses_glued_lines
 test_held_wrap_and_placeholder_stay_pending_after_enter
 test_clear_presses_again_for_a_block_that_lands_after_a_blank_read
 test_background_exit_picker_stays_pending_and_blocks_retry
