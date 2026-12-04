@@ -27,7 +27,7 @@
 #   - id `helm-q-<12 hex of the question text's sha256>`, so asking the same
 #     question again while its call is open (after another hook refused the
 #     picker, or he cancelled it) re-holds that row instead of minting a
-#     second; when that id names a closed row, the first of `-2` to `-9` that
+#     second; when that id names a closed row, the first of `-2` to `-99` that
 #     is absent or still open is used;
 #   - kind `reversible`, its title the picker's header and question, its ask
 #     the question (cut to the hold's 200-byte ask), and its reason the whole
@@ -49,7 +49,9 @@
 # .claude/settings.json). Claude runs it when the captain submits answers,
 # and not when he cancels with Escape, so a cancelled picker's call stays open
 # on Launchpad. For each question `open` recorded, it feeds
-# `<row>\t<answer>\t<answer>` (a trailing "(Recommended)" dropped) to
+# `<row>\t<answer>\t<answer>` (a trailing "(Recommended)" dropped; a label
+# that is exactly the intake's reserved `later` or `reconcile` is recorded as
+# "<label> (picked in the helm picker)") to
 # `fm-captain-hold.sh answers --source "the helm picker"`. It then prints one
 # Claude PostToolUse object whose additionalContext tells main:
 #   - which calls the picker's answers closed, so it records none again;
@@ -120,7 +122,7 @@ row_for() {  # <question-text>
   local base hash id n=1 rc
   hash=$(sha256_text "$1") || return 1
   base="helm-q-${hash:0:12}"
-  while [ "$n" -le 9 ]; do
+  while [ "$n" -le 99 ]; do
     id=$base
     [ "$n" -eq 1 ] || id="$base-$n"
     rc=0
@@ -211,7 +213,7 @@ recorded_answer() {  # <row>
 }
 
 command_answered() {
-  local payload tool_id record response i row text answer out rc source said
+  local payload tool_id record response i row text answer words out rc source said
   local closed='' notes=''
   payload=$(cat 2>/dev/null || true)
   [ -n "$payload" ] || exit 0
@@ -236,8 +238,13 @@ command_answered() {
       notes="$notes The picker gave no answer for held call $row (\"$text\"), so it stays open for him on Launchpad."
       continue
     fi
+    # The intake reserves the exact words `later` and `reconcile`; a picker
+    # label that is one of them is still his pick, so it keeps the label and
+    # records the answer with where it was picked.
+    words=$answer
+    case "$answer" in later|reconcile) words="$answer (picked in the helm picker)" ;; esac
     rc=0
-    out=$(printf '%s\t%s\t%s\n' "$row" "$answer" "$answer" | "$HOLD" answers --source "$SOURCE" 2>&1) || rc=$?
+    out=$(printf '%s\t%s\t%s\n' "$row" "$words" "$answer" | "$HOLD" answers --source "$SOURCE" 2>&1) || rc=$?
     if [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -qxF "closed: $row"; then
       closed="${closed:+$closed, }$row"
       continue

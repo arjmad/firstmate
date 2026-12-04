@@ -150,6 +150,15 @@ test_answering_the_picker_resolves_the_held_call() {
   [ "$rc" -ne 0 ] || fail "a second answer from Launchpad must be refused"
   assert_contains "$out" "skipped: $row (already closed)" "the second answer must be refused as already answered"
   assert_contains "$(show_row "$home" "$row")" "Answer: Ship it" "the first answer must stand"
+
+  # A picker label that is the intake's reserved word is still his answer.
+  input=$(picker_input "Ship now or later?" '[{"label":"now"},{"label":"later"}]')
+  open_picker "$home" toolu_later "$input" >/dev/null 2>&1 || fail "picker must be allowed"
+  row=$(row_of "$home" toolu_later)
+  answer_picker "$home" toolu_later "$input" later >/dev/null || fail "the answered hook must exit 0"
+  show=$(show_row "$home" "$row")
+  [ "$(field "$show" state)" = "done" ] || fail "a picked 'later' label must close its call: $show"
+  assert_contains "$show" "Answer: later (picked in the helm picker)" "the reserved label must be recorded as his pick"
   pass "answering the picker closes its held call, and a later Launchpad answer is refused"
 }
 
