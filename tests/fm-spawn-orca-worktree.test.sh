@@ -211,7 +211,10 @@ test_orca_agy_readiness_and_busy_classification() {
     mkdir -p "$home/data/$id" "$home/projects" "$home/state" "$home/config" "$case_dir/user-home"
     touch "$home/state/.last-watcher-beat"
     printf 'manual\n' > "$home/config/backlog-backend"
-    fm_git_init_commit "$case_dir/project"
+    # The fork starts agy only in a home that declares API-key mode.
+    : > "$home/config/agy-api-key-mode"
+    # and takes a worktree only from a registered clone under projects/.
+    fm_git_init_commit "$home/projects/project"
     cat > "$home/data/$id/brief.md" <<'EOF'
 # Task
 ## Captain's intent
@@ -230,7 +233,7 @@ EOF
       FM_PROJECTS_OVERRIDE="$home/projects" FM_CONFIG_OVERRIDE="$home/config" \
       FM_SPAWN_NO_GUARD=1 FM_TEST_ORCA_DIR="$case_dir" FM_TEST_ORCA_AGY_FRAME="$frame" \
       FM_AGY_READY_POLLS=4 FM_AGY_POLL_INTERVAL=0 PATH="$fb:$PATH" \
-      "$SPAWN" "$id" "$case_dir/project" --mode no-mistakes --yolo off --backend orca --harness agy 2>&1) || rc=$?
+      "$SPAWN" "$id" "$home/projects/project" --mode no-mistakes --yolo off --backend orca --harness agy 2>&1) || rc=$?
     verdict=$(FM_TEST_ORCA_DIR="$case_dir" FM_TEST_ORCA_AGY_FRAME="$frame" PATH="$fb:$PATH" \
       bash -c '
         . "$1/bin/fm-backend.sh"
