@@ -393,7 +393,8 @@ fm_backend_herdr_cli() {  # <session> <herdr-subcommand-and-args...>
   # `server` subcommands run unbuffered as a child of this call, because
   # buffering a foreground server's stderr would hold this call open for the
   # server's whole lifetime. fm_backend_herdr_server_ensure does not start the
-  # long-lived server through here; it starts it as a session leader.
+  # long-lived server through here; it starts it, as a session leader on Linux
+  # where setsid resolves.
   if [ "${1:-}" = server ]; then
     HERDR_SESSION="$session" "$client_bin" "$@" --session "$session"
     return $?
