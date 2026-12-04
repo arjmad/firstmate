@@ -2160,12 +2160,14 @@ delivery_pr_state() {  # <branch>
 # after the task branch is already removed - never repeats a forge read that
 # could fail transiently mid-teardown.
 DELIVERY_PR_VERIFIED_WTS=
-# The URL of the last PR the gate below proved merged; empty when it passed
-# without proving a merge, or when no PR was recorded and none was resolved.
+# The URL of the last PR this run proved merged, through either the gate below
+# or the unpushed-work check (work_is_landed); empty when neither proved a
+# merge, or when no PR was recorded and none was resolved.
 DELIVERY_PR_MERGED_URL=
 delivery_pr_mark_verified() {
   DELIVERY_PR_VERIFIED_WTS="$DELIVERY_PR_VERIFIED_WTS$WT
 "
+  DELIVERY_PR_MERGED_URL=$PR_URL
 }
 
 # The delivery-PR gate (see the header): 0 when the task's delivery PR is merged
@@ -2183,7 +2185,6 @@ delivery_pr_landed() {  # <branch>
   label=${PR_URL:-"#$DELIVERY_PR_NUMBER (the newest PR for branch $branch)"}
   if [ "$rc" -eq 0 ] && [ "$FM_PR_RECORD_MERGED" = true ]; then
     if pr_is_merged "$branch" || content_in_default; then
-      DELIVERY_PR_MERGED_URL=$PR_URL
       delivery_pr_mark_verified
       return 0
     fi
@@ -4727,10 +4728,10 @@ if teardown_owns_worktree && [ "$ALLOC_RECORDS_ONLY" != 1 ] && [ -d "$WT" ] && [
   validate_worktree_teardown_safety || exit 1
 fi
 
-# Publish the merge of the PR the gate above proved merged, as the merge poll
-# would have (bin/fm-watch.sh): teardown removes that poll below, and another
-# home may have merged the PR before the poll ran, as the main home does when it
-# adopts and lands a secondmate's PR. A secondmate's merged line is what closes
+# Publish the merge of the PR the safety check above proved merged, as the
+# merge poll would have (bin/fm-watch.sh): teardown removes that poll below, and
+# another home may have merged the PR before the poll ran, as the main home does
+# when it adopts and lands a secondmate's PR. A secondmate's merged line is what closes
 # the main home's forwarding row for the task (bin/fm-inbox.sh
 # close-handed-off). A merge already reported is absorbed by the outcome's own
 # marker, and a main home records nothing (bin/fm-merge-outcome-lib.sh, origin

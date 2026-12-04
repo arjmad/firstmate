@@ -4510,6 +4510,25 @@ test_secondmate_teardown_publishes_a_merge_no_poll_reported() {
   ! grep -qs 'merge landed' "$case_dir/state/.wake-queue" \
     || fail "mate-merged-elsewhere: teardown queued a local merge wake for the task it removed"
 
+  # A squash merge whose head branch is gone: no remote ref holds the task's
+  # commits, so the unpushed-work check, not the delivery gate, proves the merge.
+  case_dir=$(make_case mate-squash-merged)
+  configure_secondmate_home "$case_dir" local "$case_dir/parent"
+  mkdir -p "$case_dir/parent/state"
+  channel="$case_dir/parent/state/mate-x.status"
+  write_meta "$case_dir" direct-PR ship
+  wt_commit_file "$case_dir" feature.txt hello "add feature"
+  append_pr_meta_for_current_head "$case_dir"
+  add_gh_pr_merged_for_head "$case_dir" "$(git -C "$case_dir/wt" rev-parse HEAD)"
+  seed_backlog_covering_ship "$case_dir"
+  set +e
+  FM_HOME="$case_dir/home" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "mate-squash-merged: teardown should succeed: $(cat "$case_dir/stderr")"
+  sed -E 's/ \[at=[0-9]+\]//' "$channel" | grep -qFx "$line" \
+    || fail "mate-squash-merged: teardown did not publish the merged line: $(cat "$channel" 2>/dev/null)"
+
   case_dir=$(make_case mate-merge-reported)
   configure_secondmate_home "$case_dir" local "$case_dir/parent"
   mkdir -p "$case_dir/parent/state"
