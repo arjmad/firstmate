@@ -3365,10 +3365,13 @@ test_teardown_deletes_task_data_scratch() {
   mkdir -p "$d/node_modules/dep"
   printf 'x\n' > "$d/node_modules/dep/index.js"
   printf '\177ELF\002\001\001\000\000\000\000\000\000\000\000\000\002\000payload' > "$d/tool"
+  # A scout's mid-task jot is not a closing line: its brief puts those in the report.
+  printf '%s\n' 'Idea: a jot from mid-task' > "$d/notes.md"
 
   rc=0
   run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
   expect_code 0 "$rc" "scratch-prune: teardown failed: $(cat "$case_dir/stderr")"
+  assert_no_grep "idea-left-by" "$case_dir/stdout" "scratch-prune: a scout's mid-task note was filed as its closing idea"
   assert_absent "$d/scratch-clone" "scratch-prune: the clean pushed clone survived"
   assert_absent "$d/node_modules" "scratch-prune: node_modules survived"
   assert_absent "$d/tool" "scratch-prune: the tool binary survived"

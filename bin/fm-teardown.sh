@@ -5291,8 +5291,10 @@ teardown_lane_freed_wake || true
 # callers carry on, and the teardown still succeeds.
 if [ "$KIND" != secondmate ] && [ -d "$STATE" ]; then
   TEARDOWN_NOTICED_RC=0
+  TEARDOWN_NOTICED_SCOUT=
+  [ "$KIND" != scout ] || TEARDOWN_NOTICED_SCOUT=--scout
   TEARDOWN_NOTICED=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
-    "$SCRIPT_DIR/fm-noticed.sh" collect "$ID") || TEARDOWN_NOTICED_RC=$?
+    "$SCRIPT_DIR/fm-noticed.sh" collect "$ID" ${TEARDOWN_NOTICED_SCOUT:+"$TEARDOWN_NOTICED_SCOUT"}) || TEARDOWN_NOTICED_RC=$?
   [ -z "$TEARDOWN_NOTICED" ] || printf '%s\n' "$TEARDOWN_NOTICED" | sed 's/^/noticed-queue: /'
   [ "$TEARDOWN_NOTICED_RC" = 0 ] \
     || echo "warning: teardown $ID could not file every Noticed or Idea line the task left (each unfiled line is above, bin/fm-noticed.sh's reason before it); file it by hand" >&2

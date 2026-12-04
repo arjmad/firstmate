@@ -6,7 +6,7 @@
 #   fm-noticed.sh file noticed|idea <slug> --title <text> --why <text>
 #                 [--from <task-or-agent>] [--repo <name>] [--evidence <text>]
 #                 [--now] [--call ask-first|ruling|retire|machinery]
-#   fm-noticed.sh collect <task-id>
+#   fm-noticed.sh collect <task-id> [--scout]
 #   fm-noticed.sh list [noticed|idea]
 #   fm-noticed.sh unseen
 #   fm-noticed.sh shown <id>...
@@ -102,13 +102,15 @@
 #          a body a hold or answer just changed.
 # collect  File the last `Noticed:` and the last `Idea:` line a finished task
 #          left - the end-of-task lines, after any jotted mid-task - from
-#          data/<task-id>/report.md, or data/<task-id>/notes.md for a task
-#          with no report (a scout's notes are mid-task jots), as `file`
+#          data/<task-id>/report.md, else data/<task-id>/notes.md; with
+#          --scout from the report alone, where a scout's brief puts them
+#          (its notes.md holds mid-task jots). It files each as `file`
 #          does with slug left-by-<task-id> (lowercased, each run of other
 #          characters one `-`), the line as --why, its first 120 bytes as
 #          --title, --from the task and the file as --evidence, so the row
-#          exists whoever ran the teardown that called it. A line reading
-#          `none` files nothing. One line per label found: `file`'s outcome
+#          exists whoever ran the teardown that called it. A report line
+#          reading `none` settles that label: the notes are not read for it.
+#          One line per label found: `file`'s outcome
 #          line plus ` (the <Label> line in <task-id>/<file>)`, or, when `file`
 #          failed (its reason on stderr), `unfiled: <Label>: <line>
 #          (<task-id>/<file>)`, which names an idea row `file` added but could
@@ -699,14 +701,14 @@ short_title() {  # <text>
 }
 
 cmd_collect() {
-  local id=${1:-} file label line kind slug rel outcome rc=0 files
-  [ $# -eq 1 ] || refuse "collect needs one task id"
+  local id=${1:-} scout=${2:-} file label line kind slug rel outcome rc=0 files
+  [ $# -eq 1 ] || { [ $# -eq 2 ] && [ "$scout" = --scout ]; } || refuse "collect takes one task id and an optional --scout"
   [[ $id =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || refuse "bad task id $id"
   slug=left-by-$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')
-  # A scout's closing lines are its report's; its notes.md holds what it jotted
-  # mid-task, so notes.md is read only for a task with no report.
-  files=("$DATA/$id/notes.md")
-  [ ! -f "$DATA/$id/report.md" ] || files=("$DATA/$id/report.md")
+  # A scout's brief puts its closing lines in its report, and its notes.md
+  # holds what it jotted mid-task, so a scout's notes are never read.
+  files=("$DATA/$id/report.md" "$DATA/$id/notes.md")
+  [ -z "$scout" ] || files=("$DATA/$id/report.md")
   for label in Noticed Idea; do
     for file in "${files[@]}"; do
       [ -f "$file" ] || continue

@@ -201,15 +201,17 @@ test_collect_reads_the_report_then_notes() {
   printf '# Report\n\n## Noticed and ideas\n- Noticed: none\n- **Idea:** cache the fee table weekly\n' \
     > "$home/data/scout-1/report.md"
   printf 'Noticed: a quoted research note\nIdea: an idea jotted mid-task\n' > "$home/data/scout-1/notes.md"
-  out=$(noticed "$home" collect scout-1)
+  out=$(noticed "$home" collect scout-1 --scout)
   assert_equals "filed: idea-left-by-scout-1 (the Idea line in scout-1/report.md)" "$out" \
     "the report's none did not settle Noticed, or its idea was not the one filed"
   # A scout whose report leaves no closing line files nothing from its mid-task notes.
   printf '# Report\n\nNothing stood out.\n' > "$home/data/scout-2/report.md"
   printf 'Noticed: a quoted research note\nIdea: an idea jotted mid-task\n' > "$home/data/scout-2/notes.md"
-  assert_equals "" "$(noticed "$home" collect scout-2)" "a scout's mid-task notes were filed"
+  assert_equals "" "$(noticed "$home" collect scout-2 --scout)" "a scout's mid-task notes were filed"
   tasks "$home" show idea-left-by-scout-1 --full | grep -q 'cache the fee table weekly' \
     || fail "the filed idea does not carry the report's line"
+  # A ship's closing lines are in its notes, even beside a report it wrote.
+  printf '# Report\n\nDropped, no PR.\n' > "$home/data/ship-1/report.md"
   printf 'Noticed: jotted early\nIdea: one\nwork notes\nNoticed: Thor printer offline, labels stall\nIdea: two\n' \
     > "$home/data/ship-1/notes.md"
   out=$(noticed "$home" collect ship-1)
