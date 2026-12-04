@@ -30,7 +30,6 @@ INBOX_MESSAGE = re.compile(r"^[0-9]+\.msg$")
 GENERATION_NAME = re.compile(r"^g[0-9]+\.[0-9]+\.[a-f0-9]+$")
 STAGE_NAME = re.compile(r"^\.stage-[0-9]+-[a-f0-9]+$")
 LIVE_POINTER_NAME = re.compile(r"^\.live-next-[0-9]+-[a-f0-9]+$")
-ARCHIVE_STAGE_NAME = re.compile(r"^\.archive-stage-[0-9]+-[a-f0-9]+$")
 UTC_TIMESTAMP = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
 SHA256 = re.compile(r"^[a-f0-9]{64}$")
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
@@ -905,76 +904,6 @@ def write_archive_manifest(
     os.fsync(stage_fd)
 
 
-def prune_archives(archive_fd: int) -> None:
-    cutoff = time.time() - 30 * 24 * 60 * 60
-    try:
-        tasks = os.listdir(archive_fd)
-    except OSError as exc:
-        print(f"warning: could not scan record export archive: archive: {exc.strerror}", file=sys.stderr)
-        return
-    for task in tasks:
-        if not SAFE_COMPONENT.fullmatch(task):
-            print(f"warning: refusing to prune unsafe record export archive: archive/{task}", file=sys.stderr)
-            continue
-        try:
-            task_fd = open_directory_at(archive_fd, task, f"record export archive task {task}")
-        except (ExportError, OSError) as exc:
-            print(f"warning: could not scan record export archive: archive/{task}: {exc}", file=sys.stderr)
-            continue
-        try:
-            try:
-                generations = os.listdir(task_fd)
-            except OSError as exc:
-                print(f"warning: could not scan record export archive: archive/{task}: {exc.strerror}", file=sys.stderr)
-                continue
-            for spawn_gen in generations:
-                if not SAFE_COMPONENT.fullmatch(spawn_gen):
-                    if not ARCHIVE_STAGE_NAME.fullmatch(spawn_gen):
-                        print(
-                            f"warning: refusing to prune unsafe record export archive: archive/{task}/{spawn_gen}",
-                            file=sys.stderr,
-                        )
-                    continue
-                try:
-                    generation_fd = open_directory_at(
-                        task_fd, spawn_gen, f"record export archive generation {task}/{spawn_gen}"
-                    )
-                except (ExportError, OSError) as exc:
-                    print(
-                        f"warning: could not scan record export archive: archive/{task}/{spawn_gen}: {exc}",
-                        file=sys.stderr,
-                    )
-                    continue
-                try:
-                    try:
-                        manifest_info = os.stat(
-                            "manifest.v1.json", dir_fd=generation_fd, follow_symlinks=False
-                        )
-                    except FileNotFoundError:
-                        continue
-                    if not stat.S_ISREG(manifest_info.st_mode) or manifest_info.st_mtime >= cutoff:
-                        continue
-                    try:
-                        load_and_validate_manifest(generation_fd, task, spawn_gen)
-                    except ExportError:
-                        print(
-                            f"warning: refusing to prune unsafe record export archive: archive/{task}/{spawn_gen}",
-                            file=sys.stderr,
-                        )
-                        continue
-                finally:
-                    os.close(generation_fd)
-                try:
-                    remove_tree_at(task_fd, spawn_gen)
-                except (ExportError, OSError) as exc:
-                    print(
-                        f"warning: could not prune record export archive: archive/{task}/{spawn_gen}: {exc}",
-                        file=sys.stderr,
-                    )
-        finally:
-            os.close(task_fd)
-
-
 def archive_task(home: str, config: str, data: str, state: str, task: str) -> None:
     safe_component(task, "task id for record export archive")
     configured_root = read_config(config)
@@ -1011,7 +940,6 @@ def archive_task(home: str, config: str, data: str, state: str, task: str) -> No
                         if "manifest.v1.json" in os.listdir(existing_fd):
                             entries = load_and_validate_manifest(existing_fd, task, spawn_gen)
                             validate_committed_against_sources(entries, sources)
-                            prune_archives(archive_fd)
                             return
                         walk_generation_files(existing_fd)
                     finally:
@@ -1044,7 +972,6 @@ def archive_task(home: str, config: str, data: str, state: str, task: str) -> No
                     os.close(stage_fd)
             finally:
                 os.close(task_fd)
-            prune_archives(archive_fd)
         finally:
             os.close(archive_fd)
     finally:
