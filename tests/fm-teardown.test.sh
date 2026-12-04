@@ -4506,7 +4506,7 @@ test_secondmate_teardown_publishes_a_merge_no_poll_reported() {
     || fail "mate-merged-elsewhere: teardown did not publish the merged line: $(cat "$channel" 2>/dev/null)"
   [ "$(grep -c 'key=merged-task-x1' "$channel")" -eq 1 ] \
     || fail "mate-merged-elsewhere: teardown published more than one merged line"
-  [ "$(backlog_row_state "$case_dir")" = done ] || fail "mate-merged-elsewhere: the backlog item was not closed"
+  [ "$(backlog_row_state "$case_dir")" = "done" ] || fail "mate-merged-elsewhere: the backlog item was not closed"
   ! grep -qs 'merge landed' "$case_dir/state/.wake-queue" \
     || fail "mate-merged-elsewhere: teardown queued a local merge wake for the task it removed"
 
@@ -4523,10 +4523,9 @@ test_secondmate_teardown_publishes_a_merge_no_poll_reported() {
   # This home merged it while away, so its line ends in away, not the external
   # a teardown that finds no authority record would write: only the outcome's
   # own marker, not a matching note, can absorb the second report.
-  # shellcheck disable=SC1091 # The library under test, sourced at run time.
-  ( . "$ROOT/bin/fm-merge-outcome-lib.sh"
-    FM_DATA_OVERRIDE="$case_dir/data" \
-      fm_merge_outcome_report "$case_dir/home" "$case_dir/state" task-x1 "$url" self away ) \
+  # shellcheck disable=SC2016 # The inner script expands after bash -c receives positional args.
+  FM_DATA_OVERRIDE="$case_dir/data" bash -c '. "$1" && fm_merge_outcome_report "$2" "$3" task-x1 "$4" self away' \
+    _ "$ROOT/bin/fm-merge-outcome-lib.sh" "$case_dir/home" "$case_dir/state" "$url" \
     || fail "mate-merge-reported: the merge's own report failed"
   set +e
   FM_HOME="$case_dir/home" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
