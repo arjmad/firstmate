@@ -348,6 +348,29 @@ test_a_refiled_idea_is_held_only_when_never_held() {
     || fail "a released idea could not take new evidence: $out"
   assert_equals "matched: idea-bundle-slow" "$out" "a released idea was not matched"
   assert_contains "$(tasks "$home" show idea-bundle-slow)" "held: no" "a released idea was held again"
+  # A first read that fails sends a filing with no record of the slug to add,
+  # which finds the released row: it is still never held.
+  tasks "$home" add idea-direct "Direct idea" --kind idea --body "Idea 2026-10-26 by t1: Direct idea" >/dev/null \
+    || fail "could not add the unrecorded fixture"
+  PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-captain-hold.sh" hold idea-direct --kind reversible \
+    --reason "Idea" >/dev/null || fail "could not hold the unrecorded fixture"
+  PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-captain-hold.sh" answer idea-direct \
+    --decision-file "$home/answer.txt" --release >/dev/null || fail "could not release the unrecorded fixture"
+  {
+    printf '#!/usr/bin/env bash\n'
+    # shellcheck disable=SC2016 # positional params expand in the fake's own shell.
+    printf 'if [ "$1" = show ] && [ ! -e %q ]; then : > %q; exit 1; fi\n' "$home/show-failed" "$home/show-failed"
+    printf 'exec %q "$@"\n' "$(command -v tasks-axi)"
+  } > "$home/fakebin/tasks-axi"
+  chmod +x "$home/fakebin/tasks-axi"
+  rc=0
+  err=$(noticed "$home" file idea direct --title "Direct idea" --why "again" --from t3 2>&1 >/dev/null) || rc=$?
+  rm -f "$home/fakebin/tasks-axi"
+  expect_code 1 "$rc" "a filing that could not read a released idea did not fail"
+  assert_contains "$err" "idea-direct already exists" "the failure does not say the row already exists"
+  assert_contains "$(tasks "$home" show idea-direct)" "held: no" "a released idea the first read missed was held again"
 
   # A deferral whose date passed reads unheld but is still his call: left as it is.
   noticed "$home" file idea dated --title "Dated idea" --why "later" --from t1 >/dev/null \
