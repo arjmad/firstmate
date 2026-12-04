@@ -456,13 +456,13 @@ class LiveSession:
         self.ledger_before = 0.0
         self.heard_now = ""
         self.said_now = ""
-        # The session's input audio clock, in milliseconds of audio sent, which
-        # is the timeline transcript start_ms and delegation offset_ms are on.
-        # Each talk key opens a slot at the clock's reading, and each transcribed
-        # fragment belongs to the slot its start_ms falls in, so a handover can
-        # be tied to the words the model had heard rather than to whatever was
-        # said most recently. consumed is the first slot no handover has taken.
-        self.audio_ms = 0.0
+        # Transcript start_ms and delegation offset_ms are on session time, in
+        # milliseconds since the session opened, whether or not audio was
+        # flowing (measured live, 2026-12-04). Each talk key opens a slot at
+        # that clock's reading, and each transcribed fragment belongs to the
+        # slot its start_ms falls in, so a handover can be tied to the words the
+        # model had heard rather than to whatever was said most recently.
+        # consumed is the first slot no handover has taken.
         self.slots = []
         self.heard = []
         self.consumed = 0
@@ -478,6 +478,8 @@ class LiveSession:
         self.retiring = False
         self.trace = []
         self.event_counts = {}
+        # Bytes of model audio dropped under the current talk key.
+        self.dropped = 0
 
     # ------------------------------------------------------------- protocol
 
@@ -635,14 +637,19 @@ class LiveSession:
                 self.options.reply_quiet_ms / 1000.0):
             self.trace.append({"at": "talk_start", "event": "barge-in"})
         self.turn = {"began": now}
-        self.slots.append(self.audio_ms)
+        self.dropped = 0
+        self.slots.append(self._session_ms(now))
         self.commentary_at = None
         self.tool_calls = 0
         self.tool_names = []
         self.turn_done.clear()
         self.down.arm_turn()
         await self._push_records()
-        log(self.verbose, "talk start")
+        log(self.verbose, "talk start at {:.0f} ms".format(self.slots[-1]))
+
+    def _session_ms(self, at):
+        """Return a monotonic instant on the service's session clock."""
+        return (at - self.opened_at) * 1000.0
 
     async def audio(self, pcm):
         if not self.talking:
@@ -651,7 +658,6 @@ class LiveSession:
             return
         self.last_activity = time.monotonic()
         out = self.upsampler.feed(pcm)
-        self.audio_ms += len(out) / (LIVE_RATE * 2 / 1000.0)
         if out:
             await self._send({"type": "session.input_audio.append",
                               "audio": base64.b64encode(out).decode()})
@@ -662,7 +668,14 @@ class LiveSession:
         self.talking = False
         self.turn["talk_end"] = time.monotonic()
         self.last_activity = self.turn["talk_end"]
-        log(self.verbose, "talk end")
+        # How much the model said under this key, none of it played: the
+        # talked-over end of a reply, or the start of an answer begun before
+        # the key came up.
+        dropped_s = round(self.dropped / (LIVE_RATE * 2.0), 2)
+        self.trace.append({"at": "talk_end", "event": "talk-end",
+                           "dropped_s": dropped_s})
+        log(self.verbose, "talk end, {}s of model audio dropped under the key".format(
+            dropped_s))
 
     async def _pump(self):
         """Stream silence at real time whenever the talk key is up."""
@@ -676,7 +689,6 @@ class LiveSession:
             try:
                 await self._send({"type": "session.input_audio.append",
                                   "audio": base64.b64encode(SILENCE).decode()})
-                self.audio_ms += CHUNK_S * 1000
             except Exception as exc:                   # noqa: BLE001
                 log(self.verbose, "silence pump stopped: {}: {}".format(
                     type(exc).__name__, exc))
@@ -774,6 +786,7 @@ class LiveSession:
             if self.talking:
                 # The captain is talking over it. What the model said before it
                 # heard them is not worth playing into their question.
+                self.dropped += len(pcm)
                 return
             if "talk_end" in self.turn and "first_audio" not in self.turn:
                 self._mark("first_audio")
@@ -782,6 +795,7 @@ class LiveSession:
             self.said_now += event.get("delta") or ""
         elif kind == "session.input_transcript.delta":
             words = event.get("delta") or ""
+            log(self.verbose, "heard {!r} at {} ms".format(words, event.get("start_ms")))
             self.heard_now += words
             start = event.get("start_ms")
             if isinstance(start, (int, float)):
@@ -799,6 +813,8 @@ class LiveSession:
                 # offset_ms, so it is bound to that key now, before the captain
                 # can say anything else. With no offset it cannot be bound.
                 offset = event.get("offset_ms")
+                log(self.verbose, "delegation {} at {} ms".format(
+                    delegation["id"], offset))
                 slot = self._slot(offset) if isinstance(offset, (int, float)) else None
                 task = asyncio.create_task(self._hand_over(delegation["id"], slot))
                 self.handovers.add(task)
