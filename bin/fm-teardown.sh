@@ -2160,9 +2160,10 @@ delivery_pr_state() {  # <branch>
 # after the task branch is already removed - never repeats a forge read that
 # could fail transiently mid-teardown.
 DELIVERY_PR_VERIFIED_WTS=
-# The URL of the last PR this run proved merged, through either the gate below
-# or the unpushed-work check (work_is_landed); empty when neither proved a
-# merge, or when no PR was recorded and none was resolved.
+# The URL of the task's own PR once any safety check in this run proved it
+# merged, through the gate below or the unpushed-work check (work_is_landed);
+# a companion's check leaves it as it was (teardown_companion_safety). Empty
+# when no check proved a merge, or when no PR was recorded and none resolved.
 DELIVERY_PR_MERGED_URL=
 delivery_pr_mark_verified() {
   DELIVERY_PR_VERIFIED_WTS="$DELIVERY_PR_VERIFIED_WTS$WT
@@ -4373,9 +4374,6 @@ if teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ] && [ "$AL
   fi
   [ "$KIND" = secondmate ] || teardown_prove_recorded_branch
 fi
-# The task's own merged PR, read before the companion checks below run the
-# same gate on their PRs.
-TEARDOWN_MERGED_PR_URL=$DELIVERY_PR_MERGED_URL
 
 # Companion worktrees (see the header): ownership and the landed-work refusal
 # for every companion copy, before any destructive step. The same safety check
@@ -4387,6 +4385,7 @@ TEARDOWN_ALSO_PROJECTS=()
 teardown_companion_safety() {  # <worktree> <project> <pr-url>
   local saved_wt=$WT saved_proj=$PROJ saved_pr=$PR_URL saved_base=${BASE_BRANCH:-}
   local saved_branch=${TEARDOWN_WORKTREE_BRANCH_FOR_SAFETY:-} rc=0
+  local saved_merged=$DELIVERY_PR_MERGED_URL
   WT=$1
   PROJ=$2
   PR_URL=$3
@@ -4398,6 +4397,8 @@ teardown_companion_safety() {  # <worktree> <project> <pr-url>
   PR_URL=$saved_pr
   BASE_BRANCH=$saved_base
   TEARDOWN_WORKTREE_BRANCH_FOR_SAFETY=$saved_branch
+  # A companion's merged PR is not the task's (teardown_publish_merge).
+  DELIVERY_PR_MERGED_URL=$saved_merged
   return "$rc"
 }
 if [ "$KIND" = ship ] && [ "$ALLOC_RECORDS_ONLY" != 1 ]; then
@@ -4728,25 +4729,25 @@ if teardown_owns_worktree && [ "$ALLOC_RECORDS_ONLY" != 1 ] && [ -d "$WT" ] && [
   validate_worktree_teardown_safety || exit 1
 fi
 
-# Publish the merge of the PR the safety check above proved merged, as the
-# merge poll would have (bin/fm-watch.sh): teardown removes that poll below, and
+# Publish the merge of the PR a safety check above proved merged, as the merge
+# poll would have (bin/fm-watch.sh): teardown removes that poll below, and
 # another home may have merged the PR before the poll ran, as the main home does
-# when it adopts and lands a secondmate's PR. A secondmate's merged line is what closes
-# the main home's forwarding row for the task (bin/fm-inbox.sh
+# when it adopts and lands a secondmate's PR. A secondmate's merged line is what
+# closes the main home's forwarding row for the task (bin/fm-inbox.sh
 # close-handed-off). A merge already reported is absorbed by the outcome's own
 # marker, and a main home records nothing (bin/fm-merge-outcome-lib.sh, origin
 # teardown). A failed publication refuses here, while the copy is intact, so a
 # rerun proves the merge again and retries it.
 teardown_publish_merge() {
-  local url=$TEARDOWN_MERGED_PR_URL
+  local url=$DELIVERY_PR_MERGED_URL
   fm_pr_url_parse "$url" || return 1
   fm_merge_authority_read "$STATE" "$ID" "$FM_PR_PROVIDER" "$FM_PR_HOST" \
     "$FM_PR_PATH" "$FM_PR_NUMBER" || true
   FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
     fm_merge_outcome_report "$FM_HOME" "$STATE" "$ID" "$url" teardown "$FM_MERGE_AUTHORITY"
 }
-if [ -n "$TEARDOWN_MERGED_PR_URL" ] && ! teardown_publish_merge; then
-  echo "error: $ID's PR $TEARDOWN_MERGED_PR_URL merged, but its merge outcome could not be recorded; retaining every durable task record so a rerun can retry it" >&2
+if [ -n "$DELIVERY_PR_MERGED_URL" ] && ! teardown_publish_merge; then
+  echo "error: $ID's PR $DELIVERY_PR_MERGED_URL merged, but its merge outcome could not be recorded; retaining every durable task record so a rerun can retry it" >&2
   exit 1
 fi
 

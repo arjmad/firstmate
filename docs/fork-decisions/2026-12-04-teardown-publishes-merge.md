@@ -4,7 +4,7 @@ Teardown read the PR as merged and then removed the poll, so no merged line reac
 Decision: teardown publishes the merge its safety check proved (the delivery-PR gate, or the unpushed-work check when a squash merge deleted the branch), through `fm_merge_outcome_report` with a new `teardown` origin, right after its post-reap safety check and before it removes the poll or closes the backlog row.
 A secondmate home reports upward as for a merge it made itself, with the authority the poll would have read; a main home records nothing, because its own teardown closes the task; the outcome's merge marker absorbs a merge the poll or `bin/fm-pr-merge.sh` already reported; a failed publication refuses the teardown while the copy is intact, so a rerun retries it.
 Rejected: having `close-handed-off` read the forge for a mate's done line that carries a URL, because the main home would then query the forge on every watcher poll for a line the mate's own home can publish once.
-Not covered: a teardown run with `--force`, or with no recorded PR and none found for the branch, proves no merge and publishes nothing.
+Not covered: a teardown run with `--force`, or with no recorded PR and none found for the branch, proves no merge and publishes nothing; nor does one with no recorded PR whose branch lookup finds a merged PR that `pr_is_merged` cannot resolve, so only the content check passes and no PR URL is known.
 No upstream proposal: the forwarding row and the parent channel's `close-handed-off` reader are this fleet's.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |

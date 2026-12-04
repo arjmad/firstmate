@@ -4529,6 +4529,39 @@ test_secondmate_teardown_publishes_a_merge_no_poll_reported() {
   sed -E 's/ \[at=[0-9]+\]//' "$channel" | grep -qFx "$line" \
     || fail "mate-squash-merged: teardown did not publish the merged line: $(cat "$channel" 2>/dev/null)"
 
+  # The first forge read fails and the content check passes, so only the
+  # post-reap re-check proves the merge; it is still published.
+  case_dir=$(make_case mate-forge-blip)
+  configure_secondmate_home "$case_dir" local "$case_dir/parent"
+  mkdir -p "$case_dir/parent/state"
+  channel="$case_dir/parent/state/mate-x.status"
+  write_meta "$case_dir" direct-PR ship
+  wt_commit_file "$case_dir" feature.txt hello "add feature"
+  push_task_branch_to_origin "$case_dir"
+  land_on_origin_main "$case_dir" feature.txt hello
+  append_pr_meta_for_current_head "$case_dir"
+  add_gh_pr_merged_for_head "$case_dir" "$(git -C "$case_dir/wt" rev-parse HEAD)"
+  mv "$case_dir/fakebin/gh-axi" "$case_dir/fakebin/gh-axi.merged"
+  cat > "$case_dir/fakebin/gh-axi" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-} \${2:-}" = "pr view" ] && [ ! -e "$case_dir/gh-axi.blipped" ]; then
+  : > "$case_dir/gh-axi.blipped"
+  echo "error: timed out" >&2
+  exit 1
+fi
+exec "$case_dir/fakebin/gh-axi.merged" "\$@"
+SH
+  chmod +x "$case_dir/fakebin/gh-axi"
+  seed_backlog_covering_ship "$case_dir"
+  set +e
+  FM_HOME="$case_dir/home" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "mate-forge-blip: teardown should succeed: $(cat "$case_dir/stderr")"
+  [ -e "$case_dir/gh-axi.blipped" ] || fail "mate-forge-blip: the fixture never failed a forge read"
+  sed -E 's/ \[at=[0-9]+\]//' "$channel" | grep -qFx "$line" \
+    || fail "mate-forge-blip: teardown did not publish a merge its re-check proved: $(cat "$channel" 2>/dev/null)"
+
   case_dir=$(make_case mate-merge-reported)
   configure_secondmate_home "$case_dir" local "$case_dir/parent"
   mkdir -p "$case_dir/parent/state"
