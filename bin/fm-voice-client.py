@@ -1244,8 +1244,8 @@ class Client:
 
         Two things interrupt: the talk key pressed while the reply plays, and
         --interrupt-after, which does the same from a recorded test to a reply
-        still arriving at that point. Neither interrupts the last turn asked
-        for, since nothing would follow it.
+        that would still be playing at that point. Neither interrupts the last
+        turn asked for, since nothing would follow it.
         """
         limit = time.monotonic() + deadline
         after = self.options.interrupt_after
@@ -1258,12 +1258,14 @@ class Client:
             if after is not None:
                 with self.lock:
                     first = self.turn.get("first_frame")
-                    last = self.turn.get("last_frame")
+                received = self.playback.turn_bytes / float(OUT_RATE * 2)
                 now = time.monotonic()
-                # Only a reply still arriving is talked over; one that has
-                # already stopped is left to end on its own.
+                # Only a reply that would still be playing is talked over: the
+                # audio received so far, played from its first frame, has not
+                # run out yet. A model may send faster than real time, so how
+                # recently a frame arrived does not say this.
                 if (first is not None and now - first >= after
-                        and now - last < 0.25):
+                        and first + received + 0.25 > now):
                     log(self.verbose, "interrupting the reply after {}s".format(after))
                     return True
             if self.keys is not None and self._interactive():
