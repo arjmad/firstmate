@@ -68,7 +68,9 @@ concurrency:
 # Draft gate (fork patch, docs/fork-decisions/2026-11-24-ci-draft-gate.md): a
 # draft PR runs only the CI plan, the coverage guard and the invariants, and the
 # Ready for review job fails saying to mark it ready, so a draft head never
-# reads as fully tested. Marking it ready (ready_for_review) runs the full suite
+# reads as fully tested; that failure alone does not fail the run, so GitHub
+# mails no "Run failed" for it (docs/fork-decisions/2026-12-04-ci-draft-hold-no-run-failure.md).
+# Marking it ready (ready_for_review) runs the full suite
 # once on that head, and each later push runs it again. Every full-suite job
 # and the Full suite verdict carry the same draft condition, repeated per job
 # for the same reason as the fork opt-out, and a "Not run for draft - " name
@@ -902,10 +904,14 @@ jobs:
   # that GitHub starts after the ready run on the same head leaves this check
   # red there, never green before the ready run's checks exist, and rerunning
   # this job from the ready run clears it (CONTRIBUTING.md).
+  # On a draft its failure is a hold, not a fault, so continue-on-error keeps
+  # the run from failing: GitHub mails the actor of every failed run, while
+  # the check itself stays red. Off a draft it carries no such allowance.
   ready-for-review:
     name: ${{ (github.event.action == 'labeled' && github.event.label.name != 'full-ci') && 'Not run for label - ' || '' }}Ready for review
     runs-on: ubuntu-24.04
     if: ${{ !(github.event_name == 'push' && vars.FM_CI_SKIP_PUSH == '1') && !(github.event.action == 'labeled' && github.event.label.name != 'full-ci') }}
+    continue-on-error: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
     # Fast tier: one shell test of the event's draft flag.
     timeout-minutes: 5
     steps:
