@@ -516,16 +516,20 @@ class AnswerWatch:
         due = 0.0
         while self.waiting or self.ready:
             now = time.monotonic()
-            if self.waiting and now >= due:
-                due = now + self.poll
-                await self._look()
-            for note_id, entry in list(self.waiting.items()):
-                if now >= entry["until"]:
-                    del self.waiting[note_id]
-                    self.down.send_json(frame.NOTICE, {
-                        "event": "answer-wait-over", "note_id": note_id,
-                        "after_seconds": self.wait})
-            await self._deliver()
+            try:
+                if self.waiting and now >= due:
+                    due = now + self.poll
+                    await self._look()
+                for note_id, entry in list(self.waiting.items()):
+                    if now >= entry["until"]:
+                        del self.waiting[note_id]
+                        self.down.send_json(frame.NOTICE, {
+                            "event": "answer-wait-over", "note_id": note_id,
+                            "after_seconds": self.wait})
+                await self._deliver()
+            except Exception as exc:                   # noqa: BLE001
+                # One bad pass must not end the wait for every answer.
+                log(True, "answers: {}: {}".format(type(exc).__name__, exc))
             if self.waiting or self.ready:
                 await asyncio.sleep(0.1)
 
@@ -1204,7 +1208,11 @@ class LiveSession:
         does to the records: a matching answer is not sent, and the model is
         told it is on the captain's screen instead.
         """
-        withheld = records._denied(records.deny_list(self.home), body)
+        try:
+            withheld = records._denied(records.deny_list(self.home), body)
+        except (records.RecordError, OSError, ValueError):
+            # A deny list that cannot be read withholds rather than guesses.
+            withheld = True
         event_id = "answer-" + uuid.uuid4().hex[:12]
         self.answers[event_id] = note_id
         try:
