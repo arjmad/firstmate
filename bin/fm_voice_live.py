@@ -109,6 +109,11 @@ COMMENTARY_GRACE_S = 3.0
 IDLE_CLOSE_S = 180
 # How long a handover waits for the words it acted on to be transcribed.
 HANDOVER_WAIT_S = 2.0
+# Transcript start_ms is floored to a 200 ms grid, and this end's session clock
+# starts a little before the service's, so the first word under a talk key can
+# be stamped up to this much before the key went down. Words are placed this
+# much later; delegation offsets are not, so a handover never moves forward.
+TRANSCRIPT_SLACK_MS = 250
 START_TIMEOUT_S = 20
 
 # session.thinking.append takes at most 500 tokens. JSON costs roughly one token
@@ -799,7 +804,7 @@ class LiveSession:
             self.heard_now += words
             start = event.get("start_ms")
             if isinstance(start, (int, float)):
-                self.heard.append((start, words))
+                self.heard.append((start + TRANSCRIPT_SLACK_MS, words))
             elif words.strip():
                 # Words with no time cannot be placed under a talk key, so no
                 # handover is guessed from them for the rest of the session.
