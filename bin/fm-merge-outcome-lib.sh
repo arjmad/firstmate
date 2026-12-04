@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Shared durable, supervisor-facing outcome publication for a confirmed merge.
 #
-# Both a merge performed by this home and a merge detected by its existing poll
-# use this operation, so neither outcome depends on an agent remembering it.
+# A merge performed by this home, a merge detected by its existing poll, and a
+# merge its teardown proves before that poll ran all use this operation, so no
+# outcome depends on an agent remembering it.
 # This operation publishes the poll's local actionable row; the watcher
 # immediately delivers that row as observation handling, not a second outcome
 # path.
@@ -33,8 +34,8 @@
 # for that row from this field (bin/fm-inbox.sh close-handed-off). A row that
 # cannot be read only leaves the field off.
 #
-# Sourced by bin/fm-pr-merge.sh, bin/fm-watch.sh, bin/fm-teardown.sh, and tests. No side effects on
-# source beyond its sourced libraries.
+# Sourced by bin/fm-pr-merge.sh, bin/fm-watch.sh, bin/fm-teardown.sh, and
+# tests. No side effects on source beyond its sourced libraries.
 
 _FM_MERGE_OUTCOME_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=bin/fm-pr-lib.sh
