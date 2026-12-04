@@ -506,7 +506,9 @@ for _teardown_source in \
   fm-dod-lib.sh \
   fm-wake-lib.sh \
   fm-path-lib.sh \
-  fm-lease-lib.sh
+  fm-lease-lib.sh \
+  fm-merge-authority-lib.sh \
+  fm-merge-outcome-lib.sh
 do
   teardown_require_source "$SCRIPT_DIR/$_teardown_source"
 done
@@ -695,6 +697,12 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 # bin/fm-allocation-lib.sh).
 # shellcheck source=bin/fm-allocation-lib.sh
 . "$SCRIPT_DIR/fm-allocation-lib.sh"
+# A merged PR this teardown proves is published as the merge outcome
+# (teardown_publish_merge).
+# shellcheck source=bin/fm-merge-authority-lib.sh
+. "$SCRIPT_DIR/fm-merge-authority-lib.sh"
+# shellcheck source=bin/fm-merge-outcome-lib.sh
+. "$SCRIPT_DIR/fm-merge-outcome-lib.sh"
 # Role partition: forced teardown discards work, and the supervision branch
 # never discards anything - only an ordinary landed-work teardown is branch
 # territory (contract: bin/fm-lease-lib.sh).
@@ -2152,6 +2160,9 @@ delivery_pr_state() {  # <branch>
 # after the task branch is already removed - never repeats a forge read that
 # could fail transiently mid-teardown.
 DELIVERY_PR_VERIFIED_WTS=
+# The URL of the last PR the gate below proved merged; empty when it passed
+# without proving a merge, or when no PR was recorded and none was resolved.
+DELIVERY_PR_MERGED_URL=
 delivery_pr_mark_verified() {
   DELIVERY_PR_VERIFIED_WTS="$DELIVERY_PR_VERIFIED_WTS$WT
 "
@@ -2172,6 +2183,7 @@ delivery_pr_landed() {  # <branch>
   label=${PR_URL:-"#$DELIVERY_PR_NUMBER (the newest PR for branch $branch)"}
   if [ "$rc" -eq 0 ] && [ "$FM_PR_RECORD_MERGED" = true ]; then
     if pr_is_merged "$branch" || content_in_default; then
+      DELIVERY_PR_MERGED_URL=$PR_URL
       delivery_pr_mark_verified
       return 0
     fi
@@ -4360,6 +4372,9 @@ if teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ] && [ "$AL
   fi
   [ "$KIND" = secondmate ] || teardown_prove_recorded_branch
 fi
+# The task's own merged PR, read before the companion checks below run the
+# same gate on their PRs.
+TEARDOWN_MERGED_PR_URL=$DELIVERY_PR_MERGED_URL
 
 # Companion worktrees (see the header): ownership and the landed-work refusal
 # for every companion copy, before any destructive step. The same safety check
@@ -4710,6 +4725,28 @@ fi
 # the other record's and nothing below drops or returns it.
 if teardown_owns_worktree && [ "$ALLOC_RECORDS_ONLY" != 1 ] && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
   validate_worktree_teardown_safety || exit 1
+fi
+
+# Publish the merge of the PR the gate above proved merged, as the merge poll
+# would have (bin/fm-watch.sh): teardown removes that poll below, and another
+# home may have merged the PR before the poll ran, as the main home does when it
+# adopts and lands a secondmate's PR. A secondmate's merged line is what closes
+# the main home's forwarding row for the task (bin/fm-inbox.sh
+# close-handed-off). A merge already reported is absorbed by the outcome's own
+# marker, and a main home records nothing (bin/fm-merge-outcome-lib.sh, origin
+# teardown). A failed publication refuses here, while the copy is intact, so a
+# rerun proves the merge again and retries it.
+teardown_publish_merge() {
+  local url=$TEARDOWN_MERGED_PR_URL
+  fm_pr_url_parse "$url" || return 1
+  fm_merge_authority_read "$STATE" "$ID" "$FM_PR_PROVIDER" "$FM_PR_HOST" \
+    "$FM_PR_PATH" "$FM_PR_NUMBER" || true
+  FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+    fm_merge_outcome_report "$FM_HOME" "$STATE" "$ID" "$url" teardown "$FM_MERGE_AUTHORITY"
+}
+if [ -n "$TEARDOWN_MERGED_PR_URL" ] && ! teardown_publish_merge; then
+  echo "error: $ID's PR $TEARDOWN_MERGED_PR_URL merged, but its merge outcome could not be recorded; retaining every durable task record so a rerun can retry it" >&2
+  exit 1
 fi
 
 # The same reap and post-reap check for each companion copy, before anything

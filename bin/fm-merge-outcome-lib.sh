@@ -33,7 +33,7 @@
 # for that row from this field (bin/fm-inbox.sh close-handed-off). A row that
 # cannot be read only leaves the field off.
 #
-# Sourced by bin/fm-pr-merge.sh, bin/fm-watch.sh, and tests. No side effects on
+# Sourced by bin/fm-pr-merge.sh, bin/fm-watch.sh, bin/fm-teardown.sh, and tests. No side effects on
 # source beyond its sourced libraries.
 
 _FM_MERGE_OUTCOME_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -64,6 +64,13 @@ FM_MERGE_OUTCOME_ALREADY_RECORDED=false
 #          secondmate home reports upward exactly as for self. A poll of
 #          that merge still wakes main, tagged branch, so a merge the branch
 #          could not close in its own turn is still closed.
+#   teardown - this home's teardown (bin/fm-teardown.sh) proved the task's PR
+#          merged, and removes the merge poll that would otherwise report it:
+#          another home merged it, and the teardown ran before the poll. A
+#          secondmate home reports upward as for self, which is how the main
+#          home closes a forwarding row it left for the task
+#          (bin/fm-inbox.sh close-handed-off). A main home records nothing,
+#          because its own teardown is already closing the task.
 # Optional <authority> is away, attended, branch, or external (the retired yolo and
 # away-grant values are still accepted for a persisted authority written before
 # the words model landed). Away, branch, external, and the retired tags are appended to
@@ -85,7 +92,7 @@ fm_merge_outcome_report() {  # <home> <state> <task-id> <pr-url> <origin> [autho
   # shellcheck disable=SC2034 # Sourced wake helpers consume these scoped globals.
   local STATE FM_WAKE_QUEUE FM_WAKE_QUEUE_LOCK
   FM_MERGE_OUTCOME_ALREADY_RECORDED=false
-  case "$origin" in self|poll|branch) ;; *) return 2 ;; esac
+  case "$origin" in self|poll|branch|teardown) ;; *) return 2 ;; esac
   case "$authority" in
     away|branch|external|yolo|away-grant) suffix=" $authority" ;;
     attended|'') ;;
@@ -109,6 +116,7 @@ fm_merge_outcome_report() {  # <home> <state> <task-id> <pr-url> <origin> [autho
   else
     self_rc=$?
     [ "$self_rc" -eq 1 ] || return 3
+    [ "$origin" != teardown ] || return 0
     destination=''
     if [ "$origin" = self ] && [ "$(fm_lease_actor 2>/dev/null)" = main ]; then
       case "$authority" in attended|'') wake=false ;; esac
