@@ -557,18 +557,22 @@ def spoken_confirms(home):
 
 
 def spoken_note(text, confirms):
-    """Return the note body for a spoken request: the mark, then the captain's words.
+    """Return the note body for a spoken request: a short mark, the words, the why.
 
-    The mark is a fixed header line ahead of the words rather than an edit to
-    them, so firstmate reads exactly what was transcribed. Speech-to-text
-    mishears names, which is said once here so nobody acts on a misheard one.
+    The captain's words follow a short mark on the first line, unedited, because
+    bin/fm-inbox.sh summarises a note by its first 100 characters and that
+    summary is what tells one voice note from the next. Why the mark is there
+    follows after a blank line. Speech-to-text mishears names, which is said
+    once here so nobody acts on a misheard one.
     """
-    mark = "[voice] Spoken"
-    if not confirms:
-        mark += (", not confirmed. Speech is not the captain's word on an "
-                 "ask-first item: confirm one on screen before acting on it")
-    mark += (". Speech-to-text from the voice relay, so names may be misheard.")
-    return "{}\nCaptain said: {}".format(mark, text)
+    if confirms:
+        mark, why = "[voice: spoken]", ""
+    else:
+        mark = "[voice: spoken, not confirmed]"
+        why = ("Speech is not the captain's word on an ask-first item: confirm one "
+               "on screen before acting on it. ")
+    why += "Speech-to-text from the voice relay, so names may be misheard."
+    return "{} {}\n\n{}".format(mark, text, why)
 
 
 def queue_request(text, home=None, root=None, request_id=None):

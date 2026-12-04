@@ -578,6 +578,11 @@ class Client:
         self.down_thread = None
         self.up_q = queue.Queue()
         self.talking = threading.Event()
+        # Set in barge-in mode from the flush until the talk key is released.
+        # The relay sends no model audio while the key is held, so audio that
+        # arrives then is the talked-over reply still in the pipe, and is
+        # dropped rather than played or credited to the new turn.
+        self.drop_audio = threading.Event()
         self.ready = threading.Event()
         self.reply_done = threading.Event()
         self.closed = threading.Event()
@@ -913,6 +918,8 @@ class Client:
                 arrived_in = self.turn_id
             try:
                 if kind == frame.AUDIO:
+                    if self.drop_audio.is_set():
+                        continue
                     with self.lock:
                         if arrived_in == self.turn_id:
                             now = time.monotonic()
@@ -981,6 +988,17 @@ class Client:
                         say("client: the voice minute budget ({} minutes) is "
                             "spent, so the relay closed the session"
                             .format(obj.get("max_minutes", "?")))
+                        # The relay closes the session itself, which sends no
+                        # session-ended, so a turn still waiting is released here
+                        # with the reason, as session-ended would.
+                        with self.lock:
+                            if arrived_in == self.turn_id:
+                                if not self.reply_done.is_set():
+                                    self.turn.setdefault(
+                                        "failed", self._unfinished(
+                                            "the voice minute budget closed "
+                                            "the session"))
+                                self.reply_done.set()
                     elif event == "model-error":
                         say("client: the model reported {}".format(
                             obj.get("error", "")))
@@ -1122,6 +1140,7 @@ class Client:
             self.playback.turn_reset(self.turn_id)
         if self.barge:
             # Whatever is still queued to play is the reply being talked over.
+            self.drop_audio.set()
             self.playback.flush()
         self.capture.select(index)
         self.up_q.put(START)
@@ -1388,6 +1407,7 @@ class Client:
                 pass
 
         self.talking.clear()
+        self.drop_audio.clear()
         release = time.monotonic()
         self.up_q.put(END)
         log(self.verbose, "talk end queued")
@@ -1436,6 +1456,9 @@ class Client:
         """
         with self.lock:
             because = self.closed_because
+        if self.options.runs == 0:
+            say("client: {} before run {}".format(because, index))
+            return
         say("client: {} before run {} of {}; it and the rest were not "
             "taken".format(because, index, self.options.runs))
 
@@ -1489,9 +1512,12 @@ class Client:
                     self._say_stopped(index + 1)
                     rc = 1
                     break
-                # In barge-in mode the next talk key may interrupt this reply,
-                # so nothing waits for it to be spoken in full.
-                if not self.barge:
+                # When the next talk key or --interrupt-after may cut this reply
+                # in barge-in mode, nothing waits for it to be spoken in full. An
+                # unattended run that asks for no interruption lets every reply
+                # play out, whichever model end it talks to.
+                if not self.barge or not (self._keyed()
+                                          or self.options.interrupt_after is not None):
                     self._let_reply_finish(record)
                 elif self.quit_typed:
                     # q was typed: the reply already sent plays out first.

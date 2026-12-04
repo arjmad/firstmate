@@ -849,6 +849,12 @@ class LiveSession:
             # words are read after a fixed wait the model's acknowledgement
             # covers.
             await asyncio.sleep(HANDOVER_WAIT_S)
+            # A handover already writing these words to the inbox decides what
+            # this one says: queued if it succeeds, a fresh try if it fails.
+            for _ in range(300):
+                if slot not in self.claimed:
+                    break
+                await asyncio.sleep(0.1)
             note_id = ""
             if slot is None or self.untimed:
                 text = ""

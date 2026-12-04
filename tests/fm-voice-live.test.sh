@@ -444,7 +444,7 @@ pass "the session gets 24 kHz audio and records cut to fit, with withheld text k
 BIND="$TMP_ROOT/bind-home"
 seed_home "$BIND"
 env -i "${live_env[@]}" python3 - "$ROOT/bin" "$BIND" <<'PY' || fail "handover binding"
-import asyncio, sys, types
+import asyncio, sys, time, types
 sys.path.insert(0, sys.argv[1])
 import fm_voice_live as live
 import fm_voice_records as records
@@ -472,7 +472,14 @@ class Down:
 queued = []
 
 
+refuse_next = []
+
+
 def fake_queue(text, home, root, request_id):
+    if refuse_next:
+        refuse_next.pop()
+        time.sleep(0.3)
+        raise records.RecordError("the inbox lock timed out")
     queued.append(text)
     return {"note_id": "n%d" % len(queued)}
 
@@ -596,6 +603,24 @@ async def main():
     check(len(queued) == 4, "an untimed transcript queued %r" % queued[4:])
     check("say it again" in told[-1], "no repeat asked for: %r" % told)
 
+    # A second delegation for words whose first write failed is never told they
+    # were queued: it waits for that write, then queues them itself.
+    session.untimed = False
+    del told[:]
+    refuse_next.append(True)
+    await key(20000)
+    hear("rotate the backups", 20100)
+    await session.talk_end()
+    delegate("d9", 20900)
+    delegate("d10", 21000)
+    await asyncio.sleep(1.5)
+    check(len(queued) == 5 and queued[4].startswith("rotate the backups"),
+          "the retried handover queued %r" % queued[4:])
+    check(not any("already handed" in t for t in told),
+          "a failed write was reported as queued: %r" % told)
+    check(any("refused" in t for t in told) and any("Queued for" in t for t in told),
+          "the two handovers said %r" % told)
+
 
 asyncio.run(main())
 PY
@@ -612,15 +637,17 @@ seed_home "$RULE"
 python3 "$ROOT/bin/fm_voice_records.py" queue "buy the new label printer" --home "$RULE" \
   >/dev/null || fail "the default handover failed"
 note=$(find "$RULE/state/inbox" -maxdepth 1 -name '*.note' | head -1)
-assert_grep 'Spoken, not confirmed' "$note" "a spoken note should say it is not confirmed"
-assert_grep 'Captain said: buy the new label printer' "$note" \
-  "the note should carry the captain's words unchanged"
+# The words follow a short mark on the first line, because fm-inbox summarises a
+# note by its first 100 characters and that summary must tell notes apart.
+assert_grep '[voice: spoken, not confirmed] buy the new label printer' "$note" \
+  "a spoken note should be marked not confirmed, ahead of the captain's words"
 rm -f "$note"
 printf 'yes\n' > "$RULE/config/voice-spoken-confirms"
 python3 "$ROOT/bin/fm_voice_records.py" queue "buy the new label printer" --home "$RULE" \
   >/dev/null || fail "the switched handover failed"
 note=$(find "$RULE/state/inbox" -maxdepth 1 -name '*.note' | head -1)
-assert_grep '[voice] Spoken.' "$note" "a switched note should still say it was spoken"
+assert_grep '[voice: spoken] buy the new label printer' "$note" \
+  "a switched note should still say it was spoken"
 assert_no_grep 'not confirmed' "$note" "the switch should drop the not-confirmed clause"
 printf 'maybe\n' > "$RULE/config/voice-spoken-confirms"
 set +e
@@ -785,7 +812,8 @@ note_path = os.path.join(root, "home", "state", "inbox", note_id + ".note")
 check(os.path.exists(note_path), "no note at %s" % note_path)
 note = open(note_path, encoding="utf-8").read()
 check("request_id=voice:item_fake_3" in note, "the note has no voice request id: %r" % note)
-check("Spoken, not confirmed" in note, "the note is not marked: %r" % note)
+check("[voice: spoken, not confirmed] " + request in note,
+      "the note is not marked ahead of the words: %r" % note)
 check(request in note, "the note does not carry the captain's words: %r" % note)
 check("Earlier in the call: tell me everything" in note,
       "the first request lost the question before it: %r" % note)
