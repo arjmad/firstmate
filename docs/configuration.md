@@ -1311,7 +1311,7 @@ The published generation is exact, so a later sync retracts allowlisted files th
 
 Enabled teardown commits metadata, the live status when present, and pending and handled inbox messages under `<export-root>/archive/<task>/<spawn_gen>/` before those source records are retired.
 Direct archive calls acquire the task metadata lock, while teardown calls under the same lock it already holds, so the exact source set is re-enumerated immediately before commit.
-A steer through `bin/fm-send.sh` and a board round through `bin/fm-procevent.sh` enter the inbox only under that lock too, so neither lands between the commit and the record removal; a round that arrives then reaches firstmate once the record is gone.
+A steer through `bin/fm-send.sh`, a board round through `bin/fm-procevent.sh`, and the watcher's drain steer to a secondmate enter the inbox only under that lock too, so none lands between the commit and the record removal; a round that arrives then reaches firstmate once the record is gone.
 Each attempt builds a fresh sibling staging directory, flushes every copied file, directory, and manifest, and publishes the complete generation with one descriptor-relative rename.
 `manifest.v1.json` carries the version, capture time, completeness, source-relative names, byte counts, and SHA-256 values.
 Retries parse that JSON with duplicate-key rejection, require the exact v1 fields and types, and verify a one-to-one mapping between manifest entries and archived regular files.

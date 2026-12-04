@@ -5216,8 +5216,7 @@ if [ -d "$STATE/procevent" ]; then
   # A board round cannot re-create the inbox removed above: it enters an inbox
   # only under the metadata lock held until the record was removed
   # (bin/fm-procevent.sh retire-task). This clears what a writer outside that
-  # lock re-created, such as the watcher's drain steer to a secondmate; nothing
-  # can deliver to it any longer.
+  # lock could have re-created; nothing can deliver to it any longer.
   rm -rf "$STATE/$ID.inbox"
 fi
 if [ "$KIND" != scout ] && [ "$KIND" != secondmate ] && [ "$MODE" != local-only ]; then
