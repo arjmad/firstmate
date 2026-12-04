@@ -68,6 +68,26 @@ SCRIPT = [s.strip() for s in os.environ.get("FM_FAKE_SCRIPT", "status").split(",
 STATE = os.environ.get("FM_FAKE_STATE", "")
 LOG = os.environ.get("FM_FAKE_LOG", "")
 REQUEST = os.environ.get("FM_FAKE_REQUEST", "open a pull request for the retry")
+# FM_FAKE_START_ERROR sends one error event between session.start and
+# session.started. missing_scope is the notice the live service sent on the first
+# call (2026-12-04) to a key with Live Write and no Responses Write; the session
+# went on. model_not_found stands for a real refusal: the error, then the socket
+# closes with no session.started.
+START_ERROR = os.environ.get("FM_FAKE_START_ERROR", "")
+START_ERRORS = {
+    "missing_scope": {
+        "type": "invalid_request_error", "code": "missing_scope",
+        "message": "History compaction is disabled for this session because the "
+                   "API key is missing api.responses.write. The session will "
+                   "continue using recent conversation history within its context "
+                   "limit. Enable Responses write permission on the API key and "
+                   "start a new session to enable history compaction."},
+    "model_not_found": {
+        "type": "invalid_request_error", "code": "model_not_found",
+        "message": "The model does not exist or you do not have access to it.",
+        "param": "session.model", "client_event_id": "start"},
+}
+START_REFUSALS = {"model_not_found"}
 HEARD = {"status": "how is the fleet doing right now",
          "long": "tell me everything about the fleet", "handover": REQUEST}
 SESSIONS = [0]
@@ -140,6 +160,14 @@ class Connection:
             self.record["first_message"] = kind
         if kind == "session.start":
             self.record["start"] = event.get("session")
+            if START_ERROR:
+                await self._emit({"type": "error", "event_id": "event_start_error",
+                                  "error": dict(START_ERRORS[START_ERROR])})
+            if START_ERROR in START_REFUSALS:
+                # A refused start: the service says why, then the socket closes
+                # without a session.started.
+                await self.out.put(None)
+                return
             await self._emit({"type": "session.started", "event_id": "e1",
                               "session": {"id": "sess_fake_%d" % SESSIONS[0],
                                           "expires_at": int(time.time()) + 3600}})
@@ -977,11 +1005,17 @@ pass "at the desk, Enter interrupts a reply and q ends the session cleanly"
 # must not hold one. The close costs the turn nothing: the next talk key builds a
 # fresh session the same way a failed one is replaced.
 
+#
+# Every session here opens with the missing_scope notice, as each live one does,
+# and the relay reports it once, not once per session.
+
 IDLE="$TMP_ROOT/idle"
 seed_home "$IDLE/home"
 : > "$IDLE/model-sessions.jsonl"
 env -i "${live_env[@]}" FM_FAKE_LOG="$IDLE/model-sessions.jsonl" \
-  python3 - "$ROOT/bin" "$IDLE/home" <<'PY' || fail "idle close"
+  FM_FAKE_START_ERROR=missing_scope \
+  python3 - "$ROOT/bin" "$IDLE/home" 2> "$IDLE/stderr" <<'PY' \
+  || fail "idle close: $(cat "$IDLE/stderr")"
 import asyncio, importlib.util, pathlib, sys
 sys.path.insert(0, sys.argv[1])
 spec = importlib.util.spec_from_file_location(
@@ -1022,13 +1056,15 @@ async def main():
     await session.start()
     await asyncio.sleep(1.5)
     check(session.ended.is_set(), "the idle session is still open")
-    check([n["event"] for n in down.notices] == ["idle-closed"],
+    check([n["event"] for n in down.notices] == ["model-error", "idle-closed"],
           "notices were %r" % down.notices)
     fresh, serving = await relay.handle_uplink_frame(
         frame.TALK_START, b"", session, options, down)
     check(serving and fresh is not session, "the next talk key did not open a new session")
     check(not fresh.ended.is_set(), "the new session is not open")
     await fresh.close()
+    check([n["event"] for n in down.notices] == ["model-error", "idle-closed"],
+          "the renewed session repeated the notice: %r" % down.notices)
 
 
 asyncio.run(main())
@@ -1037,7 +1073,9 @@ sessions=$(wc -l < "$IDLE/model-sessions.jsonl" | tr -d '[:space:]')
 [ "$sessions" = 2 ] || fail "idle close: expected two sessions, found $sessions"
 rows=$(wc -l < "$IDLE/home/state/voice-live-usage.jsonl" | tr -d '[:space:]')
 [ "$rows" = 2 ] || fail "idle close: expected two ledger rows, found $rows"
-pass "an idle session closes and the next talk key opens a fresh one"
+notices=$(grep -c "missing_scope" "$IDLE/stderr" || true)
+[ "$notices" = 1 ] || fail "idle close: the notice was logged $notices times: $(cat "$IDLE/stderr")"
+pass "an idle session closes and the next talk key opens a fresh one, with a notice told once"
 
 # --- the minute budget ------------------------------------------------------------
 
@@ -1084,5 +1122,52 @@ assert record["session_seconds"] > 0, record
 assert key not in sys.argv[1]
 PY
 pass "the gpt-live self-test answers and records the order of the service's events"
+
+# --- an error that does not end the session ----------------------------------------
+#
+# GPT-Live sends `error` for a rejected command or a notice, and a session ends
+# only with session.closed or the socket closing. The first live call got this
+# notice before session.started, from a key with Live Write and no Responses
+# Write, and the relay took it for a refusal. A notice is logged once, without the
+# key, and the session goes on; a start the service really refuses still exits 2
+# and names why.
+
+NOTICE="$TMP_ROOT/notice"
+seed_home "$NOTICE/home"
+set +e
+out=$(env -i "${live_env[@]}" FM_FAKE_START_ERROR=missing_scope FM_FAKE_SCRIPT=status \
+  python3 "$ROOT/bin/fm-voice-relay.py" --self-test "$TMP_ROOT/short.pcm" \
+  --home "$NOTICE/home" --reply-quiet-ms 400 2> "$NOTICE/stderr")
+code=$?
+set -e
+expect_code 0 "$code" "a start notice should not refuse the session: $(cat "$NOTICE/stderr")"
+python3 - "$out" "$LIVE_KEY" <<'PY' || fail "start notice record"
+import json, sys
+record = json.loads(sys.argv[1])
+assert record["answered"] is True, record
+assert record["relay_error"] is None, record
+events = [e["event"] for e in record["events"]]
+assert events[:2] == ["error", "session.started"], events
+errors = [e for e in record["events"] if e["event"] == "error"]
+assert errors[0].get("code") == "missing_scope", errors
+assert [n["event"] for n in record["notices"]] == ["model-error"], record["notices"]
+assert sys.argv[2] not in sys.argv[1]
+PY
+logged=$(grep -c "missing_scope" "$NOTICE/stderr" || true)
+[ "$logged" = 1 ] || fail "the start notice was logged $logged times: $(cat "$NOTICE/stderr")"
+assert_not_contains "$(cat "$NOTICE/stderr")" "$LIVE_KEY" "the notice log must not carry the key"
+assert_not_contains "$(cat "$NOTICE/stderr")" "refused" "a notice is not a refusal"
+
+set +e
+out=$(env -i "${live_env[@]}" FM_FAKE_START_ERROR=model_not_found \
+  python3 "$ROOT/bin/fm-voice-relay.py" --self-test "$TMP_ROOT/short.pcm" \
+  --home "$NOTICE/home" 2>&1)
+code=$?
+set -e
+expect_code 2 "$code" "a refused start should exit 2"
+assert_contains "$out" "GPT-Live refused the session: model_not_found" \
+  "the refusal should name the service's error"
+assert_not_contains "$out" "$LIVE_KEY" "a refusal must not carry the key"
+pass "an error notice before session.started is logged once and the session goes on"
 
 printf 'all GPT-Live voice cases passed\n'
