@@ -2,13 +2,12 @@
 # fm-exclude-tools-lib.sh - shared parsing and runtime-support checks for the
 # worker launch inputs of this home's ship and scout workers: the lists that
 # keep tools out of them, config/crew-exclude-tools and the fleet-rendered
-# worker-denied MCP server and MCP tool lists, the Claude compaction
-# window, config/crew-compact-window, and the content MCP config a --content
-# worker loads. Sourced by bin/fm-spawn.sh and bin/fm-control.sh.
+# worker-denied MCP server and MCP tool lists, and the content MCP config a
+# --content worker loads. Sourced by bin/fm-spawn.sh and bin/fm-control.sh.
 #
 # docs/configuration.md "Worker tool exclusions", "Worker-denied MCP
-# servers", "Worker-denied MCP tools", "Content workers", and "Worker
-# compaction window" own the file formats and operator contracts;
+# servers", "Worker-denied MCP tools", "Content workers"
+# own the file formats and operator contracts;
 # bin/fm-spawn.sh's header owns
 # launch-flag mechanics.
 # Name verification belongs inside the worker's loaded-tool registry, never
@@ -297,35 +296,4 @@ fm_optin_mcp_check() {
     done
   done <<<"$servers"
   printf '%s' "$file"
-}
-
-# fm_crew_compact_window_check <harness> <config-dir>: for a Claude ship or
-# scout launch, print the token count config/crew-compact-window declares,
-# empty when the file is absent. The file holds # comment lines (and blank
-# lines) plus exactly one integer from 100000 to 1000000, the range Claude
-# Code accepts for CLAUDE_CODE_AUTO_COMPACT_WINDOW. Non-zero with the reason
-# on stderr when the file is dangling, nonregular, unreadable, or holds
-# anything else. Every other runtime neither reads nor refuses on the file.
-fm_crew_compact_window_check() {
-  local harness=$1 config=$2 value
-  [ "$harness" = claude ] || return 0
-  value=$(fm_config_name_list "$config" crew-compact-window 'token count') || return 1
-  [ -n "$value" ] || {
-    [ ! -e "$config/crew-compact-window" ] || {
-      echo "error: config/crew-compact-window holds no token count; write one integer from 100000 to 1000000, or remove the file" >&2
-      return 1
-    }
-    return 0
-  }
-  case "$value" in
-  *,* | *[!0-9]* | 0*)
-    echo "error: config/crew-compact-window must hold exactly one integer from 100000 to 1000000 (with # comment lines allowed), not '$value'" >&2
-    return 1
-    ;;
-  esac
-  if [ "${#value}" -gt 7 ] || [ "$value" -lt 100000 ] || [ "$value" -gt 1000000 ]; then
-    echo "error: config/crew-compact-window holds $value; Claude Code accepts a compaction window from 100000 to 1000000 tokens" >&2
-    return 1
-  fi
-  printf '%s' "$value"
 }

@@ -109,10 +109,6 @@ It also hides each tool pattern the fleet-rendered worker-denied MCP tool list n
 A Claude ship or scout whose project shares firstmate's lineage (`fm_role_self_repo` in `bin/fm-role-lib.sh`) also carries `"claudeMdExcludes"` naming its worktree's root `AGENTS.md` and `CLAUDE.md` by real path, so it does not load the supervisor contract its role contract tells it to set aside.
 Both are named because excluding `CLAUDE.md` alone keeps its `@AGENTS.md` import on Claude Code 2.1.328; [the fork decision](../../../../../docs/fork-decisions/2026-11-20-self-repo-worker-skips-supervisor-contract.md) records the live check.
 
-## Compaction window
-
-A Claude ship or scout from a home with `config/crew-compact-window` also launches with `CLAUDE_CODE_AUTO_COMPACT_WINDOW=<tokens>`, which Claude Code 2.1.319 accepts from 100k to 1M tokens and ranks above the `autoCompactWindow` setting; [`docs/configuration.md`](../../../../../docs/configuration.md#worker-compaction-window-configcrew-compact-window) owns the file and its refusals.
-
 ## Task list
 
 A Claude ship or scout launches with `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`, because newer models leave Claude Code's task tools (`TaskCreate`, `TaskUpdate`) out unless opted in, and its brief asks it to keep its plan there; a secondmate keeps the model default.

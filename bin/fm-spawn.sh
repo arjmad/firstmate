@@ -647,13 +647,6 @@
 #   --strict-mcp-config --no-chrome when the list is missing or invalid,
 #   which denies every MCP server, Claude in Chrome's included, even where
 #   another settings scope allows some.
-# Worker compaction window:
-#   docs/configuration.md "Worker compaction window" owns
-#   config/crew-compact-window. Resolve it with bin/fm-exclude-tools-lib.sh
-#   before provisioning; a Claude ship or scout launched from its template
-#   then carries CLAUDE_CODE_AUTO_COMPACT_WINDOW=<tokens> in the command
-#   prefix (__CLAUDECOMPACT__), inside any launch-env-allowlist `env -i`
-#   wrapper, and records compact_window=<tokens>.
 # Worker account pin (config/claude-account, config/pi-account):
 #   Opt-in. docs/configuration.md's "Worker account pin" section owns unpinned
 #   account selection. A present file pins every supported launch of
@@ -693,9 +686,6 @@
 #   Launch templates live in launch_template() below; placeholders replaced before launch:
 #     __BRIEF__    absolute path to data/<task-id>/brief.md
 #     __CLAUDEPERMFLAG__ the claude permission flag selected by config/claude-permission-mode
-#     __CLAUDECOMPACT__ `CLAUDE_CODE_AUTO_COMPACT_WINDOW=<tokens> ` from
-#                  config/crew-compact-window on a Claude ship or scout
-#                  (supplies its own trailing space, empty otherwise)
 #     __CLAUDEADDDIRS__ quoted --add-dir flags granting exactly this task's
 #                  Firstmate channel directories (claude_add_dirs_flag below;
 #                  supplies its own trailing space, empty never used)
@@ -3642,12 +3632,9 @@ launch_template() {
   # bin/fm-progress.sh reads it from <config-dir>/tasks/<sessionId>/ as the
   # worker's step n/m. A secondmate supervises rather than steps, so it keeps
   # the model default.
-  # __CLAUDECOMPACT__ is a ship or scout's compaction window from
-  # config/crew-compact-window (header above); a secondmate keeps the
-  # harness default.
   claude)
     printf '%s' 'CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 '
-    [ "$kind" = secondmate ] || printf '%s' 'CLAUDE_CODE_ENABLE_TODO_TOOLS=1 __CLAUDECOMPACT__'
+    [ "$kind" = secondmate ] || printf '%s' 'CLAUDE_CODE_ENABLE_TODO_TOOLS=1 '
     printf '%s' 'claude __CLAUDEPERMFLAG__ __CLAUDEADDDIRS__--settings __CLAUDESETTINGS__ '
     if [ "$kind" != secondmate ]; then
       printf '%s' '__CLAUDEEXCLUDE____CLAUDECONTENTMCP__'
@@ -4152,10 +4139,6 @@ EXCLUDE_TOOLS=
 # The worker-denied MCP server list (header above) likewise refuses before
 # provisioning when a Claude ship or scout cannot carry its denial.
 DENIED_MCP_SERVERS=
-# config/crew-compact-window (header above) refuses before provisioning when
-# malformed. Only a templated launch can carry it: a raw command is the
-# operator's own, and backend=t3code builds its own claude command.
-COMPACT_WINDOW=
 # --content (header above) refuses here too, after the denials it must not
 # collide with are known.
 CONTENT_MCP_CONFIG=
@@ -4164,11 +4147,6 @@ if [ "$KIND" != secondmate ]; then
   DENIED_MCP_SERVERS=$(fm_worker_denied_mcp_servers_check "$HARNESS" "$RAW_LAUNCH" "$BACKEND") || exit 1
   if [ "$CONTENT" = 1 ]; then
     CONTENT_MCP_CONFIG=$(fm_content_mcp_check "$HARNESS" "$RAW_LAUNCH" "$BACKEND" "$EXCLUDE_TOOLS" "$DENIED_MCP_SERVERS") || exit 1
-  fi
-  COMPACT_WINDOW=$(fm_crew_compact_window_check "$HARNESS" "$CONFIG") || exit 1
-  if [ -n "$COMPACT_WINDOW" ] && { [ "$RAW_LAUNCH" = 1 ] || [ "$BACKEND" = t3code ]; }; then
-    echo "notice: config/crew-compact-window is not applied to a raw launch command or backend=t3code; $ID launches with the harness default" >&2
-    COMPACT_WINDOW=
   fi
 fi
 
@@ -8500,7 +8478,8 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 # a preserved pr= identity block last, and repairs a record an earlier writer
 # left with a key after it, so the PR merge watch can still read the record.
 # docs stays in the dropped keys so a record written before the 2026-11-30
-# --docs retirement loses its docs=on at relaunch.
+# --docs retirement loses its docs=on at relaunch, and compact_window stays
+# there so a record from the retired crew compaction window loses it too.
 preserve_relaunch_meta() {
   fm_pr_meta_rewrite "$RELAUNCH_META" "window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort advisor content docs fast opencode_version account account_provider omp_profile compact_window busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential"
 }
@@ -8559,8 +8538,6 @@ preserve_relaunch_meta() {
   # The per-secondmate omp profile pin, only when one applies, so every other
   # task record stays byte-identical.
   [ -z "$OMP_PROFILE_PIN" ] || echo "omp_profile=$OMP_PROFILE_PIN"
-  # The Claude compaction window this launch carries, only when one applies.
-  [ -z "$COMPACT_WINDOW" ] || echo "compact_window=$COMPACT_WINDOW"
   [ "$HARNESS" != hermes ] || { echo "hermes_profile=$HERMES_PROFILE"; echo "hermes_home=$HERMES_PROFILE_HOME"; }
   [ -z "${BUSY_GEN:-}" ] || echo "busy_gen=$BUSY_GEN"
   echo "spawn_gen=$SPAWN_GEN"
@@ -8762,7 +8739,6 @@ if [ "$RELAUNCH" -eq 1 ]; then
 fi
 LAUNCH=${LAUNCH//__PIRESUME__/$RESUME_ARGS}
 LAUNCH=${LAUNCH//__CLAUDEPERMFLAG__/$CLAUDE_PERM_FLAG}
-LAUNCH=${LAUNCH//__CLAUDECOMPACT__/${COMPACT_WINDOW:+CLAUDE_CODE_AUTO_COMPACT_WINDOW=$COMPACT_WINDOW }}
 LAUNCH=${LAUNCH//__CLAUDEADVISOR__/${ADVISOR:+--advisor $(shell_quote "$ADVISOR") }}
 LAUNCH=${LAUNCH//__CLAUDECONTENTMCP__/${CONTENT_MCP_CONFIG:+--mcp-config $(shell_quote "$CONTENT_MCP_CONFIG") }}
 case "$LAUNCH" in
@@ -9654,7 +9630,6 @@ SPAWN_ACCOUNT=
 [ -z "$WORKER_ACCOUNT" ] || SPAWN_ACCOUNT=" account=$WORKER_ACCOUNT_DECLARED"
 [ -z "$WORKER_ACCOUNT_PROVIDER" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT account_provider=$WORKER_ACCOUNT_PROVIDER"
 [ -z "$OMP_PROFILE_PIN" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT omp_profile=$OMP_PROFILE_PIN"
-[ -z "$COMPACT_WINDOW" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT compact_window=$COMPACT_WINDOW"
 [ -z "$ADVISOR" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT advisor=$ADVISOR"
 [ "$CONTENT" = 0 ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT content=on"
 # Opt-in fleet activity ledger (docs/fleet-ledger.md); off costs one file test.
