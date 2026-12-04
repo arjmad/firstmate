@@ -522,6 +522,13 @@ case "${1:-}" in
     exit 0 ;;
   has-session|new-session|kill-window) exit 0 ;;
   send-keys)
+    # The pre-launch pane lines ride the text-line form, one call that types
+    # the text and then presses Enter
+    # (`send-keys -t <target> -l [--] <text> \; send-keys -t <target> Enter`),
+    # told apart from a launch literal by its standalone `;`.
+    for a in "$@"; do
+      [ "$a" != ';' ] || exit 0
+    done
     literal=
     prev=
     for arg in "$@"; do
@@ -670,6 +677,13 @@ test_agy_launch_carries_the_brief_with_model_effort_and_autonomy() {
   assert_not_contains "$launch" "__AGYBIN__" "agy launch left its binary placeholder unsubstituted"
   assert_not_contains "$launch" "__MODELFLAG__" "agy launch left its model placeholder unsubstituted"
   assert_not_contains "$launch" "__BRIEF__" "agy launch left its brief placeholder unsubstituted"
+  # A pre-launch shell line is the chained text-line form; even one that
+  # mentions --prompt-interactive must not reach the launch log.
+  FM_FAKE_LAUNCH_LOG="$CASE_DIR/launch.log" FM_FAKE_AGY_STATE="$CASE_DIR/shell-line.state" \
+    FM_FAKE_TMUX_CALL_LOG="$CASE_DIR/tmux-calls.log" \
+    "$FAKEBIN_DIR/tmux" send-keys -t fake:win -l 'echo --prompt-interactive' \; send-keys -t fake:win Enter
+  [ "$(cat "$CASE_DIR/launch.log")" = "$launch" ] \
+    || fail "the agy fake tmux logged a pre-launch shell line as an agent launch"
   meta="$HOME_DIR/state/$id.meta"
   assert_grep 'harness=agy' "$meta" "agy meta did not record its harness"
   assert_grep 'model=gemini-3.8-flash-low' "$meta" "agy meta did not record its model"
