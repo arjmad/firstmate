@@ -52,7 +52,9 @@ test_lost_pass_through_handoff() { assert_lost_handoff_keeps_watching pass-throu
 # the turn's decision line before the owner's first readiness poll sees it. The
 # owner replaces that closed arm as it replaces any later one, so the hand-back
 # is verified and the live-watcher check waits for the replacement. The slow
-# case delays that first poll, as load does, so the early close happens every run.
+# case holds that first poll, as load does, until the replacement's cycle has
+# ended (the third ledger row, after the first close and the stopped
+# successor), so the early close happens every run.
 assert_acknowledged_handoff_at_the_turn() {  # <name> [slow-first-poll]
   local home real_sleep
   home=$(make_primary_home "$1")
@@ -62,9 +64,19 @@ assert_acknowledged_handoff_at_the_turn() {  # <name> [slow-first-poll]
     real_sleep=$(command -v sleep)
     cat > "$home/fakebin/sleep" <<SH
 #!/usr/bin/env bash
-case "\$(ps -o args= -p "\$PPID" 2>/dev/null)" in
-  *fm-supervision-handoff.sh*)
-    ! mv "\$FM_HOME/slow-owner.armed" "\$FM_HOME/slow-owner.fired" 2>/dev/null || exec "$real_sleep" 3 ;;
+# Only the readiness poll's 0.2s sleep, never the owner's later 1s loop.
+case "\$1:\$(ps -o args= -p "\$PPID" 2>/dev/null)" in
+  0.2:*fm-supervision-handoff.sh*)
+    if mv "\$FM_HOME/slow-owner.armed" "\$FM_HOME/slow-owner.held" 2>/dev/null; then
+      i=0
+      while [ "\$i" -lt 200 ]; do
+        rows=\$(grep -c '^arm_pid=' "\$FM_HOME/state/.watch-cycle-exits.log" 2>/dev/null)
+        [ "\${rows:-0}" -lt 3 ] || break
+        "$real_sleep" 0.1
+        i=\$((i + 1))
+      done
+      [ "\$i" -ge 200 ] || mv "\$FM_HOME/slow-owner.held" "\$FM_HOME/slow-owner.fired"
+    fi ;;
 esac
 exec "$real_sleep" "\$@"
 SH
@@ -80,7 +92,8 @@ SH
   assert_rewoke_main "$home" "ack turns-main-only"
   [ -f "$home/state/.supervision-handoff-pending" ] || fail "ack turns-main-only: the close was not handed back for acknowledgement"
   assert_re '	pass-through	attended	main-only	signal:' "$home/state/.supervision-host.log" "ack turns-main-only: the hand-back dropped the pass-through row"
-  [ -z "${2:-}" ] || [ -e "$home/slow-owner.fired" ] || fail "fixture: the owner's first readiness poll was never delayed"
+  [ -z "${2:-}" ] || [ -e "$home/slow-owner.fired" ] \
+    || fail "fixture: the replacement did not close before the owner's first readiness poll: $(cat "$home/state/.watch-cycle-exits.log")"
   assert_no_re 'could not be verified' "$home/hook.err" "ack turns-main-only: the hand-back reported its successor unverified"
   assert_re '	handoff	' "$home/state/.supervision-host.log" "ack turns-main-only: the host did not verify the hand-back"
   wait_until 150 watcher_live "$home" || fail "ack turns-main-only: the hand-back left no watcher: $(cat "$home/state/.watch-cycle-exits.log")"

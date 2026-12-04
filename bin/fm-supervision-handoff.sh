@@ -4,8 +4,8 @@
 # The host queues check: supervision-handoff:<token> and starts this detached
 # child before returning its close. Only main's sequence-bound wake-drain ack
 # removes .supervision-handoff-pending. Until then this owner replaces each
-# closed one-shot arm, including one whose watcher closed cleanly on a real wake
-# before this owner saw it healthy, and retries a record-backed watcher doorbell every 300s
+# closed one-shot arm, including one that delivered a real wake before this
+# owner saw its watcher healthy, and retries a record-backed watcher doorbell every 300s
 # (FM_SUPERVISION_HANDOFF_RETRY_SECONDS). A retry never consumes queued work.
 # .supervision-handoff-owner records this process's pid and identity. The next
 # host stops it before taking over the arm recorded in .supervision-host-left.
@@ -125,12 +125,13 @@ while session_owned && [ -e "$CONFIG/supervision-handoff-ack" ] && [ ! -e "$STAT
   while ! fm_watcher_healthy "$STATE" "$SCRIPT_DIR/fm-watch.sh" "$GRACE" "$FM_HOME" \
     || ! grep -Eq '^watcher: (started|attached) pid=[0-9]+' "$OUT"; do
     if ! fm_pid_alive "$ARM"; then
-      # A watcher can close on a real wake before this poll sees it healthy.
-      # That clean close queued its wake for main exactly as a later close
+      # A watcher can close on a real wake before this poll sees it healthy,
+      # even before the arm confirms it. A plain arm exits 0 only once it
+      # delivered a wake, which it queued for main exactly as a later close
       # does, so it is replaced the same way; any other exit is a failure.
       rc=0
       wait "$ARM" 2>/dev/null || rc=$?
-      if [ "$rc" -eq 0 ] && grep -Eq '^watcher: (started|attached) pid=[0-9]+' "$OUT"; then
+      if [ "$rc" -eq 0 ]; then
         closed_unseen=1
         break
       fi
