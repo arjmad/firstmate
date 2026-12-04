@@ -7843,6 +7843,69 @@ SH
   pass "record export waits for endpoint quiescence and retry captures records changed after refusal"
 }
 
+# A board round can be captured while teardown runs. One captured after the
+# archive commit must not land in the steering inbox the archive no longer
+# covers: every inbox record that exists after the commit is in the archive,
+# and the round itself stays unread until it reaches firstmate.
+test_record_export_keeps_a_round_published_after_the_archive_commit() {
+  local case_dir export_root archive pe_env late rc=0 rel
+  case_dir=$(make_case record-export-late-round)
+  write_meta "$case_dir" local-only ship
+  prepare_teardown_source_copy "$case_dir"
+  export_root="$case_dir/export"
+  printf '%s\n' "$export_root" > "$case_dir/config/record-export-root"
+  mkdir -p "$case_dir/state/task-x1.inbox/handled"
+  printf 'done: complete\n' > "$case_dir/state/task-x1.status"
+  printf 'pending captain text\n' > "$case_dir/state/task-x1.inbox/001.msg"
+  export FM_PROCEVENT_CLAIM_ROOT="$case_dir/claims"
+  fm_test_track_procevent_home "$case_dir" "$case_dir/claims"
+  pe_env=(env FM_HOME="$case_dir" FM_STATE_OVERRIDE="$case_dir/state" "$ROOT/bin/fm-procevent.sh")
+  late=lavish-4444444444444444
+  "${pe_env[@]}" register-task lavish "$late" task-x1 -- printf \
+    'session:\n  status: feedback\nprompts[1]{uid,prompt,selector,tag,text}:\n  "","late captain note","","message",""\n' >/dev/null \
+    || fail "record-export-late-round: fixture board could not be registered"
+  # Run the real archive, then capture and publish the round exactly as the
+  # board's listener would, and copy whatever the inbox holds right after.
+  rm -f "$case_dir/test-root/bin/fm-record-export.sh"
+  cat > "$case_dir/test-root/bin/fm-record-export.sh" <<SH
+#!/usr/bin/env bash
+"$ROOT/bin/fm-record-export.sh" "\$@" || exit \$?
+[ "\${1-}" = archive-task ] || exit 0
+FM_TASK_INBOX_LOCK_WAIT_SECS=1 FM_HOME="$case_dir" FM_STATE_OVERRIDE="$case_dir/state" \
+  "$ROOT/bin/fm-procevent.sh" start "$late" >/dev/null 2>&1 || true
+[ -e "$case_dir/state/procevent-inbox/$late.1.result" ] && : > "$case_dir/late-round-captured"
+mkdir -p "$case_dir/inbox-after-commit/handled"
+for f in "$case_dir/state/task-x1.inbox"/*.msg "$case_dir/state/task-x1.inbox/handled"/*.msg; do
+  [ -f "\$f" ] && cp "\$f" "$case_dir/inbox-after-commit/\${f#"$case_dir/state/task-x1.inbox/"}"
+done
+exit 0
+SH
+  chmod +x "$case_dir/test-root/bin/fm-record-export.sh"
+
+  run_copied_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "record-export-late-round teardown: $(cat "$case_dir/stderr")"
+  assert_present "$case_dir/late-round-captured" \
+    "record-export-late-round: fixture round was not captured after the archive commit"
+  archive="$export_root/archive/task-x1/teardown-test-task-x1"
+  assert_present "$archive/manifest.v1.json" "record-export-late-round: archive did not commit"
+  assert_present "$case_dir/inbox-after-commit/001.msg" \
+    "record-export-late-round: fixture inbox copy is missing the archived steer"
+  while IFS= read -r rel; do
+    rel=${rel#./}
+    cmp -s "$case_dir/inbox-after-commit/$rel" "$archive/inbox/$rel" \
+      || fail "record-export-late-round: inbox record $rel written after the archive commit is not in the archive: $(cat "$case_dir/inbox-after-commit/$rel")"
+  done < <(cd "$case_dir/inbox-after-commit" && find . -name '*.msg')
+  assert_absent "$case_dir/state/task-x1.meta" "record-export-late-round: teardown did not complete"
+  assert_absent "$case_dir/state/task-x1.inbox" "record-export-late-round: teardown retained the inbox"
+  [ ! -e "$case_dir/state/procevent-inbox/$late.1.handled" ] \
+    || fail "record-export-late-round: the late round was acknowledged instead of kept"
+  "${pe_env[@]}" reconcile >/dev/null 2>&1 || true
+  awk -F '\t' '{print $5}' "$case_dir/state/.wake-queue" 2>/dev/null | grep -q "$late" \
+    || fail "record-export-late-round: the late round never reached firstmate"
+  unset FM_PROCEVENT_CLAIM_ROOT
+  pass "a board round published after the archive commit is archived or reaches firstmate, never lost with the inbox"
+}
+
 test_status_archive_reuse_and_retention() {
   local case_dir rc archive
   case_dir=$(make_case status-archive-reuse)
@@ -8271,6 +8334,7 @@ test_record_export_unopted_symlinked_config_does_not_block_teardown
 test_record_export_archives_before_teardown_or_preserves_sources_on_failure
 test_record_export_captures_forced_secondmate_sub_state
 test_record_export_waits_for_endpoint_quiescence_before_archiving
+test_record_export_keeps_a_round_published_after_the_archive_commit
 test_status_archive_nested_secondmate_children
 test_status_archive_missing_status_noop
 test_status_archive_reuse_and_retention
