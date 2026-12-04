@@ -567,6 +567,7 @@ hold_reason() {  # <kind> <title> <why> <from> [<call>]
 hold_record() {
   local body field
   [ -n "$(shown_field "$1" state)" ] || { echo absent; return; }
+  [ "$(shown_field "$1" held)" != yes ] || { echo held; return; }
   for field in hold_kind hold_reason hold_until; do
     case "$(shown_field "$1" "$field")" in '' | - | null) ;; *) echo held; return ;; esac
   done
@@ -748,10 +749,11 @@ Routine: firstmate fixes or drops this on its own." >/dev/null \
   local added
   added=$("$TASKS" add "$id" "$title" --kind "$kind" ${repo:+--repo "$repo"} --body "$body" --json) \
     || { echo "fm-noticed: could not add $id" >&2; exit 1; }
-  # A row the read above missed may be one the captain answered: never hold it.
+  # A row the read above missed may be one the captain answered: hold only a
+  # row this add created, or one no hold or answer ever landed on.
   added=$(printf '%s' "$added" | jq -r --arg id "$id" \
     'if .task.id != $id then "" elif .already == true then "already" else "created" end' 2>/dev/null) || added=
-  [ "$added" != already ] \
+  [ "$added" = created ] || [ "$(hold_record "$("$TASKS" show "$id" --full 2>/dev/null)")" = never ] \
     || { echo "fm-noticed: $id already exists but could not be read; file it again" >&2; exit 1; }
   if ! "$HOLD" hold "$id" --kind reversible --reason "$(hold_reason "$kind" "$title" "$why" "$from" "$call")" >/dev/null; then
     if [ "$added" = created ]; then
