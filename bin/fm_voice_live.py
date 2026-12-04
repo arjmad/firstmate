@@ -745,6 +745,10 @@ class LiveSession:
                 except Exception as exc:               # noqa: BLE001
                     broke = exc
                     break
+                if event.get("type") == "session.closed":
+                    # The session is over even if the socket stays open, so a
+                    # teardown closes the socket rather than asking it to close.
+                    break
         except Exception as exc:                       # noqa: BLE001
             log(self.verbose, "model stream dropped: {}: {}".format(
                 type(exc).__name__, exc))

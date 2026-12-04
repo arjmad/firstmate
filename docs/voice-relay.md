@@ -293,7 +293,7 @@ The first two hold for the Nova Sonic end only: the GPT-Live end below does both
 - **Records arrive as context, not a tool call:** GPT-Live has no function tools of its own, so the relay appends the same status answer the reader allows as silent context (`session.thinking.append`) when the session starts and again at every talk key.
   The read scope and the deny list apply unchanged.
 - **Handover is client delegation:** when the model decides you asked for real work it delegates to the relay, which queues the words you spoke under that talk key with `bin/fm-inbox.sh note --request-id voice:<delegation id>` and tells the model the note is queued.
-  The model says so in its own words and does not read the note id out; the client's `handed to the first mate:` line and the turn record's `queued_note` carry the id.
+  The model says so in its own words and does not read the note id out; the client's `handed to the first mate:` line shows the words queued, and the turn record's `queued_note` carries the note id.
   No backend text model is involved, so there is no second bill, and the key needs Live access only.
   A key without Responses access gets a `missing_scope` notice at every session start, because GPT-Live's history compaction needs that access; the session goes on, the relay reports the notice once, and a session that closes after 180 idle seconds does not need compaction.
 - **The trial rule:** every spoken note opens with "[voice: spoken, not confirmed]" ahead of your words: speech is never your word on an ask-first item, such as spending money, a send outside the fleet, prices, listings, a delete, credentials or taking a service down.
