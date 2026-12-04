@@ -301,7 +301,27 @@ run_ready_verdict() { run_job_steps ready-for-review "$@"; }
 # Ready for review verdict fails when its own steps fail and otherwise
 # concludes with the simulated outcome.
 published_checks() {  # [KEY=VALUE]...
-  local rows name conclusion outcome=success arg
+  local rows
+  rows=$(job_results "$@") || exit 1
+  [ -n "$rows" ] || return 0
+  printf '%s\n' "$rows" | cut -f1,2
+}
+
+# Print the conclusion GitHub gives one simulated run, "success" or "failure":
+# the run fails when a job that ran failed and that job's continue-on-error
+# resolves false, as GitHub documents. A failed run, not a failed check, is
+# what mails its actor a "Run failed" notification. Job conclusions follow
+# published_checks.
+run_conclusion() {  # [KEY=VALUE]...
+  local rows
+  rows=$(job_results "$@") || exit 1
+  printf '%s\n' "$rows" | awk -F '\t' '$2 == "failure" && $3 != "true" { failed = 1 } END { print failed ? "failure" : "success" }'
+}
+
+# Print one "<name><TAB><conclusion><TAB><continue-on-error>" line per check
+# one simulated run publishes, under the rules published_checks describes.
+job_results() {  # [KEY=VALUE]...
+  local rows name conclusion allowed outcome=success arg
   for arg in "$@"; do
     case $arg in outcome=*) outcome=${arg#outcome=} ;; esac
   done
@@ -318,12 +338,13 @@ doc.fetch("jobs").each do |id, job|
   expansions.each do |extra|
     name = interpolate(job.fetch("name", id), context.merge(extra))
     conclusion = !runs ? "skipped" : %w[full-suite ready-for-review].include?(id) ? "verdict:#{id}" : context.fetch("simulated.outcome")
-    puts [name, conclusion].join("\t")
+    allowed = interpolate(job.fetch("continue-on-error", false), context.merge(extra))
+    puts [name, conclusion, allowed].join("\t")
   end
 end
 ' "$CI_WORKFLOW" "$@") || fail "could not resolve the published checks"
   [ -n "$rows" ] || return 0
-  while IFS=$'\t' read -r name conclusion; do
+  while IFS=$'\t' read -r name conclusion allowed; do
     case $conclusion in
       verdict:full-suite)
         if run_full_suite_verdict "$@" needs="$outcome" >/dev/null; then conclusion=success; else conclusion=failure; fi
@@ -332,7 +353,7 @@ end
         if run_ready_verdict "$@" >/dev/null; then conclusion=$outcome; else conclusion=failure; fi
         ;;
     esac
-    printf '%s\t%s\n' "$name" "$conclusion"
+    printf '%s\t%s\t%s\n' "$name" "$conclusion" "$allowed"
   done <<<"$rows"
 }
 
@@ -601,6 +622,39 @@ test_only_the_ready_run_turns_a_draft_head_green() {
   printf '%s\n' "$after" | grep -qx $'Behavior portable serial 1\tsuccess' \
     || fail "a late draft run must leave the ready run's lanes visible, got:"$'\n'"$after"
   pass "a draft head reads failing until the ready run passes it, and a late draft run fails closed without masking it"
+}
+
+# A draft's failing Ready for review is a hold, not a fault, so it must not fail
+# the run: GitHub mails the actor of every failed run, and that hold was 163 of
+# the 220 failed CI runs in the week to 2026-12-04. The check itself stays red,
+# which keeps the draft head from reading as fully tested. A draft run whose
+# own quick checks fail still fails, and off a draft Ready for review keeps no
+# allowance, so any failure of it there still fails the run.
+test_a_draft_run_mails_no_failure_but_keeps_its_red_check() {
+  local context checks conclusion
+  for context in "head=kunchenguid/firstmate action=opened" "head=kunchenguid/firstmate action=synchronize" \
+    "association=OWNER action=reopened" "labels=full-ci action=labeled label=full-ci" "action=synchronize"; do
+    # shellcheck disable=SC2086  # each context is a deliberate word list
+    checks=$(published_checks $context draft=true) || fail "could not resolve the draft run's checks ($context)"
+    printf '%s\n' "$checks" | grep -qx $'Ready for review\tfailure' \
+      || fail "a draft run ($context) must still publish a failing Ready for review, got:"$'\n'"$checks"
+    # shellcheck disable=SC2086  # each context is a deliberate word list
+    conclusion=$(run_conclusion $context draft=true) || fail "could not resolve the draft run's conclusion ($context)"
+    [ "$conclusion" = success ] \
+      || fail "a draft run ($context) whose quick checks pass must conclude success, so GitHub mails no failure, got: $conclusion"
+    # shellcheck disable=SC2086  # each context is a deliberate word list
+    conclusion=$(run_conclusion $context draft=true outcome=failure) || fail "could not resolve the failing draft run ($context)"
+    [ "$conclusion" = failure ] \
+      || fail "a draft run ($context) whose quick checks fail must still conclude failure, got: $conclusion"
+  done
+  for context in "head=kunchenguid/firstmate" "action=ready_for_review head=kunchenguid/firstmate" "event=push" \
+    "event=workflow_dispatch action= association= head= number="; do
+    # shellcheck disable=SC2086  # each context is a deliberate word list
+    checks=$(job_results $context) || fail "could not resolve the run's jobs ($context)"
+    printf '%s\n' "$checks" | grep -qx $'Ready for review\tsuccess\tfalse' \
+      || fail "off a draft ($context) Ready for review must pass with no failure allowance, got:"$'\n'"$checks"
+  done
+  pass "a draft run concludes success with Ready for review still red, and keeps failing on a real failure"
 }
 
 # A late draft run's passing quick checks can replace the ready run's failed
@@ -985,7 +1039,9 @@ raise "lint telemetry download must stay a hard dependency of the aggregate" unl
 
 jobs.each do |name, job|
   next unless job.is_a?(Hash)
-  raise "#{name} must not set continue-on-error" if job["continue-on-error"]
+  # Ready for review's draft-only allowance is pinned by
+  # test_a_draft_run_mails_no_failure_but_keeps_its_red_check.
+  raise "#{name} must not set continue-on-error" if job["continue-on-error"] && name != "ready-for-review"
   Array(job["steps"]).each do |step|
     raise "#{name} step must not set continue-on-error" if step.is_a?(Hash) && step["continue-on-error"]
   end
@@ -1009,6 +1065,7 @@ test_draft_pr_runs_only_quick_checks
 test_ready_for_review_runs_the_whole_suite
 test_draft_runs_keep_their_own_group
 test_only_the_ready_run_turns_a_draft_head_green
+test_a_draft_run_mails_no_failure_but_keeps_its_red_check
 test_full_suite_needs_every_quick_check
 test_unrelated_label_starts_no_job
 test_late_unrelated_label_run_never_masks_a_full_ci_pass
