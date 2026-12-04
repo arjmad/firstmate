@@ -1591,37 +1591,42 @@ pass "an answer the service refuses is still on the client's screen"
 
 # The client prints the answer as its record, and --wait-answers keeps a recorded
 # run open after its last turn until every queued request is answered.
-WAITC="$TMP_ROOT/answer-client"
-seed_home "$WAITC/home"
-mkdir -p "$WAITC/laptop-home"
-: > "$WAITC/model-sessions.jsonl"
-(
-  for _ in $(seq 1 300); do
-    note=$(find "$WAITC/home/state/inbox" -maxdepth 1 -name '*.note' 2>/dev/null | head -n 1)
-    if [ -n "$note" ]; then
-      FM_HOME="$WAITC/home" "$ROOT/bin/fm-inbox.sh" reply "$(basename "$note" .note)" \
-        "$ANSWER" >/dev/null </dev/null
-      exit 0
-    fi
-    sleep 0.1
-  done
-) &
-replier=$!
-set +e
-env -i "${live_env[@]}" FM_HOME="$WAITC/home" FM_FAKE_LOG="$WAITC/model-sessions.jsonl" \
-  FM_FAKE_SCRIPT=handover FM_FAKE_REQUEST="$REQUEST" \
-  python3 "$ROOT/bin/fm-voice-client.py" --local \
-    --relay "$ROOT/bin/fm-voice-relay.py" --relay-python python3 \
-    --relay-arg=--reply-quiet-ms=500 --relay-arg=--answer-poll=0.2 \
-    --in-file "$TMP_ROOT/ask.pcm" --out-file "$WAITC/reply.pcm" \
-    --runs 1 --wait-answers 20 > "$WAITC/runs.jsonl" 2> "$WAITC/session.log"
-code=$?
-set -e
-wait "$replier" || true
-[ "$code" = 0 ] || { cat "$WAITC/session.log" >&2; fail "answer client: the client exited $code"; }
-log=$(cat "$WAITC/session.log")
-assert_contains "$log" "the first mate answered" "the client should print the answer"
-assert_contains "$log" "$ANSWER" "the client's line should carry the answer"
+answer_client() {  # <name> [env...]: one recorded handover turn, answered by the test
+  WAITC="$TMP_ROOT/answer-client-$1"
+  shift
+  seed_home "$WAITC/home"
+  : > "$WAITC/model-sessions.jsonl"
+  (
+    for _ in $(seq 1 300); do
+      note=$(find "$WAITC/home/state/inbox" -maxdepth 1 -name '*.note' 2>/dev/null | head -n 1)
+      if [ -n "$note" ]; then
+        FM_HOME="$WAITC/home" "$ROOT/bin/fm-inbox.sh" reply "$(basename "$note" .note)" \
+          "$ANSWER" >/dev/null </dev/null
+        exit 0
+      fi
+      sleep 0.1
+    done
+  ) &
+  local replier=$! code began=$SECONDS
+  set +e
+  env -i "${live_env[@]}" FM_HOME="$WAITC/home" FM_FAKE_LOG="$WAITC/model-sessions.jsonl" \
+    FM_FAKE_SCRIPT=handover FM_FAKE_REQUEST="$REQUEST" "$@" \
+    python3 "$ROOT/bin/fm-voice-client.py" --local \
+      --relay "$ROOT/bin/fm-voice-relay.py" --relay-python python3 \
+      --relay-arg=--reply-quiet-ms=500 --relay-arg=--answer-poll=0.2 \
+      --in-file "$TMP_ROOT/ask.pcm" --out-file "$WAITC/reply.pcm" \
+      --runs 1 --wait-answers 20 > "$WAITC/runs.jsonl" 2> "$WAITC/session.log"
+  code=$?
+  set -e
+  WAITC_SECONDS=$((SECONDS - began))
+  wait "$replier" || true
+  [ "$code" = 0 ] || { cat "$WAITC/session.log" >&2; fail "answer client: the client exited $code"; }
+  log=$(cat "$WAITC/session.log")
+  assert_contains "$log" "the first mate answered" "the client should print the answer"
+  assert_contains "$log" "$ANSWER" "the client's line should carry the answer"
+}
+
+answer_client spoken
 said=$(cat "$WAITC/model-sessions.jsonl")
 assert_contains "$said" "The first mate says: " "the voice should say the answer"
 # Three spoken sentences of 0.4 s at 24 kHz: the handover, the queued line and
@@ -1629,5 +1634,12 @@ assert_contains "$said" "The first mate says: " "the voice should say the answer
 bytes=$(wc -c < "$WAITC/reply.pcm" | tr -d '[:space:]')
 [ "$bytes" -ge 57600 ] || fail "answer client: the recording holds $bytes bytes, not the answer"
 pass "the client prints the first mate's answer and waits for it after the last turn"
+
+# A refused answer has no audio to wait for, so the call ends well inside the
+# 20 seconds the client would otherwise give a spoken answer to finish.
+answer_client refused FM_FAKE_REFUSE_LATE=1
+assert_contains "$log" "could not take the first mate's answer" "the refusal should be printed"
+[ "$WAITC_SECONDS" -lt 15 ] || fail "answer client: a refused answer held the call ${WAITC_SECONDS}s"
+pass "a refused answer does not hold the recorded call open"
 
 printf 'all GPT-Live voice cases passed\n'

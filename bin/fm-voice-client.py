@@ -645,6 +645,7 @@ class Client:
         # wait above can let a spoken answer finish.
         self.last_audio_at = None
         self.answered_at = None
+        self.answered_note = None
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -987,6 +988,7 @@ class Client:
                             " / ".join(line.strip() for line in str(
                                 obj.get("answer", "")).splitlines() if line.strip())))
                     elif event == "answer-spoken":
+                        self.answered_note = obj.get("note_id")
                         self.answered_at = time.monotonic()
                         self._settle(obj.get("note_id"))
                     elif event == "answer-not-spoken":
@@ -996,8 +998,11 @@ class Client:
                         self._settle(obj.get("note_id"))
                     elif event == "answer-refused":
                         say("client: the voice could not take the first mate's "
-                            "answer to note {}; it is the line above".format(
-                                obj.get("note_id", "")))
+                            "answer to note {}; its answered line is the record"
+                            .format(obj.get("note_id", "")))
+                        # No audio will come for it, so nothing waits for any.
+                        if obj.get("note_id") == self.answered_note:
+                            self.answered_at = None
                     elif event == "answer-wait-over":
                         say("client: no answer from the first mate on note {} "
                             "within {}s; it will be in fm-inbox receipts".format(
@@ -1496,8 +1501,10 @@ class Client:
         if told is None:
             return
         # The spoken answer starts a moment after its notice: wait for its
-        # audio to come and then stop, for at most ANSWER_SPOKEN_S.
-        while not self.closed.is_set() and time.monotonic() - told < ANSWER_SPOKEN_S:
+        # audio to come and then stop, for at most ANSWER_SPOKEN_S, unless the
+        # service refuses it.
+        while (not self.closed.is_set() and self.answered_at is not None
+               and time.monotonic() - told < ANSWER_SPOKEN_S):
             last = self.last_audio_at
             if last is not None and last > told and time.monotonic() - last >= 1.5:
                 break
