@@ -619,7 +619,10 @@ test_hung_pending_check_ends_within_the_tick() {
   cp "$w/state/lane.review-park" "$w/state/lane2.review-park"
   : > "$w/tmux.hang"
   start=$(date +%s)
-  out=$(FM_PARK_TICK_SECS=2 run_park "$w" tick 2>&1)
+  # The parked half-tick ends on a whole second, so it is up to 1 s shorter than
+  # half the tick: at 2 a start late in the second can pass that end before the
+  # first lane is reached. At 4 the tick has at least 1 s to reach it.
+  out=$(FM_PARK_TICK_SECS=4 run_park "$w" tick 2>&1)
   took=$(( $(date +%s) - start ))
   [ "$took" -lt 10 ] || fail "pending-hang: a hung agent check held the tick for ${took}s"
   [ -z "$out" ] && [ ! -e "$w/control.log" ] || fail "pending-hang: tick acted: $out"
