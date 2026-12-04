@@ -1740,7 +1740,7 @@ test_server_ensure_starts_the_server_as_a_session_leader() {
   [ "$(cat "$dir/control" 2>/dev/null)" = leader=no ] \
     || fail "a plain background job did not report leader=no, so this case cannot tell the launches apart: $(cat "$dir/control" 2>/dev/null)"
   PATH="$fb:$PATH" FM_HERDR_SESSION_LOG="$dir/log" FM_HERDR_SERVER_MARKER="$dir/running" \
-    bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_server_ensure fmtest' "$ROOT"
+    bash -c 'unset FM_HERDR_SETSID_BIN; . "$0/bin/backends/herdr.sh"; fm_backend_herdr_server_ensure fmtest' "$ROOT"
   expect_code 0 $? "server_ensure should start the server"
   [ "$(cat "$dir/log" 2>/dev/null)" = leader=yes ] \
     || fail "server_ensure started a server that does not lead its own session, which herdr machine add refuses: $(cat "$dir/log" 2>/dev/null)"
