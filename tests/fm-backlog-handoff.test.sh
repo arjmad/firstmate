@@ -251,6 +251,45 @@ EOF
   pass "a forwarding row closes when the secondmate's covering ship merges"
 }
 
+# The main home adopts and merges the secondmate's PR for a handed-off row,
+# and the mate tears the task down before its merge poll runs
+# (audit-1201-sites-1). The mate's own done line keyed by the row carries the
+# PR, which reads as a ready report, so it closes nothing; the merged line its
+# teardown publishes (bin/fm-teardown.sh, merge suffix external) closes the row.
+test_forwarding_row_closes_with_a_merge_its_teardown_published() {
+  local home="$TMP_ROOT/fwd-adopted-main" sub="$TMP_ROOT/fwd-adopted-sub" out before
+  setup_homes "$home" "$sub"
+  fm_test_tasks_toml "$home/.tasks.toml"
+  cat > "$home/data/backlog.md" <<'EOF'
+## In flight
+
+## Queued
+- [ ] audit-sites-gate - the sites gate runs on Fafnir (repo: sites) (kind: ship)
+  The detail.
+
+  Owner: fleet
+
+## Done
+EOF
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design audit-sites-gate 2>&1) \
+    || fail "handoff failed: $out"
+  assert_forwarding_row "$home/data/backlog.md" audit-sites-gate design "the handoff left no forwarding row"
+  printf 'done [key=audit-sites-gate] [at=1794600100]: https://github.com/o/sites/pull/157 merged with fleet-gate success; worker torn down.\n' \
+    >> "$home/state/design.status"
+  before=$(cat "$home/data/backlog.md")
+  run_home_inbox "$home" close-handed-off >/dev/null 2>&1 || fail "close-handed-off failed before the merged line"
+  [ "$before" = "$(cat "$home/data/backlog.md")" ] || fail "the mate's own done line with a URL changed the forwarding row"
+
+  printf 'done [key=merged-audit-sites-gate] [at=1794600100]: merged audit-sites-gate https://github.com/o/sites/pull/157 external\n' \
+    >> "$home/state/design.status"
+  out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed: $out"
+  grep -Eq '^- \[x\] audit-sites-gate - Handed off to secondmate design: .*https://github\.com/o/sites/pull/157.* \(merged [0-9-]+\)$' \
+    "$home/data/backlog.md" \
+    || fail "the teardown's merged line did not close the forwarding row with its PR: $(grep -F audit-sites-gate "$home/data/backlog.md")"
+  [ ! -e "$home/state/inbox/.handed-off/audit-sites-gate" ] || fail "a closed forwarding row kept its handed-off record"
+  pass "a forwarding row closes with the merged line the secondmate's teardown published"
+}
+
 # A failed outcome closes the forwarding row as failed, not as delivered work,
 # and the owed handoff note still gets its one reply through the close.
 test_forwarding_row_closes_as_failed() {
@@ -1792,6 +1831,7 @@ EOF
 test_handoff_wakes_live_local_receiver
 test_forwarding_row_closes_with_the_mates_merged_pr
 test_forwarding_row_closes_with_a_covering_ships_merge
+test_forwarding_row_closes_with_a_merge_its_teardown_published
 test_forwarding_row_closes_as_failed
 test_failed_forwarding_row_carries_the_failure_until_a_merge
 test_merge_after_an_interrupted_failed_close_clears_the_failure

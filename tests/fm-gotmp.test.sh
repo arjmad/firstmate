@@ -73,6 +73,11 @@ SH
   ln -s "$ROOT/bin/fm-lease-lib.sh" "$fake/bin/fm-lease-lib.sh"
   # fm-allocation-lib.sh: teardown sources it for the allocation-ownership proof.
   ln -s "$ROOT/bin/fm-allocation-lib.sh" "$fake/bin/fm-allocation-lib.sh"
+  # fm-merge-outcome-lib.sh and fm-merge-authority-lib.sh (with the
+  # fm-afk-contract.sh it sources): teardown publishes a merged PR it proves.
+  ln -s "$ROOT/bin/fm-merge-outcome-lib.sh" "$fake/bin/fm-merge-outcome-lib.sh"
+  ln -s "$ROOT/bin/fm-merge-authority-lib.sh" "$fake/bin/fm-merge-authority-lib.sh"
+  ln -s "$ROOT/bin/fm-afk-contract.sh" "$fake/bin/fm-afk-contract.sh"
   # Lifecycle serialization, status presentation retirement, and shared adapter
   # ownership are sourced by teardown.
   ln -s "$ROOT/bin/fm-control-lib.sh" "$fake/bin/fm-control-lib.sh"
@@ -194,6 +199,11 @@ SH
   ln -s "$ROOT/bin/fm-lease-lib.sh" "$fake/bin/fm-lease-lib.sh"
   # fm-allocation-lib.sh: teardown sources it for the allocation-ownership proof.
   ln -s "$ROOT/bin/fm-allocation-lib.sh" "$fake/bin/fm-allocation-lib.sh"
+  # fm-merge-outcome-lib.sh and fm-merge-authority-lib.sh (with the
+  # fm-afk-contract.sh it sources): teardown publishes a merged PR it proves.
+  ln -s "$ROOT/bin/fm-merge-outcome-lib.sh" "$fake/bin/fm-merge-outcome-lib.sh"
+  ln -s "$ROOT/bin/fm-merge-authority-lib.sh" "$fake/bin/fm-merge-authority-lib.sh"
+  ln -s "$ROOT/bin/fm-afk-contract.sh" "$fake/bin/fm-afk-contract.sh"
   ln -s "$ROOT/bin/fm-control-lib.sh" "$fake/bin/fm-control-lib.sh"
   ln -s "$ROOT/bin/fm-classify-lib.sh" "$fake/bin/fm-classify-lib.sh"
   # fm-timeout-lib.sh: the shared hard bound fm-classify-lib.sh sources for the

@@ -4499,6 +4499,151 @@ test_secondmate_home_teardown_delivers_final_line_or_refuses() {
   pass "a secondmate home's teardown delivers the child's final line or refuses until it can"
 }
 
+# Seed task-x1 In flight with a Covers: line naming a row the main home handed
+# this secondmate. Args: case_dir
+seed_backlog_covering_ship() {
+  cat > "$1/data/backlog.md" <<'EOF'
+## In flight
+- [ ] task-x1 - teardown fixture ship (repo: repo) (kind: ship)
+  Covers: noticed-handed-a
+
+  Owner: fleet
+
+## Queued
+
+## Done
+EOF
+}
+
+# A secondmate's ship whose PR another home merged (the main home adopted and
+# landed it), torn down before the mate's merge poll saw the merge: teardown
+# publishes the merged line on the parent channel, with the rows the ship
+# covers, because the main home closes its forwarding row only from that line
+# (bin/fm-inbox.sh close-handed-off). A merge already reported is not
+# published twice, and a main home's teardown queues no merge wake.
+test_secondmate_teardown_publishes_a_merge_no_poll_reported() {
+  local case_dir rc channel url=https://github.com/example/repo/pull/7 line
+  line="done [key=merged-task-x1]: merged task-x1 $url external covers=noticed-handed-a"
+
+  case_dir=$(make_case mate-merged-elsewhere)
+  configure_secondmate_home "$case_dir" local "$case_dir/parent"
+  mkdir -p "$case_dir/parent/state"
+  channel="$case_dir/parent/state/mate-x.status"
+  write_meta "$case_dir" direct-PR ship
+  wt_commit_file "$case_dir" feature.txt hello "add feature"
+  push_task_branch_to_origin "$case_dir"
+  append_pr_meta_for_current_head "$case_dir"
+  add_gh_pr_merged_for_head "$case_dir" "$(git -C "$case_dir/wt" rev-parse HEAD)"
+  seed_backlog_covering_ship "$case_dir"
+  set +e
+  FM_HOME="$case_dir/home" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "mate-merged-elsewhere: teardown should succeed: $(cat "$case_dir/stderr")"
+  sed -E 's/ \[at=[0-9]+\]//' "$channel" | grep -qFx "$line" \
+    || fail "mate-merged-elsewhere: teardown did not publish the merged line: $(cat "$channel" 2>/dev/null)"
+  [ "$(grep -c 'key=merged-task-x1' "$channel")" -eq 1 ] \
+    || fail "mate-merged-elsewhere: teardown published more than one merged line"
+  [ "$(backlog_row_state "$case_dir")" = "done" ] || fail "mate-merged-elsewhere: the backlog item was not closed"
+  ! grep -qs 'merge landed' "$case_dir/state/.wake-queue" \
+    || fail "mate-merged-elsewhere: teardown queued a local merge wake for the task it removed"
+
+  # A squash merge whose head branch is gone: no remote ref holds the task's
+  # commits, so the unpushed-work check, not the delivery gate, proves the merge.
+  case_dir=$(make_case mate-squash-merged)
+  configure_secondmate_home "$case_dir" local "$case_dir/parent"
+  mkdir -p "$case_dir/parent/state"
+  channel="$case_dir/parent/state/mate-x.status"
+  write_meta "$case_dir" direct-PR ship
+  wt_commit_file "$case_dir" feature.txt hello "add feature"
+  append_pr_meta_for_current_head "$case_dir"
+  add_gh_pr_merged_for_head "$case_dir" "$(git -C "$case_dir/wt" rev-parse HEAD)"
+  seed_backlog_covering_ship "$case_dir"
+  set +e
+  FM_HOME="$case_dir/home" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "mate-squash-merged: teardown should succeed: $(cat "$case_dir/stderr")"
+  sed -E 's/ \[at=[0-9]+\]//' "$channel" | grep -qFx "$line" \
+    || fail "mate-squash-merged: teardown did not publish the merged line: $(cat "$channel" 2>/dev/null)"
+
+  # The first forge read fails and the content check passes, so only the
+  # post-reap re-check proves the merge; it is still published.
+  case_dir=$(make_case mate-forge-blip)
+  configure_secondmate_home "$case_dir" local "$case_dir/parent"
+  mkdir -p "$case_dir/parent/state"
+  channel="$case_dir/parent/state/mate-x.status"
+  write_meta "$case_dir" direct-PR ship
+  wt_commit_file "$case_dir" feature.txt hello "add feature"
+  push_task_branch_to_origin "$case_dir"
+  land_on_origin_main "$case_dir" feature.txt hello
+  append_pr_meta_for_current_head "$case_dir"
+  add_gh_pr_merged_for_head "$case_dir" "$(git -C "$case_dir/wt" rev-parse HEAD)"
+  mv "$case_dir/fakebin/gh-axi" "$case_dir/fakebin/gh-axi.merged"
+  cat > "$case_dir/fakebin/gh-axi" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-} \${2:-}" = "pr view" ] && [ ! -e "$case_dir/gh-axi.blipped" ]; then
+  : > "$case_dir/gh-axi.blipped"
+  echo "error: timed out" >&2
+  exit 1
+fi
+exec "$case_dir/fakebin/gh-axi.merged" "\$@"
+SH
+  chmod +x "$case_dir/fakebin/gh-axi"
+  seed_backlog_covering_ship "$case_dir"
+  set +e
+  FM_HOME="$case_dir/home" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "mate-forge-blip: teardown should succeed: $(cat "$case_dir/stderr")"
+  [ -e "$case_dir/gh-axi.blipped" ] || fail "mate-forge-blip: the fixture never failed a forge read"
+  sed -E 's/ \[at=[0-9]+\]//' "$channel" | grep -qFx "$line" \
+    || fail "mate-forge-blip: teardown did not publish a merge its re-check proved: $(cat "$channel" 2>/dev/null)"
+
+  case_dir=$(make_case mate-merge-reported)
+  configure_secondmate_home "$case_dir" local "$case_dir/parent"
+  mkdir -p "$case_dir/parent/state"
+  channel="$case_dir/parent/state/mate-x.status"
+  write_meta "$case_dir" direct-PR ship
+  wt_commit_file "$case_dir" feature.txt hello "add feature"
+  push_task_branch_to_origin "$case_dir"
+  append_pr_meta_for_current_head "$case_dir"
+  add_gh_pr_merged_for_head "$case_dir" "$(git -C "$case_dir/wt" rev-parse HEAD)"
+  seed_backlog_covering_ship "$case_dir"
+  # This home merged it while away, so its line ends in away, not the external
+  # a teardown that finds no authority record would write: only the outcome's
+  # own marker, not a matching note, can absorb the second report.
+  # shellcheck disable=SC2016 # The inner script expands after bash -c receives positional args.
+  FM_DATA_OVERRIDE="$case_dir/data" bash -c '. "$1" && fm_merge_outcome_report "$2" "$3" task-x1 "$4" self away' \
+    _ "$ROOT/bin/fm-merge-outcome-lib.sh" "$case_dir/home" "$case_dir/state" "$url" \
+    || fail "mate-merge-reported: the merge's own report failed"
+  set +e
+  FM_HOME="$case_dir/home" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "mate-merge-reported: teardown should succeed: $(cat "$case_dir/stderr")"
+  [ "$(grep -c 'key=merged-task-x1' "$channel")" -eq 1 ] \
+    || fail "mate-merge-reported: teardown published a merge already reported: $(cat "$channel")"
+
+  case_dir=$(make_case main-merged-elsewhere)
+  mkdir -p "$case_dir/home"
+  write_meta "$case_dir" direct-PR ship
+  wt_commit_file "$case_dir" feature.txt hello "add feature"
+  push_task_branch_to_origin "$case_dir"
+  append_pr_meta_for_current_head "$case_dir"
+  add_gh_pr_merged_for_head "$case_dir" "$(git -C "$case_dir/wt" rev-parse HEAD)"
+  seed_backlog_covering_ship "$case_dir"
+  set +e
+  FM_HOME="$case_dir/home" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "main-merged-elsewhere: teardown should succeed: $(cat "$case_dir/stderr")"
+  ! grep -qs 'merge landed' "$case_dir/state/.wake-queue" \
+    || fail "main-merged-elsewhere: a main home's teardown queued a merge wake"
+  [ ! -e "$case_dir/state/parent-replies.status" ] || fail "main-merged-elsewhere: a main home wrote a parent reply"
+  pass "a secondmate's teardown publishes the merged line a merge poll never reported, once"
+}
+
 test_teardown_missing_busy_sidecar_completes() {
   local case_dir gen rc
   case_dir=$(make_case missing-busy-sidecar)
@@ -8426,6 +8571,7 @@ test_secondmate_pr_registration_publishes_ready_line
 test_secondmate_pr_ready_line_waits_for_green_when_opted_in
 test_secondmate_pr_ready_line_follows_green_report_with_trailing_text
 test_secondmate_home_teardown_delivers_final_line_or_refuses
+test_secondmate_teardown_publishes_a_merge_no_poll_reported
 test_teardown_missing_busy_sidecar_completes
 test_teardown_retires_polytoken_wiring_on_pool_return
 test_teardown_preserves_tracked_polytoken_layer
