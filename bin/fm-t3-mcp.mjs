@@ -994,13 +994,15 @@ async function capture(flags) {
 
 // t3_thread_wait in slices of at most WAIT_SLICE_MS until the run is terminal
 // or timeoutMs passes; runId selects the exact run, else T3 waits on the
-// thread's latest run.
+// thread's latest run. The first slice takes the whole budget, never one cut
+// by a clock tick between two reads.
 async function waitRun(session, threadId, runId, timeoutMs, signal) {
   const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const slice = Math.min(WAIT_SLICE_MS, Math.max(1, deadline - Date.now()));
+  for (let remaining = timeoutMs; ; ) {
+    const slice = Math.min(WAIT_SLICE_MS, remaining);
     const out = await session.call("t3_thread_wait", { threadId, ...(runId ? { runId } : {}), timeoutMs: slice }, { timeoutMs: slice + 15_000, signal });
-    if (out?.timedOut !== true || Date.now() >= deadline) return out;
+    remaining = deadline - Date.now();
+    if (out?.timedOut !== true || remaining <= 0) return out;
   }
 }
 
