@@ -89,8 +89,14 @@ START_ERRORS = {
         "type": "invalid_request_error", "code": "model_not_found",
         "message": "The model does not exist or you do not have access to it.",
         "param": "session.model", "client_event_id": "start"},
+    "insufficient_quota": {
+        "type": "insufficient_quota", "code": "insufficient_quota",
+        "message": "You exceeded your current quota."},
 }
-START_REFUSALS = {"model_not_found"}
+# model_not_found closes the socket; insufficient_quota sends session.closed
+# and leaves the socket open for the client to close, as the guide's close
+# sequence does.
+START_REFUSALS = {"model_not_found", "insufficient_quota"}
 HEARD = {"status": "how is the fleet doing right now",
          "long": "tell me everything about the fleet", "handover": REQUEST}
 SESSIONS = [0]
@@ -167,6 +173,11 @@ class Connection:
             if START_ERROR:
                 await self._emit({"type": "error", "event_id": "event_start_error",
                                   "error": dict(START_ERRORS[START_ERROR])})
+            if START_ERROR == "insufficient_quota":
+                self.closed = True
+                await self._emit({"type": "session.closed", "reason": "expired",
+                                  "usage": {"seconds": 0}})
+                return
             if START_ERROR in START_REFUSALS:
                 # A refused start: the service says why, then the socket closes
                 # without a session.started.
@@ -207,6 +218,8 @@ class Connection:
     async def close(self):
         if not self.closed:
             await self._close("close_requested", emit=False)
+        else:
+            await self.out.put(None)
 
     async def _close(self, reason, emit=True):
         if self.closed:
@@ -690,6 +703,22 @@ async def main():
     await asyncio.sleep(0.9)
     check(len(queued) == 6 and queued[5].startswith("This is a voice test"),
           "a word stamped on the grid before its key queued %r" % queued[5:])
+
+    # The slack is for a word stamped between keys, never for one stamped
+    # while the earlier key was still held: a quick second press must not take
+    # the end of the first request.
+    await key(30000)
+    hear("archive the logs", 30100)
+    hear(" after Friday", 30800)
+    now[0] = 30.9
+    await session.talk_end()
+    await key(31000)
+    hear("is it raining", 31100)
+    await session.talk_end()
+    delegate("d12", 30950)
+    await asyncio.sleep(0.9)
+    check(len(queued) == 7 and queued[6].startswith("archive the logs after Friday"),
+          "a quick second key took the end of the request: %r" % queued[6:])
 
 
 asyncio.run(main())
@@ -1215,6 +1244,21 @@ expect_code 2 "$code" "a refused start should exit 2"
 assert_contains "$out" "GPT-Live refused the session: model_not_found" \
   "the refusal should name the service's error"
 assert_not_contains "$out" "$LIVE_KEY" "a refusal must not carry the key"
+
+# A refusal that ends with session.closed and leaves the socket open is over at
+# once: the relay closes the socket rather than asking a closed session to close.
+began=$(date +%s)
+set +e
+out=$(env -i "${live_env[@]}" FM_FAKE_START_ERROR=insufficient_quota \
+  python3 "$ROOT/bin/fm-voice-relay.py" --self-test "$TMP_ROOT/short.pcm" \
+  --home "$NOTICE/home" 2>&1)
+code=$?
+set -e
+took=$(( $(date +%s) - began ))
+expect_code 2 "$code" "a start closed by the service should exit 2"
+assert_contains "$out" "GPT-Live refused the session: insufficient_quota" \
+  "the refusal should name the service's error"
+[ "$took" -le 3 ] || fail "a start closed by the service took ${took}s to refuse"
 pass "an error notice before session.started is logged once and the session goes on"
 
 printf 'all GPT-Live voice cases passed\n'
