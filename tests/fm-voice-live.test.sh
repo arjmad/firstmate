@@ -1,0 +1,748 @@
+#!/usr/bin/env bash
+# tests/fm-voice-live.test.sh - the relay's GPT-Live model end, against a stand-in.
+#
+# Every case runs offline. GPT-Live is a paid service and no test holds a key for
+# it, so the model is stood in for at the import boundary bin/fm_voice_live.py
+# uses, the websockets client. The stand-in speaks GPT-Live's documented events,
+# composes its spoken answers out of the records the relay hands it, and records
+# what each session was opened with and sent. Everything else is real: the client,
+# the frame format, the relay, the records reader and bin/fm-inbox.sh.
+#
+# The stand-in is a hypothesis about the protocol, not proof of it.
+# docs/voice-relay.md lists what the first live call has to confirm.
+set -u
+
+# shellcheck source=tests/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+command -v python3 >/dev/null 2>&1 || { echo "skip: python3 not found"; exit 0; }
+
+TMP_ROOT=$(fm_test_tmproot fm-voice-live)
+
+# Invented for this fixture. NEVER_TOKEN sits only in finished work and a note
+# body, DENY_TOKEN in an open title the deny list names, and LIVE_KEY is the
+# stand-in API key the relay must never show anyone.
+NEVER_TOKEN=NEVERLEAVESTHISHOST
+DENY_TOKEN=DENYMEPLEASE
+LIVE_KEY=sk-desktop-only-fake-0123456789
+LIVE_MODEL=gpt-live-1.1
+REQUEST="take the flaky sign-in test on alpha and open a pull request for it"
+
+# --- the stand-in for GPT-Live ------------------------------------------------
+
+FAKE="$TMP_ROOT/fakews"
+mkdir -p "$FAKE/websockets/asyncio"
+: > "$FAKE/websockets/__init__.py"
+: > "$FAKE/websockets/asyncio/__init__.py"
+cat > "$FAKE/websockets/asyncio/client.py" <<'PY'
+"""A scripted stand-in for one GPT-Live WebSocket session per connect().
+
+It listens the way a full-duplex model does: speech is any loud audio, and an
+utterance ends after half a second of silence. Each utterance takes the next turn
+kind from FM_FAKE_SCRIPT, which lives on disk so it survives a reconnect:
+
+  status    hear a status question, answer it from the newest records
+  long      the same answer, spoken for FM_FAKE_LONG_SECONDS
+  handover  hear FM_FAKE_REQUEST, say it is handing over, delegate to the client,
+            and speak what the client's commentary says
+
+Speech arriving while it is answering stops the answer, as GPT-Live yields when
+talked over. One JSON line per session goes to FM_FAKE_LOG when it closes.
+"""
+
+import asyncio
+import base64
+import json
+import math
+import os
+import struct
+import time
+
+RATE = 24000
+CHUNK_S = 0.1
+THINK = float(os.environ.get("FM_FAKE_THINK", "0.3"))
+REPLY_SECONDS = float(os.environ.get("FM_FAKE_REPLY_SECONDS", "0.4"))
+LONG_SECONDS = float(os.environ.get("FM_FAKE_LONG_SECONDS", "4"))
+SCRIPT = [s.strip() for s in os.environ.get("FM_FAKE_SCRIPT", "status").split(",")
+          if s.strip()]
+STATE = os.environ.get("FM_FAKE_STATE", "")
+LOG = os.environ.get("FM_FAKE_LOG", "")
+REQUEST = os.environ.get("FM_FAKE_REQUEST", "open a pull request for the retry")
+HEARD = {"status": "how is the fleet doing right now",
+         "long": "tell me everything about the fleet", "handover": REQUEST}
+SESSIONS = [0]
+
+
+def _next_kind():
+    index = 0
+    if STATE:
+        try:
+            with open(STATE, encoding="utf-8") as handle:
+                index = int(handle.read().strip() or "0")
+        except (OSError, ValueError):
+            index = 0
+        with open(STATE, "w", encoding="utf-8") as handle:
+            handle.write(str(index + 1))
+    return SCRIPT[index % len(SCRIPT)] if SCRIPT else "status"
+
+
+def _tone(seconds):
+    out = bytearray()
+    for n in range(int(RATE * seconds)):
+        out += struct.pack("<h", int(6000 * math.sin(2 * math.pi * 220 * n / RATE)))
+    return bytes(out)
+
+
+def _records(thinking):
+    for text in reversed(thinking):
+        if text.startswith("Fleet records") and "{" in text:
+            return json.loads(text[text.index("{"):])
+    return {}
+
+
+def _status_sentence(found):
+    said = "Right now, {} in flight, {} waiting on you, {} open pull requests.".format(
+        found.get("in_flight"), found.get("awaiting_captain"),
+        found.get("open_pull_requests"))
+    names = [row.get("id") for row in found.get("in_flight_detail", [])][:2]
+    if names:
+        said += " The ones moving are {}.".format(" and ".join(names))
+    return said
+
+
+class Connection:
+    def __init__(self, uri, headers):
+        SESSIONS[0] += 1
+        self.out = asyncio.Queue()
+        self.began = time.monotonic()
+        self.speaking = None
+        self.in_speech = False
+        self.silent = 0
+        self.closed = False
+        self.waiting = {}
+        self.record = {
+            "uri": uri, "authorization": (headers or {}).get("Authorization"),
+            "start": None, "thinking": [], "commentary": [], "turns": [],
+            "said": [], "interrupted": 0, "audio_bytes_in": 0,
+            "audio_bytes_out": 0, "first_message": None,
+        }
+
+    # ------------------------------------------------------------ transport
+
+    async def send(self, text):
+        event = json.loads(text)
+        kind = event.get("type")
+        if self.record["first_message"] is None:
+            self.record["first_message"] = kind
+        if kind == "session.start":
+            self.record["start"] = event.get("session")
+            await self._emit({"type": "session.started", "event_id": "e1",
+                              "session": {"id": "sess_fake_%d" % SESSIONS[0],
+                                          "expires_at": int(time.time()) + 3600}})
+        elif kind == "session.thinking.append":
+            self.record["thinking"].append(event.get("content"))
+            await self._emit({"type": "session.thinking.appended",
+                              "client_event_id": event.get("event_id")})
+        elif kind == "session.commentary.append":
+            self.record["commentary"].append(
+                {"delegation_id": event.get("delegation_id"),
+                 "content": event.get("content")})
+            waiter = self.waiting.pop(event.get("delegation_id"), None)
+            if waiter is not None:
+                waiter.set_result(event.get("content"))
+        elif kind == "session.input_audio.append":
+            self._hear(base64.b64decode(event.get("audio") or ""))
+        elif kind == "session.close":
+            await self._close("close_requested")
+
+    async def _emit(self, obj):
+        await self.out.put(json.dumps(obj))
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        item = await self.out.get()
+        if item is None:
+            raise StopAsyncIteration
+        return item
+
+    async def close(self):
+        if not self.closed:
+            await self._close("close_requested", emit=False)
+
+    async def _close(self, reason, emit=True):
+        if self.closed:
+            return
+        self.closed = True
+        if self.speaking is not None:
+            self.speaking.cancel()
+        seconds = round(time.monotonic() - self.began, 1)
+        if emit:
+            await self._emit({"type": "session.closed", "reason": reason,
+                              "usage": {"seconds": seconds}})
+        await self.out.put(None)
+        if LOG:
+            with open(LOG, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(self.record) + "\n")
+
+    # ------------------------------------------------------------- listening
+
+    def _hear(self, pcm):
+        self.record["audio_bytes_in"] += len(pcm)
+        samples = struct.unpack("<%dh" % (len(pcm) // 2), pcm[: len(pcm) // 2 * 2])
+        loud = any(abs(s) > 1000 for s in samples)
+        if loud:
+            self.silent = 0
+            if not self.in_speech:
+                self.in_speech = True
+                if self.speaking is not None and not self.speaking.done():
+                    self.speaking.cancel()
+                    self.record["interrupted"] += 1
+            return
+        if self.in_speech:
+            self.silent += len(samples)
+            if self.silent >= RATE // 2:
+                self.in_speech = False
+                self.speaking = asyncio.get_running_loop().create_task(
+                    self._answer(_next_kind()))
+
+    async def _answer(self, kind):
+        self.record["turns"].append(kind)
+        await self._emit({"type": "session.input_transcript.delta",
+                          "delta": HEARD[kind], "start_ms": 0, "end_ms": 900})
+        await asyncio.sleep(THINK)
+        if kind == "handover":
+            await self._say("I will hand that to the first mate.", REPLY_SECONDS)
+            delegation = "item_fake_%d" % len(self.record["turns"])
+            told = asyncio.get_running_loop().create_future()
+            self.waiting[delegation] = told
+            await self._emit({"type": "session.delegation.created", "offset_ms": 900,
+                              "delegation": {"id": delegation, "type": "delegation",
+                                             "target": "client"}})
+            content = await asyncio.wait_for(told, timeout=10)
+            await self._say(content.split(" It is not done")[0] + " It is not done.",
+                            REPLY_SECONDS)
+            return
+        seconds = LONG_SECONDS if kind == "long" else REPLY_SECONDS
+        await self._say(_status_sentence(_records(self.record["thinking"])), seconds)
+
+    async def _say(self, sentence, seconds):
+        self.record["said"].append(sentence)
+        await self._emit({"type": "session.output_transcript.delta", "delta": sentence,
+                          "start_ms": 0, "end_ms": int(seconds * 1000)})
+        tone = _tone(seconds)
+        step = int(RATE * 2 * CHUNK_S)
+        for at in range(0, len(tone), step):
+            chunk = tone[at:at + step]
+            self.record["audio_bytes_out"] += len(chunk)
+            await self._emit({"type": "session.output_audio.delta",
+                              "delta": base64.b64encode(chunk).decode()})
+            await asyncio.sleep(CHUNK_S)
+
+
+async def connect(uri, additional_headers=None, max_size=None, open_timeout=None):
+    del max_size, open_timeout
+    if os.environ.get("FM_FAKE_REFUSE_CONNECT"):
+        raise OSError("connection refused by the stand-in")
+    return Connection(uri, additional_headers)
+PY
+
+# The key command the relay is configured with. It prints the key only to a pipe,
+# as fleet-api-key --raw does, and counts its own runs.
+KEYBIN="$TMP_ROOT/keybin"
+mkdir -p "$KEYBIN"
+cat > "$KEYBIN/fake-api-key" <<SH
+#!/usr/bin/env bash
+set -eu
+printf 'x\n' >> "$TMP_ROOT/key-reads"
+if [ -t 1 ]; then echo "refusing to print a key to a terminal" >&2; exit 2; fi
+printf '%s\n' "$LIVE_KEY"
+SH
+chmod +x "$KEYBIN/fake-api-key"
+cat > "$KEYBIN/broken-api-key" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "$LIVE_KEY"
+echo "the vault is locked" >&2
+exit 4
+SH
+chmod +x "$KEYBIN/broken-api-key"
+
+seed_home() {  # <home>
+  local home=$1
+  mkdir -p "$home/data" "$home/state" "$home/config"
+  cat > "$home/data/backlog.md" <<EOF
+# Backlog
+
+## In flight
+- [ ] alpha-one - Fix the sign-in redirect (repo: alpha) (kind: ship) (priority: 0)
+  A note body, which is never assembled: $NEVER_TOKEN and the rate we agreed.
+- [ ] beta-two - Decide the storage shape (repo: beta) (kind: captain)
+- [ ] gamma-three - Migrate the $DENY_TOKEN account onto the new plan (repo: gamma) (kind: ship)
+
+## Queued
+- [ ] delta-four - Add the retry (repo: delta) (kind: ship) (hold-kind: captain)
+
+## Done
+- [x] old-six - Shipped the $NEVER_TOKEN integration (repo: alpha) (done 2026-07-01)
+EOF
+  fm_write_meta "$home/state/alpha-one.meta" kind=ship mode=no-mistakes \
+    pr=https://github.com/example/alpha/pull/7
+  printf 'working: reading the failing test\n' > "$home/state/alpha-one.status"
+  printf 'gpt-live\n' > "$home/config/voice-engine"
+  printf '%s\n' "$LIVE_MODEL" > "$home/config/voice-live-model"
+  printf '%s\n' "$KEYBIN/fake-api-key" > "$home/config/voice-live-key-command"
+  printf 'full\n' > "$home/config/voice-read-scope"
+  printf '%s\n' "$DENY_TOKEN" > "$home/config/voice-read-deny"
+}
+
+# A spoken clip: loud audio that ends on speech, at the client's 16 kHz.
+clip() {  # <path> <seconds>
+  python3 - "$1" "$2" <<'PY'
+import math, struct, sys
+out = bytearray()
+for n in range(int(16000 * float(sys.argv[2]))):
+    swell = 0.5 + 0.5 * math.sin(2 * math.pi * 2.5 * n / 16000)
+    out += struct.pack("<h", int(9000 * (0.3 + 0.7 * swell)
+                                 * math.sin(2 * math.pi * 190 * n / 16000)))
+open(sys.argv[1], "wb").write(bytes(out))
+PY
+}
+
+live_env=(PATH="$PATH" HOME="$TMP_ROOT" PYTHONPATH="$FAKE" PYTHONDONTWRITEBYTECODE=1)
+
+# --- whose account, whose model ------------------------------------------------
+#
+# The model id and the key name somebody's account, so neither has a default. A
+# home that chose gpt-live and configured nothing else is told which file to write.
+
+CFG="$TMP_ROOT/config-home"
+mkdir -p "$CFG/data" "$CFG/state" "$CFG/config"
+printf 'gpt-live\n' > "$CFG/config/voice-engine"
+set +e
+out=$(env -i "${live_env[@]}" python3 "$ROOT/bin/fm-voice-relay.py" --self-test /dev/null \
+  --home "$CFG" 2>&1)
+code=$?
+set -e
+expect_code 2 "$code" "an unconfigured gpt-live home should refuse"
+assert_contains "$out" "$CFG/config/voice-live-model" "the refusal should name the model file"
+
+printf '%s\n' "$LIVE_MODEL" > "$CFG/config/voice-live-model"
+set +e
+out=$(env -i "${live_env[@]}" python3 "$ROOT/bin/fm-voice-relay.py" --self-test /dev/null \
+  --home "$CFG" 2>&1)
+code=$?
+set -e
+expect_code 2 "$code" "a gpt-live home with no key command should refuse"
+assert_contains "$out" "$CFG/config/voice-live-key-command" \
+  "the refusal should name the key command file"
+
+printf 'gpt-lve\n' > "$CFG/config/voice-engine"
+set +e
+out=$(env -i "${live_env[@]}" python3 "$ROOT/bin/fm-voice-relay.py" --self-test /dev/null \
+  --home "$CFG" 2>&1)
+code=$?
+set -e
+expect_code 2 "$code" "a misspelled engine should refuse"
+assert_contains "$out" "voice-engine" "the refusal should name the engine file"
+pass "the gpt-live end refuses until its model, key command and engine are configured"
+
+# A key command that fails is named by its command and its stderr, never by its
+# stdout, because the stdout is the key.
+printf 'gpt-live\n' > "$CFG/config/voice-engine"
+printf '%s\n' "$KEYBIN/broken-api-key" > "$CFG/config/voice-live-key-command"
+clip "$TMP_ROOT/short.pcm" 1
+set +e
+out=$(env -i "${live_env[@]}" python3 "$ROOT/bin/fm-voice-relay.py" \
+  --self-test "$TMP_ROOT/short.pcm" --home "$CFG" 2>&1)
+code=$?
+set -e
+expect_code 2 "$code" "a failing key command should refuse"
+assert_contains "$out" "the vault is locked" "the refusal should carry the command's stderr"
+assert_not_contains "$out" "$LIVE_KEY" "a failing key command must not echo the key"
+pass "a failing key command is named without printing what it printed"
+
+# --- what the session is told ---------------------------------------------------
+
+python3 - "$ROOT/bin" "$TMP_ROOT" "$NEVER_TOKEN" "$DENY_TOKEN" <<'PY' || fail "context and audio"
+import array, math, os, struct, sys
+sys.path.insert(0, sys.argv[1])
+import fm_voice_live as live
+import fm_voice_records as records
+
+tmp, never, deny = sys.argv[2:5]
+
+
+def check(cond, label):
+    if not cond:
+        sys.exit("context and audio: " + label)
+
+
+# The captain's 16 kHz capture becomes the session's 24 kHz, three samples for
+# every two, with no click where one chunk meets the next.
+up = live.Upsampler()
+src = b"".join(struct.pack("<h", int(12000 * math.sin(2 * math.pi * 300 * n / 16000)))
+               for n in range(16000))
+out = b"".join(up.feed(src[at:at + 3201]) for at in range(0, len(src), 3201))
+samples = array.array("h")
+samples.frombytes(out)
+check(abs(len(samples) - 24000) <= 2, "one second became %d samples" % len(samples))
+step = max(abs(samples[i + 1] - samples[i]) for i in range(len(samples) - 1))
+check(step < 1200, "the resampled tone jumps by %d between samples" % step)
+
+# A big backlog at full scope is cut to fit one thinking append, and cutting it
+# only removes: the deny list and the never-read records hold all the way down.
+home = os.path.join(tmp, "big-home")
+os.makedirs(os.path.join(home, "data"))
+os.makedirs(os.path.join(home, "state"))
+os.makedirs(os.path.join(home, "config"))
+rows = ["# Backlog", "", "## In flight"]
+for n in range(40):
+    rows.append("- [ ] task-%02d - A long and very descriptive title for open job "
+                "number %d in the fleet (repo: r%d) (kind: captain)" % (n, n, n))
+rows.append("- [ ] secret-one - Move the %s account (repo: x) (kind: ship)" % deny)
+rows += ["", "## Done", "- [x] old - %s shipped (done 2026-07-01)" % never]
+open(os.path.join(home, "data", "backlog.md"), "w").write("\n".join(rows) + "\n")
+open(os.path.join(home, "config", "voice-read-deny"), "w").write(deny + "\n")
+text = live.records_context(home, records.SCOPE_FULL)
+check(text.startswith("Fleet records"), "the context has no lead: %r" % text[:40])
+check(len(text) <= live.CONTEXT_LIMIT, "the context is %d characters" % len(text))
+check(deny not in text and never not in text, "withheld text reached the context")
+check('"in_flight":41' in text, "the counts did not survive the cut: %r" % text)
+
+# The instructions carry the trial rule by default and drop it on the switch, and
+# the first model version gets its own delegation wording.
+check("not confirmed" in live.instructions("gpt-live-1.1", False).lower()
+      or "never the captain's word" in live.instructions("gpt-live-1.1", False),
+      "the default instructions do not carry the trial rule")
+check("never the captain's word" not in live.instructions("gpt-live-1.1", True),
+      "the switch did not drop the trial rule")
+check("SpawnThinking" in live.instructions("gpt-live-1", False),
+      "gpt-live-1 did not get its own delegation wording")
+check("Delegate to the backend" in live.instructions("gpt-live-1.1", False),
+      "gpt-live-1.1 did not get the documented delegation wording")
+PY
+pass "the session gets 24 kHz audio and records cut to fit, with withheld text kept out"
+
+# --- the trial rule ---------------------------------------------------------------
+#
+# Speech never counts as the captain's word on an ask-first item, so every spoken
+# note says it was spoken and not confirmed. One switch turns that clause off, and
+# a typo in it refuses rather than loosening the rule.
+
+RULE="$TMP_ROOT/rule-home"
+seed_home "$RULE"
+python3 "$ROOT/bin/fm_voice_records.py" queue "buy the new label printer" --home "$RULE" \
+  >/dev/null || fail "the default handover failed"
+note=$(find "$RULE/state/inbox" -maxdepth 1 -name '*.note' | head -1)
+assert_grep 'Spoken, not confirmed' "$note" "a spoken note should say it is not confirmed"
+assert_grep 'Captain said: buy the new label printer' "$note" \
+  "the note should carry the captain's words unchanged"
+rm -f "$note"
+printf 'yes\n' > "$RULE/config/voice-spoken-confirms"
+python3 "$ROOT/bin/fm_voice_records.py" queue "buy the new label printer" --home "$RULE" \
+  >/dev/null || fail "the switched handover failed"
+note=$(find "$RULE/state/inbox" -maxdepth 1 -name '*.note' | head -1)
+assert_grep '[voice] Spoken.' "$note" "a switched note should still say it was spoken"
+assert_no_grep 'not confirmed' "$note" "the switch should drop the not-confirmed clause"
+printf 'maybe\n' > "$RULE/config/voice-spoken-confirms"
+set +e
+out=$(python3 "$ROOT/bin/fm_voice_records.py" queue "anything" --home "$RULE" 2>&1)
+code=$?
+set -e
+expect_code 2 "$code" "a misspelled switch should refuse"
+assert_contains "$out" "voice-spoken-confirms" "the refusal should name the switch file"
+pass "spoken notes are marked not confirmed, behind one switch that refuses a typo"
+
+# --- the whole conversation -------------------------------------------------------
+#
+# What the captain experiences, in one session held open across three turns:
+#   1. a question whose long answer comes from the records,
+#   2. a second question spoken while that answer is still playing, which
+#      interrupts it and is answered from the records,
+#   3. a request for real work, which lands as a note in firstmate's inbox, and
+#      which the voice says is queued and not done.
+# The client reaches the relay through a stand-in ssh whose desktop side holds the
+# key command, and the laptop side holds no key at all.
+
+E2E="$TMP_ROOT/e2e"
+mkdir -p "$E2E/bin" "$E2E/laptop" "$E2E/laptop-home"
+seed_home "$E2E/home"
+cp "$ROOT/bin/fm-voice-client.py" "$ROOT/bin/fm_voice_frame.py" "$E2E/laptop/"
+clip "$E2E/q1.pcm" 1.5
+clip "$E2E/q2.pcm" 1.2
+clip "$E2E/q3.pcm" 1.5
+printf '0\n' > "$E2E/turn-counter"
+: > "$E2E/model-sessions.jsonl"
+rm -f "$TMP_ROOT/key-reads"
+
+cat > "$E2E/bin/desktop.env" <<EOF
+PATH=$PATH
+HOME=$E2E/desktop-home
+PYTHONPATH=$FAKE
+PYTHONDONTWRITEBYTECODE=1
+FM_HOME=$E2E/home
+FM_FAKE_STATE=$E2E/turn-counter
+FM_FAKE_LOG=$E2E/model-sessions.jsonl
+FM_FAKE_SCRIPT=long,status,handover
+FM_FAKE_REQUEST=$REQUEST
+EOF
+cat > "$E2E/bin/ssh" <<'SH'
+#!/usr/bin/env bash
+set -eu
+DIR="$(cd "$(dirname "$0")" && pwd)"
+if [ "${1:-}" = "-T" ]; then shift; fi
+shift
+desktop_env=()
+while IFS= read -r line; do desktop_env+=("$line"); done < "$DIR/desktop.env"
+exec env -i "${desktop_env[@]}" "$@"
+SH
+chmod +x "$E2E/bin/ssh"
+
+set +e
+env -i PATH="$E2E/bin:$PATH" HOME="$E2E/laptop-home" PYTHONDONTWRITEBYTECODE=1 \
+  python3 "$E2E/laptop/fm-voice-client.py" \
+    --host desktop.example \
+    --relay "$ROOT/bin/fm-voice-relay.py" --relay-python python3 \
+    --relay-arg=--reply-quiet-ms=500 \
+    --in-file "$E2E/q1.pcm" --in-file "$E2E/q2.pcm" --in-file "$E2E/q3.pcm" \
+    --out-file "$E2E/reply.pcm" --interrupt-after 0.8 \
+    --runs 3 > "$E2E/runs.jsonl" 2> "$E2E/session.log"
+e2e_code=$?
+set -e
+[ "$e2e_code" = 0 ] || {
+  cat "$E2E/session.log" >&2
+  fail "the GPT-Live conversation exited $e2e_code"
+}
+
+independent=$(python3 "$ROOT/bin/fm_voice_records.py" status --home "$E2E/home" \
+  --scope full) || fail "independent status read failed"
+printf '%s' "$independent" > "$E2E/independent.json"
+
+python3 - "$E2E" "$LIVE_KEY" "$LIVE_MODEL" "$REQUEST" "$NEVER_TOKEN" "$DENY_TOKEN" \
+  "$TMP_ROOT/key-reads" <<'PY' || { cat "$E2E/session.log" >&2; fail "the conversation did not hold"; }
+import json, os, sys
+
+root, key, model, request, never, deny, key_reads = sys.argv[1:8]
+
+
+def check(cond, label):
+    if not cond:
+        sys.exit("conversation: " + label)
+
+
+def read(name):
+    with open(os.path.join(root, name), encoding="utf-8") as handle:
+        return [json.loads(line) for line in handle if line.strip()]
+
+
+runs = read("runs.jsonl")
+sessions = read("model-sessions.jsonl")
+records = json.load(open(os.path.join(root, "independent.json"), encoding="utf-8"))
+transcript = open(os.path.join(root, "session.log"), encoding="utf-8").read()
+
+# ONE session for the whole conversation. That is what lets a reply be talked
+# over, and what Nova Sonic's per-turn reconnect gives up.
+check(len(runs) == 3, "expected three turn records, got %d" % len(runs))
+check(len(sessions) == 1, "expected one held session, got %d" % len(sessions))
+session = sessions[0]
+check(session["turns"] == ["long", "status", "handover"],
+      "the model heard %r" % session["turns"])
+
+# Whose account and which model: the home's configuration, the documented
+# endpoint, the key only the desktop side holds, read once.
+check(session["uri"] == "wss://api.openai.com/v1/live/sessions",
+      "the session opened at %r" % session["uri"])
+check(session["authorization"] == "Bearer " + key, "the session was not opened with the key")
+check(session["first_message"] == "session.start",
+      "the first message was %r" % session["first_message"])
+start = session["start"]
+check(start["model"] == model, "the model was %r" % start["model"])
+check(start["audio"]["format"] == {"type": "audio/pcm", "rate": 24000},
+      "the audio format was %r" % start["audio"])
+check(start["delegation"] == {"type": "client"}, "delegation was %r" % start["delegation"])
+check("never the captain's word" in start["instructions"],
+      "the instructions do not carry the trial rule")
+check(len(open(key_reads).read().split()) == 1, "the key command did not run exactly once")
+for name in ("runs.jsonl", "session.log"):
+    check(key not in open(os.path.join(root, name)).read(), "the key reached %s" % name)
+
+# Turn 1: answered from the records, then talked over. The model stopped, and
+# the captain heard less than the long answer it was giving.
+first = runs[0]
+check(first["answered"] and first["interrupted_by_captain"],
+      "turn 1 was not answered then interrupted: %r" % first)
+check(first["reply_audio_seconds"] < 2.5,
+      "turn 1 played %.2fs of a 4s answer it was talked over in"
+      % first["reply_audio_seconds"])
+check(session["interrupted"] == 1, "the model was interrupted %d times" % session["interrupted"])
+
+# Turn 2: the interrupting question, answered from the records. Every figure the
+# voice said is the reader's own, checked against a separate read.
+second = runs[1]
+check(second["answered"] and not second["interrupted_by_captain"],
+      "turn 2 was not answered: %r" % second)
+said = " ".join(session["said"])
+check("{} in flight".format(records["in_flight"]) in said, "no in-flight count in %r" % said)
+check("{} waiting on you".format(records["awaiting_captain"]) in said,
+      "no waiting count in %r" % said)
+check(records["in_flight_detail"][0]["id"] in said, "no open work named in %r" % said)
+told = " ".join(session["thinking"])
+check(never not in told and deny not in told, "withheld text reached the model")
+check(len(session["thinking"]) >= 4,
+      "the records were not refreshed at each talk key: %d appends" % len(session["thinking"]))
+
+# Turn 3: real work becomes a note in firstmate's inbox, through fm-inbox with a
+# request id, marked as spoken and not confirmed, and the voice says the note id
+# it was given and that the work is not done.
+third = runs[2]
+note_id = third["queued_note"]
+check(bool(note_id), "the client was not told of a queued note: %r" % third)
+note_path = os.path.join(root, "home", "state", "inbox", note_id + ".note")
+check(os.path.exists(note_path), "no note at %s" % note_path)
+note = open(note_path, encoding="utf-8").read()
+check("request_id=voice:item_fake_3" in note, "the note has no voice request id: %r" % note)
+check("Spoken, not confirmed" in note, "the note is not marked: %r" % note)
+check(request in note, "the note does not carry the captain's words: %r" % note)
+check(len(session["commentary"]) == 1, "commentary was %r" % session["commentary"])
+told = session["commentary"][0]
+check(told["delegation_id"] == "item_fake_3", "commentary went to %r" % told["delegation_id"])
+check(note_id in told["content"] and "not done" in told["content"],
+      "the commentary did not carry the note id and 'not done': %r" % told["content"])
+check(any(note_id in line for line in session["said"]),
+      "the voice never said the note id: %r" % session["said"])
+check("handed to the first mate" in transcript, "the captain was not told it was handed over")
+wakes = open(os.path.join(root, "home", "state", ".wake-queue")).read().count("inbox:")
+check(wakes == 1, "the handover appended %d wakes" % wakes)
+
+# The relay streamed audio the whole time, silence between key presses, so the
+# model's clock kept running; and the ledger holds the session's seconds.
+check(session["audio_bytes_in"] > 3 * 48000,
+      "the uplink carried only %d bytes" % session["audio_bytes_in"])
+ledger = [json.loads(l) for l in open(os.path.join(root, "home", "state",
+                                                   "voice-live-usage.jsonl"))]
+check(len(ledger) == 1 and ledger[0]["seconds"] > 0 and ledger[0]["model"] == model,
+      "the usage ledger is %r" % ledger)
+check(ledger[0]["seconds_from"] == "server", "the ledger used %r" % ledger[0]["seconds_from"])
+for alarming in ("connection lost", "stopped without being asked", "no reply within",
+                 "could not handle"):
+    check(alarming not in transcript, "a clean conversation said %r" % alarming)
+check(all(run["relay_error"] is None for run in runs), "a turn recorded an error")
+PY
+pass "one held session: answered from records, interrupted mid-answer, real work queued"
+
+# --- an idle session closes, and the next talk key opens a new one ----------------
+#
+# GPT-Live bills every second a session is open, talking or not, so a quiet relay
+# must not hold one. The close costs the turn nothing: the next talk key builds a
+# fresh session the same way a failed one is replaced.
+
+IDLE="$TMP_ROOT/idle"
+seed_home "$IDLE/home"
+: > "$IDLE/model-sessions.jsonl"
+env -i "${live_env[@]}" FM_FAKE_LOG="$IDLE/model-sessions.jsonl" \
+  python3 - "$ROOT/bin" "$IDLE/home" <<'PY' || fail "idle close"
+import asyncio, importlib.util, pathlib, sys
+sys.path.insert(0, sys.argv[1])
+spec = importlib.util.spec_from_file_location(
+    "relay", str(pathlib.Path(sys.argv[1]) / "fm-voice-relay.py"))
+relay = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(relay)
+import fm_voice_frame as frame
+
+
+def check(cond, label):
+    if not cond:
+        sys.exit("idle close: " + label)
+
+
+class Down:
+    def __init__(self):
+        self.notices = []
+
+    def send(self, kind, payload=b""):
+        pass
+
+    def send_json(self, kind, obj):
+        if kind == frame.NOTICE:
+            self.notices.append(obj)
+
+    def arm_turn(self):
+        pass
+
+    def first_audio(self):
+        return None
+
+
+async def main():
+    options = relay.resolve_settings(relay.parse_args(
+        ["--serve", "--home", sys.argv[2], "--idle-close", "0.6"]))
+    down = Down()
+    session = relay.new_session(options, down)
+    await session.start()
+    await asyncio.sleep(1.5)
+    check(session.ended.is_set(), "the idle session is still open")
+    check([n["event"] for n in down.notices] == ["idle-closed"],
+          "notices were %r" % down.notices)
+    fresh, serving = await relay.handle_uplink_frame(
+        frame.TALK_START, b"", session, options, down)
+    check(serving and fresh is not session, "the next talk key did not open a new session")
+    check(not fresh.ended.is_set(), "the new session is not open")
+    await fresh.close()
+
+
+asyncio.run(main())
+PY
+sessions=$(wc -l < "$IDLE/model-sessions.jsonl" | tr -d '[:space:]')
+[ "$sessions" = 2 ] || fail "idle close: expected two sessions, found $sessions"
+rows=$(wc -l < "$IDLE/home/state/voice-live-usage.jsonl" | tr -d '[:space:]')
+[ "$rows" = 2 ] || fail "idle close: expected two ledger rows, found $rows"
+pass "an idle session closes and the next talk key opens a fresh one"
+
+# --- the minute budget ------------------------------------------------------------
+
+BUDGET="$TMP_ROOT/budget"
+seed_home "$BUDGET/home"
+printf '5\n' > "$BUDGET/home/config/voice-live-max-minutes"
+printf '{"seconds": 301, "model": "gpt-live-1.1"}\n' > "$BUDGET/home/state/voice-live-usage.jsonl"
+: > "$BUDGET/model-sessions.jsonl"
+set +e
+out=$(env -i "${live_env[@]}" FM_FAKE_LOG="$BUDGET/model-sessions.jsonl" \
+  python3 "$ROOT/bin/fm-voice-relay.py" --self-test "$TMP_ROOT/short.pcm" \
+  --home "$BUDGET/home" 2>&1)
+code=$?
+set -e
+expect_code 2 "$code" "a spent budget should refuse"
+assert_contains "$out" "budget is spent" "the refusal should say the budget is spent"
+[ ! -s "$BUDGET/model-sessions.jsonl" ] || fail "a spent budget still opened a session"
+pass "a spent minute budget refuses before a session is opened"
+
+# --- the desktop's own check ------------------------------------------------------
+#
+# --self-test is the one command the first live call runs, so its record carries
+# the order of every non-audio event the service sent.
+
+SELF="$TMP_ROOT/self"
+seed_home "$SELF/home"
+printf '0\n' > "$SELF/turn-counter"
+out=$(env -i "${live_env[@]}" FM_FAKE_STATE="$SELF/turn-counter" \
+  FM_FAKE_SCRIPT=status FM_FAKE_LOG="$SELF/model-sessions.jsonl" \
+  python3 "$ROOT/bin/fm-voice-relay.py" --self-test "$TMP_ROOT/short.pcm" \
+  --home "$SELF/home" --reply-quiet-ms 400) || fail "the gpt-live self-test failed: $out"
+python3 - "$out" "$LIVE_KEY" <<'PY' || fail "self-test record"
+import json, sys
+record = json.loads(sys.argv[1])
+key = sys.argv[2]
+assert record["engine"] == "gpt-live", record
+assert record["answered"] is True, record
+assert record["first_audio_s"] is not None and record["first_audio_s"] > 0, record
+assert "in flight" in record["said"], record
+events = [e["event"] for e in record["events"]]
+assert events[0] == "session.started", events
+assert "session.closed" in events, events
+assert record["session_seconds"] > 0, record
+assert key not in sys.argv[1]
+PY
+pass "the gpt-live self-test answers and records the order of the service's events"
+
+printf 'all GPT-Live voice cases passed\n'

@@ -40,6 +40,14 @@ turns, which is step three of the design. The setting stays here so that turning
 it on later is a small change rather than a new flag, and refusing is honest
 where half a mode would not be.
 
+INTERRUPTING A REPLY. When the relay's ready notice says barge_in, which the
+GPT-Live model end does because it keeps one session open across turns, the talk
+key works while the model is speaking: pressing it drops the reply audio not yet
+played and opens the next turn at once, and the relay drops model audio while the
+key is held so the model hears the captain and yields. --interrupt-after does the
+same from a file, for a recorded test. Against Nova Sonic, which treats any second
+turn in a session as an interruption, every turn still waits for the answer.
+
 Copy this file and fm_voice_frame.py to the laptop; they are the only two files
 it needs and both are standard library only, apart from sounddevice for the
 audio devices.
@@ -65,8 +73,14 @@ Options:
   --listen <mode>        push-to-talk, the default and the only mode that runs.
                          open-mic is accepted and refuses; see above.
   --runs <n>             turns to take in one session.        default 1
+                         0 means until you type q and Enter, or end input,
+                         and needs the keyboard.
   --talk-seconds <sec>   capture for this long instead of waiting on a keypress.
   --in-file <file.pcm>   raw 16 kHz mono 16-bit input instead of the microphone.
+                         Repeat it to give each turn its own clip, in order.
+  --interrupt-after <s>  with a relay that allows barge-in, start the next turn
+                         this long after a reply's first audio, without waiting
+                         for the reply to finish. For recorded tests.
   --out-file <file.pcm>  write reply audio here instead of playing it.
   --input-device <id>    sounddevice input device.
   --output-device <id>   sounddevice output device.
@@ -116,6 +130,9 @@ MAX_PREAMBLE = 8192
 # gives: everything the uplink carries has to stay in the order it happened in.
 START = object()
 END = object()
+
+# What take_turn returns when the captain asked to stop rather than to talk.
+QUIT = object()
 
 
 class DeviceError(Exception):
@@ -271,6 +288,9 @@ class FilePlayback:
     def drain(self, timeout=5):
         del timeout
 
+    def flush(self):
+        """Nothing is held back: every byte is already in the file."""
+
     def close(self):
         with self._handle_lock:
             self._closed = True
@@ -367,6 +387,16 @@ class SpeakerPlayback:
             # turn's first audio the instant the device next asked for a block.
             self._earlier = len(self._buffer)
 
+    def flush(self):
+        """Drop the reply not yet played, because the captain is talking over it.
+
+        Called after turn_reset, so everything still buffered belongs to earlier
+        turns, and the count of those leading bytes goes with it.
+        """
+        with self._lock:
+            del self._buffer[:]
+            self._earlier = 0
+
     def drain(self, timeout=30):
         """Wait for the buffered reply to finish, so the process does not cut it off."""
         deadline = time.monotonic() + timeout
@@ -402,9 +432,14 @@ class FileCapture:
     the socket rather than the conversation.
     """
 
-    def __init__(self, path):
-        with open(path, "rb") as handle:
-            self._pcm = handle.read()
+    def __init__(self, paths):
+        if isinstance(paths, str):
+            paths = [paths]
+        self._clips = []
+        for path in paths:
+            with open(path, "rb") as handle:
+                self._clips.append((path, handle.read()))
+        self.path, self._pcm = self._clips[0]
         self.seconds = round(len(self._pcm) / float(IN_RATE * 2), 3)
         self.device_latency = None
         self._q = None
@@ -414,6 +449,10 @@ class FileCapture:
     def start(self, out_q, talking):
         self._q = out_q
         self._talking = talking
+
+    def select(self, index):
+        """Use the clip for this turn: the index-th given, cycling through them."""
+        self.path, self._pcm = self._clips[(index - 1) % len(self._clips)]
 
     def begin_turn(self):
         """Start feeding the file. One pass per turn, from the top each time."""
@@ -465,6 +504,9 @@ class MicCapture:
     def start(self, out_q, talking):
         self._q = out_q
         self._talking = talking
+
+    def select(self, index):
+        """Nothing to choose: there is one microphone."""
 
     def begin_turn(self):
         """Nothing to do: the device stream is already open and the gate decides."""
@@ -564,6 +606,14 @@ class Client:
         # no path at all behind it, which nothing here can currently produce.
         self.closed_because = "the connection closed"
         self.lock = threading.Lock()
+        # Set from the relay's ready notice: whether a talk key pressed during a
+        # reply interrupts it. See the module docstring.
+        self.barge = False
+        # The keyboard, read on its own thread in barge-in mode so a key pressed
+        # while a reply plays is seen at once. None until then.
+        self.keys = None
+        # A talk key already pressed, during the previous reply, for this turn.
+        self.pre_pressed = False
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -603,7 +653,7 @@ class Client:
 
         if self.options.in_file:
             self.capture = open_file_end(
-                "--in-file", self.options.in_file,
+                "--in-file", " ".join(self.options.in_file),
                 lambda: FileCapture(self.options.in_file))
         else:
             self.capture = open_device_end(
@@ -617,9 +667,16 @@ class Client:
 
         self._wait_ready()
         notice = self.ready_notice
-        say("client: relay ready, {} in {}, read scope {}, connected in {}s".format(
-            notice.get("model", "?"), notice.get("region", "?"),
+        self.barge = bool(notice.get("barge_in"))
+        if notice.get("region"):
+            where = "in {}".format(notice.get("region"))
+        else:
+            where = "on {}".format(notice.get("engine") or "?")
+        say("client: relay ready, {} {}, read scope {}, connected in {}s".format(
+            notice.get("model", "?"), where,
             notice.get("read_scope", "?"), notice.get("connect_seconds", "?")))
+        if self.barge and self._interactive():
+            say("client: press Enter while it is talking to interrupt it.")
 
     def _wait_ready(self):
         """Wait for the relay's ready notice, or for the connection to close first.
@@ -909,6 +966,13 @@ class Client:
                                 if not self.reply_done.is_set():
                                     self.turn["failed"] = obj.get("error", "")
                                 self.reply_done.set()
+                    elif event == "idle-closed":
+                        say("client: the voice session closed after {}s with "
+                            "nobody talking; the next talk key opens a new one"
+                            .format(obj.get("after_seconds", "?")))
+                    elif event == "model-error":
+                        say("client: the model reported {}".format(
+                            obj.get("error", "")))
                     elif event == "session-ended":
                         say("client: the relay ended the session")
                         # An ordinary session end is not a turn failure at the
@@ -1022,6 +1086,11 @@ class Client:
         connection wearing the shape of a turn the model declined, in the file
         docs/voice-relay.md computes its published latency spread from.
         """
+        # In barge-in mode the talk key is waited for BEFORE the turn is opened,
+        # because the previous reply is still arriving while the captain decides
+        # to speak, and a turn opened early would be credited with its tail.
+        if self.barge and not self._await_talk_key(index):
+            return QUIT
         with self.lock:
             if self.closed.is_set():
                 return None
@@ -1040,6 +1109,10 @@ class Client:
             # frames carry, so there is no instant where the turn has advanced and
             # the playback is still counting audio toward the turn before it.
             self.playback.turn_reset(self.turn_id)
+        if self.barge:
+            # Whatever is still queued to play is the reply being talked over.
+            self.playback.flush()
+        self.capture.select(index)
         self.up_q.put(START)
 
         # Unreachable while parse_args refuses open-mic, and kept so that turning
@@ -1055,9 +1128,13 @@ class Client:
             release = self._push_to_talk(index)
 
         deadline = self.options.timeout
-        if not self.reply_done.wait(timeout=deadline):
+        interrupted = False
+        if self.barge:
+            interrupted = self._wait_reply_or_interrupt(index, deadline)
+        elif not self.reply_done.wait(timeout=deadline):
             say("client: no reply within {}s".format(deadline))
-        self._wait_audio_quiet(deadline)
+        if not interrupted:
+            self._wait_audio_quiet(deadline)
 
         with self.lock:
             turn = dict(self.turn)
@@ -1076,7 +1153,7 @@ class Client:
             "listen": self.options.listen,
             "transport": "local" if self.options.local else "ssh",
             "host": None if self.options.local else self.options.host,
-            "input": self.options.in_file or "microphone",
+            "input": getattr(self.capture, "path", None) or "microphone",
             "output": self.options.out_file or "speaker",
             "model": self.ready_notice.get("model"),
             "region": self.ready_notice.get("region"),
@@ -1085,6 +1162,9 @@ class Client:
             "tool_calls": turn.get("tool_calls", 0),
             "queued_note": turn.get("queued"),
             "interrupted": bool(turn.get("interrupted")),
+            # The captain started the next turn while this reply was still
+            # coming, so its audio figures cover only what arrived before that.
+            "interrupted_by_captain": interrupted,
             # Why a turn has no answer, when either end knows: the relay names a
             # failed turn, and this end names a connection that went during one.
             # A results file that only says answered: false invites the reader to
@@ -1125,6 +1205,79 @@ class Client:
                 "included.")
         return record
 
+    def _interactive(self):
+        return self.options.talk_seconds is None and not self.options.in_file
+
+    def _key(self):
+        """Return the next line typed, or None once the keyboard input has ended."""
+        if self.keys is None:
+            self.keys = queue.Queue()
+
+            def read():
+                while True:
+                    line = sys.stdin.readline()
+                    if not line:
+                        self.keys.put(None)
+                        return
+                    self.keys.put(line)
+
+            threading.Thread(target=read, daemon=True).start()
+        return self.keys.get()
+
+    def _await_talk_key(self, index):
+        """Wait for the talk key in barge-in mode. False means the captain is done."""
+        if not self._interactive():
+            return True
+        if self.pre_pressed:
+            self.pre_pressed = False
+            return True
+        say("\nrun {}: press Enter, speak, then press Enter again. q and Enter "
+            "to stop.".format(index))
+        line = self._key()
+        return line is not None and line.strip().lower() != "q"
+
+    def _more_after(self, index):
+        return self.options.runs == 0 or index < self.options.runs
+
+    def _wait_reply_or_interrupt(self, index, deadline):
+        """Wait for the reply, or for the captain to talk over it. True means interrupted.
+
+        Two things interrupt: the talk key pressed while the reply plays, and
+        --interrupt-after, which does the same from a recorded test to a reply
+        still arriving at that point. Neither interrupts the last turn asked
+        for, since nothing would follow it.
+        """
+        limit = time.monotonic() + deadline
+        after = self.options.interrupt_after
+        while not self.reply_done.wait(0.05):
+            if time.monotonic() >= limit:
+                say("client: no reply within {}s".format(deadline))
+                return False
+            if not self._more_after(index):
+                continue
+            if after is not None:
+                with self.lock:
+                    first = self.turn.get("first_frame")
+                    last = self.turn.get("last_frame")
+                now = time.monotonic()
+                # Only a reply still arriving is talked over; one that has
+                # already stopped is left to end on its own.
+                if (first is not None and now - first >= after
+                        and now - last < 0.25):
+                    log(self.verbose, "interrupting the reply after {}s".format(after))
+                    return True
+            if self.keys is not None and self._interactive():
+                try:
+                    line = self.keys.get_nowait()
+                except queue.Empty:
+                    continue
+                if line is None or line.strip().lower() == "q":
+                    self.keys.put(line)
+                    return False
+                self.pre_pressed = True
+                return True
+        return False
+
     def _wait_audio_quiet(self, deadline):
         """Wait for the reply audio to stop arriving before reading the turn.
 
@@ -1153,7 +1306,7 @@ class Client:
         connection stays visible rather than hiding inside the total.
         """
         seconds = self.options.talk_seconds
-        if seconds is None and not self.options.in_file:
+        if seconds is None and not self.options.in_file and not self.barge:
             try:
                 input("\nrun {}: press Enter, speak, then press Enter again.".format(
                     index))
@@ -1169,6 +1322,11 @@ class Client:
             time.sleep(seconds)
         elif self.options.in_file:
             self.capture.wait_exhausted(self.options.timeout)
+        elif self.barge:
+            say("  listening. Enter to send.")
+            line = self._key()
+            if line is None:
+                self.keys.put(None)
         else:
             say("  listening. Enter to send.")
             try:
@@ -1230,8 +1388,13 @@ class Client:
 
     def run(self):
         rc = 0
-        for index in range(1, self.options.runs + 1):
+        index = 0
+        while self.options.runs == 0 or index < self.options.runs:
+            index += 1
             record = self.take_turn(index)
+            if record is QUIT:
+                say("client: stopping.")
+                break
             # take_turn refusing is the one place a closed connection stops the
             # session, so the outcome is the same wherever the connection went:
             # nothing more can be taken over it, the runs the captain asked for
@@ -1255,9 +1418,13 @@ class Client:
             # the other paths to a non-zero code and reported the session a
             # success. A results file whose own record names an infrastructure
             # failure must not sit behind an exit code that says nothing happened.
-            if not record["answered"] or record["relay_error"]:
+            # A turn the captain talked over before any answer arrived is their
+            # choice, not a turn the model failed to answer.
+            unanswered = (not record["answered"]
+                          and not record["interrupted_by_captain"])
+            if unanswered or record["relay_error"]:
                 rc = 1
-            if index < self.options.runs:
+            if self._more_after(index):
                 # Checked after the record and before the wait, because that wait
                 # is seconds long and exists only to avoid interrupting the model's
                 # own speech, which a relay that is already gone cannot be doing.
@@ -1269,7 +1436,10 @@ class Client:
                     self._say_stopped(index + 1)
                     rc = 1
                     break
-                self._let_reply_finish(record)
+                # In barge-in mode the next talk key may interrupt this reply,
+                # so nothing waits for it to be spoken in full.
+                if not self.barge:
+                    self._let_reply_finish(record)
         return rc
 
 
@@ -1302,11 +1472,14 @@ def parse_args(argv):
                              "end-of-speech detection exists")
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--talk-seconds", type=float)
-    parser.add_argument("--in-file")
+    parser.add_argument("--in-file", action="append")
     parser.add_argument("--out-file")
     parser.add_argument("--input-device", type=device_selector)
     parser.add_argument("--output-device", type=device_selector)
     parser.add_argument("--timeout", type=float, default=30.0)
+    parser.add_argument("--interrupt-after", type=float,
+                        help="with a relay that allows barge-in, start the next "
+                             "turn this many seconds after a reply's first audio")
     parser.add_argument("--wait-for-reply", action=argparse.BooleanOptionalAction,
                         default=True,
                         help="wait for each answer to finish being spoken before "
@@ -1324,8 +1497,13 @@ def parse_args(argv):
         parser.error(
             "say where the relay is: --relay <path to fm-voice-relay.py on the "
             "desktop>, or set FM_VOICE_RELAY")
-    if options.runs < 1:
-        parser.error("--runs must be at least 1")
+    if options.runs < 0:
+        parser.error("--runs cannot be negative")
+    if options.runs == 0 and (options.in_file or options.talk_seconds is not None):
+        parser.error("--runs 0 runs until you type q, so it needs the keyboard, "
+                     "not --in-file or --talk-seconds")
+    if options.interrupt_after is not None and options.interrupt_after < 0:
+        parser.error("--interrupt-after cannot be negative")
     if options.listen == OPEN_MIC and options.in_file:
         parser.error(
             "--listen open-mic with --in-file would end the turn when the file "

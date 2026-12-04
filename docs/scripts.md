@@ -234,6 +234,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-voice-client.py`     | The laptop end of the spoken interface: capture, playback, and turn timing over SSH; audio devices unverified |
 | `fm_voice_frame.py`      | The wire format both machines share, copied to the laptop beside the client          |
 | `fm_voice_records.py`    | What a spoken answer may read, and the handover that queues real work                |
+| `fm_voice_live.py`       | The relay's GPT-Live model end: one session held across turns, interruptible ([voice-relay.md](voice-relay.md)) |
 | `backends/herdr-eventwait.py` | Subscribe to a Herdr session's native agent-status stream and print one projected line per event |
 | `backends/herdr-workspace-move.py` | Send one presentation-only `workspace.move` request to a Herdr control socket |
 | `fm-agents-md-budget.sh` | Fail when the non-ignored `AGENTS.md` chain (root plus every nested one) exceeds Codex's shared project-doc byte budget minus a safety margin |

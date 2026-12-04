@@ -4109,6 +4109,12 @@ The voice handover depends on `note`, so it keeps working in a home that has con
 | `config/voice-model` | `FM_VOICE_MODEL` | Speech-to-speech model id, required by `bin/fm-voice-relay.py`. |
 | `config/voice-profile` | `FM_VOICE_PROFILE` | AWS profile the relay exports credentials from; absent, or an explicitly empty variable, means it uses only credentials already in its environment. |
 | `config/voice-id` | `FM_VOICE_ID` | Output voice id, optional, `matthew` when unset. |
+| `config/voice-engine` | `FM_VOICE_ENGINE` | The relay's model end: `nova-sonic` (what an absent file means) or `gpt-live`. The four `voice-live-*` rows below apply only to `gpt-live`, and the Bedrock rows above only to `nova-sonic`. |
+| `config/voice-live-model` | `FM_VOICE_LIVE_MODEL` | GPT-Live model id, required by the `gpt-live` end. |
+| `config/voice-live-key-command` | `FM_VOICE_LIVE_KEY_COMMAND` | Command that prints the OpenAI API key on its stdout, required by the `gpt-live` end; it runs once per relay with stdout a pipe. |
+| `config/voice-live-voice` | `FM_VOICE_LIVE_VOICE` | GPT-Live output voice, optional; the service default when unset. |
+| `config/voice-live-max-minutes` | `FM_VOICE_LIVE_MAX_MINUTES` | Optional session-minute budget: the `gpt-live` end refuses a new session once `state/voice-live-usage.jsonl` reaches it. |
+| `config/voice-spoken-confirms` | none | The trial rule's switch: absent, empty or `no` marks every spoken note "not confirmed", so speech is never the captain's word on an ask-first item; `yes` drops that clause. Any other value refuses. |
 | `config/voice-read-scope` | none | `counts` (the default, and what an absent file means) or `full`; see [`docs/voice-relay.md`](voice-relay.md) for what each scope may say. |
 | `config/voice-read-deny` | none | One plain case-insensitive substring per line; a matching open item is withheld from every list and reduced to a count. |
 | `config/inbox-region` | `FM_INBOX_REGION` | AWS region for `fm-inbox.sh say` and `ask`. |
@@ -4355,6 +4361,11 @@ FM_VOICE_REGION=        # overrides config/voice-region for one relay run
 FM_VOICE_MODEL=         # overrides config/voice-model for one relay run
 FM_VOICE_PROFILE=       # overrides config/voice-profile; explicitly empty forces ambient credentials
 FM_VOICE_ID=            # overrides config/voice-id; matthew when neither is set
+FM_VOICE_ENGINE=        # overrides config/voice-engine; nova-sonic when neither is set
+FM_VOICE_LIVE_MODEL=    # overrides config/voice-live-model for one gpt-live relay run
+FM_VOICE_LIVE_KEY_COMMAND= # overrides config/voice-live-key-command for one gpt-live relay run
+FM_VOICE_LIVE_VOICE=    # overrides config/voice-live-voice; the service default when neither is set
+FM_VOICE_LIVE_MAX_MINUTES= # overrides config/voice-live-max-minutes; no budget when neither is set
 FM_VOICE_RELAY=         # laptop-side path to bin/fm-voice-relay.py on the desktop; required by fm-voice-client.py unless --relay is passed
 FM_VOICE_PYTHON=python3 # laptop-side interpreter used to start the relay over ssh
 FM_INBOX_REGION=        # overrides config/inbox-region for fm-inbox.sh say and ask

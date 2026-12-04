@@ -36,6 +36,12 @@ measured rather than assumed:
      200 ms up, and 200 through 800 ms all landed in the same spread because the
      silence is sent unpaced. The 400 ms default is margin that costs nothing.
 
+TWO MODEL ENDS. config/voice-engine (FM_VOICE_ENGINE, or --engine) chooses
+which model this relay talks to: `nova-sonic`, the Bedrock session this file
+holds and what an absent file means, or `gpt-live`, OpenAI's full-duplex session,
+which bin/fm_voice_live.py owns along with its settings. The frame transport and
+the turn boundary below are shared by both.
+
 Read scope, deny list and the handover queue all belong to bin/fm_voice_records.py.
 bin/fm_voice_frame.py owns the wire contract between the two machines, and
 docs/voice-relay.md is the operator-facing guide.
@@ -94,6 +100,7 @@ import uuid
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import fm_voice_frame as frame              # noqa: E402
+import fm_voice_live as live                # noqa: E402
 import fm_voice_records as records          # noqa: E402
 
 # A voice id names nobody and costs nothing to inherit, so this one has a
@@ -104,7 +111,11 @@ SETTINGS = {
     "model": ("voice-model", "FM_VOICE_MODEL", "Nova Sonic model id"),
     "profile": ("voice-profile", "FM_VOICE_PROFILE", "AWS profile"),
     "voice": ("voice-id", "FM_VOICE_ID", "output voice"),
+    "engine": ("voice-engine", "FM_VOICE_ENGINE", "model end"),
 }
+
+NOVA_SONIC = "nova-sonic"
+ENGINES = (NOVA_SONIC, live.ENGINE)
 
 IN_RATE = 16000
 OUT_RATE = 24000
@@ -484,6 +495,10 @@ class Downlink:
 
 class Session:
     """One Nova Sonic bidirectional session, plus the turn bookkeeping around it."""
+
+    # A second turn in a session that has answered once is barge-in to this
+    # model, so every turn gets a new session; see renew().
+    RENEWS_PER_TURN = True
 
     def __init__(self, options, down, credentials):
         self.options = options
@@ -911,7 +926,13 @@ async def renew(session, options, down):
     """
     log(options.verbose, "renewing the session for a new turn")
     await session.close()
-    fresh = Session(options, down, session.credentials)
+    # The same model end as the session it replaces. Nova Sonic is looked up by
+    # name at call time rather than through type(), so it stays the one place a
+    # Nova Sonic session is built.
+    if isinstance(session, live.LiveSession):
+        fresh = live.LiveSession(options, down, session.credentials)
+    else:
+        fresh = Session(options, down, session.credentials)
     try:
         await fresh.start()
     except BaseException:
@@ -967,7 +988,9 @@ async def handle_uplink_frame(kind, payload, session, options, down):
         return session, True
     try:
         if kind == frame.TALK_START:
-            if session.failed or session.replies or session.ended.is_set():
+            if (session.failed or session.ended.is_set()
+                    or (session.replies
+                        and getattr(session, "RENEWS_PER_TURN", True))):
                 session = await renew(session, options, down)
             await session.talk_start()
         elif kind == frame.AUDIO:
@@ -1004,12 +1027,16 @@ async def serve(options):
     sys.stdout.buffer.write(frame.MAGIC)
     sys.stdout.buffer.flush()
     down = Downlink(sys.stdout.buffer)
-    session = Session(options, down, Credentials(options.profile, options.verbose))
+    session = new_session(options, down)
     await session.start()
     down.send_json(frame.NOTICE, {
-        "event": "ready", "model": options.model, "region": options.region,
-        "read_scope": session.scope, "tail_ms": options.tail_ms,
-        "connect_seconds": session.connect_seconds})
+        "event": "ready", "engine": options.engine, "model": options.model,
+        "region": options.region, "read_scope": session.scope,
+        "tail_ms": options.tail_ms, "connect_seconds": session.connect_seconds,
+        # Whether a talk key pressed during a reply interrupts it rather than
+        # waiting for it. Only a session that stays open across turns can be
+        # interrupted; see renew() for why a Nova Sonic one cannot.
+        "barge_in": not session.RENEWS_PER_TURN})
 
     status = 0
     # A fault the client cannot see for itself, held so the teardown can name it
@@ -1047,8 +1074,18 @@ async def serve(options):
     return status
 
 
+def new_session(options, down):
+    """Return an unstarted session on the model end this home chose."""
+    if options.engine == live.ENGINE:
+        return live.LiveSession(
+            options, down, live.ApiKey(options.key_command, options.verbose))
+    return Session(options, down, Credentials(options.profile, options.verbose))
+
+
 async def self_test(options):
     """Feed one PCM file through a real session and report the timings."""
+    if options.engine == live.ENGINE:
+        return await live.self_test(options)
     with open(options.self_test, "rb") as handle:
         pcm = handle.read()
 
@@ -1188,6 +1225,23 @@ def parse_args(argv):
     parser.add_argument("--voice",
                         help="output voice; from config/voice-id or FM_VOICE_ID, "
                              "default {}".format(VOICE))
+    parser.add_argument("--engine", choices=ENGINES,
+                        help="model end; from config/voice-engine or "
+                             "FM_VOICE_ENGINE, {} when neither is set".format(
+                                 NOVA_SONIC))
+    parser.add_argument("--live-model",
+                        help="GPT-Live model id; required for gpt-live, from "
+                             "config/voice-live-model or FM_VOICE_LIVE_MODEL")
+    parser.add_argument("--live-voice",
+                        help="GPT-Live voice; from config/voice-live-voice or "
+                             "FM_VOICE_LIVE_VOICE, the service default when unset")
+    parser.add_argument("--reply-quiet-ms", type=int, default=live.REPLY_QUIET_MS,
+                        help="gpt-live: model audio quiet this long ends a reply. "
+                             "default {}".format(live.REPLY_QUIET_MS))
+    parser.add_argument("--idle-close", type=float, default=live.IDLE_CLOSE_S,
+                        help="gpt-live: close a session with no talking for this "
+                             "many seconds, 0 never. default {}".format(
+                                 live.IDLE_CLOSE_S))
     parser.add_argument("--home")
     parser.add_argument("--scope", choices=records.SCOPES)
     parser.add_argument("--tail-ms", type=int, default=TAIL_MS)
@@ -1197,6 +1251,10 @@ def parse_args(argv):
     options = parser.parse_args(argv)
     if options.tail_ms < 0:
         parser.error("--tail-ms cannot be negative")
+    if options.reply_quiet_ms < 100:
+        parser.error("--reply-quiet-ms must be at least 100")
+    if options.idle_close < 0:
+        parser.error("--idle-close cannot be negative")
     return options
 
 
@@ -1209,6 +1267,15 @@ def resolve_settings(options):
     """
     home = options.home or records.default_home()
     options.home = home
+    if not options.engine:
+        options.engine = records.read_setting(
+            home, *SETTINGS["engine"][:2]) or NOVA_SONIC
+    if options.engine not in ENGINES:
+        raise records.RecordError(
+            "config/voice-engine says {!r}; it must be one of {}".format(
+                options.engine, " or ".join(ENGINES)))
+    if options.engine == live.ENGINE:
+        return live.resolve_settings(options, home)
     if not options.region:
         options.region = records.require_setting(home, *SETTINGS["region"])
     if not options.model:

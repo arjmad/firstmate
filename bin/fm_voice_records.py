@@ -79,6 +79,10 @@ answer. The verb is folded through the closed STATE_VERBS vocabulary below, and
 anything outside it becomes "note": a status line is free text, and this verb is
 the only thing derived from a record that a counts-scope answer says out loud.
 
+SPOKEN NOTES. Every request queued from here is marked as spoken, and by default
+as not confirmed, because speech is never the captain's word on an ask-first item;
+spoken_confirms below owns that rule and its one switch.
+
 bin/fm-inbox.sh `status` is the human rendering of the same records and stays
 the owner of that. This module exists because a spoken answer needs a machine
 shape and a read scope that the human rendering has no reason to carry.
@@ -531,8 +535,51 @@ def fleet_status(home=None, scope=None):
     return answer
 
 
-def queue_request(text, home=None, root=None):
-    """Hand real work to firstmate through bin/fm-inbox.sh note."""
+def spoken_confirms(home):
+    """Return whether speech counts as the captain's word on an ask-first item.
+
+    THE TRIAL RULE, and config/voice-spoken-confirms is its one switch. Absent,
+    empty or `no`, which is the default, speech never confirms an ask-first item
+    (spending money, a send outside the fleet, prices, listings, a delete,
+    credentials, taking a service down), so every queued note says it was spoken
+    and not confirmed and firstmate confirms on screen before acting on one.
+    `yes` drops that clause and keeps the rest of the mark. Anything else refuses,
+    because a typo here must not quietly loosen the rule.
+    """
+    raw = _read_config(home, "voice-spoken-confirms")
+    value = "" if raw is None else raw.split("#", 1)[0].strip().lower()
+    if value in ("", "no"):
+        return False
+    if value == "yes":
+        return True
+    raise RecordError(
+        "config/voice-spoken-confirms says {!r}; it must be yes or no".format(value))
+
+
+def spoken_note(text, confirms):
+    """Return the note body for a spoken request: the mark, then the captain's words.
+
+    The mark is a fixed header line ahead of the words rather than an edit to
+    them, so firstmate reads exactly what was transcribed. Speech-to-text
+    mishears names, which is said once here so nobody acts on a misheard one.
+    """
+    mark = "[voice] Spoken"
+    if not confirms:
+        mark += (", not confirmed. Speech is not the captain's word on an "
+                 "ask-first item: confirm one on screen before acting on it")
+    mark += (". Speech-to-text from the voice relay, so names may be misheard.")
+    return "{}\nCaptain said: {}".format(mark, text)
+
+
+def queue_request(text, home=None, root=None, request_id=None):
+    """Hand real work to firstmate through bin/fm-inbox.sh note.
+
+    A request id makes the handover idempotent: a repeat of the same id returns
+    the original note instead of queueing a second one, and it is how a later
+    reply on that note can be found again (bin/fm-inbox.sh owns both). A note
+    that is saved but whose wake could not be appended is still queued, so it is
+    reported as queued with announced false rather than as a failure.
+    """
     home = home or default_home()
     root = root or os.path.dirname(os.path.abspath(__file__))
     body = (text or "").strip()
@@ -541,29 +588,49 @@ def queue_request(text, home=None, root=None):
     inbox = os.path.join(root, "fm-inbox.sh")
     if not os.access(inbox, os.X_OK):
         raise RecordError("cannot run {}".format(inbox))
+    note = spoken_note(body, spoken_confirms(home))
+    argv = [inbox, "note"]
+    if request_id:
+        argv += ["--request-id", request_id, "--json"]
+    argv += ["--", note]
     env = dict(os.environ, FM_HOME=home)
     done = subprocess.run(
-        [inbox, "note", body],
+        argv,
         # The relay's stdin is the captain's audio when this runs under
         # --serve, and fm-inbox.sh reads a body from stdin for an argument of
         # "-", so no child of the relay is given that stream to consume.
         stdin=subprocess.DEVNULL,
         env=env, capture_output=True, text=True, timeout=30, check=False)
-    if done.returncode != 0:
+    saved_unannounced = bool(request_id) and done.returncode == 3
+    if done.returncode != 0 and not saved_unannounced:
         raise RecordError("fm-inbox.sh note failed: {}".format(
             (done.stderr or done.stdout).strip()))
     note_id = ""
-    for line in done.stdout.splitlines():
-        if line.startswith("queued "):
-            note_id = line.split(None, 1)[1].strip()
-            break
-    return {
+    announced = True
+    if request_id:
+        try:
+            outcome = json.loads(done.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise RecordError("fm-inbox.sh note printed no JSON: {}".format(
+                done.stdout.strip()[:200]))
+        note_id = outcome.get("id") or ""
+        announced = outcome.get("announced") is not False
+    else:
+        for line in done.stdout.splitlines():
+            if line.startswith("queued "):
+                note_id = line.split(None, 1)[1].strip()
+                break
+    result = {
         "queued": True,
         "note_id": note_id,
         "queued_text": body,
         "handover": "Firstmate now owns this request and will pick it up at "
                     "its next check. You did not do the work yourself.",
     }
+    if request_id:
+        result["request_id"] = request_id
+        result["announced"] = announced
+    return result
 
 
 def main(argv):

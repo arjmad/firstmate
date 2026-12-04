@@ -1,0 +1,927 @@
+"""fm_voice_live.py - the relay's GPT-Live model end, one session held open across turns.
+
+bin/fm-voice-relay.py has two model ends. Nova Sonic on AWS Bedrock reconnects on
+every turn, which is why it cannot be interrupted; docs/voice-relay.md says why.
+This one holds a single OpenAI GPT-Live session (a full-duplex speech model) open
+for the whole conversation, so the captain can talk over a reply and the model
+keeps the earlier turns in mind. config/voice-engine chooses between the two, and
+this module owns everything the GPT-Live end does differently. The relay keeps the
+frame transport, the turn boundary and the Nova Sonic end.
+
+WHAT STAYS THE SAME. The records reader, the read scope, the deny list and the
+handover all belong to bin/fm_voice_records.py and are used unchanged. The voice
+is not the first mate. Real work is queued only through bin/fm-inbox.sh note, and
+the voice never claims the work is done.
+
+HOW THE PROTOCOL IS USED. These are OpenAI's documented GPT-Live events over a
+server-to-server WebSocket. None was checked against the live service when this
+was written; docs/voice-relay.md lists what the first live call must confirm.
+
+  Transport   wss://api.openai.com/v1/live/sessions, Authorization: Bearer.
+              The first message is session.start; nothing else is sent until
+              session.started arrives.
+  Audio       One format for both directions, fixed at start: 24 kHz mono 16-bit
+              PCM. The captain's 16 kHz capture is resampled here, so the client
+              and the frame format stay the same for both model ends.
+  Records     GPT-Live has no function tools of its own. The fleet status the
+              reader allows is appended as silent context with
+              session.thinking.append, once at start and again at every talk key,
+              so each question is answered from records read at that moment.
+  Handover    Client delegation. When the model decides the captain asked for
+              real work, it emits session.delegation.created. That event carries
+              no task text, so the request queued is the captain's own transcribed
+              speech since the last handover. The note id comes back to the model
+              with session.commentary.append on the same delegation id, and the
+              model says it out loud. No backend text model is involved, so there
+              is no second bill and the key needs no Responses permission.
+  Barge-in    Push to talk stays the default. A talk key pressed while the model
+              is speaking is an interruption: the client drops what it has not
+              played yet, this end drops model audio while the key is held, and
+              the model, which listens while it speaks, hears the captain and
+              yields. Outside a key press this end streams silence paced at real
+              time, so the model's clock keeps running and it can tell the
+              captain has stopped.
+  Reply end   The WebSocket sends no event that says a reply finished. A reply
+              ends when its audio has been quiet for --reply-quiet-ms, and never
+              while a handover is still being queued.
+  Billing     Per session second, talking or not. An idle session closes after
+              --idle-close seconds and the next talk key opens a fresh one. Every
+              session's seconds go to state/voice-live-usage.jsonl, and
+              config/voice-live-max-minutes refuses a new session once the
+              ledger reaches it.
+
+THE TRIAL RULE. Speech is never the captain's word on an ask-first item, such as
+spending money, sending anything outside the fleet, changing prices or listings,
+deleting, changing credentials or taking a service down. The voice may discuss and
+queue such a request. bin/fm_voice_records.py marks every queued note as spoken and
+not confirmed, and the instructions below tell the voice to say so. One switch,
+config/voice-spoken-confirms, turns that off; fm_voice_records.py owns it.
+
+CONFIGURATION. Each value is read from the home's gitignored config/ directory, or
+from the matching environment variable. Neither the model nor the key has a
+default, because both name somebody's account.
+
+  config/voice-live-model        FM_VOICE_LIVE_MODEL        required
+  config/voice-live-key-command  FM_VOICE_LIVE_KEY_COMMAND  required
+  config/voice-live-voice        FM_VOICE_LIVE_VOICE        optional
+  config/voice-live-max-minutes  FM_VOICE_LIVE_MAX_MINUTES  optional
+
+The key command prints the API key on stdout, for example
+`fleet-api-key openai-voice --raw`. It runs once per relay, its stdout is a pipe,
+and the key lives only in this process's memory: never in argv, a log line, a
+notice or the ledger.
+"""
+
+import array
+import asyncio
+import base64
+import datetime
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+import uuid
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import fm_voice_frame as frame              # noqa: E402
+import fm_voice_records as records          # noqa: E402
+
+ENGINE = "gpt-live"
+URL = "wss://api.openai.com/v1/live/sessions"
+
+LIVE_RATE = 24000
+IN_RATE = 16000
+CHUNK_S = 0.1
+SILENCE = b"\x00" * int(LIVE_RATE * 2 * CHUNK_S)
+
+REPLY_QUIET_MS = 900
+# How long a reply stays open after a handover result is handed back, waiting for
+# the model to start saying it.
+COMMENTARY_GRACE_S = 3.0
+IDLE_CLOSE_S = 180
+START_TIMEOUT_S = 20
+
+# session.thinking.append takes at most 500 tokens. JSON costs roughly one token
+# for every three characters, so the records are cut to fit under this before
+# they are sent rather than refused by the model.
+CONTEXT_LIMIT = 1300
+
+LEDGER = "voice-live-usage.jsonl"
+
+SETTINGS = {
+    "model": ("voice-live-model", "FM_VOICE_LIVE_MODEL", "GPT-Live model id"),
+    "key_command": ("voice-live-key-command", "FM_VOICE_LIVE_KEY_COMMAND",
+                    "command that prints the OpenAI API key"),
+    "voice": ("voice-live-voice", "FM_VOICE_LIVE_VOICE", "GPT-Live voice"),
+    "max_minutes": ("voice-live-max-minutes", "FM_VOICE_LIVE_MAX_MINUTES",
+                    "GPT-Live minute budget"),
+}
+
+# The prompting guide words delegation differently for the first model version.
+DELEGATE = {"gpt-live-1": "Generate <|SpawnThinking|>"}
+DELEGATE_DEFAULT = "Delegate to the backend"
+NO_DELEGATE = {"gpt-live-1": "Do not generate <|SpawnThinking|>"}
+NO_DELEGATE_DEFAULT = "Do not delegate"
+
+
+def log(enabled, message):
+    if enabled:
+        sys.stderr.write("relay: {}\n".format(message))
+        sys.stderr.flush()
+
+
+# ------------------------------------------------------------------ settings
+
+
+def resolve_settings(options, home):
+    """Fill in the GPT-Live settings, refusing rather than guessing."""
+    if not options.live_model:
+        options.live_model = records.require_setting(home, *SETTINGS["model"])
+    options.key_command = records.require_setting(home, *SETTINGS["key_command"])
+    if not options.live_voice:
+        options.live_voice = records.read_setting(home, *SETTINGS["voice"][:2])
+    raw = records.read_setting(home, *SETTINGS["max_minutes"][:2])
+    options.max_minutes = None
+    if raw is not None:
+        try:
+            options.max_minutes = float(raw)
+        except ValueError:
+            raise records.RecordError(
+                "config/voice-live-max-minutes says {!r}; it must be a number of "
+                "minutes".format(raw))
+    # The Nova Sonic settings are not this end's, and the ready notice and the
+    # self-test record read them, so they say plainly that they do not apply.
+    options.model = options.live_model
+    options.region = None
+    return options
+
+
+def read_api_key(command, verbose=False):
+    """Run the configured key command once and return what it printed.
+
+    Its stdout is a pipe, which is what `fleet-api-key --raw` requires before it
+    prints a raw key. A failure names the command and its stderr, and never the
+    stdout, because the stdout is the key.
+    """
+    try:
+        argv = shlex.split(command)
+    except ValueError as exc:
+        raise records.RecordError("config/voice-live-key-command cannot be "
+                                  "parsed: {}".format(exc))
+    if not argv:
+        raise records.RecordError("config/voice-live-key-command is empty")
+    widen = [os.path.expanduser(p) for p in ("~/.local/bin",)]
+    env = dict(os.environ)
+    env["PATH"] = os.pathsep.join(
+        [p for p in widen if os.path.isdir(p)] + [env.get("PATH", "")])
+    log(verbose, "reading the API key with {}".format(argv[0]))
+    try:
+        done = subprocess.run(
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, env=env, timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise records.RecordError("the key command {} did not run: {}".format(
+            argv[0], exc))
+    if done.returncode != 0:
+        raise records.RecordError("the key command {} exited {}: {}".format(
+            argv[0], done.returncode,
+            done.stderr.decode("utf-8", "replace").strip()[:300]))
+    key = done.stdout.decode("utf-8", "replace").strip()
+    if not key or any(c.isspace() for c in key):
+        raise records.RecordError(
+            "the key command {} did not print one key on its stdout".format(argv[0]))
+    return key
+
+
+class ApiKey:
+    """The API key, read once per relay and shared by every session it opens."""
+
+    def __init__(self, command, verbose=False):
+        self.command = command
+        self.verbose = verbose
+        self._key = None
+        self._lock = asyncio.Lock()
+
+    async def get(self):
+        async with self._lock:
+            if self._key is None:
+                self._key = await asyncio.to_thread(
+                    read_api_key, self.command, self.verbose)
+            return self._key
+
+
+# ---------------------------------------------------------------- the ledger
+
+
+def ledger_path(home):
+    return os.path.join(records.state_dir(home), LEDGER)
+
+
+def ledger_seconds(home):
+    """Return the session seconds every recorded GPT-Live session has used."""
+    total = 0.0
+    try:
+        with open(ledger_path(home), encoding="utf-8") as handle:
+            for line in handle:
+                try:
+                    total += float(json.loads(line).get("seconds") or 0)
+                except (ValueError, AttributeError):
+                    continue
+    except FileNotFoundError:
+        pass
+    return total
+
+
+def ledger_append(home, row):
+    path = ledger_path(home)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(row, sort_keys=True) + "\n")
+
+
+# ------------------------------------------------------------------ the audio
+
+
+class Upsampler:
+    """Turn 16 kHz capture into the 24 kHz the session was opened with.
+
+    Linear interpolation, three output samples for every two input samples,
+    carried across chunk boundaries so a chunk edge is not a click. Positions are
+    kept in thirds of an input sample, so the arithmetic is exact and cannot
+    drift over a long session.
+    """
+
+    def __init__(self):
+        self._held = array.array("h")
+        self._pos3 = 0
+        self._odd = b""
+
+    def feed(self, pcm):
+        pcm = self._odd + pcm
+        cut = len(pcm) - (len(pcm) % 2)
+        self._odd = pcm[cut:]
+        incoming = array.array("h")
+        incoming.frombytes(pcm[:cut])
+        if sys.byteorder != "little":
+            incoming.byteswap()
+        held = self._held
+        held.extend(incoming)
+        out = array.array("h")
+        pos3 = self._pos3
+        last = len(held) - 1
+        while pos3 // 3 < last:
+            i, frac = divmod(pos3, 3)
+            a, b = held[i], held[i + 1]
+            out.append((a * (3 - frac) + b * frac) // 3)
+            pos3 += 2
+        drop = pos3 // 3
+        del held[:drop]
+        self._pos3 = pos3 - drop * 3
+        if sys.byteorder != "little":
+            out.byteswap()
+        return out.tobytes()
+
+
+# ------------------------------------------------------------- what it is told
+
+
+def instructions(model, spoken_confirms):
+    delegate = DELEGATE.get(model, DELEGATE_DEFAULT)
+    no_delegate = NO_DELEGATE.get(model, NO_DELEGATE_DEFAULT)
+    text = [
+        "# Role",
+        "You are the captain's voice assistant. You are NOT the first mate, and "
+        "you must never claim to be. You stand in front of the first mate and you "
+        "are the captain's spoken way of reaching it.",
+        "",
+        "# Fleet records",
+        "The app adds the first mate's records to your context as thinking that "
+        "starts with 'Fleet records'. The newest one replaces every earlier one. "
+        "When the captain asks how things are going, what is in flight, what is "
+        "waiting on them, or whether anything is ready to review, answer only "
+        "from the newest records. Give counts and at most a couple of names. "
+        "Never invent a number, a name or a pull request. If the records say "
+        "detail is withheld, say the detail is not available by voice. {} for a "
+        "question the records answer.".format(no_delegate),
+        "",
+        "# Delegation policy",
+        "When the captain asks for real work, anything that would change code, "
+        "open a pull request, investigate a bug, start a job, send a message, "
+        "buy something or change anything, you do not do it and you do not "
+        "pretend to. Say out loud that you are handing it to the first mate. "
+        "{}. When the app tells you the request is queued, say it is queued for "
+        "the first mate and that it is not done. Never say you have done, "
+        "started, fixed, sent or built anything yourself.".format(delegate),
+    ]
+    if not spoken_confirms:
+        text += [
+            "",
+            "# Spoken requests are not confirmed",
+            "Speech is never the captain's word on spending money, sending "
+            "anything outside the fleet, changing prices or listings, deleting "
+            "anything, changing credentials or taking a service down. You may "
+            "discuss such a request and hand it over, and then you say that the "
+            "first mate will ask the captain to confirm it on screen.",
+        ]
+    text += [
+        "",
+        "# Privacy",
+        "Never say a customer's name, address, phone number or tracking number, "
+        "even when the captain says one.",
+        "",
+        "# Interruption policy",
+        "The captain may talk over you. Stop, listen and answer the new question.",
+        "",
+        "# Style",
+        "Speak in one or two short sentences. You are being listened to, not read.",
+    ]
+    return "\n".join(text)
+
+
+def records_context(home, scope):
+    """Return the status answer as one thinking append, cut to fit its limit.
+
+    The reader decides what may be said. This only shortens it: first the named
+    lists lose rows, then the named lists go, and last only the counts are left.
+    Each step only removes, so nothing the reader withheld can reappear.
+    """
+    answer = records.fleet_status(home, scope)
+    lead = "Fleet records, read {} (these replace any earlier fleet records): ".format(
+        datetime.datetime.now().strftime("%H:%M:%S"))
+
+    def render(obj):
+        return lead + json.dumps(obj, separators=(",", ":"), sort_keys=True)
+
+    text = render(answer)
+    lists = [k for k in answer if k.endswith("_detail") and isinstance(answer[k], list)]
+    for rows in (2, 1, 0):
+        if len(text) <= CONTEXT_LIMIT:
+            break
+        trimmed = dict(answer)
+        for key in lists:
+            if len(trimmed[key]) > rows:
+                trimmed[key + "_not_listed"] = (
+                    trimmed.get(key + "_not_listed", 0) + len(trimmed[key]) - rows)
+                trimmed[key] = trimmed[key][:rows]
+        text = render(trimmed)
+    if len(text) > CONTEXT_LIMIT:
+        counts = records.fleet_status(home, records.SCOPE_COUNTS)
+        text = render(counts)
+    return text[:CONTEXT_LIMIT]
+
+
+def request_id_for(delegation_id):
+    """Return an fm-inbox request id for one delegation, in the shape it accepts."""
+    clean = re.sub(r"[^A-Za-z0-9._:-]", "-", delegation_id or "")[:100]
+    return "voice:" + (clean or uuid.uuid4().hex)
+
+
+# ------------------------------------------------------------------ a session
+
+
+class LiveSession:
+    """One GPT-Live session, held open across turns, with the relay's turn bookkeeping.
+
+    It offers the relay the same surface the Nova Sonic Session does: start,
+    close, talk_start, audio, talk_end, and the failed, replies, ended and
+    turn_done fields bin/fm-voice-relay.py reads. RENEWS_PER_TURN is False, so the
+    relay replaces it only when it failed, ended or closed for being idle.
+    """
+
+    RENEWS_PER_TURN = False
+
+    def __init__(self, options, down, credentials):
+        self.options = options
+        self.down = down
+        self.credentials = credentials
+        self.verbose = options.verbose
+        self.home = options.home or records.default_home()
+        self.scope = options.scope or records.read_scope(self.home)
+        self.root = os.path.dirname(os.path.abspath(__file__))
+        self.spoken_confirms = records.spoken_confirms(self.home)
+        self.ws = None
+        self.session_id = None
+        self.connect_seconds = None
+        self.tasks = []
+        self.handovers = set()
+        self.send_lock = asyncio.Lock()
+        self.upsampler = Upsampler()
+        self.started = asyncio.Event()
+        self.start_error = None
+        self.ended = asyncio.Event()
+        self.turn_done = asyncio.Event()
+        self.turn = {}
+        self.tool_calls = 0
+        self.tool_names = []
+        self.replies = 0
+        self.failed = False
+        self.closing = False
+        self.talking = False
+        self.pending = set()
+        self.last_audio = None
+        self.last_activity = time.monotonic()
+        self.opened_at = None
+        self.usage_seconds = None
+        self.closed_reason = None
+        self.ledgered = False
+        self.closer = None
+        self.commentary_at = None
+        self.heard_now = ""
+        self.said_now = ""
+        self.heard_turns = []
+        self.trace = []
+        self.event_counts = {}
+        self.dropped_while_talking = 0
+
+    # ------------------------------------------------------------- protocol
+
+    async def _send(self, obj):
+        async with self.send_lock:
+            await self.ws.send(json.dumps(obj, separators=(",", ":")))
+
+    async def start(self):
+        try:
+            from websockets.asyncio.client import connect     # noqa: PLC0415
+        except ImportError as exc:
+            raise records.RecordError(
+                "the gpt-live engine needs the websockets package, version 13 or "
+                "later, in the relay's Python ({}): {}".format(sys.executable, exc))
+
+        if self.options.max_minutes is not None:
+            used = ledger_seconds(self.home) / 60.0
+            if used >= self.options.max_minutes:
+                raise records.RecordError(
+                    "the GPT-Live budget is spent: {:.1f} of the {:g} minutes in "
+                    "config/voice-live-max-minutes are used, per {}".format(
+                        used, self.options.max_minutes, ledger_path(self.home)))
+        key = await self.credentials.get()
+        began = time.monotonic()
+        self.ws = await connect(
+            URL, additional_headers={"Authorization": "Bearer " + key},
+            max_size=None, open_timeout=START_TIMEOUT_S)
+        self.opened_at = time.monotonic()
+        self.tasks.append(asyncio.create_task(self._read_model()))
+        session = {
+            "model": self.options.live_model,
+            "instructions": instructions(self.options.live_model,
+                                         self.spoken_confirms),
+            "audio": {"format": {"type": "audio/pcm", "rate": LIVE_RATE}},
+            "delegation": {"type": "client"},
+        }
+        if self.options.live_voice:
+            session["audio"]["output"] = {"voice": self.options.live_voice}
+        await self._send({"type": "session.start", "event_id": "start",
+                          "session": session})
+        try:
+            await asyncio.wait_for(self.started.wait(), timeout=START_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            raise records.RecordError(
+                "GPT-Live did not answer session.start within {}s".format(
+                    START_TIMEOUT_S))
+        if self.start_error is not None:
+            raise records.RecordError(
+                "GPT-Live refused the session: {}".format(self.start_error))
+        self.connect_seconds = round(time.monotonic() - began, 3)
+        await self._push_records()
+        self.tasks.append(asyncio.create_task(self._pump()))
+        self.tasks.append(asyncio.create_task(self._tick()))
+        log(self.verbose, "GPT-Live session {} up in {}s, read scope {}".format(
+            self.session_id, self.connect_seconds, self.scope))
+
+    async def _push_records(self):
+        try:
+            text = await asyncio.to_thread(records_context, self.home, self.scope)
+        except records.RecordError as exc:
+            text = "Fleet records could not be read: {}".format(exc)
+        await self._send({"type": "session.thinking.append",
+                          "event_id": "records-" + uuid.uuid4().hex[:12],
+                          "delegation_id": None, "content": text})
+
+    async def close(self):
+        if self.closing:
+            await self._finish_tasks()
+            return
+        self.closing = True
+        for task in self.tasks[1:]:
+            task.cancel()
+        if self.ws is not None and not self.ended.is_set():
+            try:
+                await self._send({"type": "session.close", "event_id": "close"})
+            except Exception as exc:                   # noqa: BLE001
+                log(self.verbose, "close: {}: {}".format(type(exc).__name__, exc))
+            try:
+                await asyncio.wait_for(self.ended.wait(), timeout=5)
+            except asyncio.TimeoutError:
+                pass
+        if self.ws is not None:
+            try:
+                await self.ws.close()
+            except Exception:                          # noqa: BLE001
+                pass
+        await self._finish_tasks()
+        self._flush_transcripts()
+        self._record_usage()
+        self.ended.set()
+        self.turn_done.set()
+
+    async def _finish_tasks(self):
+        if self.tasks:
+            await asyncio.wait_for(
+                asyncio.gather(*self.tasks, return_exceptions=True), timeout=10)
+        if self.handovers:
+            await asyncio.gather(*self.handovers, return_exceptions=True)
+
+    def _record_usage(self):
+        if self.ledgered or self.opened_at is None:
+            return
+        self.ledgered = True
+        wall = round(time.monotonic() - self.opened_at, 1)
+        seconds = self.usage_seconds if self.usage_seconds is not None else wall
+        try:
+            ledger_append(self.home, {
+                "at": datetime.datetime.now(datetime.timezone.utc).isoformat(
+                    timespec="seconds"),
+                "engine": ENGINE, "model": self.options.live_model,
+                "session_id": self.session_id, "seconds": seconds,
+                "seconds_from": "server" if self.usage_seconds is not None else "wall",
+                "closed_reason": self.closed_reason,
+            })
+        except OSError as exc:
+            log(True, "could not record GPT-Live usage in {}: {}".format(
+                ledger_path(self.home), exc))
+
+    # ---------------------------------------------------------------- uplink
+
+    async def talk_start(self):
+        if self.talking:
+            return
+        self._flush_transcripts()
+        self.talking = True
+        now = time.monotonic()
+        self.last_activity = now
+        if self.last_audio is not None and now - self.last_audio < (
+                self.options.reply_quiet_ms / 1000.0):
+            self.trace.append({"at": "talk_start", "event": "barge-in"})
+        self.turn = {"began": now}
+        self.commentary_at = None
+        self.tool_calls = 0
+        self.tool_names = []
+        self.turn_done.clear()
+        self.down.arm_turn()
+        await self._push_records()
+        log(self.verbose, "talk start")
+
+    async def audio(self, pcm):
+        if not self.talking:
+            log(self.verbose, "dropping {} bytes of audio that arrived with no "
+                              "turn open".format(len(pcm)))
+            return
+        out = self.upsampler.feed(pcm)
+        if out:
+            await self._send({"type": "session.input_audio.append",
+                              "audio": base64.b64encode(out).decode()})
+
+    async def talk_end(self):
+        if not self.talking:
+            return
+        self.talking = False
+        self.turn["talk_end"] = time.monotonic()
+        self.last_activity = self.turn["talk_end"]
+        log(self.verbose, "talk end")
+
+    async def _pump(self):
+        """Stream silence at real time whenever the talk key is up."""
+        loop = asyncio.get_running_loop()
+        due = loop.time()
+        while not self.ended.is_set():
+            due += CHUNK_S
+            await asyncio.sleep(max(0.0, due - loop.time()))
+            if self.talking:
+                continue
+            try:
+                await self._send({"type": "session.input_audio.append",
+                                  "audio": base64.b64encode(SILENCE).decode()})
+            except Exception as exc:                   # noqa: BLE001
+                log(self.verbose, "silence pump stopped: {}: {}".format(
+                    type(exc).__name__, exc))
+                return
+
+    # -------------------------------------------------------------- downlink
+
+    def _mark(self, name, at=None):
+        now = at if at is not None else time.monotonic()
+        self.turn.setdefault(name, now)
+        base = self.turn.get("talk_end")
+        if base is None:
+            return
+        self.down.send_json(frame.MARK, {
+            "mark": name, "since_talk_end": round(now - base, 3),
+            "tool_calls": self.tool_calls})
+
+    def _flush_transcripts(self):
+        heard = self.heard_now.strip()
+        said = self.said_now.strip()
+        self.heard_now = ""
+        self.said_now = ""
+        if heard:
+            self.heard_turns.append(heard)
+            self.down.send_json(frame.TEXT, {"role": "USER", "text": heard})
+        if said:
+            self.down.send_json(frame.TEXT, {"role": "ASSISTANT", "text": said})
+
+    async def _read_model(self):
+        broke = None
+        try:
+            async for raw in self.ws:
+                try:
+                    event = json.loads(raw)
+                except (TypeError, ValueError):
+                    continue
+                try:
+                    self._handle(event)
+                except Exception as exc:               # noqa: BLE001
+                    broke = exc
+                    break
+        except Exception as exc:                       # noqa: BLE001
+            log(self.verbose, "model stream dropped: {}: {}".format(
+                type(exc).__name__, exc))
+            broke = exc
+        finally:
+            if not self.started.is_set():
+                self.start_error = "the connection closed before session.started"
+            self.ended.set()
+            self.started.set()
+            if not self.closing and not self.failed:
+                if broke is not None:
+                    reason = "{}: {}".format(type(broke).__name__, broke)
+                    self.failed = True
+                    self.turn["failed"] = reason
+                    self.down.send_json(frame.NOTICE, {"event": "turn-failed",
+                                                       "error": reason})
+                else:
+                    self.down.send_json(frame.NOTICE, {
+                        "event": "session-ended", "reason": self.closed_reason})
+                self._record_usage()
+            self.turn_done.set()
+
+    def _handle(self, event):
+        kind = event.get("type", "")
+        self.event_counts[kind] = self.event_counts.get(kind, 0) + 1
+        if not kind.endswith(".delta") and len(self.trace) < 200:
+            base = self.turn.get("talk_end")
+            self.trace.append({
+                "event": kind,
+                "since_talk_end": None if base is None else round(
+                    time.monotonic() - base, 3)})
+            log(self.verbose, "event {}".format(kind))
+
+        if kind == "session.started":
+            self.session_id = (event.get("session") or {}).get("id")
+            self.started.set()
+        elif kind == "session.output_audio.delta":
+            pcm = base64.b64decode(event.get("delta") or "")
+            if not pcm:
+                return
+            now = time.monotonic()
+            self.last_audio = now
+            self.last_activity = now
+            if self.talking:
+                # The captain is talking over it. What the model said before it
+                # heard them is not worth playing into their question.
+                self.dropped_while_talking += len(pcm)
+                return
+            if "talk_end" in self.turn and "first_audio" not in self.turn:
+                self._mark("first_audio")
+            self.down.send(frame.AUDIO, pcm)
+        elif kind == "session.output_transcript.delta":
+            self.said_now += event.get("delta") or ""
+        elif kind == "session.input_transcript.delta":
+            self.heard_now += event.get("delta") or ""
+        elif kind == "session.delegation.created":
+            delegation = event.get("delegation") or {}
+            if delegation.get("target") == "client" and delegation.get("id"):
+                self.pending.add(delegation["id"])
+                self._mark("tool_use")
+                task = asyncio.create_task(self._hand_over(delegation["id"]))
+                self.handovers.add(task)
+                task.add_done_callback(self.handovers.discard)
+        elif kind == "session.usage.updated":
+            seconds = (event.get("usage") or {}).get("seconds")
+            if isinstance(seconds, (int, float)):
+                self.usage_seconds = seconds
+        elif kind == "session.closed":
+            self.closed_reason = event.get("reason")
+            seconds = (event.get("usage") or {}).get("seconds")
+            if isinstance(seconds, (int, float)):
+                self.usage_seconds = seconds
+        elif kind == "error":
+            error = event.get("error") or {}
+            detail = "{}: {}".format(error.get("code") or error.get("type") or "error",
+                                     error.get("message") or "")
+            log(True, "GPT-Live error {}".format(detail))
+            if not self.started.is_set():
+                self.start_error = detail
+                self.started.set()
+            self.down.send_json(frame.NOTICE, {"event": "model-error",
+                                               "error": detail})
+
+    # ------------------------------------------------------------- handover
+
+    def _request_text(self):
+        """Return what the captain asked for, with what else they said for context.
+
+        The delegation event carries no task text, so the request is the latest
+        thing the captain said. What they said earlier since the last handover
+        follows it, marked as such, because "yes, do that" means nothing to the
+        first mate without the question before it.
+        """
+        turns = list(self.heard_turns)
+        if self.heard_now.strip():
+            turns.append(self.heard_now.strip())
+        if not turns:
+            return ""
+        text = turns[-1][:1000]
+        earlier = " / ".join(turns[:-1])[-600:].strip()
+        if earlier:
+            text += "\nEarlier in the call: " + earlier
+        return text
+
+    async def _hand_over(self, delegation_id):
+        """Queue the captain's spoken request, then tell the model what happened."""
+        try:
+            # The delegation can land a moment before the last words of the
+            # request are transcribed, so the request is read a beat later.
+            await asyncio.sleep(0.3)
+            text = self._request_text()
+            note_id = ""
+            if not text:
+                content = ("Nothing was queued: no words of the captain's request "
+                           "were transcribed. Ask them to say it again.")
+            else:
+                try:
+                    result = await asyncio.to_thread(
+                        records.queue_request, text, self.home, self.root,
+                        request_id_for(delegation_id))
+                    note_id = result.get("note_id", "")
+                    self.heard_turns = []
+                    self.down.send_json(frame.NOTICE, {
+                        "event": "queued", "request": text, "note_id": note_id})
+                    content = ("Queued for the first mate as note {}. It is not "
+                               "done and nothing has started; the first mate picks "
+                               "it up at its next check.".format(note_id or "(no id)"))
+                    if not self.spoken_confirms:
+                        content += (" Spoken requests are not confirmed: if it "
+                                    "spends money, sends outside the fleet, changes "
+                                    "prices or listings, deletes, touches "
+                                    "credentials or takes a service down, the first "
+                                    "mate asks the captain to confirm on screen.")
+                except records.RecordError as exc:
+                    content = ("Nothing was queued: the first mate's queue refused "
+                               "it ({}). Say so.".format(str(exc)[:200]))
+            self.tool_calls += 1
+            self.tool_names.append("hand_over_to_firstmate")
+            if not self.ended.is_set():
+                await self._send({"type": "session.commentary.append",
+                                  "event_id": "handover-" + uuid.uuid4().hex[:12],
+                                  "delegation_id": delegation_id,
+                                  "content": content})
+            self.commentary_at = time.monotonic()
+            self._mark("tool_answered")
+        except Exception as exc:                       # noqa: BLE001
+            log(True, "handover failed: {}: {}".format(type(exc).__name__, exc))
+        finally:
+            self.pending.discard(delegation_id)
+            self.last_activity = time.monotonic()
+
+    # ------------------------------------------------------------ the clock
+
+    async def _tick(self):
+        """End replies by their quiet, and close a session nobody is using."""
+        quiet = self.options.reply_quiet_ms / 1000.0
+        while not self.ended.is_set():
+            await asyncio.sleep(0.05)
+            now = time.monotonic()
+            turn = self.turn
+            # After a handover the model still has to say what the app told it,
+            # and the quiet before it starts is not the end of its reply.
+            told = self.commentary_at
+            spoken_since = told is None or (self.last_audio or 0) > told
+            if ("talk_end" in turn and "first_audio" in turn
+                    and "reply_end" not in turn and not self.pending
+                    and not self.talking
+                    and (spoken_since or now - told >= COMMENTARY_GRACE_S)
+                    and now - max(self.last_audio or 0, self.last_activity) >= quiet):
+                self._mark("reply_end", self.last_audio)
+                wire = self.down.first_audio()
+                if wire is not None:
+                    self._mark("first_audio_wire", wire)
+                self._flush_transcripts()
+                self.replies += 1
+                self.turn_done.set()
+            idle = self.options.idle_close
+            if (idle and not self.talking and not self.pending
+                    and now - self.last_activity >= idle):
+                log(self.verbose, "closing the idle session after {}s".format(idle))
+                self.down.send_json(frame.NOTICE, {"event": "idle-closed",
+                                                   "after_seconds": idle})
+                self.closer = asyncio.get_running_loop().create_task(self.close())
+                return
+
+
+# ------------------------------------------------------------------ self-test
+
+
+class Sink:
+    """Stands in for the client in --self-test: counts audio, keeps the words."""
+
+    def __init__(self):
+        self.first = None
+        self.bytes = 0
+        self.heard = []
+        self.said = []
+        self.notices = []
+
+    def send(self, kind, payload=b""):
+        if kind == frame.AUDIO:
+            if self.first is None:
+                self.first = time.monotonic()
+            self.bytes += len(payload)
+
+    def send_json(self, kind, obj):
+        if kind == frame.TEXT:
+            text = (obj.get("text") or "").strip()
+            if obj.get("role") == "USER":
+                self.heard.append(text)
+            else:
+                self.said.append(text)
+        elif kind == frame.NOTICE:
+            self.notices.append(obj)
+
+    def arm_turn(self):
+        self.first = None
+
+    def first_audio(self):
+        return self.first
+
+
+async def self_test(options):
+    """Speak one clip into a real session, print what happened as JSON, and close.
+
+    The record carries the order of every non-audio event the service sent, so
+    one run answers the protocol questions docs/voice-relay.md lists for the
+    first live call.
+    """
+    with open(options.self_test, "rb") as handle:
+        pcm = handle.read()
+    sink = Sink()
+    session = LiveSession(options, sink, ApiKey(options.key_command, options.verbose))
+    await session.start()
+    await asyncio.sleep(0.5)
+    await session.talk_start()
+    step = int(IN_RATE * 2 * CHUNK_S)
+    for at in range(0, len(pcm), step):
+        await session.audio(pcm[at:at + step])
+        await asyncio.sleep(CHUNK_S)
+    await session.talk_end()
+    try:
+        await asyncio.wait_for(session.turn_done.wait(),
+                               timeout=options.turn_timeout)
+    except asyncio.TimeoutError:
+        session.turn["timeout"] = True
+    await session.close()
+    base = session.turn.get("talk_end")
+
+    def since(name):
+        at = session.turn.get(name)
+        return None if at is None or base is None else round(at - base, 3)
+
+    print(json.dumps({
+        "mode": "self-test",
+        "engine": ENGINE,
+        "model": options.live_model,
+        "read_scope": session.scope,
+        "session_id": session.session_id,
+        "input_seconds": round(len(pcm) / float(IN_RATE * 2), 3),
+        "connect_seconds": session.connect_seconds,
+        "tool_calls": session.tool_calls,
+        "tool_names": session.tool_names,
+        "tool_use_s": since("tool_use"),
+        "first_audio_s": since("first_audio"),
+        "reply_end_s": since("reply_end"),
+        "reply_audio_seconds": round(sink.bytes / float(LIVE_RATE * 2), 3),
+        "answered": sink.bytes > 0,
+        "timed_out": bool(session.turn.get("timeout")),
+        "relay_error": session.turn.get("failed"),
+        "heard": " ".join(sink.heard),
+        "said": " ".join(sink.said),
+        "notices": sink.notices,
+        "session_seconds": session.usage_seconds,
+        "closed_reason": session.closed_reason,
+        "event_counts": session.event_counts,
+        "events": session.trace,
+    }))
+    return 0 if sink.bytes > 0 else 1
