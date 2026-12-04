@@ -47,7 +47,9 @@ kind from FM_FAKE_SCRIPT, which lives on disk so it survives a reconnect:
             and speak what the client's commentary says
 
 Speech arriving while it is answering stops the answer, as GPT-Live yields when
-talked over. One JSON line per session goes to FM_FAKE_LOG when it closes.
+talked over. Between answers it streams all-zero audio chunks at real time, as
+the live service was measured to on 2026-12-04. One JSON line per session goes
+to FM_FAKE_LOG when it closes.
 """
 
 import asyncio
@@ -143,6 +145,8 @@ class Connection:
         self.clock_ms = 0.0
         self.spoke_at = 0.0
         self.closed = False
+        self.voicing = False
+        self.idle_audio = None
         self.waiting = {}
         self.record = {
             "uri": uri, "authorization": (headers or {}).get("Authorization"),
@@ -171,6 +175,7 @@ class Connection:
             await self._emit({"type": "session.started", "event_id": "e1",
                               "session": {"id": "sess_fake_%d" % SESSIONS[0],
                                           "expires_at": int(time.time()) + 3600}})
+            self.idle_audio = asyncio.get_running_loop().create_task(self._silence())
         elif kind == "session.thinking.append":
             self.record["thinking"].append(event.get("content"))
             await self._emit({"type": "session.thinking.appended",
@@ -209,6 +214,8 @@ class Connection:
         self.closed = True
         if self.speaking is not None:
             self.speaking.cancel()
+        if self.idle_audio is not None:
+            self.idle_audio.cancel()
         seconds = round(time.monotonic() - self.began, 1)
         if emit:
             await self._emit({"type": "session.closed", "reason": reason,
@@ -263,18 +270,30 @@ class Connection:
         seconds = LONG_SECONDS if kind == "long" else REPLY_SECONDS
         await self._say(_status_sentence(_records(self.record["thinking"])), seconds)
 
+    async def _silence(self):
+        quiet = base64.b64encode(b"\x00" * int(RATE * 2 * CHUNK_S)).decode()
+        while not self.closed:
+            await asyncio.sleep(CHUNK_S)
+            if not self.voicing and not self.closed:
+                await self._emit({"type": "session.output_audio.delta",
+                                  "delta": quiet})
+
     async def _say(self, sentence, seconds):
         self.record["said"].append(sentence)
         await self._emit({"type": "session.output_transcript.delta", "delta": sentence,
                           "start_ms": 0, "end_ms": int(seconds * 1000)})
         tone = _tone(seconds)
         step = int(RATE * 2 * CHUNK_S)
-        for at in range(0, len(tone), step):
-            chunk = tone[at:at + step]
-            self.record["audio_bytes_out"] += len(chunk)
-            await self._emit({"type": "session.output_audio.delta",
-                              "delta": base64.b64encode(chunk).decode()})
-            await asyncio.sleep(CHUNK_S)
+        self.voicing = True
+        try:
+            for at in range(0, len(tone), step):
+                chunk = tone[at:at + step]
+                self.record["audio_bytes_out"] += len(chunk)
+                await self._emit({"type": "session.output_audio.delta",
+                                  "delta": base64.b64encode(chunk).decode()})
+                await asyncio.sleep(CHUNK_S)
+        finally:
+            self.voicing = False
 
 
 async def connect(uri, additional_headers=None, max_size=None, open_timeout=None):
@@ -1114,6 +1133,11 @@ key = sys.argv[2]
 assert record["engine"] == "gpt-live", record
 assert record["answered"] is True, record
 assert record["first_audio_s"] is not None and record["first_audio_s"] > 0, record
+# The stand-in streams zeros between answers, as the live service does, and
+# none of that is reply: the reply ends on its own quiet, not the turn timeout,
+# and only the spoken answer counts as reply audio.
+assert record["timed_out"] is False and record["reply_end_s"] is not None, record
+assert record["reply_audio_seconds"] <= 0.6, record
 assert "in flight" in record["said"], record
 events = [e["event"] for e in record["events"]]
 assert events[0] == "session.started", events
