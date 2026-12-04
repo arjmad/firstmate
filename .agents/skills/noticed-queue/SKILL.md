@@ -25,7 +25,7 @@ On such a line, check the row as steps 1 and 2 below check an item: when it repe
 A `noticed-queue: unfiled:` line, which a supervision branch or park outcome carries on, is one teardown could not file: file it by hand, or hold the idea row it names as added but not held.
 The other kind is `noticed-kept-checkout-<task>`, a scratch checkout it kept in `data/<task>/`.
 Settle that row by proving each checkout landed, deleting only those and any whose discard the captain himself recorded, and holding the rest for the captain as one `--call ask-first` discard list, because deleting unlanded work is ask-first.
-Items arrive five ways: a teardown's `noticed-queue:` lines, a fleet-handoff notice in the inbox (`[<agent>] notice: ...`), a secondmate's `needs-decision [key=noticed-queue-<id>]: noticed-queue <kind> <id> ...` parent-channel line, a scout report, and what firstmate itself notices.
+Items arrive five ways: a teardown's `noticed-queue:` lines, a fleet-handoff notice in the inbox (`[<agent>] notice: ...`), a secondmate's `needs-decision [key=noticed-queue-<id>]: noticed-queue <kind> <id> ...` parent-channel line, a scout report's findings (its closing `Noticed:` and `Idea:` lines are teardown's, above), and what firstmate itself notices.
 File a secondmate's line here from its fields, then close its key with `bin/fm-send.sh <mate-id> --resolve-key noticed-queue-<id> "filed in the main home as <id>"`.
 Each task yields at most one noticed and one idea; `none` and an empty section are normal.
 
