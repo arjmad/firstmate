@@ -32,7 +32,7 @@
       {
         "matcher": "Shell",
         "type": "command",
-        "command": "\"$CURSOR_PROJECT_DIR\"/bin/fm-merge-pretool-check.sh --cursor",
+        "command": "bash -c '[ -z \"${FM_TASK_ID:-}\" ] || exit 0; exec \"$CURSOR_PROJECT_DIR\"/bin/fm-merge-pretool-check.sh --cursor'",
         "timeout": 10
       }
     ],

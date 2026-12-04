@@ -40,7 +40,8 @@ install_command_hook_fixture() { # <root> <registration>
   for script in fm-sessionstart-run.sh fm-arm-pretool-check.sh fm-cd-pretool-check.sh \
     fm-subagent-pretool-check.sh fm-turnend-guard.sh fm-claude-stop-autoarm.sh \
     fm-sessionstart-cursor.sh fm-turnend-guard-cursor.sh fm-sessionstart-nudge.sh \
-    fm-turnend-guard-grok.sh fm-host-mirror.sh fm-stow-guard.sh fm-codex-stop-park.sh; do
+    fm-turnend-guard-grok.sh fm-host-mirror.sh fm-stow-guard.sh fm-codex-stop-park.sh \
+    fm-merge-pretool-check.sh fm-digest-read-check.sh fm-question-pretool-check.sh fm-question-keeper.sh; do
     cat > "$root/bin/$script" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$(basename "$0")" >> "${FM_HOOK_CALLS:?}"
@@ -98,6 +99,7 @@ claude|.claude/settings.json
 codex|.codex/hooks.json
 cursor|.cursor/hooks.json
 grok-cd|.grok/hooks/fm-primary-cd-check.json
+grok-merge|.grok/hooks/fm-primary-merge-check.json
 grok-pretool|.grok/hooks/fm-primary-pretool-check.json
 grok-sessionstart|.grok/hooks/fm-primary-sessionstart-nudge.json
 grok-turnend|.grok/hooks/fm-primary-turnend-guard.json
