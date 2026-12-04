@@ -5281,17 +5281,21 @@ teardown_lane_freed_wake() {
     || echo "warning: teardown $ID freed a lane but could not queue main's lane-freed wake; run bin/fm-tasks-axi.sh ready yourself" >&2
 }
 teardown_lane_freed_wake || true
-# Whatever the finished task noticed outside its work, or an idea it had,
-# reaches firstmate here, at the one step every ending passes (fork patch,
-# docs/fork-decisions/2026-10-27-noticed-queue.md). A read; bin/fm-noticed.sh
-# owns the format and .agents/skills/noticed-queue owns what firstmate files.
+# Whatever the finished task noticed outside its work, or an idea it had, is
+# filed here as a backlog row, at the one step every ending passes (fork
+# patches, docs/fork-decisions/2026-10-27-noticed-queue.md and
+# docs/fork-decisions/2026-12-04-teardown-files-noticed-lines.md): a supervision
+# branch or a detached cleanup reads none of this output, so the row cannot
+# wait on a reader. bin/fm-noticed.sh collect owns the format and the filing;
+# a line it could not file stays in the output marked `unfiled:`, which those
+# callers carry on, and the teardown still succeeds.
 if [ "$KIND" != secondmate ] && [ -d "$STATE" ]; then
+  TEARDOWN_NOTICED_RC=0
   TEARDOWN_NOTICED=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
-    "$SCRIPT_DIR/fm-noticed.sh" collect "$ID" 2>/dev/null) || TEARDOWN_NOTICED=
-  if [ -n "$TEARDOWN_NOTICED" ]; then
-    printf '%s\n' "$TEARDOWN_NOTICED" | sed "s/^/noticed-queue: $ID left /"
-    echo "noticed-queue: file each through bin/fm-noticed.sh (noticed-queue skill)"
-  fi
+    "$SCRIPT_DIR/fm-noticed.sh" collect "$ID") || TEARDOWN_NOTICED_RC=$?
+  [ -z "$TEARDOWN_NOTICED" ] || printf '%s\n' "$TEARDOWN_NOTICED" | sed 's/^/noticed-queue: /'
+  [ "$TEARDOWN_NOTICED_RC" = 0 ] \
+    || echo "warning: teardown $ID could not file every Noticed or Idea line the task left (each unfiled line is above, bin/fm-noticed.sh's reason before it); file it by hand" >&2
 fi
 [ "$BACKLOG_CLOSED" != 1 ] || teardown_covers_report
 # A scratch checkout the prune above kept holds work teardown could not prove

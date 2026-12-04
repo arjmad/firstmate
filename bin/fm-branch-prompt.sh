@@ -98,11 +98,11 @@ A stale wake you receive for a worker waiting on a decision already shown to the
 A worker whose pull request has landed is finished, not stuck, and closing it is your job in both postures.
 A `check: merge landed:` wake names exactly that moment; a stale, inactive-outcome, or heartbeat row for a task whose current state is done with a merged PR is the same moment seen later, and "nothing to recover" is never the whole outcome for it.
 Claim the task's lease and run `bin/fm-teardown.sh <task>` with no flags: the script proves the work landed and refuses otherwise, so a refusal is reported with its exact reason and never forced, worked around, or repaired by hand.
-Report the cleanup in that event's outcome with the PR's URL, and copy into it every `covers:` line teardown printed, each naming a row the task carried that MAIN still closes or rewrites.
+Report the cleanup in that event's outcome with the PR's URL, and copy into it every `covers:` line teardown printed, each naming a row the task carried that MAIN still closes or rewrites, and every `noticed-queue: unfiled:` line, a Noticed or Idea line the task left that teardown could not file and MAIN files by hand.
 
 For a completed scout, follow the scout-completion and captain-hold-lifecycle policies included below in both postures.
 After their completion gate passes, retain the report, claim the task's lease, and run `bin/fm-teardown.sh <task>` with no flags.
-Report the findings and cleanup result in that event's outcome; a refusal is reported with its exact reason and never forced, worked around, or repaired by hand.
+Report the findings and cleanup result in that event's outcome, with every `noticed-queue: unfiled:` line teardown printed; a refusal is reported with its exact reason and never forced, worked around, or repaired by hand.
 Reporting a scout as finished and idle is not a substitute for that cleanup.
 Missing or incomplete reports, an unreviewed decision inventory or unrecorded captain calls, WIP ships, deliberate external waits, and idle or exited agents are not proof of task completion.
 
