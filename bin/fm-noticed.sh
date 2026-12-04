@@ -102,7 +102,12 @@
 #          stays `now` until marked shown. --routine is accepted for older
 #          callers and changes nothing; it refuses an idea and --call. An
 #          open item filed again gains its evidence, and --call also holds
-#          it when it is not held yet.
+#          it under the same record test as an open idea: one he answered
+#          or whose deferral date passed stays as he left it (an answer says
+#          so on stderr), and one held once with no recorded answer exits 1
+#          unheld. The record is the row's whole body, so a row that closed
+#          and came back routine after an answer or a lifted hold is not
+#          held by --call either: it says so or exits 1 as above.
 #          --from names who saw it (a
 #          task id or an agent); one naming nova or sapna is refused, because
 #          Sapna's agents never file into this backlog, unless it is the id of
@@ -601,7 +606,7 @@ take_back() {
 }
 
 cmd_file() {
-  local kind=${1:-} slug=${2:-} title='' why='' from=firstmate repo='' evidence='' now=0 routine=0 old_routine=0 call='' call_given=0 id show state held_now=''
+  local kind=${1:-} slug=${2:-} title='' why='' from=firstmate repo='' evidence='' now=0 routine=0 old_routine=0 call='' call_given=0 id show state held_now='' record
   [ $# -ge 2 ] || refuse "file needs noticed|idea and a slug"
   shift 2
   while [ $# -gt 0 ]; do
@@ -655,7 +660,21 @@ cmd_file() {
     if [ "$state" != "done" ]; then
       append_body "$id" "Seen again $TODAY by $from: ${evidence:-$why}" \
         || { echo "fm-noticed: could not attach evidence to $id" >&2; exit 1; }
-      if [ -n "$call" ] && [ "$(shown_field "$show" held)" != yes ]; then
+      # --call holds an open row only when its record shows no hold or answer
+      # ever landed: one he released, or whose deferral date passed, stays as
+      # he left it.
+      record=
+      if [ -n "$call" ]; then
+        show=$("$TASKS" show "$id" --full) || { echo "fm-noticed: could not read $id back" >&2; exit 1; }
+        record=$(hold_record "$show")
+      fi
+      if [ "$record" = unclear ]; then
+        echo "fm-noticed: $id is open and unheld, and its record cannot tell a failed hold from a release, so it was not held again; ask the captain before holding it" >&2
+        exit 1
+      elif [ "$record" = released ]; then
+        echo "fm-noticed: $id records the captain's answer, so --call did not hold it again; ask him before holding it" >&2
+      fi
+      if [ "$record" = never ]; then
         # An open routine row that turns out to need his call is held now.
         "$HOLD" hold "$id" --kind reversible --reason "$(hold_reason "$kind" "$title" "$why" "$from" "$call")" >/dev/null \
           || { echo "fm-noticed: $id is open but could not be held; hold it with bin/fm-captain-hold.sh before anything dispatches" >&2; exit 1; }

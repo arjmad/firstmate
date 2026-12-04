@@ -563,9 +563,11 @@ test_a_call_refile_holds_only_a_row_never_held() {
   PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-captain-hold.sh" answer noticed-printer-down \
     --decision-file "$home/answer.txt" --release >/dev/null || fail "could not release the fixture"
-  out=$(noticed "$home" file noticed printer-down --title "Printer offline" --why "still offline" --from t2 --call ruling) \
-    || fail "a released --call item could not take new evidence: $out"
+  out=$(noticed "$home" file noticed printer-down --title "Printer offline" --why "still offline" --from t2 --call ruling \
+    2>"$home/released.err") || fail "a released --call item could not take new evidence: $out"
   assert_equals "matched: noticed-printer-down" "$out" "a released --call item was not matched"
+  assert_grep "noticed-printer-down records the captain's answer, so --call did not hold it again" \
+    "$home/released.err" "a --call that held nothing did not say why"
   show=$(tasks "$home" show noticed-printer-down --full)
   assert_contains "$show" "held: no" "a --call item the captain released was held again"
   assert_contains "$show" "Seen again 2026-10-27 by t2: still offline" "the refile's evidence was not attached"
