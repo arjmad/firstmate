@@ -637,20 +637,18 @@ def queue_request(text, home=None, root=None, request_id=None):
     return result
 
 
-def read_answers(home=None, root=None, after=None):
-    """Return (replies, cursor): the first mate's replies recorded after a cursor.
+def read_answers(home=None, root=None):
+    """Return the first mate's replies, as bin/fm-inbox.sh receipts' replies[] rows.
 
-    The replies are bin/fm-inbox.sh receipts' replies[] rows, each a note id, its
-    reply body and its cursor, oldest first. All of them are asked for, because
-    the default bound returns the oldest twenty rather than the newest. A cursor
-    of None reads every reply so far, which is how a caller learns where "now"
-    is; the cursor returned is the newest reply's, or the one passed in.
+    Each row is a note id, its reply body and its cursor. All of them are asked
+    for, because the default bound returns the oldest twenty rather than the
+    newest. No cursor is kept: a reply written while receipts reads the inbox
+    can sort before one it did see, so a caller matches note ids against the
+    whole list rather than reading on from the newest cursor.
     """
     home = home or default_home()
     root = root or os.path.dirname(os.path.abspath(__file__))
     argv = [os.path.join(root, "fm-inbox.sh"), "receipts", "--all-replies"]
-    if after:
-        argv += ["--after", after]
     try:
         done = subprocess.run(
             argv, stdin=subprocess.DEVNULL, env=dict(os.environ, FM_HOME=home),
@@ -664,8 +662,7 @@ def read_answers(home=None, root=None, after=None):
         view = json.loads(done.stdout)
     except ValueError:
         raise RecordError("fm-inbox.sh receipts printed no JSON")
-    replies = [r for r in view.get("replies") or [] if isinstance(r, dict)]
-    return replies, view.get("reply_cursor") or after or ""
+    return [r for r in view.get("replies") or [] if isinstance(r, dict)]
 
 
 def main(argv):

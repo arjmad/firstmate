@@ -981,15 +981,18 @@ class Client:
                     elif event == "answered":
                         # The record of the first mate's answer, whether or not
                         # the voice says it, as the queued line is of the request.
-                        if obj.get("in_call"):
-                            say("  the first mate answered (note {}): {}".format(
-                                obj.get("note_id", ""), obj.get("answer", "")))
-                        else:
-                            say("  the first mate answered (note {}) after the "
-                                "voice session closed, so it was not spoken: {}"
-                                .format(obj.get("note_id", ""), obj.get("answer", "")))
-                        if obj.get("in_call"):
-                            self.answered_at = time.monotonic()
+                        # One line, so a reader of the log gets all of it.
+                        say("  the first mate answered (note {}): {}".format(
+                            obj.get("note_id", ""),
+                            " / ".join(line.strip() for line in str(
+                                obj.get("answer", "")).splitlines() if line.strip())))
+                    elif event == "answer-spoken":
+                        self.answered_at = time.monotonic()
+                        self._settle(obj.get("note_id"))
+                    elif event == "answer-not-spoken":
+                        say("client: the voice session that took note {} had "
+                            "closed, so its answer was not spoken; the line "
+                            "above is the record".format(obj.get("note_id", "")))
                         self._settle(obj.get("note_id"))
                     elif event == "answer-refused":
                         say("client: the voice could not take the first mate's "
@@ -1490,7 +1493,7 @@ class Client:
             self.answer_news.wait(min(left, 0.5))
             self.answer_news.clear()
         told = self.answered_at
-        if not announced or told is None:
+        if told is None:
             return
         # The spoken answer starts a moment after its notice: wait for its
         # audio to come and then stop, for at most ANSWER_SPOKEN_S.

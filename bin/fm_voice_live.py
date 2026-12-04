@@ -460,16 +460,17 @@ class AnswerWatch:
 
     One per relay, shared by every session it opens, because an answer can come
     after the session that queued its note closed for being idle. It reads
-    bin/fm-inbox.sh receipts, which owns the reply record, from a cursor taken
-    before the first note was queued, so each look reads only newer replies, and
-    it looks only while an answer is awaited, each for at most --answer-wait
-    seconds. It never opens a session and never counts as activity, so it cannot
-    keep an idle session open or start a new one.
+    bin/fm-inbox.sh receipts, which owns the reply record, and matches the
+    awaited note ids against every reply there, and it looks only while an
+    answer is awaited, each for at most --answer-wait seconds. It never opens a
+    session and never counts as activity, so it cannot keep an idle session open
+    or start a new one.
 
-    A reply on an awaited note goes to the client as an answered notice, which
-    is the record. While the session that queued the note is open, the answer is
-    also passed to the model on the note's delegation id once that session can
-    speak it; after that session closed, the notice says it was not spoken.
+    A reply on an awaited note goes to the client at once as an answered
+    notice, which is the record. While the session that queued the note is
+    open, the answer is also passed to the model on the note's delegation id
+    once that session can speak it (answer-spoken); after that session closed,
+    the client is told it was not spoken (answer-not-spoken).
     """
 
     def __init__(self, options, down):
@@ -479,27 +480,9 @@ class AnswerWatch:
         self.root = os.path.dirname(os.path.abspath(__file__))
         self.poll = getattr(options, "answer_poll", None) or ANSWER_POLL_S
         self.wait = getattr(options, "answer_wait", None) or ANSWER_WAIT_S
-        self.cursor = None
-        self.primed = False
         self.waiting = {}
         self.ready = []
         self.task = None
-
-    async def prime(self):
-        """Take the newest reply cursor before a note is queued, once per relay.
-
-        A reply recorded before this is never one to a note queued after it, so
-        later looks read only from here. If the read fails, the first look reads
-        every reply instead, which only costs more reading.
-        """
-        if self.primed:
-            return
-        try:
-            _, self.cursor = await asyncio.to_thread(
-                records.read_answers, self.home, self.root, None)
-            self.primed = True
-        except records.RecordError as exc:
-            log(self.verbose, "answers: no starting cursor: {}".format(exc))
 
     def expect(self, note_id, delegation_id, session):
         self.waiting[note_id] = {
@@ -535,15 +518,19 @@ class AnswerWatch:
 
     async def _look(self):
         try:
-            replies, self.cursor = await asyncio.to_thread(
-                records.read_answers, self.home, self.root, self.cursor)
+            replies = await asyncio.to_thread(
+                records.read_answers, self.home, self.root)
         except records.RecordError as exc:
             log(self.verbose, "answers: {}".format(exc))
             return
         for reply in replies:
             entry = self.waiting.pop(reply.get("id"), None)
             if entry is not None:
-                self.ready.append((reply["id"], entry, reply.get("body") or ""))
+                body = reply.get("body") or ""
+                self.down.send_json(frame.NOTICE, {
+                    "event": "answered", "note_id": reply["id"], "answer": body,
+                    "request_id": request_id_for(entry["delegation_id"])})
+                self.ready.append((reply["id"], entry, body))
 
     async def _deliver(self):
         """Hand on at most one answer per pass, so each is spoken on its own."""
@@ -551,16 +538,15 @@ class AnswerWatch:
             note_id, entry, body = item
             session = entry["session"]
             if session.gone():
-                in_call = False
+                spoken = False
             elif session.can_answer():
-                in_call = await session.answer(entry["delegation_id"], note_id, body)
+                spoken = await session.answer(entry["delegation_id"], note_id, body)
             else:
                 continue
             self.ready.remove(item)
             self.down.send_json(frame.NOTICE, {
-                "event": "answered", "note_id": note_id, "answer": body,
-                "request_id": request_id_for(entry["delegation_id"]),
-                "in_call": in_call})
+                "event": "answer-spoken" if spoken else "answer-not-spoken",
+                "note_id": note_id})
             return
 
 
@@ -1131,9 +1117,6 @@ class LiveSession:
                 text = self._request_text(slot)
                 self.claimed.add(slot)
                 try:
-                    # Before the note exists, so its reply cannot predate the
-                    # cursor the answers are read from.
-                    await self.watch.prime()
                     result = await asyncio.to_thread(
                         records.queue_request, text, self.home, self.root,
                         request_id_for(delegation_id))
@@ -1209,7 +1192,9 @@ class LiveSession:
         told it is on the captain's screen instead.
         """
         try:
-            withheld = records._denied(records.deny_list(self.home), body)
+            # Matched as written and as sent, whose whitespace is folded.
+            withheld = records._denied(records.deny_list(self.home), body,
+                                       " ".join(body.split()))
         except (records.RecordError, OSError, ValueError):
             # A deny list that cannot be read withholds rather than guesses.
             withheld = True

@@ -1452,7 +1452,9 @@ async def main():
         told = down.of("answered")[0]
         check(told["note_id"] == note and told["answer"] == answer,
               "the answered notice was %r" % told)
-        check(told["in_call"] is True, "the answer was not passed to the open call")
+        await until(lambda: down.of("answer-spoken"), 10, "the answer to be passed on")
+        check(down.of("answer-spoken")[0]["note_id"] == note,
+              "the answer passed on was %r" % down.of("answer-spoken"))
         heard = down.audio
         await until(lambda: down.audio > heard, 5, "the voice to say the answer")
     elif case == "after-close":
@@ -1461,10 +1463,10 @@ async def main():
         held = down.of("idle-closed")[0]["_at"] - first["_at"]
         check(held < 1.5 + 1.5, "a waiting answer held the idle session %.1fs" % held)
         reply(note, answer)
-        await until(lambda: down.of("answered"), 10, "the answer")
+        await until(lambda: down.of("answer-not-spoken"), 10, "the answer")
         told = down.of("answered")[0]
-        check(told["in_call"] is False and told["answer"] == answer,
-              "an answer after the close was %r" % told)
+        check(told["answer"] == answer, "an answer after the close was %r" % told)
+        check(not down.of("answer-spoken"), "an answer after the close was spoken")
         await asyncio.sleep(0.6)
         check(state["session"] is session, "the answer opened a new session")
     elif case == "no-answer":
@@ -1483,13 +1485,14 @@ async def main():
         second = down.of("queued")[1]["note_id"]
         check(second and second != note, "the second note was %r" % second)
         reply(second, answer_two)
-        reply(note, answer + " for " + deny)
-        await until(lambda: len(down.of("answered")) == 2, 10, "both answers")
+        # The deny list names "pull request seven"; this answer splits it
+        # across two lines, which the voice would be sent as one.
+        reply(note, answer.replace(" request", "\nrequest"))
+        await until(lambda: len(down.of("answer-spoken")) == 2, 10, "both answers")
         got = {n["note_id"]: n for n in down.of("answered")}
         check(got[second]["answer"] == answer_two, "note two got %r" % got[second])
-        check(got[note]["answer"] == answer + " for " + deny,
+        check(got[note]["answer"] == answer.replace(" request", "\nrequest"),
               "the screen lost a withheld answer: %r" % got[note])
-        check(all(n["in_call"] for n in got.values()), "an answer missed the call")
         heard = down.audio
         await until(lambda: down.audio > heard, 5, "the voice to say an answer")
         await asyncio.sleep(1.0)
@@ -1511,6 +1514,9 @@ answer_case() {  # <case> [env...]
   local case=$1 dir="$TMP_ROOT/answer-$1"
   shift
   seed_home "$dir/home"
+  if [ "$case" = two ]; then
+    printf 'pull request seven\n' >> "$dir/home/config/voice-read-deny"
+  fi
   : > "$dir/model-sessions.jsonl"
   printf '0\n' > "$dir/turns"
   env -i "${live_env[@]}" FM_FAKE_LOG="$dir/model-sessions.jsonl" \
@@ -1555,7 +1561,8 @@ elif case == "two":
           "each delegation did not get its queued line and its answer")
     check(answer_two in by_id["item_fake_2"][1], "the second answer went astray")
     check(answer not in by_id["item_fake_2"][1], "the first answer went to note two")
-    check(deny not in by_id["item_fake_1"][1] and "screen" in by_id["item_fake_1"][1],
+    check("request seven" not in by_id["item_fake_1"][1]
+          and "screen" in by_id["item_fake_1"][1],
           "a withheld answer was not replaced by a pointer to the screen")
 PY
 }
@@ -1617,6 +1624,10 @@ assert_contains "$log" "the first mate answered" "the client should print the an
 assert_contains "$log" "$ANSWER" "the client's line should carry the answer"
 said=$(cat "$WAITC/model-sessions.jsonl")
 assert_contains "$said" "The first mate says: " "the voice should say the answer"
+# Three spoken sentences of 0.4 s at 24 kHz: the handover, the queued line and
+# the answer, so the recording holds the answer's audio too.
+bytes=$(wc -c < "$WAITC/reply.pcm" | tr -d '[:space:]')
+[ "$bytes" -ge 57600 ] || fail "answer client: the recording holds $bytes bytes, not the answer"
 pass "the client prints the first mate's answer and waits for it after the last turn"
 
 printf 'all GPT-Live voice cases passed\n'
