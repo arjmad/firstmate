@@ -115,8 +115,9 @@ IDLE_CLOSE_S = 180
 HANDOVER_WAIT_S = 2.0
 # Transcript start_ms is floored to a 200 ms grid, and this end's session clock
 # starts a little before the service's, so the first word under a talk key can
-# be stamped up to this much before the key went down. Words are placed this
-# much later; delegation offsets are not, so a handover never moves forward.
+# be stamped up to this much before the key went down. A word stamped that
+# close before a key, and after the key before it came up, is that key's;
+# delegation offsets get no slack, so a handover never moves forward.
 TRANSCRIPT_SLACK_MS = 250
 START_TIMEOUT_S = 20
 
@@ -473,6 +474,8 @@ class LiveSession:
         # model had heard rather than to whatever was said most recently.
         # consumed is the first slot no handover has taken.
         self.slots = []
+        # When each slot's key came up, on the same clock; None while held.
+        self.releases = []
         self.heard = []
         self.consumed = 0
         # Slots a handover is writing to the inbox right now, so a second
@@ -648,6 +651,7 @@ class LiveSession:
         self.turn = {"began": now}
         self.dropped = 0
         self.slots.append(self._session_ms(now))
+        self.releases.append(None)
         self.commentary_at = None
         self.tool_calls = 0
         self.tool_names = []
@@ -676,6 +680,7 @@ class LiveSession:
             return
         self.talking = False
         self.turn["talk_end"] = time.monotonic()
+        self.releases[-1] = self._session_ms(self.turn["talk_end"])
         self.last_activity = self.turn["talk_end"]
         log(self.verbose, "talk end at {:.0f} ms".format(
             self._session_ms(self.turn["talk_end"])))
@@ -812,7 +817,7 @@ class LiveSession:
             self.heard_now += words
             start = event.get("start_ms")
             if isinstance(start, (int, float)):
-                self.heard.append((start + TRANSCRIPT_SLACK_MS, words))
+                self.heard.append((start, words))
             elif words.strip():
                 # Words with no time cannot be placed under a talk key, so no
                 # handover is guessed from them for the rest of the session.
@@ -877,8 +882,18 @@ class LiveSession:
     def _slot(self, at_ms):
         return max(0, bisect.bisect_right(self.slots, at_ms) - 1)
 
+    def _word_slot(self, at_ms):
+        """Return the slot of a word stamped at_ms, allowing for the grid."""
+        after = bisect.bisect_right(self.slots, at_ms)
+        if (0 < after < len(self.slots)
+                and self.slots[after] - at_ms <= TRANSCRIPT_SLACK_MS
+                and self.releases[after - 1] is not None
+                and at_ms >= self.releases[after - 1]):
+            return after
+        return max(0, after - 1)
+
     def _words_in(self, slot):
-        return "".join(w for s, w in self.heard if self._slot(s) == slot).strip()
+        return "".join(w for s, w in self.heard if self._word_slot(s) == slot).strip()
 
     def _request_text(self, slot):
         """Return the request for a delegation bound to a talk-key slot.
@@ -1003,6 +1018,7 @@ class LiveSession:
                                                    "after_seconds": MAX_TALK_S})
                 self.talking = False
                 turn["talk_end"] = now
+                self.releases[-1] = self._session_ms(now)
                 self.last_activity = now
             idle = self.options.idle_close
             if (idle and not self.talking and not self.pending
