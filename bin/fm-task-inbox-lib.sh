@@ -30,8 +30,10 @@
 #   <task>.inbox/.seq.lock     serializes sequence allocation across writers
 #                              (the session and the away daemon)
 #   <task>.inbox/.ring-state   watcher re-ring ladder: "<msg>\t<count>\t<epoch>"
-#   <task>.inbox/.busy-state   consecutive busy deferrals: "<msg>\t<count>\t<epoch>",
-#                              epoch = when the last deferral was counted
+#   <task>.inbox/.busy-state   consecutive busy deferrals:
+#                              "<msg>\t<count>\t<since-epoch>\t<last-epoch>",
+#                              since = the first deferral of this busy run,
+#                              last = when the last deferral was counted
 #   <task>.inbox/.hook-announced  "<owner>\t<seq>": highest record sequence a
 #                              worker-side harness hook already announced to
 #                              <owner>, its session (fm_task_inbox_announce_new)
@@ -65,9 +67,14 @@
 # FM_TASK_INBOX_BUSY_MAX, counting at most one deferral per grace period however
 # often the watcher polls, so the default 6 at the 90 s grace lets a worker run a
 # long check for about 9 minutes. At that bound the same escalation path
-# surfaces a stuck-busy reason without submission. An allowed due check or
-# acknowledgement resets this budget. fm-busy-lib.sh owns the backend-specific
-# delivery guard. Fire-and-forget retries remain outside escalation. A positively
+# surfaces a stuck-busy reason without submission. With
+# config/task-inbox-busy-bound present, the watcher instead waits for
+# BUSY_TURN_MAX_SECS since the first consecutive busy-deferred due check; the
+# reason includes elapsed seconds and deferral count. An allowed due check or
+# acknowledgement resets both the count and start time. A record without a
+# valid start time starts its time bound on the next busy check.
+# fm-busy-lib.sh owns the backend-specific delivery guard.
+# Fire-and-forget retries remain outside escalation. A positively
 # dead or missing endpoint skips delivery and the ladder and escalates directly.
 # This library owns the schedule, durable budgets, and escalation marker.
 # If delivery-attempt or busy-deferral bookkeeping fails while the record remains unhandled,
@@ -139,32 +146,39 @@ fm_task_inbox_busy_max() {
   printf '%s' "$m"
 }
 
-# Count one busy deferral and print the running count. A deferral within one
-# grace period of the last counted one prints the count unchanged, so the
+# Count one busy deferral and print "<count> <since-epoch>". A deferral within
+# one grace period of the last counted one prints the count unchanged, so the
 # budget measures time spent busy rather than how often the watcher polls.
 # Persist before returning a new count, so a fresh watcher continues the same
 # bounded wait. A removed or acknowledged record is a quiet no-op.
 fm_task_inbox_record_busy() {  # <state-dir> <task-id> <record-path>
-  local dir base previous count last now
+  local dir base previous count since last now
   dir=$(fm_task_inbox_dir "$1" "$2")
   base=${3##*/}
-  { IFS=$(printf '\t') read -r previous count last < "$dir/.busy-state"; } 2>/dev/null || true
-  [ "${previous:-}" = "$base" ] || { count=0; last=0; }
-  case "${count:-}" in ''|*[!0-9]*) count=0 ;; esac
+  { IFS=$(printf '\t') read -r previous count since last < "$dir/.busy-state"; } 2>/dev/null || true
+  [ "${previous:-}" = "$base" ] || { count=0; since=; last=0; }
+  case "${count:-}" in ''|*[!0-9]*) count=0; since= ;; esac
   case "${last:-}" in ''|*[!0-9]*) last=0 ;; esac
-  [ -f "$3" ] || { printf '0'; return 0; }
+  if [ "${#last}" -gt 10 ]; then last=0; else last=$((10#$last)); fi
+  [ -f "$3" ] || { printf '0 0'; return 0; }
   now=$(date +%s)
+  case "${since:-}" in ''|*[!0-9]*) since=$now ;; esac
+  if [ "${#since}" -gt 10 ] || [ "$since" -eq 0 ] || [ "$since" -gt "$now" ]; then
+    since=$now
+  fi
+  since=$((10#$since))
   # A clock stepped back past the last count counts, rather than stalling.
-  if [ "$count" -gt 0 ] && [ "$now" -ge "$last" ] && [ "$((now - last))" -lt "$(fm_task_inbox_grace_secs)" ]; then
-    printf '%s' "$count"
+  if [ "$count" -gt 0 ] && [ "$now" -ge "$last" ] \
+    && [ "$((now - last))" -lt "$(fm_task_inbox_grace_secs)" ]; then
+    printf '%s %s' "$count" "$since"
     return 0
   fi
   count=$((count + 1))
-  if ! { printf '%s\t%s\t%s\n' "$base" "$count" "$now" > "$dir/.busy-state"; } 2>/dev/null; then
-    [ -f "$3" ] || { printf '0'; return 0; }
+  if ! { printf '%s\t%s\t%s\t%s\n' "$base" "$count" "$since" "$now" > "$dir/.busy-state"; } 2>/dev/null; then
+    [ -f "$3" ] || { printf '0 0'; return 0; }
     return 1
   fi
-  printf '%s' "$count"
+  printf '%s %s' "$count" "$since"
 }
 
 fm_task_inbox_clear_busy() {  # <state-dir> <task-id>

@@ -447,9 +447,13 @@ FM_DOD_REFRESH_REMOTES=1
 # forge's live head, so a forge-reported head is the named head in every mode:
 # a worker copy that has since moved on to local work must not block it.
 # Arming a ready report keeps judging a direct-PR worker's copy HEAD.
+# A merge-time re-record runs under the control lock bin/fm-pr-merge.sh already
+# holds (it exports FM_MERGE_HOLDS_CONTROL_LOCK), so the gate is told to skip
+# that lock while still taking the live metadata lock.
 if { [ -z "$PR_HEAD" ] \
     || { [ "${FM_PR_CHECK_MERGE:-}" != 1 ] && ! fm_dod_forge_head_is_named_head "$MODE"; }; } \
-  && ! GATE_REASON=$(fm_dod_accept_ship_done "${KIND:-ship}" "$MODE" "$WT" "$PROJECT" "$DONE_LINE" "$STATE" "$ID" "$META"); then
+  && ! GATE_REASON=$(fm_dod_accept_ship_done "${KIND:-ship}" "$MODE" "$WT" "$PROJECT" "$DONE_LINE" "$STATE" "$ID" "$META" \
+    "${FM_MERGE_HOLDS_CONTROL_LOCK:+control-locked}"); then
   echo "error: $GATE_REASON" >&2
   exit 1
 fi

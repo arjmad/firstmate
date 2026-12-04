@@ -494,6 +494,7 @@ Removing it stops further retries and leaves the current watcher for the ordinar
 Create the empty, home-local `config/codex-stop-park` file to let a Codex primary wait for watcher wakes outside the model between turns.
 The feature is off when the file is absent, and every Codex session then keeps the bounded foreground checkpoint protocol.
 The park requires a native interactive Codex session registered through the project SessionStart hook and holding this home's session lock.
+A session resumed in a new Codex process, such as after an app-server restart or upgrade, re-registers through that hook and parks again once the session start it is asked to run takes the lock.
 The running Codex executable must report a canonical `codex-cli major.minor.patch` release at or above `0.163.0`, without leading zeroes, prerelease suffixes, or build metadata.
 A version below the minimum, malformed output, or a failed version probe leaves the session on the foreground checkpoint.
 [Runtime verification](verification/runtime-backends.md#native-codex-supervision-park) lists the releases exercised live.
@@ -543,7 +544,7 @@ This feature does not set `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` or any other autocom
 
 ## Backlog backend (.tasks.toml / config/backlog-backend)
 
-The tracked `.tasks.toml` pins the default `tasks-axi` markdown backend to `data/backlog.md`, with `done_keep = 10` and an archive at `data/done-archive.md`.
+The tracked `.tasks.toml` pins the default `tasks-axi` markdown backend to `data/backlog.md`, with `done_keep = 10`; it names no archive, so tasks-axi keeps `done-archive.md` beside whichever backlog it is writing, which is `data/done-archive.md` in the single-home layout and the active home's own `data/` everywhere else.
 A home may instead select another tasks-axi adapter such as Beads through its own `.tasks.toml` or `TASKS_AXI_BACKEND`; firstmate still uses only tasks-axi verbs for routine backlog reads and mutations, and the adapter maps `start` and evidence-bearing `done` transitions to its native statuses and evidence fields.
 
 ### Captain holds on Beads
@@ -960,6 +961,18 @@ With it present, ship and scout briefs gain the `# Waiting` section and the fore
 With the file absent, generated briefs omit the waiting section and the no-poll inbox line, the drive text backgrounds the call, recovery sends during an open decision, and a fire-and-forget steer is not owed a retry ring.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
+## Steering-inbox busy time bound (config/task-inbox-busy-bound)
+
+Create the optional local, gitignored regular file `config/task-inbox-busy-bound` to defer stuck-busy alerts until `FM_BUSY_TURN_MAX_SECS` (default 3600 seconds).
+Remove the file to restore the `FM_TASK_INBOX_BUSY_MAX` count-based alert (default six busy-deferred due checks, counted at most once per `FM_TASK_INBOX_GRACE_SECS`).
+The file's contents do not matter.
+The time bound starts at the first consecutive busy-deferred due check for the oldest unhandled instruction, not at enqueue or worker launch.
+Its start is durable across watcher restarts, and an allowed due check or acknowledgement resets it with the deferral count.
+At the bound, the alert names elapsed busy seconds and the deferred doorbell count without typing into the busy worker.
+This does not mark the instruction read or handled.
+`bin/fm-task-inbox-lib.sh` owns the durable record and legacy-record transition.
+The flag is a home-local preference and is not inherited by secondmate homes.
+
 ## Explicit PR follows (config/pr-follow)
 
 The optional local, gitignored `config/pr-follow` presence flag enables direct outcome lines for GitHub pull requests and GitLab merge requests the captain explicitly names.
@@ -1093,6 +1106,9 @@ The optional local, gitignored `config/park-on-review` presence flag opts this h
 `config/auto-land` opts into merge-time cleanup of unparked ship lanes, except a lane whose fork `ready:` report has no later `done:`, whose task continues after its PR merges; firstmate tears that lane down after its later `done:`.
 Either flag also lets `bin/fm-teardown.sh` accept a merged GitLab merge request, including a squash or merge-train merge, as landed work when the merge request's head contains the lane's work; with neither flag, teardown does not read GitLab merge requests.
 Both flags are home-local and not inherited by secondmate homes.
+Parking never stops a worker whose newest declared wait is `paused [wait=job]` (the tag counts before the first colon or at the start of the note), the tag the generated instructions tell a worker to put on a wait for its own background job; a `paused:` line without the tag, and a `done: PR <url>` line, stay parkable.
+A worker started with instructions from before the tag writes no tag, so its own-job wait can still park.
+While a park record is still pending, the watcher applies the usual declared-wait rechecks to the lane; a confirmed park stays quiet.
 The full behavior contract and command details are owned by [`bin/fm-park.sh`](../bin/fm-park.sh); the watcher calls its `tick` command on each check sweep.
 
 ## PR registration scan (config/pr-register-scan)
@@ -1214,6 +1230,23 @@ Publishing is best-effort and never changes what the watcher does.
 `bin/fm-capacity.sh --admit` checks the same verdict: it exits 0 when the verdict admits or the file is absent, and reports the reasons on stderr with exit 75 when it does not.
 Only with `admit-spawns` does `bin/fm-spawn.sh` ask it, as `--spawn-gate`, before a fresh ship or scout: a refusal defers the spawn with exit 75 and leaves the task queued, and a malformed file that names `admit-spawns`, or a file that exists but cannot be read, refuses spawns rather than guessing; without that key no spawn reads the verdict, and nothing in the environment skips it.
 The script's header owns the report line, the published document's fields, the verdict, the auto budget's rules and thresholds, the beat freshness rules, the host-constraint thresholds, and the probe fallbacks; `bin/fm-lane-vitals-lib.sh` owns how each vital is measured.
+
+## Correlated reply child state (config/reply-child-state)
+
+The optional local, gitignored `config/reply-child-state` presence flag enables child results on correlated secondmate replies.
+Create the empty file in both the parent home and each participating secondmate home to enable the complete record path.
+The file is not inherited, and no other setting enables this behavior.
+As with other config files, `FM_CONFIG_OVERRIDE` selects the effective config directory.
+
+In an opted-in secondmate, the report helper accepts `--task <child>` and appends the child's current `bin/fm-crew-state.sh` verdict.
+In an opted-in parent, resolving a request adds the child fields and overall label to its pending-reply record, and an escalation close includes that result.
+A charter generated by an opted-in parent includes the child-report instruction, conditional on the secondmate also opting in.
+[`bin/fm-pending-reply-lib.sh`](../bin/fm-pending-reply-lib.sh) owns the fields, verdict mapping, and missing-result rules.
+
+Without this file, helper arguments and output, new pending-reply records, escalation-close notes, and generated charters retain their original behavior.
+Removing the file disables future child-state reads and recording without deleting results already recorded.
+The parent still resolves correlated replies regardless of either home's setting.
+Routine replies do not display the overall label, even when recording is enabled.
 
 ## PR-ready line after green (config/ready-after-green)
 
@@ -1349,6 +1382,26 @@ The two Bitwarden settings are required only by `client-secret push-bws` and `cl
 Adding a row grants agents a mailbox, so it is a captain decision rather than a maintenance edit.
 The file is per home and is not inherited by secondmate homes.
 [`google-workspace-access.md`](google-workspace-access.md) is the operator guide, and the script header owns the exact reader mechanics.
+
+## Parked-gate notice (config/parked-gate-wake)
+
+The optional local, gitignored `config/parked-gate-wake` presence flag opts this home into a default-off watcher notice for a no-mistakes gate owed a human that nobody was told about.
+Create it with `touch "$FM_HOME/config/parked-gate-wake"`; remove it to restore the default.
+
+With it present, the watcher reads live ships' own current state at most once per cycle within a shared five-second read budget, and when a ship's no-mistakes run is parked at a gate whose findings include an `ask-user` action, it queues one `check: ask-user gate parked: task=<id> run=<run> step=<step>` notification.
+The scan resumes with deferred ships next cycle, giving a ship that exhausted a reduced budget the first attempt.
+Each watcher run chooses a random initial ship; fairness across restarts is probabilistic, not guaranteed.
+A worker's own `paused:` or `working:` line does not suppress it, because the gate is read from the run rather than from the worker's report.
+It stays quiet when the task already has a decision record for that gate, whether the worker escalated it under its `nm-<run>-<step>` key, another decision for the same run is still open, or firstmate's answer already closed that key.
+It reports each gate at least once per run, step, and digest of the gate's raw findings table, so the same gate stays quiet on later cycles while a new run, a new step, or a changed findings table notifies again.
+A crash during marker commit may repeat one notice.
+
+It complements the parked-gate wait deferral above: that flag changes how the wedge ladder treats a gate firstmate was already told about, while this notice covers only the gate nobody was told about.
+It is independent of a worker's own background-job completion, which this notice never watches.
+
+With the flag absent the watcher spends no current-state read for it, writes no record, and queues no notification.
+The flag is a home-local supervision preference and is not inherited by secondmate homes.
+`bin/fm-watch.sh`'s `parked_gate_tick` owns the exact derivation and `bin/fm-classify-lib.sh`'s `crew_parked_human_gate` owns which verdicts count.
 
 ## Wedge evidence guards (config/wedge-evidence-guards)
 
@@ -1780,6 +1833,9 @@ rovo is likewise verified for crewmate and scout launches ONLY, refused for a se
 An agy secondmate or primary runs the tracked project-scope `.agents/hooks.json` in its own home, and `bin/fm-spawn.sh` pre-registers a secondmate home in agy's workspace trust store through `bin/fm-agy-trust.sh`; [`docs/supervision-protocols/agy.md`](supervision-protocols/agy.md) owns its supervision protocol and [`docs/verification/agy.md`](verification/agy.md) owns the evidence.
 agy runs only in API-key mode, never on a consumer Google sign-in, so it is off by default: unless the optional, local, gitignored `config/agy-api-key-mode` presence flag declares that mode, or `FM_AGY_API_KEY_MODE` is 1, on, true, or yes (any other non-empty value closes it, file or not), `fm-spawn.sh` refuses agy, the dispatch resolver marks every agy candidate not eligible, and no quota read names agy.
 [`docs/verification/agy.md`](verification/agy.md) "Consumer sign-in" owns the rule and its sources; `bin/fm-quota-axi-lib.sh`'s `fm_agy_api_key_mode` owns the flag's mechanics, and nothing verifies the declaration.
+Create the empty, home-local `config/agy-async` file to opt an agy primary or persistent secondmate home into the detached background rewaker (`bin/fm-agy-rewake.sh`) so the CLI returns to its idle composer between turns instead of holding the synchronous Stop-hook park.
+The feature is off when `config/agy-async` is absent, is not inherited by secondmate homes, and removing the file returns the next cycle to the default synchronous Stop-hook park.
+
 kiro (Kiro CLI, V2 engine only) is likewise verified for crewmate and scout launches ONLY, refused for a secondmate because it has no primary supervision protocol; it is claude-shaped, so its per-task turn-end and busy hooks live in a firstmate-owned agent config the spawn writes under `state/<id>.kiro-home` and reaches by relocating `KIRO_HOME` (never the worktree's own `.kiro/`), with the `--trust-all-tools` modal suppressed by a seeded `chat.disableTrustAllConfirmation` setting; [`docs/verification/kiro.md`](verification/kiro.md) owns that evidence, and the v3/KAS engine is out of scope and unsupported on Amazon Linux 2.
 A kiro hook command must be one unquoted token, so a kiro spawn refuses before launch when that per-task home path contains whitespace or a shell-special character (such as a quote or `$`) and asks for an `FM_HOME` or `FM_STATE_OVERRIDE` free of them.
 
@@ -3208,6 +3264,8 @@ Same-line silence is only for a proven no-op: a successful poll with no new mail
 A fail-closed poll that already queued a wake, and a timeout, always print so the watcher wakes to drain it.
 
 `FM_MAIL_CHECK_BUDGET` (default 15, valid 5..25) bounds one standing poll and is cut down to fit `FM_CHECK_TIMEOUT`.
+The check reads it from its environment first and otherwise from the home's `.env`, because the watcher runs it without loading that file.
+A value that is not a whole 5..25 does not refuse the poll: the check polls on the default budget, cut to fit the bound like any other, and names the rejected value at the end of the check's single line, after the poll's own finding, so a mistyped budget wakes the agent instead of silencing the mail poll.
 `bin/fm-mail-check.sh disarm` removes the standing check.
 
 ## Relay (.env)
@@ -4098,7 +4156,7 @@ FM_BACKEND=             # optional runtime backend override for new spawns; tmux
 FM_T3CODE_ORIGIN=       # optional T3 Code server origin for bin/fm-t3-mcp.mjs login; the default is read from ~/.t3/userdata/server-runtime.json
 FM_TRACE_CONTEXT=       # optional trace-context override; see "Trace context propagation"
 FM_AGY_API_KEY_MODE=    # optional override of config/agy-api-key-mode (1/on/true/yes opens agy's API-key lane, any other non-empty value closes it); see "Harness restrictions and credentials"
-FM_TASK_ID=             # internal task-worker marker fm-spawn.sh delivers to ship and scout environments, never set by hand; bin/fm-test-run.sh refuses to execute in the repository primary checkout while it is set
+FM_TASK_ID=             # internal task-worker marker fm-spawn.sh delivers to ship and scout environments, never set by hand; inherited primary hooks stand down, and bin/fm-test-run.sh refuses to execute in the repository primary checkout, while it is set
 FM_TASK_INBOX=          # internal: absolute path of the task's steering inbox (state/<id>.inbox) that fm-spawn.sh exports into every ship, scout, and secondmate launch, never set by hand; the steering doorbell names "$FM_TASK_INBOX"
 HERDR_SESSION=default  # herdr-only: named session for normal backend ops; not enough for destructive cleanup (docs/herdr-backend.md)
 FM_BACKEND_HERDR_SUBMIT_POLLS=6  # herdr-only: agent-state samples spread across each Enter attempt's budget when confirming a submit (docs/herdr-backend.md "Current transport behavior")
@@ -4140,9 +4198,9 @@ FM_INACTIVE_RECONCILE_BUDGET_SECS=10  # 1..30-second scan deadline; wedged-scan 
 FM_CHECK_INTERVAL=300   # seconds between slow checks (authenticated merge polls, custom checks, or Relay dispatch)
 FM_TASK_INBOX_GRACE_SECS=90   # seconds an unhandled steering-inbox message may sit before the watcher attempts doorbell delivery on an idle endpoint; also the minimum spacing between attempts
 FM_TASK_INBOX_RING_MAX=3      # watcher delivery attempts without an acknowledgement before the task surfaces as a stale wake for recovery
-FM_TASK_INBOX_BUSY_MAX=6      # busy-deferred doorbells, counted at most once per FM_TASK_INBOX_GRACE_SECS, before a stuck-busy stale wake (about 9 minutes at the defaults); 1..999999999, at most 9 decimal digits, otherwise 6; policy: bin/fm-task-inbox-lib.sh
+FM_TASK_INBOX_BUSY_MAX=6      # busy-deferred doorbells, counted at most once per FM_TASK_INBOX_GRACE_SECS, before a stuck-busy stale wake (about 9 minutes at the defaults) unless config/task-inbox-busy-bound selects the time bound above; 1..999999999, at most 9 decimal digits, otherwise 6; policy: bin/fm-task-inbox-lib.sh
 FM_CHECK_TIMEOUT=30     # seconds allowed per slow check script; a cut check wakes with its output so far plus `timed out after <seconds>s`
-FM_MAIL_CHECK_BUDGET=15   # seconds allowed for one standing mail poll; valid 5..25, cut to fit FM_CHECK_TIMEOUT
+FM_MAIL_CHECK_BUDGET=15   # seconds allowed for one standing mail poll, from .env or environment; valid 5..25, cut to fit FM_CHECK_TIMEOUT (docs/configuration.md "Mail plane")
 FM_MAIL_POLL_MAX_WAKES=20   # per-poll wake cap for a mail poll; valid 1..200, keeps a flood from flooding firstmate
 FM_MAIL_TIMEOUT=20   # mail-plane IMAP/SMTP socket timeout in seconds; invalid or non-positive values become 20
 FM_TOOL_UPDATE_INTERVAL=900   # seconds between watched-tool probe sweeps; 0 probes on every run, other values must be 60..86400
@@ -4164,7 +4222,7 @@ FM_CREW_STATE_NM_TIMEOUT=10   # seconds allowed per no-mistakes query inside fm-
 FM_TEARDOWN_NM_TIMEOUT=10    # seconds allowed per no-mistakes query or abort inside fm-teardown.sh
 FM_CREW_STATE_RUNS_LIMIT=200  # plain runs-ledger rows scanned for fallback attribution; does not change the CLI's AXI overview window (selection owner: bin/fm-nm-run-lib.sh)
 FM_TEARDOWN_NM_RUNS_LIMIT=200  # recent no-mistakes run rows scanned to prove an unresolved-head parked run belongs to teardown's task
-FM_CREW_STATE_BIN=bin/fm-crew-state.sh   # test override for the current-state reader used by watcher triage: the working/paused classification, the wedge timer's parked-gate wait evidence, and its opt-in validating-run deferral
+FM_CREW_STATE_BIN=bin/fm-crew-state.sh   # test override for the current-state reader used by watcher triage: the working/paused classification, the parked-gate notice, the wedge timer's parked-gate wait evidence, and its opt-in validating-run deferral
 FM_MAIL_USER=      # mail-plane IMAP/SMTP login, from .env or environment (docs/configuration.md "Mail plane")
 FM_MAIL_PASS=      # mail-plane IMAP/SMTP password
 FM_IMAP_HOST=      # mail-plane IMAP server hostname

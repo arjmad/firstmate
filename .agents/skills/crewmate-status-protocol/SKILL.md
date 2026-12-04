@@ -20,8 +20,8 @@ Each append wakes firstmate, so append only phase changes a supervisor would act
 
 ## Waits
 
-Use the pause state - distinct from `blocked:` - when deliberately waiting for work or an external condition expected to clear on its own, including your own validation round.
-Before ending your turn with your own background shell or monitor still running, or before waiting on your own pipeline run or a long foreground command, append a pause line naming the job and its completion condition.
+Use the pause state - distinct from `blocked:` - when deliberately waiting for work or an external condition expected to clear on its own.
+Before ending your turn with your own background shell or monitor still running, or before waiting on your own pipeline run, a long foreground command, or your own validation round, append a pause line tagged `[wait=job]` naming the job and its completion condition, as in `paused [wait=job] [at=<epoch>]: {job and completion condition}` with your brief's pause verb; the tag keeps parking from stopping you while your own job runs.
 Name what you are waiting for and what will let you resume; do not repeat the declaration on every poll.
 Do not declare active implementation or reasoning as a wait.
 Firstmate may still raise one first-sight alert; the declared wait then uses the existing long recheck cadence instead of repeated possible-wedge alarms.
