@@ -103,8 +103,8 @@
 #          callers and changes nothing; it refuses an idea and --call. An
 #          open item filed again gains its evidence, and --call also holds
 #          it under the same record test as an open idea: one he answered
-#          or whose deferral date passed stays as he left it (an answer says
-#          so on stderr), and one held once with no recorded answer exits 1
+#          or whose deferral date passed stays as he left it (each says so
+#          on stderr), and one held once with no recorded answer exits 1
 #          unheld. The record is the row's whole body: a hold a routine
 #          reopen lifted, with no hold noted after it, counts as none, so
 #          --call holds that row again (as it does one held and unheld by
@@ -684,7 +684,9 @@ cmd_file() {
         echo "fm-noticed: $id is open and unheld, and its record cannot tell a failed hold from a release, so it was not held again; ask the captain before holding it" >&2
         exit 1
       elif [ "$record" = released ]; then
-        echo "fm-noticed: $id records the captain's answer, so --call did not hold it again; ask him before holding it" >&2
+        echo "fm-noticed: $id records the captain's answer, which still stands, so --call did not hold it again; act on that answer, or ask him before holding it" >&2
+      elif [ "$record" = held ] && [ "$(shown_field "$show" held)" != yes ]; then
+        echo "fm-noticed: $id is his call deferred to a date that has passed, so --call left his deferral as it is" >&2
       fi
       if [ "$record" = never ]; then
         # An open routine row that turns out to need his call is held now.
