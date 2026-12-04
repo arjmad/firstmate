@@ -389,7 +389,7 @@ fm_brief_live_placements() {  # <brief>
 # undeclared repository stops and reports it before opening anything there.
 fm_ship_rule_one() {  # <no-mistakes|direct-PR|local-only> <task-id> [branch] [<forge>] [<base>]
   fm_ship_rule_one_push "$@" || return 1
-  printf '%s\n' "   Commit, push, and open PRs only in this repository and in each companion repository your launch brief lists under \"Companion worktrees\": firstmate can record and merge another repository's PR only when this task was spawned with that repository. When the work also needs a change in a repository not listed there, do not commit to, push to, or open a PR or change in it, not even from a clone under your temp root; append \`blocked [at=<epoch>]: needs companion <repo>: {the change it needs}\` and stop, and firstmate arranges it."
+  printf '%s\n' "   Change only this repository and each companion repository your launch brief lists under \"Companion worktrees\", under the rule above: firstmate can record and merge another repository's PR only when this task was spawned with that repository. When the work also needs a change in a repository not listed there, do not commit to, push to, or open a PR or change in it, not even from a clone under your temp root; append \`blocked [at=<epoch>]: needs companion <repo>: {the change it needs}\` and stop, and firstmate arranges it."
 }
 
 fm_ship_rule_one_push() {  # <no-mistakes|direct-PR|local-only> <task-id> [branch] [<forge>] [<base>]
