@@ -90,6 +90,10 @@ Options:
                          interrupted and stops instead of answering, so this
                          exists to reproduce the trap, not to use.
   --gap-seconds <sec>    quiet beat after an answer finishes.  default 0.5
+  --wait-answers <sec>   after the last turn, keep the call open up to this long
+                         for the first mate's answers to requests queued in it.
+                         default 0, no wait. For a recorded run; with the
+                         keyboard, the call stays open until you type q.
   --verbose              log the session to stderr.
 
 One JSON record per turn goes to stdout; everything human goes to stderr, so
@@ -121,6 +125,9 @@ OUT_BLOCK = 2400
 PUSH_TO_TALK = "push-to-talk"
 OPEN_MIC = "open-mic"
 LISTEN_MODES = (PUSH_TO_TALK, OPEN_MIC)
+# How long --wait-answers waits, after an answer's notice, for the voice to say
+# it and go quiet.
+ANSWER_SPOKEN_S = 20.0
 
 # Anything the relay's login shell prints on stdout ahead of the first frame is
 # discarded, up to this much. Past it, the stream is not a relay.
@@ -629,6 +636,15 @@ class Client:
         # Set once q or the end of input is read anywhere, so the next talk-key
         # wait ends the session even if more lines were typed behind it.
         self.quit_typed = False
+        # The notes queued in this call, and those whose answer came or whose
+        # wait ended, for --wait-answers. Set on each answer-side notice.
+        self.awaited = set()
+        self.settled = set()
+        self.answer_news = threading.Event()
+        # When the last reply audio frame arrived, in any turn or none, so the
+        # wait above can let a spoken answer finish.
+        self.last_audio_at = None
+        self.answered_at = None
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -927,6 +943,7 @@ class Client:
                 if kind == frame.AUDIO:
                     if self.drop_audio.is_set():
                         continue
+                    self.last_audio_at = time.monotonic()
                     with self.lock:
                         if arrived_in == self.turn_id:
                             now = time.monotonic()
@@ -957,8 +974,32 @@ class Client:
                         say("  handed to the first mate: {}".format(
                             obj.get("request", "")))
                         with self.lock:
+                            if obj.get("note_id"):
+                                self.awaited.add(obj["note_id"])
                             if arrived_in == self.turn_id:
                                 self.turn["queued"] = obj.get("note_id", "")
+                    elif event == "answered":
+                        # The record of the first mate's answer, whether or not
+                        # the voice says it, as the queued line is of the request.
+                        if obj.get("in_call"):
+                            say("  the first mate answered (note {}): {}".format(
+                                obj.get("note_id", ""), obj.get("answer", "")))
+                        else:
+                            say("  the first mate answered (note {}) after the "
+                                "voice session closed, so it was not spoken: {}"
+                                .format(obj.get("note_id", ""), obj.get("answer", "")))
+                        if obj.get("in_call"):
+                            self.answered_at = time.monotonic()
+                        self._settle(obj.get("note_id"))
+                    elif event == "answer-refused":
+                        say("client: the voice could not take the first mate's "
+                            "answer to note {}; it is the line above".format(
+                                obj.get("note_id", "")))
+                    elif event == "answer-wait-over":
+                        say("client: no answer from the first mate on note {} "
+                            "within {}s; it will be in fm-inbox receipts".format(
+                                obj.get("note_id", ""), obj.get("after_seconds", "?")))
+                        self._settle(obj.get("note_id"))
                     elif event == "interrupted":
                         with self.lock:
                             if arrived_in == self.turn_id:
@@ -1420,6 +1461,46 @@ class Client:
         log(self.verbose, "talk end queued")
         return release
 
+    def _settle(self, note_id):
+        with self.lock:
+            if note_id:
+                self.settled.add(note_id)
+        self.answer_news.set()
+
+    def _wait_answers(self):
+        """Hold the call open after the last turn for the first mate's answers.
+
+        Ends when every note queued in the call has its answer or its wait has
+        ended, when the connection closes, or at --wait-answers seconds, then
+        lets the last spoken answer finish arriving.
+        """
+        limit = time.monotonic() + self.options.wait_answers
+        announced = False
+        while not self.closed.is_set():
+            with self.lock:
+                outstanding = sorted(self.awaited - self.settled)
+            left = limit - time.monotonic()
+            if not outstanding or left <= 0:
+                break
+            if not announced:
+                say("client: waiting up to {:g}s for the first mate's answer to "
+                    "note {}".format(self.options.wait_answers,
+                                     ", ".join(outstanding)))
+                announced = True
+            self.answer_news.wait(min(left, 0.5))
+            self.answer_news.clear()
+        told = self.answered_at
+        if not announced or told is None:
+            return
+        # The spoken answer starts a moment after its notice: wait for its
+        # audio to come and then stop, for at most ANSWER_SPOKEN_S.
+        while not self.closed.is_set() and time.monotonic() - told < ANSWER_SPOKEN_S:
+            last = self.last_audio_at
+            if last is not None and last > told and time.monotonic() - last >= 1.5:
+                break
+            time.sleep(0.05)
+        self.playback.drain()
+
     def _let_reply_finish(self, record):
         """Wait for the previous answer to finish before opening another turn.
 
@@ -1529,6 +1610,8 @@ class Client:
                 elif self.quit_typed:
                     # q was typed: the reply already sent plays out first.
                     self.playback.drain()
+        if self.options.wait_answers:
+            self._wait_answers()
         return rc
 
 
@@ -1578,6 +1661,9 @@ def parse_args(argv):
     parser.add_argument("--audio-idle", type=float, default=0.4,
                         help="silence that counts as the reply having stopped "
                              "arriving. default 0.4")
+    parser.add_argument("--wait-answers", type=float, default=0.0,
+                        help="after the last turn, keep the call open up to this "
+                             "many seconds for the first mate's answers. default 0")
     parser.add_argument("--verbose", action="store_true")
     options = parser.parse_args(argv)
     if bool(options.host) == bool(options.local):
@@ -1588,6 +1674,8 @@ def parse_args(argv):
             "desktop>, or set FM_VOICE_RELAY")
     if options.runs < 0:
         parser.error("--runs cannot be negative")
+    if options.wait_answers < 0:
+        parser.error("--wait-answers cannot be negative")
     if options.runs == 0 and (options.in_file or options.talk_seconds is not None):
         parser.error("--runs 0 runs until you type q, so it needs the keyboard, "
                      "not --in-file or --talk-seconds")

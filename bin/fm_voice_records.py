@@ -637,6 +637,37 @@ def queue_request(text, home=None, root=None, request_id=None):
     return result
 
 
+def read_answers(home=None, root=None, after=None):
+    """Return (replies, cursor): the first mate's replies recorded after a cursor.
+
+    The replies are bin/fm-inbox.sh receipts' replies[] rows, each a note id, its
+    reply body and its cursor, oldest first. All of them are asked for, because
+    the default bound returns the oldest twenty rather than the newest. A cursor
+    of None reads every reply so far, which is how a caller learns where "now"
+    is; the cursor returned is the newest reply's, or the one passed in.
+    """
+    home = home or default_home()
+    root = root or os.path.dirname(os.path.abspath(__file__))
+    argv = [os.path.join(root, "fm-inbox.sh"), "receipts", "--all-replies"]
+    if after:
+        argv += ["--after", after]
+    try:
+        done = subprocess.run(
+            argv, stdin=subprocess.DEVNULL, env=dict(os.environ, FM_HOME=home),
+            capture_output=True, text=True, timeout=20, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RecordError("fm-inbox.sh receipts did not run: {}".format(exc))
+    if done.returncode != 0:
+        raise RecordError("fm-inbox.sh receipts failed: {}".format(
+            (done.stderr or done.stdout).strip()[:200]))
+    try:
+        view = json.loads(done.stdout)
+    except ValueError:
+        raise RecordError("fm-inbox.sh receipts printed no JSON")
+    replies = [r for r in view.get("replies") or [] if isinstance(r, dict)]
+    return replies, view.get("reply_cursor") or after or ""
+
+
 def main(argv):
     parser = argparse.ArgumentParser(
         prog="fm_voice_records.py", description=__doc__.splitlines()[0],
