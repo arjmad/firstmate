@@ -45,7 +45,7 @@ TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/fm-gotmp-tests.XXXXXX")
 TEARDOWN_SOURCES=$(awk '
   /^for _teardown_source in/ { on = 1; next }
   on && /^do$/ { exit }
-  on { gsub(/[\\ ]/, ""); if ($0 != "") print }
+  on { gsub(/\\/, ""); for (i = 1; i <= NF; i++) print $i }
 ' "$TEARDOWN")
 [ -n "$TEARDOWN_SOURCES" ] || fail "could not read the _teardown_source list from $TEARDOWN"
 
