@@ -170,9 +170,17 @@ class Connection:
             self.record["first_message"] = kind
         if kind == "session.start":
             self.record["start"] = event.get("session")
-            if START_ERROR:
+            if START_ERROR in START_ERRORS:
                 await self._emit({"type": "error", "event_id": "event_start_error",
                                   "error": dict(START_ERRORS[START_ERROR])})
+            if START_ERROR == "scope_then_expired":
+                # The live key's notice, then a close for another reason.
+                await self._emit({"type": "error", "event_id": "event_start_error",
+                                  "error": dict(START_ERRORS["missing_scope"])})
+                self.closed = True
+                await self._emit({"type": "session.closed", "reason": "expired",
+                                  "usage": {"seconds": 0}})
+                return
             if START_ERROR == "insufficient_quota":
                 self.closed = True
                 await self._emit({"type": "session.closed", "reason": "expired",
@@ -1241,8 +1249,9 @@ out=$(env -i "${live_env[@]}" FM_FAKE_START_ERROR=model_not_found \
 code=$?
 set -e
 expect_code 2 "$code" "a refused start should exit 2"
-assert_contains "$out" "GPT-Live refused the session: model_not_found" \
-  "the refusal should name the service's error"
+assert_contains "$out" "GPT-Live refused the session: the connection closed before session.started" \
+  "the refusal should lead with why the start ended"
+assert_contains "$out" "model_not_found" "the refusal should name the service's error"
 assert_not_contains "$out" "$LIVE_KEY" "a refusal must not carry the key"
 
 # A refusal that ends with session.closed and leaves the socket open is over at
@@ -1256,9 +1265,53 @@ code=$?
 set -e
 took=$(( $(date +%s) - began ))
 expect_code 2 "$code" "a start closed by the service should exit 2"
-assert_contains "$out" "GPT-Live refused the session: insufficient_quota" \
-  "the refusal should name the service's error"
+assert_contains "$out" "GPT-Live refused the session: the session closed (expired)" \
+  "the refusal should lead with why the start ended"
+assert_contains "$out" "insufficient_quota" "the refusal should name the service's error"
 [ "$took" -le 3 ] || fail "a start closed by the service took ${took}s to refuse"
+
+# Every live session opens with the missing_scope notice, so a start that then
+# ends for another reason must lead with that reason, not with the notice.
+set +e
+out=$(env -i "${live_env[@]}" FM_FAKE_START_ERROR=scope_then_expired \
+  python3 "$ROOT/bin/fm-voice-relay.py" --self-test "$TMP_ROOT/short.pcm" \
+  --home "$NOTICE/home" 2>&1)
+code=$?
+set -e
+expect_code 2 "$code" "a start closed after the notice should exit 2"
+assert_contains "$out" "GPT-Live refused the session: the session closed (expired)" \
+  "a start closed after the notice should lead with its close reason"
+
+# Once per relay is for notices, the errors that answer no command. An error
+# that answers a command is reported every time that command fails.
+env -i "${live_env[@]}" python3 - "$ROOT/bin" "$NOTICE/home" <<'PY' || fail "error reporting"
+import sys, types
+sys.path.insert(0, sys.argv[1])
+import fm_voice_frame as frame
+import fm_voice_live as live
+
+
+class Down:
+    def __init__(self):
+        self.notices = []
+
+    def send_json(self, kind, obj):
+        if kind == frame.NOTICE:
+            self.notices.append(obj["event"])
+
+
+down = Down()
+options = types.SimpleNamespace(verbose=False, home=sys.argv[2], scope=None,
+                                reply_quiet_ms=900)
+session = live.LiveSession(options, down, None)
+refused = {"type": "error", "error": {"code": "invalid_value", "message": "too long",
+                                      "client_event_id": "mute-1"}}
+notice = {"type": "error", "error": {"code": "missing_scope", "message": "no compaction"}}
+for event in (refused, refused, notice, notice):
+    session._handle(event)
+if down.notices != ["model-error"] * 3:
+    sys.exit("error reporting: notices were %r" % down.notices)
+PY
 pass "an error notice before session.started is logged once and the session goes on"
 
 printf 'all GPT-Live voice cases passed\n'
