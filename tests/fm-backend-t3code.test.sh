@@ -2705,11 +2705,15 @@ test_teardown_keeps_tracked_claude_local_md() {
 }
 
 # The watcher accepts a fractional poll interval, so the T3 event wait does too.
+# The helper's clock ticks 1 ms on every read, as on a slow runner, so the
+# first wait must still get the whole budget.
 test_fractional_poll_event_wait() {
-  local state rec rc
+  local state rec rc clock
   t3_case push-fractional running
   state="$CASE_DIR/state"; mkdir -p "$state"
-  rec=$(t3_run '. "$0/bin/fm-transition-lib.sh"; fm_backend_t3code_wait_transition sess 0.5 "$1" thread-live' "$state" 2>&1); rc=$?
+  clock="$CASE_DIR/ticking-clock.cjs"
+  printf '%s\n' 'const real = Date.now; let tick = 0; Date.now = () => real() + tick++;' > "$clock"
+  rec=$(NODE_OPTIONS="--require $clock" t3_run '. "$0/bin/fm-transition-lib.sh"; fm_backend_t3code_wait_transition sess 0.5 "$1" thread-live' "$state" 2>&1); rc=$?
   expect_code 1 "$rc" "a fractional poll must run a full event wait, got '$rec'"
   assert_equals 500 "$(field_of_last_wait_call)" "the wait budget is the poll in milliseconds"
   t3_world_set 'w.threads["thread-live"].runtimeRequests = [{ id: "req-q1", kind: "user_input", status: "pending", questions: [] }]'
