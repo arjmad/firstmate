@@ -78,6 +78,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-digest-read-check.sh` | Claude-only forced read of a session-start digest cut to a preview, and of a full start's saved supervision instructions (docs/sessionstart-nudge.md) |
 | `fm-question-pretool-check.sh` | Primary-home PreToolUse guard allowing a blocking question tool while the fleet needs supervision only for a present captain whose keeper can keep supervision running, and refusing a picker that carries a link |
 | `fm-question-keeper.sh`  | Claude async PreToolUse hook that keeps the supervision host parked and holds main's closes while a captain question is open (docs/supervision-host.md) |
+| `fm-question-call.sh`    | Files each question of an allowed helm picker as one held captain call Launchpad shows, and records the picker's answer on it through the keyed intake, so the first answer wins (docs/captain-hold-lifecycle.md) |
 | `fm-question-lib.sh`     | Shared blocking-question names, captain-presence window, and open-question, held-close, and answered records |
 | `fm-supervision-instructions.sh` | Render the session-start primary-harness supervision block, its saved copy and short form, or the one-line repair instruction |
 | `fm-home-seed.sh`        | Transactionally provision a local secondmate home and maintain `data/secondmates.md` |

@@ -41,7 +41,8 @@ install_command_hook_fixture() { # <root> <registration>
     fm-subagent-pretool-check.sh fm-turnend-guard.sh fm-claude-stop-autoarm.sh \
     fm-sessionstart-cursor.sh fm-turnend-guard-cursor.sh fm-sessionstart-nudge.sh \
     fm-turnend-guard-grok.sh fm-host-mirror.sh fm-stow-guard.sh fm-codex-stop-park.sh \
-    fm-merge-pretool-check.sh fm-digest-read-check.sh fm-question-pretool-check.sh fm-question-keeper.sh; do
+    fm-merge-pretool-check.sh fm-digest-read-check.sh fm-question-pretool-check.sh fm-question-keeper.sh \
+    fm-question-call.sh; do
     cat > "$root/bin/$script" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$(basename "$0")" >> "${FM_HOOK_CALLS:?}"

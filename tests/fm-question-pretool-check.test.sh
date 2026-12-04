@@ -360,6 +360,28 @@ run_payload() {  # <payload> [env assignments...]
   return "$rc"
 }
 
+test_present_captain_picker_is_filed_as_a_held_call() {
+  local row
+  if ! command -v tasks-axi >/dev/null 2>&1; then
+    pass "a present captain's picker is filed as a held call (skipped: tasks-axi not found)"
+    return 0
+  fi
+  give_work "$STATE"
+  captain_said 30
+  mkdir -p "$PRIMARY/data"
+  fm_test_tasks_toml "$PRIMARY/.tasks.toml"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$PRIMARY/data/backlog.md"
+  run_payload "$(question_payload | jq -c '. + {tool_use_id: "toolu_present"}')" \
+    || fail "a present captain's picker must be allowed: $(cat "$ERR")"
+  [ ! -s "$OUT" ] && [ ! -s "$ERR" ] || fail "the allow that files the call wrote output"
+  row=$(cut -f2 "$STATE/question-calls/toolu_present" 2>/dev/null)
+  case "$row" in helm-q-*) ;; *) fail "the present captain's picker was not filed as a held call: '$row'" ;; esac
+  grep -q "^- \[ \] $row - Board: Ship the PRODUCT.md board answers?" "$PRIMARY/data/backlog.md" \
+    || fail "the held call row is missing: $(cat "$PRIMARY/data/backlog.md")"
+  rm -rf "$PRIMARY/.tasks.toml" "$PRIMARY/data" "$STATE/question-calls"
+  pass "with work under way, a present captain's picker opens and is filed as a held call"
+}
+
 test_a_link_in_the_picker_is_moved_outside_it() {
   local rc url="https://lavish.example.test/b/product-md" message
   for state in work idle; do
@@ -433,6 +455,7 @@ test_presence_window_defaults_to_thirty_minutes
 test_presence_window_is_configurable
 test_present_captain_without_a_keeper_is_denied
 test_present_claude_payload_on_stdin_is_allowed
+test_present_captain_picker_is_filed_as_a_held_call
 test_idle_home_keeps_the_question_tool
 test_other_tools_are_never_classified
 test_escape_hatch_allows_deliberate_use

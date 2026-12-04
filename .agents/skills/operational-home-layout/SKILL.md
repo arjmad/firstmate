@@ -147,6 +147,7 @@ state/               runtime records and signals; gitignored
   .branch-eligible-rows .branch-eligible-owner .branch-eligible-acked .main-eligible-rows  per-actor wake-row claims, branch-owner evidence, and the branch's last whole-grant ack; docs/watcher-continuity.md owns the acknowledgement contract
   .supervision-host*  supervision host process record, engine conversation, current turn scope and report receipts, and bounded ledger of every close and engine turn; bin/fm-supervision-host.sh owns them; never touch
   .question-open .question-held .question-answered .question-keeper-host.*  the open captain question's keeper record, the closes held for main while it is open, the captain's last question answer, and the keeper's host capture; bin/fm-question-lib.sh owns the records and bin/fm-question-keeper.sh the capture; never touch
+  question-calls/<tool-use-id>  which held captain call each question of an open helm picker was filed as, read and removed when the picker is answered, pruned after 30 days; bin/fm-question-call.sh owns the format
   .supervision-handoff-pending .supervision-handoff-owner .supervision-handoff.log  the opt-in acknowledged hand-back's unacknowledged token, retry-owner process record, and bounded retry log; bin/fm-supervision-handoff.sh owns them; never touch
   .lease-<task>        per-task supervision lease naming which actor (main or branch) may change that task; bin/fm-lease-lib.sh owns the contract the guarded scripts enforce
   x-watch.check.sh   generated Relay poll shim; present only when opted in (section 14)

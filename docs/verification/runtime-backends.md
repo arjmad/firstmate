@@ -666,6 +666,30 @@ ok - question guard live: claude 2.1.300 (Claude Code) honors the tracked AskUse
 
 `tests/fm-question-pretool-check.test.sh` pins the classifier, scope, presence window, escape hatch, and tracked registration without a harness.
 
+## Claude helm picker as a held call
+
+Verified 2026-12-04 on Claude Code 2.1.336 (Claude Code), tmux 3.7c, Linux x86_64.
+The `PreToolUse` payload for `AskUserQuestion` carries `tool_use_id` and `tool_input.questions`, so `bin/fm-question-pretool-check.sh` files each question as a held call through `bin/fm-question-call.sh open` while the selector is open.
+Submitting the selector runs the tracked `PostToolUse` matcher with `tool_response.answers` keyed by each question's text (a multi-select answer joins its labels with `, `), and the hook's `hookSpecificOutput.additionalContext` reaches the model in the same turn.
+Cancelling with Escape runs neither `PostToolUse` nor `PostToolUseFailure`, so a cancelled picker's call stays open.
+The live guard is the refresh command after a Claude Code upgrade:
+
+```sh
+FM_QUESTION_CALL_LIVE_E2E=1 tests/fm-question-call-live-e2e.test.sh
+```
+
+Observed output:
+
+```text
+# 15:42:45 step 1: selector open; held call helm-q-160681dd6470 filed with options Red|Blue (2.1.336 (Claude Code), model haiku)
+# 15:42:46 step 2: PostToolUse closed helm-q-160681dd6470 with 'Red' through the helm picker
+# 15:42:52 step 3: helm-q-a8aeec52ad15 answered 'Large' through the keyed intake while the selector stayed open
+# 15:42:55 step 3: the picker's 'Small' was refused; helm-q-a8aeec52ad15 keeps 'Large'; the model quoted FIRST=Large
+ok - question call live (2.1.336 (Claude Code)): a helm picker is one held call, its answer closes it, and a first answer elsewhere stands with main told
+```
+
+`tests/fm-question-call.test.sh` pins the filing, the first-answer rule, the questions that do not fit a hold's choices, and the refusals that file nothing, without a harness.
+
 ## Claude task list
 
 Verified 2026-10-24 on Claude Code 2.1.309 (Claude Code), tmux 3.7b, macOS arm64.
