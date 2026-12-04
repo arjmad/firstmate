@@ -5174,8 +5174,11 @@ if [ -d "$STATE/procevent" ]; then
     3) echo "warning: $ID kept a review board for a round it left unread (see the kept: lines above); that round reaches firstmate as a process-event wake" >&2 ;;
     *) echo "warning: $ID's review boards could not all be retired (see the error above); they keep polling until bin/fm-procevent.sh retire succeeds" >&2 ;;
   esac
-  # A round published while the record still existed may have re-created the
-  # inbox removed above; nothing can deliver to it any longer.
+  # A board round cannot re-create the inbox removed above: it enters an inbox
+  # only under the metadata lock held until the record was removed
+  # (bin/fm-procevent.sh retire-task). This clears what a writer outside that
+  # lock re-created, such as the watcher's drain steer to a secondmate; nothing
+  # can deliver to it any longer.
   rm -rf "$STATE/$ID.inbox"
 fi
 if [ "$KIND" != scout ] && [ "$KIND" != secondmate ] && [ "$MODE" != local-only ]; then
