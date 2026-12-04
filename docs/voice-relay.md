@@ -334,7 +334,8 @@ On this end the record also carries `events`, the order of every non-audio event
 
 - The session starts with `session.start` and answers `session.started` before the relay sends anything else.
   An `error` event can come first, and it is not a refusal: OpenAI's session guide says an error answers one failed command or is a notice, and a session ends only with `session.closed` or the socket closing.
-  The relay refuses a start only when the session ends or times out before `session.started`, and names the last error.
+  The relay refuses a start only when the session ends or times out before `session.started`, and says why it ended before the service's last error, because every session on a key without Responses access opens with the `missing_scope` notice.
+  A notice is reported once per relay, and an error that answers a failed command is reported every time.
 - The service streams output audio all session long, in 100 ms chunks that are all zeros while the model is silent; a pause inside a reply is never all zeros.
   The relay drops the zero chunks, so a reply ends when no other audio has come for `--reply-quiet-ms`, 900 by default, the first-audio time is the first spoken sound, and an unused session reaches its idle close.
 - Silence streamed between key presses lets the model tell you have stopped: every question was answered, with first audio 0.45 to 1.0 seconds after the key came up.

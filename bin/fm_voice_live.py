@@ -545,10 +545,9 @@ class LiveSession:
         try:
             await asyncio.wait_for(self.started.wait(), timeout=START_TIMEOUT_S)
         except asyncio.TimeoutError:
-            raise records.RecordError(
-                "GPT-Live did not answer session.start within {}s{}".format(
-                    START_TIMEOUT_S, "" if self.last_error is None else
-                    "; its last error was {}".format(self.last_error)))
+            raise records.RecordError(self._start_refusal(
+                "GPT-Live did not answer session.start within {}s".format(
+                    START_TIMEOUT_S)))
         if self.start_error is not None:
             raise records.RecordError(
                 "GPT-Live refused the session: {}".format(self.start_error))
@@ -660,6 +659,13 @@ class LiveSession:
         await self._push_records()
         log(self.verbose, "talk start at {:.0f} ms".format(self.slots[-1]))
 
+    def _start_refusal(self, cause):
+        """Say why a start ended, then the service's last error, which every
+        live session's missing_scope notice makes a poor cause on its own."""
+        if self.last_error is None:
+            return cause
+        return "{}; the service's last error was {}".format(cause, self.last_error)
+
     def _session_ms(self, at):
         """Return a monotonic instant on the service's session clock."""
         return (at - self.opened_at) * 1000.0
@@ -755,8 +761,8 @@ class LiveSession:
             broke = exc
         finally:
             if not self.started.is_set():
-                self.start_error = (self.last_error or
-                                    "the connection closed before session.started")
+                self.start_error = self._start_refusal(
+                    "the connection closed before session.started")
             self.ended.set()
             self.started.set()
             if not self.closing and not self.failed:
@@ -851,7 +857,7 @@ class LiveSession:
             if isinstance(seconds, (int, float)):
                 self.usage_seconds = seconds
             if not self.started.is_set():
-                self.start_error = self.last_error or (
+                self.start_error = self._start_refusal(
                     "the session closed ({}) before session.started".format(
                         self.closed_reason))
                 self.started.set()
@@ -875,8 +881,11 @@ class LiveSession:
                 task = asyncio.create_task(self._push_records(counts_only=True))
                 self.handovers.add(task)
                 task.add_done_callback(self.handovers.discard)
-            if detail not in TOLD:
-                TOLD.add(detail)
+            # A notice answers no command and can come with every session, so
+            # it is told once per relay; a failed command is told every time.
+            if refused or detail not in TOLD:
+                if not refused:
+                    TOLD.add(detail)
                 log(True, "GPT-Live error {}".format(detail))
                 self.down.send_json(frame.NOTICE, {"event": "model-error",
                                                    "error": detail})
