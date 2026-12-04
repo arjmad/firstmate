@@ -550,6 +550,93 @@ test_a_routine_item_is_never_held_for_him() {
   pass "a noticed item is routine by default, --routine still files it so, and only --call holds it for him"
 }
 
+# An open noticed row filed again with --call is held only when its record
+# shows no hold or answer ever landed: one the captain released, or whose
+# deferral date passed, stays as he left it.
+test_a_call_refile_holds_only_a_row_never_held() {
+  local home out rc=0 err show
+  home=$(make_home call-refile)
+  # Released by the captain: matched, and never held again.
+  noticed "$home" file noticed printer-down --title "Printer offline" --why "labels" --from t1 --call ruling >/dev/null \
+    || fail "could not file the released fixture"
+  printf 'Leave it\n' > "$home/answer.txt"
+  PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-captain-hold.sh" answer noticed-printer-down \
+    --decision-file "$home/answer.txt" --release >/dev/null || fail "could not release the fixture"
+  out=$(noticed "$home" file noticed printer-down --title "Printer offline" --why "still offline" --from t2 --call ruling \
+    2>"$home/released.err") || fail "a released --call item could not take new evidence: $out"
+  assert_equals "matched: noticed-printer-down" "$out" "a released --call item was not matched"
+  assert_grep "noticed-printer-down records the captain's answer, which still stands, so --call did not hold it again" \
+    "$home/released.err" "a --call that held nothing did not say why"
+  show=$(tasks "$home" show noticed-printer-down --full)
+  assert_contains "$show" "held: no" "a --call item the captain released was held again"
+  assert_contains "$show" "Seen again 2026-10-27 by t2: still offline" "the refile's evidence was not attached"
+  assert_not_contains "$show" "Held for the captain 2026-10-27" "a released --call item says it is held again"
+
+  # A deferral whose date passed reads unheld but is still his call: left as it is.
+  noticed "$home" file noticed held-dated --title "Held dated" --why "first" --from t1 --call machinery >/dev/null \
+    || fail "could not file the dated fixture"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    "$ROOT/bin/fm-captain-hold.sh" hold noticed-held-dated --reason "revisit" --until 2026-01-01 >/dev/null \
+    || fail "could not date the hold"
+  out=$(noticed "$home" file noticed held-dated --title "Held dated" --why "again" --from t2 --call ruling \
+    2>"$home/dated.err") || fail "a past-dated --call item could not take new evidence: $out"
+  assert_equals "matched: noticed-held-dated" "$out" "a past-dated --call item was not matched"
+  assert_grep "noticed-held-dated is his call deferred to a date that has passed, so --call left his deferral as it is" \
+    "$home/dated.err" "a --call that left a lapsed deferral did not say why"
+  show=$(tasks "$home" show noticed-held-dated --full)
+  assert_contains "$show" "hold_until: 2026-01-01" "a past-dated --call item lost its deferral"
+  assert_contains "$show" "revisit" "a past-dated --call item lost its deferral's reason"
+  assert_not_contains "$show" "(call: ruling)" "a past-dated --call item was re-held with the refile's call"
+
+  # Held once and unheld with no recorded answer: the record cannot tell a
+  # failed hold from a release, so the filing fails loudly and holds nothing.
+  noticed "$home" file noticed bare --title "Bare call" --why "first" --from t1 --call retire >/dev/null \
+    || fail "could not file the bare-unhold fixture"
+  tasks "$home" unhold noticed-bare >/dev/null || fail "could not unhold the fixture"
+  err=$(noticed "$home" file noticed bare --title "Bare call" --why "again" --from t2 --call retire --now 2>&1 >/dev/null) || rc=$?
+  expect_code 1 "$rc" "an unheld --call item with a hold record and no answer was matched quietly"
+  assert_contains "$err" "noticed-bare" "the refusal does not name the row"
+  show=$(tasks "$home" show noticed-bare --full)
+  assert_contains "$show" "held: no" "a --call item that may have been released was held again"
+  assert_contains "$show" "Seen again 2026-10-27 by t2: again" "the refused refile dropped its evidence"
+  assert_contains "$(noticed "$home" unseen)" "noticed-bare	now	Bare call" "the refused refile dropped its --now"
+
+  # A hold the routine reopen lifted is no hold of his: --call holds the row again.
+  noticed "$home" file noticed lifted --title "Lifted call" --why "first" --from t1 --call retire >/dev/null \
+    || fail "could not file the lifted fixture"
+  noticed "$home" close noticed-lifted --evidence "settled" >/dev/null
+  noticed "$home" file noticed lifted --title "Lifted call" --why "back" --from t2 >/dev/null \
+    || fail "could not reopen the lifted fixture as routine"
+  out=$(noticed "$home" file noticed lifted --title "Lifted call" --why "needs him again" --from t3 --call ruling) \
+    || fail "a --call refile after a lifted hold failed: $out"
+  assert_equals "matched: noticed-lifted" "$out" "a --call refile after a lifted hold was not matched"
+  show=$(tasks "$home" show noticed-lifted --full)
+  assert_contains "$show" "held: yes" "a --call refile after a lifted hold did not hold the row"
+  assert_contains "$show" "(call: ruling)" "the hold after a lifted hold does not name its call"
+  assert_contains "$(noticed "$home" unseen)" "noticed-lifted	noticed	Lifted call" \
+    "the hold after a lifted hold does not wait for the Monday triage"
+  # Held again after the lift and then released: his answer stands.
+  PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-captain-hold.sh" answer noticed-lifted \
+    --decision-file "$home/answer.txt" --release >/dev/null || fail "could not release the lifted fixture"
+  out=$(noticed "$home" file noticed lifted --title "Lifted call" --why "again" --from t4 --call ruling 2>/dev/null) \
+    || fail "a released row after a lift could not take new evidence: $out"
+  assert_contains "$(tasks "$home" show noticed-lifted)" "held: no" "a row released after a lift was held again"
+  # Held again after the lift and then unheld bare: unclear again, so refused.
+  noticed "$home" file noticed lifted-bare --title "Lifted bare" --why "first" --from t1 --call retire >/dev/null
+  noticed "$home" close noticed-lifted-bare --evidence "settled" >/dev/null
+  noticed "$home" file noticed lifted-bare --title "Lifted bare" --why "back" --from t2 >/dev/null
+  noticed "$home" file noticed lifted-bare --title "Lifted bare" --why "held" --from t3 --call ruling >/dev/null \
+    || fail "could not hold the lifted-bare fixture"
+  tasks "$home" unhold noticed-lifted-bare >/dev/null || fail "could not unhold the lifted-bare fixture"
+  rc=0
+  noticed "$home" file noticed lifted-bare --title "Lifted bare" --why "again" --from t4 --call ruling >/dev/null 2>&1 || rc=$?
+  expect_code 1 "$rc" "a row held after its lift and unheld bare was matched quietly"
+  assert_contains "$(tasks "$home" show noticed-lifted-bare)" "held: no" "a row unheld bare after its lift was held again"
+  pass "a --call refile holds an open row only when no hold or answer of his ever landed on it"
+}
+
 # Rule 3 of 2026-11-11: a call held 14 days with no date shows once in the
 # Monday triage's "Waiting 2+ weeks", from the snapshot's aged bucket.
 test_waiting_lists_each_aged_call_once() {
@@ -973,6 +1060,7 @@ test_close_settles_an_item_and_list_keeps_answered_ones
 test_now_marks_an_item_urgent
 test_a_fix_on_its_own_waits_for_the_triage
 test_a_routine_item_is_never_held_for_him
+test_a_call_refile_holds_only_a_row_never_held
 test_waiting_lists_each_aged_call_once
 test_the_drain_shows_only_urgent_items
 test_unseen_drops_closed_rows_and_keeps_titles_whole
