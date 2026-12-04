@@ -592,13 +592,47 @@ test_a_call_refile_holds_only_a_row_never_held() {
   noticed "$home" file noticed bare --title "Bare call" --why "first" --from t1 --call retire >/dev/null \
     || fail "could not file the bare-unhold fixture"
   tasks "$home" unhold noticed-bare >/dev/null || fail "could not unhold the fixture"
-  err=$(noticed "$home" file noticed bare --title "Bare call" --why "again" --from t2 --call retire 2>&1 >/dev/null) || rc=$?
+  err=$(noticed "$home" file noticed bare --title "Bare call" --why "again" --from t2 --call retire --now 2>&1 >/dev/null) || rc=$?
   expect_code 1 "$rc" "an unheld --call item with a hold record and no answer was matched quietly"
   assert_contains "$err" "noticed-bare" "the refusal does not name the row"
   show=$(tasks "$home" show noticed-bare --full)
   assert_contains "$show" "held: no" "a --call item that may have been released was held again"
   assert_contains "$show" "Seen again 2026-10-27 by t2: again" "the refused refile dropped its evidence"
-  pass "a --call refile holds an open row only when no hold or answer ever landed on it"
+  assert_contains "$(noticed "$home" unseen)" "noticed-bare	now	Bare call" "the refused refile dropped its --now"
+
+  # A hold the routine reopen lifted is no hold of his: --call holds the row again.
+  noticed "$home" file noticed lifted --title "Lifted call" --why "first" --from t1 --call retire >/dev/null \
+    || fail "could not file the lifted fixture"
+  noticed "$home" close noticed-lifted --evidence "settled" >/dev/null
+  noticed "$home" file noticed lifted --title "Lifted call" --why "back" --from t2 >/dev/null \
+    || fail "could not reopen the lifted fixture as routine"
+  out=$(noticed "$home" file noticed lifted --title "Lifted call" --why "needs him again" --from t3 --call ruling) \
+    || fail "a --call refile after a lifted hold failed: $out"
+  assert_equals "matched: noticed-lifted" "$out" "a --call refile after a lifted hold was not matched"
+  show=$(tasks "$home" show noticed-lifted --full)
+  assert_contains "$show" "held: yes" "a --call refile after a lifted hold did not hold the row"
+  assert_contains "$show" "(call: ruling)" "the hold after a lifted hold does not name its call"
+  assert_contains "$(noticed "$home" unseen)" "noticed-lifted	noticed	Lifted call" \
+    "the hold after a lifted hold does not wait for the Monday triage"
+  # Held again after the lift and then released: his answer stands.
+  PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-captain-hold.sh" answer noticed-lifted \
+    --decision-file "$home/answer.txt" --release >/dev/null || fail "could not release the lifted fixture"
+  out=$(noticed "$home" file noticed lifted --title "Lifted call" --why "again" --from t4 --call ruling 2>/dev/null) \
+    || fail "a released row after a lift could not take new evidence: $out"
+  assert_contains "$(tasks "$home" show noticed-lifted)" "held: no" "a row released after a lift was held again"
+  # Held again after the lift and then unheld bare: unclear again, so refused.
+  noticed "$home" file noticed lifted-bare --title "Lifted bare" --why "first" --from t1 --call retire >/dev/null
+  noticed "$home" close noticed-lifted-bare --evidence "settled" >/dev/null
+  noticed "$home" file noticed lifted-bare --title "Lifted bare" --why "back" --from t2 >/dev/null
+  noticed "$home" file noticed lifted-bare --title "Lifted bare" --why "held" --from t3 --call ruling >/dev/null \
+    || fail "could not hold the lifted-bare fixture"
+  tasks "$home" unhold noticed-lifted-bare >/dev/null || fail "could not unhold the lifted-bare fixture"
+  rc=0
+  noticed "$home" file noticed lifted-bare --title "Lifted bare" --why "again" --from t4 --call ruling >/dev/null 2>&1 || rc=$?
+  expect_code 1 "$rc" "a row held after its lift and unheld bare was matched quietly"
+  assert_contains "$(tasks "$home" show noticed-lifted-bare)" "held: no" "a row unheld bare after its lift was held again"
+  pass "a --call refile holds an open row only when no hold or answer of his ever landed on it"
 }
 
 # Rule 3 of 2026-11-11: a call held 14 days with no date shows once in the

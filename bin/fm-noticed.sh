@@ -105,9 +105,11 @@
 #          it under the same record test as an open idea: one he answered
 #          or whose deferral date passed stays as he left it (an answer says
 #          so on stderr), and one held once with no recorded answer exits 1
-#          unheld. The record is the row's whole body, so a row that closed
-#          and came back routine after an answer or a lifted hold is not
-#          held by --call either: it says so or exits 1 as above.
+#          unheld. The record is the row's whole body: a hold a routine
+#          reopen lifted, with no hold noted after it, counts as none, so
+#          --call holds that row again (as it does one held and unheld by
+#          hand since that reopen), and an answer of his from before the row
+#          closed still stands.
 #          --from names who saw it (a
 #          task id or an agent); one naming nova or sapna is refused, because
 #          Sapna's agents never file into this backlog, unless it is the id of
@@ -193,6 +195,8 @@ TODAY=${FM_NOTICED_NOW:-$(date -u +%Y-%m-%d)}
 TASKS="$SCRIPT_DIR/fm-tasks-axi.sh"
 HOLD="$SCRIPT_DIR/fm-captain-hold.sh"
 TAB=$'\t'
+# The note a routine reopen leaves when it lifts the hold the row closed with.
+LIFTED='Its earlier captain hold was lifted; it is routine now.'
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-parent-channel-lib.sh
@@ -606,7 +610,7 @@ take_back() {
 }
 
 cmd_file() {
-  local kind=${1:-} slug=${2:-} title='' why='' from=firstmate repo='' evidence='' now=0 routine=0 old_routine=0 call='' call_given=0 id show state held_now='' record
+  local kind=${1:-} slug=${2:-} title='' why='' from=firstmate repo='' evidence='' now=0 routine=0 old_routine=0 call='' call_given=0 id show state held_now='' record body
   [ $# -ge 2 ] || refuse "file needs noticed|idea and a slug"
   shift 2
   while [ $# -gt 0 ]; do
@@ -662,13 +666,21 @@ cmd_file() {
         || { echo "fm-noticed: could not attach evidence to $id" >&2; exit 1; }
       # --call holds an open row only when its record shows no hold or answer
       # ever landed: one he released, or whose deferral date passed, stays as
-      # he left it.
+      # he left it. A hold this script lifted on a routine reopen, with no
+      # hold noted after it, is no hold of his.
       record=
       if [ -n "$call" ]; then
         show=$("$TASKS" show "$id" --full) || { echo "fm-noticed: could not read $id back" >&2; exit 1; }
         record=$(hold_record "$show")
+        body=$(shown_field "$show" body)
+        if [ "$record" = unclear ]; then
+          case "$body" in *"$LIFTED"*)
+            case "${body##*"$LIFTED"}" in *"Held for the captain"*) ;; *) record=never ;; esac ;;
+          esac
+        fi
       fi
       if [ "$record" = unclear ]; then
+        [ "$now" = 0 ] || list_noticed "$id" "$(shown_field "$show" title)" 1
         echo "fm-noticed: $id is open and unheld, and its record cannot tell a failed hold from a release, so it was not held again; ask the captain before holding it" >&2
         exit 1
       elif [ "$record" = released ]; then
@@ -721,7 +733,7 @@ cmd_file() {
       esac
       "$TASKS" owner "$id" fleet >/dev/null \
         || { echo "fm-noticed: $id is reopened but its owner could not be set to the fleet" >&2; exit 1; }
-      append_body "$id" "Back $TODAY, seen by $from: ${evidence:-$why}${lifted:+ Its earlier captain hold was lifted; it is routine now.}" \
+      append_body "$id" "Back $TODAY, seen by $from: ${evidence:-$why}${lifted:+ $LIFTED}" \
         || { echo "fm-noticed: $id is reopened but its new evidence was not attached" >&2; exit 1; }
       # Broken again: its fix or drop no longer stands.
       ! grep -Eq "^$id$TAB(fixed|dropped)$TAB" "$UNSEEN" 2>/dev/null || drop_unseen "$id"
