@@ -141,8 +141,9 @@
 #            inbox only under that task's metadata lock, taken before the
 #            source lock; teardown holds it from its record-export archive
 #            until the record is gone, so no round lands in an inbox the
-#            archive missed, and a round that cannot take it within the inbox
-#            lock wait stays unacknowledged for the next publish. Exit 0 when nothing the
+#            archive missed. A round that cannot take both locks within the
+#            inbox lock wait stays unacknowledged for the next publish.
+#            Exit 0 when nothing the
 #            task owned remains, 3 when a source was kept for an unread round,
 #            1 when a retire failed.
 #            Firstmate-registered sources are never touched.
@@ -915,11 +916,6 @@ cmd_register_extension() {
   printf 'retire: bin/fm-procevent.sh retire %s --if-owner %s\n' "$id" "$registration_token"
 }
 
-# Publish every durably captured result with no handled acknowledgement yet.
-# Capture already happened, so this only turns durable state into durable
-# events - and it republishes on every call regardless of any earlier
-# publication, so a result stays eligible for re-announcement across restarts
-# and drains until `fm_procevent_mark_handled` records it.
 # Release what publish_result holds: the source lock, then the owner task's
 # metadata lock when it took one.
 publish_result_unlock() {  # <source-id> <owner-meta-lock-or-empty>
@@ -927,6 +923,25 @@ publish_result_unlock() {  # <source-id> <owner-meta-lock-or-empty>
   [ -z "$2" ] || fm_lock_release "$2"
 }
 
+# Take the source lock within the inbox lock wait. publish_result calls this
+# while it holds the owner's metadata lock, so a long source-lock holder (a
+# Lavish reply, a runner stop) never stalls that task's steers, spawn, or
+# teardown behind the publish.
+publish_result_source_lock_bounded() {  # <source-id>
+  local wait=${FM_TASK_INBOX_LOCK_WAIT_SECS:-$FM_TASK_INBOX_LOCK_WAIT_DEFAULT} deadline
+  case "$wait" in ''|*[!0-9]*) wait=$FM_TASK_INBOX_LOCK_WAIT_DEFAULT ;; esac
+  deadline=$(( $(date +%s) + wait ))
+  until fm_procevent_source_lock_try_acquire "$1"; do
+    [ "$(date +%s)" -lt "$deadline" ] || return 1
+    sleep 0.1
+  done
+}
+
+# Publish every durably captured result with no handled acknowledgement yet.
+# Capture already happened, so this only turns durable state into durable
+# events - and it republishes on every call regardless of any earlier
+# publication, so a result stays eligible for re-announcement across restarts
+# and drains until `fm_procevent_mark_handled` records it.
 publish_result() {  # <result-file>
   local result=$1 id seq adapter line status=1 owner_task='' owner_lock='' message='' record=''
   local ring_backend ring_target ring_meta inbox_dir handled_dir pre_existing existing new_record
@@ -939,16 +954,19 @@ publish_result() {  # <result-file>
   owner_task=$(fm_procevent_result_owner_task "$result" 2>/dev/null || true)
   # The owner's metadata lock, before the source lock as teardown takes them,
   # keeps a round out of the inbox from teardown's record-export archive until
-  # the record is gone (retire-task in the header). A lock still busy after the
-  # inbox lock wait leaves the round unacknowledged for the next publish.
+  # the record is gone (retire-task in the header). Either lock still busy
+  # after the inbox lock wait leaves the round unacknowledged for the next
+  # publish.
   if [ -n "$owner_task" ]; then
     owner_lock=$(fm_meta_lock_path "$STATE/$owner_task.meta") || return 1
     fm_task_inbox_lock_acquire "$owner_lock" || return 1
+    publish_result_source_lock_bounded "$id" || {
+      fm_lock_release "$owner_lock"
+      return 1
+    }
+  else
+    fm_procevent_source_lock_acquire "$id" || return 1
   fi
-  fm_procevent_source_lock_acquire "$id" || {
-    [ -z "$owner_lock" ] || fm_lock_release "$owner_lock"
-    return 1
-  }
   # A round whose owner was torn down has no inbox left to read it, so it is
   # announced to firstmate like any firstmate-owned result. Decided under the
   # source lock, which retire-task's retire also takes, and the owner's
