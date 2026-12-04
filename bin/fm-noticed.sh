@@ -606,6 +606,12 @@ cmd_file() {
         append_body "$id" "Held for the captain $TODAY (call: $call)." \
           || { echo "fm-noticed: $id is held but its hold was not noted in its body" >&2; exit 1; }
         list_noticed "$id" "$(shown_field "$show" title)" "$now"
+      elif [ "$kind" = idea ] && [ "$(shown_field "$show" held)" != yes ]; then
+        # An idea whose first filing was added but never held is held now, as
+        # that filing meant it to be.
+        "$HOLD" hold "$id" --kind reversible --reason "$(hold_reason "$kind" "$title" "$why" "$from")" >/dev/null \
+          || { echo "fm-noticed: $id is open but could not be held; hold it with bin/fm-captain-hold.sh before anything dispatches" >&2; exit 1; }
+        grep -Fxq -- "$id" "$FILED" 2>/dev/null || printf '%s\n' "$id" >> "$FILED"
       elif [ "$now" = 1 ]; then
         list_noticed "$id" "$(shown_field "$show" title)" 1
       fi

@@ -85,7 +85,20 @@ test_a_duplicate_attaches_evidence() {
   assert_contains "$(printf '%s\n' "$show" | grep '^  body: ')" "end-of-first-why" \
     "attaching evidence cut the earlier body short"
   assert_equals 1 "$(noticed "$home" unseen | wc -l | tr -d ' ')" "a duplicate was listed twice"
-  pass "a duplicate attaches its evidence to the open item"
+  # An idea row left unheld (its first filing's hold failed) is held when filed again.
+  tasks "$home" add idea-fee-cache "Cache the fee table" --kind idea >/dev/null || fail "could not add the unheld idea"
+  out=$(noticed "$home" file idea fee-cache --title "Cache the fee table" --why "fees drift" --from t3) \
+    || fail "filing an unheld idea again failed: $out"
+  assert_equals "matched: idea-fee-cache" "$out" "an unheld open idea was not matched"
+  assert_contains "$(tasks "$home" show idea-fee-cache)" "held: yes" "an unheld open idea was not held when filed again"
+  # Held that way, it is still never re-asked once answered and archived.
+  tasks "$home" "done" idea-fee-cache >/dev/null || fail "could not close the repaired idea"
+  printf '%s\n' 'backend = "markdown"' '[markdown]' 'path = "data/backlog.md"' \
+    'archive = "data/done-archive.md"' 'done_keep = 0' > "$home/.tasks.toml"
+  tasks "$home" prune >/dev/null || fail "could not archive the repaired idea"
+  out=$(noticed "$home" file idea fee-cache --title "Cache the fee table" --why "fees drift" --from t4)
+  assert_equals "skipped: idea-fee-cache (answered earlier)" "$out" "a repaired idea was asked again once archived"
+  pass "a duplicate attaches its evidence to the open item, and an unheld idea is held when filed again and never re-asked"
 }
 
 test_closed_items_come_back_or_stay_answered() {
