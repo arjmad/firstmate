@@ -45,10 +45,11 @@ was written; docs/voice-relay.md lists what the first live call must confirm.
               ends when its audio has been quiet for --reply-quiet-ms, and never
               while a handover is still being queued.
   Billing     Per session second, talking or not. An idle session closes after
-              --idle-close seconds and the next talk key opens a fresh one. Every
+              --idle-close seconds and the next talk key opens a fresh one, and a
+              talk key held past MAX_TALK_S is released for the captain. Every
               session's seconds go to state/voice-live-usage.jsonl, and
               config/voice-live-max-minutes refuses a new session once the
-              ledger reaches it.
+              ledger reaches it and closes an open one when it would pass it.
 
 THE TRIAL RULE. Speech is never the captain's word on an ask-first item, such as
 spending money, sending anything outside the fleet, changing prices or listings,
@@ -108,7 +109,11 @@ START_TIMEOUT_S = 20
 # session.thinking.append takes at most 500 tokens. JSON costs roughly one token
 # for every three characters, so the records are cut to fit under this before
 # they are sent rather than refused by the model.
-CONTEXT_LIMIT = 1300
+CONTEXT_LIMIT = 1000
+
+# One key press longer than this is a key nobody released. The turn is ended for
+# them, because a session streaming the room bills every second it is open.
+MAX_TALK_S = 90
 
 LEDGER = "voice-live-usage.jsonl"
 
@@ -174,7 +179,12 @@ def read_api_key(command, verbose=False):
                                   "parsed: {}".format(exc))
     if not argv:
         raise records.RecordError("config/voice-live-key-command is empty")
-    widen = [os.path.expanduser(p) for p in ("~/.local/bin",)]
+    # `ssh host command` gets no login shell, so the places a fleet or Nix
+    # profile puts its commands are added here, as the relay does for aws.
+    user = os.environ.get("USER") or os.environ.get("LOGNAME") or ""
+    widen = [os.path.expanduser(p) for p in (
+        "~/.local/bin", "~/.nix-profile/bin", "/etc/profiles/per-user/" + user + "/bin",
+        "/run/current-system/sw/bin")]
     env = dict(os.environ)
     env["PATH"] = os.pathsep.join(
         [p for p in widen if os.path.isdir(p)] + [env.get("PATH", "")])
@@ -430,6 +440,7 @@ class LiveSession:
         self.ledgered = False
         self.closer = None
         self.commentary_at = None
+        self.ledger_before = 0.0
         self.heard_now = ""
         self.said_now = ""
         self.heard_turns = []
@@ -452,7 +463,8 @@ class LiveSession:
                 "later, in the relay's Python ({}): {}".format(sys.executable, exc))
 
         if self.options.max_minutes is not None:
-            used = ledger_seconds(self.home) / 60.0
+            self.ledger_before = ledger_seconds(self.home)
+            used = self.ledger_before / 60.0
             if used >= self.options.max_minutes:
                 raise records.RecordError(
                     "the GPT-Live budget is spent: {:.1f} of the {:g} minutes in "
@@ -492,13 +504,16 @@ class LiveSession:
         log(self.verbose, "GPT-Live session {} up in {}s, read scope {}".format(
             self.session_id, self.connect_seconds, self.scope))
 
-    async def _push_records(self):
+    async def _push_records(self, counts_only=False):
+        """Append the records as context. counts_only is the retry for a refusal."""
+        scope = records.SCOPE_COUNTS if counts_only else self.scope
         try:
-            text = await asyncio.to_thread(records_context, self.home, self.scope)
+            text = await asyncio.to_thread(records_context, self.home, scope)
         except records.RecordError as exc:
             text = "Fleet records could not be read: {}".format(exc)
+        prefix = "records-counts-" if counts_only else "records-"
         await self._send({"type": "session.thinking.append",
-                          "event_id": "records-" + uuid.uuid4().hex[:12],
+                          "event_id": prefix + uuid.uuid4().hex[:12],
                           "delegation_id": None, "content": text})
 
     async def close(self):
@@ -580,6 +595,7 @@ class LiveSession:
             log(self.verbose, "dropping {} bytes of audio that arrived with no "
                               "turn open".format(len(pcm)))
             return
+        self.last_activity = time.monotonic()
         out = self.upsampler.feed(pcm)
         if out:
             await self._send({"type": "session.input_audio.append",
@@ -726,6 +742,15 @@ class LiveSession:
             if not self.started.is_set():
                 self.start_error = detail
                 self.started.set()
+            refused = str(event.get("client_event_id") or error.get("client_event_id")
+                          or "")
+            if refused.startswith("records-") and not refused.startswith(
+                    "records-counts-"):
+                # The records were refused, most likely for length, and a voice
+                # with no records answers from nothing. Counts always fit.
+                task = asyncio.create_task(self._push_records(counts_only=True))
+                self.handovers.add(task)
+                task.add_done_callback(self.handovers.discard)
             self.down.send_json(frame.NOTICE, {"event": "model-error",
                                                "error": detail})
 
@@ -767,6 +792,9 @@ class LiveSession:
                         records.queue_request, text, self.home, self.root,
                         request_id_for(delegation_id))
                     note_id = result.get("note_id", "")
+                    # Shown to the captain, then forgotten, so the next handover
+                    # does not repeat this request as earlier context.
+                    self._flush_transcripts()
                     self.heard_turns = []
                     self.down.send_json(frame.NOTICE, {
                         "event": "queued", "request": text, "note_id": note_id})
@@ -822,12 +850,27 @@ class LiveSession:
                 self._flush_transcripts()
                 self.replies += 1
                 self.turn_done.set()
+            if self.talking and now - turn.get("began", now) >= MAX_TALK_S:
+                log(True, "ending a talk key held for {}s".format(MAX_TALK_S))
+                self.down.send_json(frame.NOTICE, {"event": "talk-capped",
+                                                   "after_seconds": MAX_TALK_S})
+                self.talking = False
+                turn["talk_end"] = now
+                self.last_activity = now
             idle = self.options.idle_close
             if (idle and not self.talking and not self.pending
                     and now - self.last_activity >= idle):
                 log(self.verbose, "closing the idle session after {}s".format(idle))
                 self.down.send_json(frame.NOTICE, {"event": "idle-closed",
                                                    "after_seconds": idle})
+                self.closer = asyncio.get_running_loop().create_task(self.close())
+                return
+            budget = self.options.max_minutes
+            if (budget is not None and self.opened_at is not None
+                    and self.ledger_before + now - self.opened_at >= budget * 60):
+                log(True, "closing the session: the GPT-Live minute budget is spent")
+                self.down.send_json(frame.NOTICE, {"event": "budget-spent",
+                                                   "max_minutes": budget})
                 self.closer = asyncio.get_running_loop().create_task(self.close())
                 return
 

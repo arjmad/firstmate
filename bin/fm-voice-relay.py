@@ -80,6 +80,11 @@ Options:
   --scope <name>        override the read scope for this run.
   --tail-ms <int>       silence appended on talk end. default 400
   --turn-timeout <sec>  how long --self-test waits.   default 40
+  --engine <name>       nova-sonic or gpt-live.      default from config
+  --live-model <id>     GPT-Live model id.           default from config
+  --live-voice <id>     GPT-Live voice.              default from config
+  --reply-quiet-ms <ms> gpt-live: quiet audio that ends a reply. default 900
+  --idle-close <sec>    gpt-live: close a session nobody talks to. default 180
   --verbose             log the session to stderr.
 """
 

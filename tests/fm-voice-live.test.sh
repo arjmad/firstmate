@@ -461,7 +461,8 @@ pass "spoken notes are marked not confirmed, behind one switch that refuses a ty
 #   2. a second question spoken while that answer is still playing, which
 #      interrupts it and is answered from the records,
 #   3. a request for real work, which lands as a note in firstmate's inbox, and
-#      which the voice says is queued and not done.
+#      which the voice says is queued and not done,
+#   4. a second request, whose note carries only its own words.
 # The client reaches the relay through a stand-in ssh whose desktop side holds the
 # key command, and the laptop side holds no key at all.
 
@@ -472,6 +473,7 @@ cp "$ROOT/bin/fm-voice-client.py" "$ROOT/bin/fm_voice_frame.py" "$E2E/laptop/"
 clip "$E2E/q1.pcm" 1.5
 clip "$E2E/q2.pcm" 1.2
 clip "$E2E/q3.pcm" 1.5
+clip "$E2E/q4.pcm" 1.2
 printf '0\n' > "$E2E/turn-counter"
 : > "$E2E/model-sessions.jsonl"
 rm -f "$TMP_ROOT/key-reads"
@@ -484,7 +486,7 @@ PYTHONDONTWRITEBYTECODE=1
 FM_HOME=$E2E/home
 FM_FAKE_STATE=$E2E/turn-counter
 FM_FAKE_LOG=$E2E/model-sessions.jsonl
-FM_FAKE_SCRIPT=long,status,handover
+FM_FAKE_SCRIPT=long,status,handover,handover
 FM_FAKE_REQUEST=$REQUEST
 EOF
 cat > "$E2E/bin/ssh" <<'SH'
@@ -506,8 +508,9 @@ env -i PATH="$E2E/bin:$PATH" HOME="$E2E/laptop-home" PYTHONDONTWRITEBYTECODE=1 \
     --relay "$ROOT/bin/fm-voice-relay.py" --relay-python python3 \
     --relay-arg=--reply-quiet-ms=500 \
     --in-file "$E2E/q1.pcm" --in-file "$E2E/q2.pcm" --in-file "$E2E/q3.pcm" \
+    --in-file "$E2E/q4.pcm" \
     --out-file "$E2E/reply.pcm" --interrupt-after 0.8 \
-    --runs 3 > "$E2E/runs.jsonl" 2> "$E2E/session.log"
+    --runs 4 > "$E2E/runs.jsonl" 2> "$E2E/session.log"
 e2e_code=$?
 set -e
 [ "$e2e_code" = 0 ] || {
@@ -543,10 +546,10 @@ transcript = open(os.path.join(root, "session.log"), encoding="utf-8").read()
 
 # ONE session for the whole conversation. That is what lets a reply be talked
 # over, and what Nova Sonic's per-turn reconnect gives up.
-check(len(runs) == 3, "expected three turn records, got %d" % len(runs))
+check(len(runs) == 4, "expected four turn records, got %d" % len(runs))
 check(len(sessions) == 1, "expected one held session, got %d" % len(sessions))
 session = sessions[0]
-check(session["turns"] == ["long", "status", "handover"],
+check(session["turns"] == ["long", "status", "handover", "handover"],
       "the model heard %r" % session["turns"])
 
 # Whose account and which model: the home's configuration, the documented
@@ -604,7 +607,9 @@ note = open(note_path, encoding="utf-8").read()
 check("request_id=voice:item_fake_3" in note, "the note has no voice request id: %r" % note)
 check("Spoken, not confirmed" in note, "the note is not marked: %r" % note)
 check(request in note, "the note does not carry the captain's words: %r" % note)
-check(len(session["commentary"]) == 1, "commentary was %r" % session["commentary"])
+check("Earlier in the call: tell me everything" in note,
+      "the first request lost the question before it: %r" % note)
+check(len(session["commentary"]) == 2, "commentary was %r" % session["commentary"])
 told = session["commentary"][0]
 check(told["delegation_id"] == "item_fake_3", "commentary went to %r" % told["delegation_id"])
 check(note_id in told["content"] and "not done" in told["content"],
@@ -613,7 +618,18 @@ check(any(note_id in line for line in session["said"]),
       "the voice never said the note id: %r" % session["said"])
 check("handed to the first mate" in transcript, "the captain was not told it was handed over")
 wakes = open(os.path.join(root, "home", "state", ".wake-queue")).read().count("inbox:")
-check(wakes == 1, "the handover appended %d wakes" % wakes)
+check(wakes == 2, "two handovers appended %d wakes" % wakes)
+
+# Turn 4: a second request. Its note carries its own words and nothing from the
+# first request, which was already handed over.
+fourth = runs[3]
+check(fourth["queued_note"] and fourth["queued_note"] != note_id,
+      "turn 4 queued %r" % fourth["queued_note"])
+again = open(os.path.join(root, "home", "state", "inbox",
+                          fourth["queued_note"] + ".note"), encoding="utf-8").read()
+check("request_id=voice:item_fake_4" in again, "the second note: %r" % again)
+check("Earlier in the call" not in again,
+      "the first request leaked into the second note: %r" % again)
 
 # The relay streamed audio the whole time, silence between key presses, so the
 # model's clock kept running; and the ledger holds the session's seconds.
@@ -630,6 +646,120 @@ for alarming in ("connection lost", "stopped without being asked", "no reply wit
 check(all(run["relay_error"] is None for run in runs), "a turn recorded an error")
 PY
 pass "one held session: answered from records, interrupted mid-answer, real work queued"
+
+# --- the keyboard path the captain uses ---------------------------------------------
+#
+# The case above drives turns from files. At the desk the turns come from the
+# Enter key, read on its own thread, and the reply plays through the speaker. This
+# drives that path with typed lines on stdin and a stand-in sounddevice that opens
+# no real device: Enter, speak, Enter; Enter again while the long answer plays,
+# which interrupts it; speak, Enter; then q, which ends the session cleanly.
+
+KEYS="$TMP_ROOT/keys"
+mkdir -p "$KEYS/sd"
+seed_home "$KEYS/home"
+printf '0\n' > "$KEYS/turn-counter"
+: > "$KEYS/model-sessions.jsonl"
+cat > "$KEYS/sd/sounddevice.py" <<'PY'
+"""A stand-in for sounddevice that opens no device.
+
+The output stream drains the client's buffer at real time and counts the audible
+samples it was handed; the input stream delivers loud audio at real time.
+"""
+import json, math, os, struct, threading, time
+
+LOG = os.environ.get("FM_FAKE_SD_LOG", "")
+
+
+class _Stream:
+    def __init__(self, samplerate, channels, dtype, blocksize, device, latency,
+                 callback):
+        del channels, dtype, device, latency
+        self.rate, self.blocksize, self.callback = samplerate, blocksize, callback
+        self.latency = 0.01
+        self.running = False
+
+    def start(self):
+        self.running = True
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def stop(self):
+        self.running = False
+
+    def close(self):
+        pass
+
+
+class RawOutputStream(_Stream):
+    audible = 0
+
+    def _loop(self):
+        while self.running:
+            block = bytearray(self.blocksize * 2)
+            self.callback(block, self.blocksize, None, None)
+            samples = struct.unpack("<%dh" % self.blocksize, bytes(block))
+            RawOutputStream.audible += sum(1 for v in samples if v)
+            time.sleep(self.blocksize / float(self.rate))
+
+    def stop(self):
+        self.running = False
+        if LOG:
+            with open(LOG, "w") as handle:
+                json.dump({"audible_samples": RawOutputStream.audible, "rate": self.rate},
+                          handle)
+
+
+class RawInputStream(_Stream):
+    def _loop(self):
+        loud = b"".join(struct.pack("<h", int(9000 * math.sin(2 * math.pi * 190 * n / 16000)))
+                        for n in range(self.blocksize))
+        while self.running:
+            self.callback(loud, self.blocksize, None, None)
+            time.sleep(self.blocksize / float(self.rate))
+PY
+
+set +e
+{ sleep 1; echo; sleep 1.5; echo; sleep 2; echo; sleep 1.2; echo; sleep 3; echo q; } | \
+  env -i "${live_env[@]}" PYTHONPATH="$FAKE:$KEYS/sd" FM_HOME="$KEYS/home" \
+    FM_FAKE_STATE="$KEYS/turn-counter" FM_FAKE_LOG="$KEYS/model-sessions.jsonl" \
+    FM_FAKE_SCRIPT=long,status FM_FAKE_SD_LOG="$KEYS/speaker.json" \
+    python3 "$ROOT/bin/fm-voice-client.py" --local \
+      --relay "$ROOT/bin/fm-voice-relay.py" --relay-python python3 \
+      --relay-arg=--reply-quiet-ms=500 --runs 0 \
+      > "$KEYS/runs.jsonl" 2> "$KEYS/session.log"
+keys_code=$?
+set -e
+[ "$keys_code" = 0 ] || { cat "$KEYS/session.log" >&2; fail "the keyboard session exited $keys_code"; }
+python3 - "$KEYS" <<'PY' || { cat "$KEYS/session.log" >&2; fail "the keyboard path did not hold"; }
+import json, os, sys
+
+root = sys.argv[1]
+
+
+def check(cond, label):
+    if not cond:
+        sys.exit("keyboard: " + label)
+
+
+runs = [json.loads(l) for l in open(os.path.join(root, "runs.jsonl")) if l.strip()]
+sessions = [json.loads(l) for l in open(os.path.join(root, "model-sessions.jsonl"))
+            if l.strip()]
+speaker = json.load(open(os.path.join(root, "speaker.json")))
+log = open(os.path.join(root, "session.log")).read()
+check(len(runs) == 2, "expected two turns before q, got %d" % len(runs))
+check(runs[0]["interrupted_by_captain"] and runs[0]["answered"],
+      "the Enter key did not interrupt the first answer: %r" % runs[0])
+check(runs[1]["answered"] and not runs[1]["interrupted_by_captain"],
+      "the second question was not answered: %r" % runs[1])
+check(len(sessions) == 1 and sessions[0]["interrupted"] == 1,
+      "the model was not interrupted in one session: %r" % sessions)
+check(speaker["audible_samples"] < 3.0 * speaker["rate"],
+      "the speaker played %d samples of a 4.4s reply it was talked over in"
+      % speaker["audible_samples"])
+check("press Enter while it is talking to interrupt it" in log, "no barge-in hint")
+check("client: stopping." in log, "q did not stop the session")
+PY
+pass "at the desk, Enter interrupts a reply and q ends the session cleanly"
 
 # --- an idle session closes, and the next talk key opens a new one ----------------
 #

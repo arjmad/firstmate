@@ -970,6 +970,14 @@ class Client:
                         say("client: the voice session closed after {}s with "
                             "nobody talking; the next talk key opens a new one"
                             .format(obj.get("after_seconds", "?")))
+                    elif event == "talk-capped":
+                        say("client: the talk key was held for {}s, so the relay "
+                            "ended that turn; press Enter to finish it here"
+                            .format(obj.get("after_seconds", "?")))
+                    elif event == "budget-spent":
+                        say("client: the voice minute budget ({} minutes) is "
+                            "spent, so the relay closed the session"
+                            .format(obj.get("max_minutes", "?")))
                     elif event == "model-error":
                         say("client: the model reported {}".format(
                             obj.get("error", "")))
