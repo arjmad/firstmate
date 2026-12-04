@@ -1257,6 +1257,12 @@ handle_wake() {  # <reason-lines>
     wait "$ENGINE_SUBSHELL"
     rc=$?
   done
+  # The turn can exit as the signal lands, which leaves no live child to wait
+  # on; bash keeps its status, so one more wait reads the turn's own.
+  if [ "$rc" -gt 128 ]; then
+    wait "$ENGINE_SUBSHELL"
+    rc=$?
+  fi
   ENGINE_SUBSHELL=
   ENGINE_RUNNING=0
   release_branch_leases
