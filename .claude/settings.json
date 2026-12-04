@@ -63,6 +63,15 @@
     ],
     "PostToolUse": [
       {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -z \"${FM_TASK_ID:-}\" ] || exit 0; [ -z \"${GROK_AGENT:-}${GROK_HOOK_EVENT:-}\" ] || exit 0; exec \"$CLAUDE_PROJECT_DIR\"/bin/fm-question-call.sh answered"
+          }
+        ]
+      },
+      {
         "matcher": "Read",
         "hooks": [
           {

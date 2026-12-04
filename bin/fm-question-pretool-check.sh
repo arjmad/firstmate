@@ -28,6 +28,19 @@
 # (bin/fm-captain-hold.sh hold --ask --options) that re-offers it, so a refused
 # question is carried forward rather than silently dropped.
 #
+# Every allow in a genuine primary home - a present captain, an idle home, or
+# the FM_ALLOW_QUESTION_TOOL escape - first files each question of the picker
+# as a held captain call through bin/fm-question-call.sh open, so he can also
+# answer it on Launchpad and the first answer wins; that script's header owns
+# the filing and its PostToolUse half. A deny files nothing. The filing needs
+# the payload's tool_use_id and tool input, so --tool mode files nothing, and a
+# failed filing still allows silently. Claude runs every PreToolUse hook on the
+# picker and any one deny refuses it, so a call filed here for a picker another
+# hook refuses would wait on Launchpad for a question nobody asked. The one
+# other tracked hook that can refuse it, the forced digest read
+# (bin/fm-digest-read-check.sh check, read-only), is asked first, and a picker
+# it refuses files nothing.
+#
 # A link inside the picker cannot be clicked there. So in any genuine primary
 # home, idle or not and present captain or not, a blocking question whose tool
 # input holds an http(s) URL is refused first with a `[question-link]` reason
@@ -58,6 +71,8 @@ set -u
 TOOL=""
 TRANSCRIPT=""
 TOOL_INPUT=""
+TOOL_ID=""
+PAYLOAD=""
 TOOL_SET=0
 CLAUDE_MODE=0
 
@@ -121,6 +136,7 @@ if [ "$TOOL_SET" -eq 0 ]; then
   TOOL=$(printf '%s' "$PAYLOAD" | jq -r '(.tool_name // .toolName // empty)' 2>/dev/null) || exit 0
   TRANSCRIPT=$(printf '%s' "$PAYLOAD" | jq -r '(.transcript_path // empty)' 2>/dev/null) || TRANSCRIPT=
   TOOL_INPUT=$(printf '%s' "$PAYLOAD" | jq -c '(.tool_input // .toolInput // empty)' 2>/dev/null) || TOOL_INPUT=
+  TOOL_ID=$(printf '%s' "$PAYLOAD" | jq -r '(.tool_use_id // empty)' 2>/dev/null) || TOOL_ID=
 fi
 
 [ -n "$TOOL" ] || exit 0
@@ -129,10 +145,6 @@ SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && 
 # shellcheck source=bin/fm-question-lib.sh
 . "$SCRIPT_DIR/fm-question-lib.sh"
 fm_question_tool_blocks "$TOOL" || exit 0
-
-# Like FM_ALLOW_SUBAGENT, an environment variable set at launch, so no
-# in-session tool call can release the guard for the call that follows.
-[ "${FM_ALLOW_QUESTION_TOOL:-}" != "1" ] || exit 0
 
 FM_ROOT=${FM_ROOT_OVERRIDE:-$(CDPATH='' cd -- "$SCRIPT_DIR/.." 2>/dev/null && pwd -P)} || exit 0
 FM_HOME=${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}
@@ -145,6 +157,19 @@ CONFIG=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
 # shellcheck source=bin/fm-primary-scope-lib.sh
 . "$SCRIPT_DIR/fm-primary-scope-lib.sh"
 fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
+
+# Allow, after filing the picker's questions as held calls (header above).
+allow() {
+  if [ -n "$TOOL_ID" ] && [ -n "$TOOL_INPUT" ] && [ "$CLAUDE_MODE" -eq 1 ] \
+    && printf '%s' "$PAYLOAD" | FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-digest-read-check.sh" check --claude >/dev/null 2>&1; then
+    printf '%s' "$TOOL_INPUT" | FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-question-call.sh" open "$TOOL_ID" >/dev/null 2>&1 || true
+  fi
+  exit 0
+}
+
+# Like FM_ALLOW_SUBAGENT, an environment variable set at launch, so no
+# in-session tool call can release the guard for the call that follows.
+[ "${FM_ALLOW_QUESTION_TOOL:-}" != "1" ] || allow
 
 json_escape() {
   printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\n' ' '
@@ -166,7 +191,7 @@ fi
 
 # shellcheck source=bin/fm-supervision-lib.sh
 . "$SCRIPT_DIR/fm-supervision-lib.sh"
-fm_supervision_needed "$STATE" || exit 0
+fm_supervision_needed "$STATE" || allow
 
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
@@ -179,7 +204,7 @@ if [ "$CLAUDE_MODE" -ne 1 ]; then
 elif ! fm_question_keepable "$STATE" "$CONFIG" "$TRANSCRIPT"; then
   WHY="nothing can keep supervision running while it waits: $FM_QUESTION_UNKEEPABLE"
 elif fm_question_captain_present "$STATE" "$SCRIPT_DIR"; then
-  exit 0
+  allow
 elif [ -n "$FM_QUESTION_CAPTAIN_AGE" ]; then
   WHY="the captain's last message or answer in this session was $(((FM_QUESTION_CAPTAIN_AGE + 59) / 60)) minutes ago, outside the $(( $(fm_question_present_window) / 60 ))-minute presence window"
 else
