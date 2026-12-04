@@ -2451,8 +2451,9 @@ test_secondmate_merge_line_carries_the_task_corrs() {
 # A secondmate often works a row the main home handed it under a ship of its
 # own, naming that row on the ship's `Covers:` line. The merged line names the
 # rows the ship carried, so the main home can close the forwarding rows it
-# left for them; the ship's own id and a token that is not a row id are not
-# carried.
+# left for them; the ship's own id, prose after a sentence end, and a
+# `Covers:` line outside the row's indented body (a loose note, a row in
+# another format) are not carried.
 test_secondmate_merge_line_names_the_rows_the_ship_covers() {
   local case_dir replies url
   url=https://github.com/example/repo/pull/66
@@ -2467,6 +2468,9 @@ test_secondmate_merge_line_names_the_rows_the_ship_covers() {
   Covers: noticed-handed-b
 
   Owner: fleet
+Covers: noticed-loose-note
+* [ ] legacy-row - a row in another format
+  Covers: noticed-legacy-row
 
 ## Queued
 

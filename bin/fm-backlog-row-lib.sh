@@ -239,21 +239,22 @@ fm_backlog_row_covers_of_body() {
 # <id> in that file names on its `Covers:` lines, as
 # fm_backlog_row_covers_of_body reads them, without <id> itself; prints nothing
 # for a row that is absent or names none. Like fm_backlog_forwarding_row it
-# reads the file itself.
+# reads the file itself. Only the row's body counts: its blank lines and lines
+# indented two or more spaces, as tasks-axi reads a body, up to the first other
+# line, so a note or another row after it lends it no `Covers:` line.
 fm_backlog_row_covers() {
   local body
   [ -f "${1:-}" ] && [ -n "${2:-}" ] || return 0
   body=$(awk -v key="$2" '
-    /^##[[:space:]]/ { if (capturing) exit; next }
+    capturing && /^[[:space:]]*$/ { print; next }
+    capturing && /^  / { print; next }
+    capturing { exit }
     /^- \[[ x]\] / {
-      if (capturing) exit
       id = $0
       sub(/^- \[[ x]\] +/, "", id)
       sub(/[ \t].*/, "", id)
       capturing = (id == key)
-      next
     }
-    capturing { print }
   ' "$1")
   fm_backlog_row_covers_of_body "$body" | grep -vxF -- "$2" || true
 }
