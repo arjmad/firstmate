@@ -92,6 +92,10 @@ test_a_picker_question_is_one_held_call() {
   open_picker "$home" toolu_filed2 "$input" >/dev/null 2>&1 || fail "the re-asked picker must be allowed"
   [ "$(row_of "$home" toolu_filed2)" = "$row" ] || fail "a re-asked open question must reuse its call"
   [ "$(grep -c '^- \[ \] helm-q-' "$home/data/backlog.md")" -eq 1 ] || fail "a re-ask must not file a second row"
+  # After an Escape cancel, main finds the open call by the question it asked.
+  [ "$(in_home "$home" "$CALL" find "Ship the calls mirror today?")" = "$row" ] \
+    || fail "find must print the open call the question was filed as"
+  in_home "$home" "$CALL" find "Never asked?" >/dev/null 2>&1 && fail "find must fail for a question with no open call"
 
   # A re-ask under another header is still that call, with its first title.
   open_picker "$home" toolu_filed3 "$(printf '%s' "$input" | jq -c '.questions[0].header = "Release"')" >/dev/null 2>&1 \
@@ -194,6 +198,16 @@ test_answering_on_launchpad_wins_over_the_open_picker() {
   [ "$(row_of "$home" toolu_again)" = "$first-2" ] \
     || fail "a re-asked answered question must get its own call $first-2, got '$(row_of "$home" toolu_again)'"
   [ "$(field "$(show_row "$home" "$first-2")" state)" = queued ] || fail "the new call must be open"
+  # A call taken off his list another way is no earlier answer: the picker's
+  # answer is reported as not recorded, never as refused by a first answer.
+  input=$(picker_input "Pick the unheld day?")
+  open_picker "$home" toolu_unheld "$input" >/dev/null 2>&1 || fail "picker must be allowed"
+  row=$(row_of "$home" toolu_unheld)
+  in_home "$home" "$ROOT/bin/fm-tasks-axi.sh" unhold "$row" >/dev/null 2>&1 || fail "fixture: could not unhold $row"
+  ctx=$(answer_picker "$home" toolu_unheld "$input" Wait | jq -r '.hookSpecificOutput.additionalContext')
+  assert_contains "$ctx" "could not be recorded on held call $row" "an unheld call must be reported as not recorded"
+  assert_not_contains "$ctx" "first" "an unheld call must not be reported as answered elsewhere"
+
   pass "a Launchpad answer closes the picker's call first, and the picker's later answer is refused with the first one named"
 }
 

@@ -19,6 +19,7 @@
 # Usage:
 #   fm-question-call.sh open <tool-use-id>    (the picker's tool input JSON on stdin)
 #   fm-question-call.sh answered              (Claude's PostToolUse payload on stdin)
+#   fm-question-call.sh find <question>        (the open call a question was filed as)
 #
 # `open` is run by bin/fm-question-pretool-check.sh when it ALLOWS a blocking
 # question tool in a genuine primary home, never on a deny, so a refused
@@ -39,7 +40,7 @@
 #     `|`, none the reserved `later` or `reconcile`, and no two equal ignoring
 #     case. A question that does not fit (multi-select, four options) is held
 #     with its ask alone, its options listed in the reason.
-# It records which row each question went to in
+# As each hold is tried, it appends which row the question went to in
 # `state/question-calls/<tool-use-id>` (`<question index>\t<row id>`, or `-`
 # when the hold failed), which `answered` reads; records older than 30 days
 # are pruned. It prints nothing and always exits 0: a failed hold leaves the
@@ -59,13 +60,20 @@
 #     from: that answer stands and the picker's was refused;
 #   - a question that was never filed, or that the picker left unanswered.
 # It is silent when `open` recorded nothing for the tool use, and outside a
-# genuine primary home. It always exits 0.
+# genuine primary home. It always exits 0. Only a row whose state is done counts
+# as answered elsewhere; any other refusal is reported as not recorded.
+#
+# `find` prints the open call a question was filed as, given the question's
+# text as the picker asked it, and exits 1 when none is open. A picker
+# cancelled with Escape runs no hook, so this is how main records an answer he
+# then gives in chat on that call.
 set -u
 
 usage() {
   cat <<'EOF'
 Usage: fm-question-call.sh open <tool-use-id>   (picker tool input JSON on stdin)
        fm-question-call.sh answered             (PostToolUse payload on stdin)
+       fm-question-call.sh find <question>      (prints the open call it was filed as)
 
 Files each question of an allowed helm picker as one held captain call, and
 records the picker's answer on that call through fm-captain-hold.sh's keyed
@@ -138,7 +146,7 @@ row_for() {  # <question-text>
 }
 
 command_open() {
-  local tool_id=${1:-} input plan record tmp line i text title ask reason options recommend id row found
+  local tool_id=${1:-} input plan record line i text title ask reason options recommend id row found
   local -a args
   tool_use_id_valid "$tool_id" || exit 0
   input=$(cat 2>/dev/null || true)
@@ -174,7 +182,9 @@ command_open() {
   mkdir -p "$CALLS_DIR" 2>/dev/null || exit 0
   find "$CALLS_DIR" -type f -mtime +30 -exec rm -f {} + 2>/dev/null || true
   record="$CALLS_DIR/$tool_id"
-  tmp=$(mktemp "$CALLS_DIR/.$tool_id.XXXXXX" 2>/dev/null) || exit 0
+  # Each question's line lands as soon as its hold is tried, so a hook killed
+  # part way still leaves the calls it filed findable by `answered`.
+  : > "$record" 2>/dev/null || exit 0
   while IFS= read -r line; do
     i=$(printf '%s' "$line" | jq -r '.i')
     text=$(printf '%s' "$line" | jq -r '.text')
@@ -194,22 +204,25 @@ command_open() {
         id=$row
       fi
     fi
-    printf '%s\t%s\n' "$i" "$id" >> "$tmp"
+    printf '%s\t%s\n' "$i" "$id" >> "$record"
   done <<< "$plan"
-  mv -f "$tmp" "$record" 2>/dev/null || rm -f "$tmp" 2>/dev/null
   exit 0
 }
 
-# The newest answer a closed call records and where it came from, as
-# "<source>\t<answer>", read from its resolution record; the newest record
-# leads the body.
+# The newest answer a closed call records and where it came from, as two
+# lines, <source> then <answer>, either empty, read from its resolution
+# record; the newest record leads the body.
 recorded_answer() {  # <row>
   "$SCRIPT_DIR/fm-tasks-axi.sh" show "$1" --full 2>/dev/null \
     | sed -n 's/^  body: //p' | head -n 1 | jq -r '
         (if type == "string" then . else "" end) as $b
         | ([$b | scan("Captain answered this call through ([^\n]*)\\.")] | first // [""])[0] as $src
         | ([$b | scan("(?:^|\n)Answer: ([^\n]*)")] | first // [""])[0] as $ans
-        | "\($src)\t\($ans)"' 2>/dev/null
+        | "\($src)\n\($ans)"' 2>/dev/null
+}
+
+row_closed() {  # <row>
+  [ "$("$SCRIPT_DIR/fm-tasks-axi.sh" show "$1" --full 2>/dev/null | sed -n 's/^  state: //p' | head -n 1)" = "done" ]
 }
 
 command_answered() {
@@ -252,8 +265,8 @@ command_answered() {
     # Closed already, or by an answer that won the row's lock after the
     # intake's first read: either way an earlier answer stands.
     if printf '%s\n' "$out" | grep -qF "skipped: $row (already closed)" \
-      || { rc=0; "$HOLD" open "$row" >/dev/null 2>&1 || rc=$?; [ "$rc" -eq 1 ]; }; then
-      IFS="$(printf '\t')" read -r source said <<< "$(recorded_answer "$row")"
+      || row_closed "$row"; then
+      { IFS= read -r source; IFS= read -r said; } <<< "$(recorded_answer "$row")"
       [ -n "$source" ] || source='another place'
       if [ -n "$said" ] && [ "$(printf '%s' "$said" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]')" ]; then
         notes="$notes Held call $row was already answered \"$said\" through $source, the same as the picker; nothing more to record."
@@ -272,8 +285,21 @@ command_answered() {
   exit 0
 }
 
+# Prints the open call a question was filed as, so an answer given in chat
+# after an Escape cancel can be recorded on it; fails when there is none.
+command_find() {  # <question text as asked>
+  local text found
+  [ "$#" -eq 1 ] && [ -n "$1" ] || { usage >&2; exit 2; }
+  command -v jq >/dev/null 2>&1 || exit 1
+  text=$(jq -rn --arg q "$1" "$JQ_DEFS"'$q | clean') || exit 1
+  found=$(row_for "$text") || exit 1
+  [ "${found#*$'\t'}" = open ] || exit 1
+  printf '%s\n' "${found%%$'\t'*}"
+}
+
 case "${1:-}" in
   open) shift; command_open "$@" ;;
+  find) shift; command_find "$@" ;;
   answered) shift; [ "$#" -eq 0 ] || { usage >&2; exit 2; }; command_answered ;;
   -h|--help) usage; exit 0 ;;
   *) usage >&2; exit 2 ;;
