@@ -923,15 +923,20 @@ publish_result_unlock() {  # <source-id> <owner-meta-lock-or-empty>
   [ -z "$2" ] || fm_lock_release "$2"
 }
 
-# Take the source lock within the inbox lock wait. publish_result calls this
-# while it holds the owner's metadata lock, so a long source-lock holder (a
-# Lavish reply, a runner stop) never stalls that task's steers, spawn, or
-# teardown behind the publish.
-publish_result_source_lock_bounded() {  # <source-id>
+# Take the owner's metadata lock and then the source lock within the inbox
+# lock wait. The metadata lock is kept only when the source lock is free at
+# once; otherwise both are dropped and retried, so a long source-lock holder (a
+# Lavish reply, a runner stop) never keeps that task's steers, spawn, or
+# teardown waiting on the metadata lock behind the publish.
+publish_result_lock_owned() {  # <source-id> <owner-meta-lock>
   local wait=${FM_TASK_INBOX_LOCK_WAIT_SECS:-$FM_TASK_INBOX_LOCK_WAIT_DEFAULT} deadline
   case "$wait" in ''|*[!0-9]*) wait=$FM_TASK_INBOX_LOCK_WAIT_DEFAULT ;; esac
   deadline=$(( $(date +%s) + 10#$wait ))
-  until fm_procevent_source_lock_try_acquire "$1"; do
+  while :; do
+    if fm_lock_try_acquire "$2"; then
+      fm_procevent_source_lock_try_acquire "$1" && return 0
+      fm_lock_release "$2"
+    fi
     [ "$(date +%s)" -lt "$deadline" ] || return 1
     sleep 0.1
   done
@@ -959,11 +964,7 @@ publish_result() {  # <result-file>
   # publish.
   if [ -n "$owner_task" ]; then
     owner_lock=$(fm_meta_lock_path "$STATE/$owner_task.meta") || return 1
-    fm_task_inbox_lock_acquire "$owner_lock" || return 1
-    publish_result_source_lock_bounded "$id" || {
-      fm_lock_release "$owner_lock"
-      return 1
-    }
+    publish_result_lock_owned "$id" "$owner_lock" || return 1
   else
     fm_procevent_source_lock_acquire "$id" || return 1
   fi
