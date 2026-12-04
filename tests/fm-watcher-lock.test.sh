@@ -1998,6 +1998,66 @@ test_attached_arm_signal_is_recorded_in_cycle_ledger() {
   pass "attached arm signals record a classified lifecycle entry"
 }
 
+# Bash 5.2 runs a pending trap while it parses the next command substitution
+# of the same command (FM_TRAP_SUBST_CLOSE in bin/fm-wake-lib.sh). A cut shim
+# sends TERM from inside the first of the substitutions the attached arm's
+# ledger write expands in the arm's own process, which loses the signal every
+# time on bash 5.2 when the trap text cannot close that "$(". Bash 3.2, 4.4 and
+# 5.3 never lose it, so only a bash 5.2 run (the CI runner's) can fail.
+test_attached_arm_term_inside_a_command_substitution_still_stops_it() {
+  local dir state fakebin out armout i wpid armpid status real_cut
+  dir=$(make_case attached-arm-term-in-subst)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/watch.out"
+  armout="$dir/arm.out"
+  real_cut=$(command -v cut) || fail "fixture: no cut on PATH"
+  cat > "$fakebin/cut" <<SH
+#!/usr/bin/env bash
+# Fire once, and only from a pipeline inside the arm's own substitution.
+arm=\$(cat "$dir/arm.pid" 2>/dev/null)
+grandparent=\$(ps -o ppid= -p "\$PPID" 2>/dev/null | tr -d ' ')
+if [ -n "\$arm" ] && [ "\$grandparent" = "\$arm" ] \\
+  && mv "$dir/term-in-subst.armed" "$dir/term-in-subst.fired" 2>/dev/null; then
+  kill -TERM "\$arm"
+fi
+exec "$real_cut" "\$@"
+SH
+  chmod +x "$fakebin/cut"
+  PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_POLL=5 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" 2>&1 &
+  wpid=$!
+  i=0
+  while [ "$i" -lt 60 ]; do
+    [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" = "$wpid" ] && [ -e "$state/.last-watcher-beat" ] && break
+    sleep 0.1
+    i=$((i + 1))
+  done
+  [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" = "$wpid" ] || fail "seed watcher did not take the lock"
+  PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_ARM_ATTACH_POLL=0.1 FM_ARM_CONFIRM_TIMEOUT=1 \
+    FM_ARM_SUCCESSOR_CONFIRM_TIMEOUT=1 "$WATCH_ARM" > "$armout" 2>&1 &
+  armpid=$!
+  printf '%s\n' "$armpid" > "$dir/arm.pid"
+  i=0
+  while [ "$i" -lt 80 ]; do
+    grep -qF "watcher: attached pid=$wpid" "$armout" 2>/dev/null && break
+    sleep 0.1
+    i=$((i + 1))
+  done
+  grep -qF "watcher: attached pid=$wpid" "$armout" || fail "arm did not report attach before the cycle ended"
+  # The seed's exit ends the attached cycle, and the arm's ledger write for it
+  # is the first substitution whose pipeline the arm forks itself.
+  : > "$dir/term-in-subst.armed"
+  stop_seed_watcher "$wpid" "$out"
+  wait_for_exit "$armpid" 300
+  status=$?
+  [ -e "$dir/term-in-subst.fired" ] || fail "fixture: the TERM was never sent from inside the arm's substitution"
+  [ "$status" -eq 143 ] || fail "a TERM inside a command substitution must stop the attached arm through its TERM trap (status $status): $(cat "$armout")"
+  ! grep -qF 'unexpected EOF' "$armout" || fail "the attached arm's TERM trap failed to parse: $(cat "$armout")"
+  grep -q "arm_pid=$armpid.*exit_code=143.*signal=TERM.*reason=arm-interrupted" "$state/.watch-cycle-exits.log" \
+    || fail "the attached arm's TERM trap did not record its interruption: $(cat "$state/.watch-cycle-exits.log")"
+  pass "a TERM that lands inside an attached arm's command substitution still stops it through its trap"
+}
+
 test_arm_term_during_steal_waits_for_watcher_cleanup_trap() {
   local dir state fakebin armout armpid i dead pidfile real_ln status
   dir=$(make_case arm-term-mid-steal)
@@ -2913,6 +2973,7 @@ test_watcher_exits_on_state_teardown_during_startup
 test_arm_self_eviction_is_loud_without_successor
 test_arm_attaches_and_waits_for_live_fresh_watcher
 test_attached_arm_signal_is_recorded_in_cycle_ledger
+test_attached_arm_term_inside_a_command_substitution_still_stops_it
 test_arm_starts_and_self_heals
 test_arm_hup_cleans_child_and_temp_output
 test_arm_term_during_steal_waits_for_watcher_cleanup_trap

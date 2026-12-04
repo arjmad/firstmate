@@ -4,7 +4,8 @@
 # The host queues check: supervision-handoff:<token> and starts this detached
 # child before returning its close. Only main's sequence-bound wake-drain ack
 # removes .supervision-handoff-pending. Until then this owner replaces each
-# closed one-shot arm and retries a record-backed watcher doorbell every 300s
+# closed one-shot arm, including one that delivered a real wake before this
+# owner saw its watcher healthy, and retries a record-backed watcher doorbell every 300s
 # (FM_SUPERVISION_HANDOFF_RETRY_SECONDS). A retry never consumes queued work.
 # .supervision-handoff-owner records this process's pid and identity. The next
 # host stops it before taking over the arm recorded in .supervision-host-left.
@@ -84,7 +85,9 @@ cleanup() {
   [ "$(cut -f1 "$OWNER" 2>/dev/null)" != "$$" ] || rm -f "$OWNER"
 }
 trap cleanup EXIT
-trap 'exit 0' TERM INT
+# FM_TRAP_SUBST_CLOSE (bin/fm-wake-lib.sh) keeps bash 5.2 from losing a stop.
+# shellcheck disable=SC2064 # Expanded at install on purpose: the text is fixed.
+trap "exit 0$FM_TRAP_SUBST_CLOSE" TERM INT
 
 session_owned() {
   [ "$(cat "$STATE/.lock" 2>/dev/null)" = "$SESSION" ] \
@@ -111,6 +114,10 @@ retry_delivery() {
 }
 
 NEXT_RETRY=$((SECONDS + RETRY))
+# Arms in a row that delivered a wake before their watcher was seen healthy.
+# A few are a real wake racing the readiness poll; an arm that does so every
+# time would restart without end, so that run fails as any failed start does.
+EARLY_CLOSES=0
 while session_owned && [ -e "$CONFIG/supervision-handoff-ack" ] && [ ! -e "$STATE/.afk" ]; do
   OUT=$(mktemp "$STATE/.supervision-handoff-arm.XXXXXX") || exit 1
   # The arm must survive both this owner and the original hook's process group.
@@ -120,21 +127,46 @@ while session_owned && [ -e "$CONFIG/supervision-handoff-ack" ] && [ ! -e "$STAT
   ARM_RECORDED=0
   set +m
   deadline=$((SECONDS + ${FM_SUPERVISION_HOST_READY_TIMEOUT:-25}))
+  closed_unseen=0
   while ! fm_watcher_healthy "$STATE" "$SCRIPT_DIR/fm-watch.sh" "$GRACE" "$FM_HOME" \
     || ! grep -Eq '^watcher: (started|attached) pid=[0-9]+' "$OUT"; do
-    if ! fm_pid_alive "$ARM" || [ "$SECONDS" -ge "$deadline" ]; then
+    if ! fm_pid_alive "$ARM"; then
+      # A watcher can close on a real wake before this poll sees it healthy,
+      # even before the arm confirms it. A plain arm exits 0 only once it
+      # delivered a wake, which it queued for main exactly as a later close
+      # does, so it is replaced the same way; any other exit is a failure.
+      rc=0
+      wait "$ARM" 2>/dev/null || rc=$?
+      if [ "$rc" -eq 0 ] && [ "$EARLY_CLOSES" -lt 3 ]; then
+        closed_unseen=1
+        break
+      fi
+      ARM=
+      exit 1
+    fi
+    if [ "$SECONDS" -ge "$deadline" ]; then
       kill -TERM "$ARM" 2>/dev/null || true
       wait "$ARM" 2>/dev/null || true
       exit 1
     fi
     sleep 0.2
   done
+  if [ "$closed_unseen" -eq 1 ]; then
+    EARLY_CLOSES=$((EARLY_CLOSES + 1))
+    [ "$(cat "$PENDING" 2>/dev/null)" = "$TOKEN" ] || exit 0
+    PREDECESSOR=$ARM
+    ARM=
+    rm -f "$OUT"
+    OUT=
+    continue
+  fi
   identity=$(fm_pid_identity "$ARM") || exit 1
   tmp=$(mktemp "$LEFT.XXXXXX") || exit 1
   printf '%s\t%s\n' "$ARM" "$identity" > "$tmp" && mv -f "$tmp" "$LEFT" || exit 1
   [ -f "$LEFT" ] && [ ! -L "$LEFT" ] \
     && [ "$(cat "$LEFT")" = "$ARM"$'\t'"$identity" ] || exit 1
   ARM_RECORDED=1
+  EARLY_CLOSES=0
   if [ "$READY_PRINTED" -eq 0 ]; then
     grep -E -m1 '^watcher: (started|attached) pid=[0-9]+' "$OUT"
     READY_PRINTED=1

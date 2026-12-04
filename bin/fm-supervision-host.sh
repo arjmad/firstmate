@@ -1120,7 +1120,7 @@ health_record() {  # <engine-error 0|1> <reports>
 # when the turn failed on the engine itself. Runs in the host's own shell,
 # never a subshell, because it advances the host's grant and turn state.
 handle_wake() {  # <reason-lines>
-  local reason=$1 first scope status corrupted rows tasks unscoped rc turn readback
+  local reason=$1 first scope status corrupted rows tasks unscoped rc rewait turn readback
   local receipts usage result errors unacked mirror
   LAST_TURN=
   ENGINE_ERROR=0
@@ -1257,6 +1257,14 @@ handle_wake() {  # <reason-lines>
     wait "$ENGINE_SUBSHELL"
     rc=$?
   done
+  # The turn can exit as the signal lands, which leaves no live child to wait
+  # on; bash keeps its status, so one more wait reads the turn's own. A bash
+  # that kept none answers 127, and the first status stands.
+  if [ "$rc" -gt 128 ]; then
+    wait "$ENGINE_SUBSHELL"
+    rewait=$?
+    [ "$rewait" -eq 127 ] || rc=$rewait
+  fi
   ENGINE_SUBSHELL=
   ENGINE_RUNNING=0
   release_branch_leases
@@ -1337,18 +1345,12 @@ if ! host_still_owner; then
   stand_down "this session does not own supervision"
 fi
 trap cleanup EXIT
-# Bash 5.2 can run a pending trap while it parses a command substitution and
-# then parses the trap's text as the body of that open "$(": a plain "exit N"
-# fails with "unexpected EOF while looking for matching `)'" and the signal is
-# lost. The second line closes that "$(" for bash 5.2; every other parse runs
-# the exit on the first line and never reads the second.
-# The text sits in a variable because ShellCheck parses a literal trap's text.
-TRAP_SUBST_CLOSE=$'\n)'
+# FM_TRAP_SUBST_CLOSE (bin/fm-wake-lib.sh) keeps bash 5.2 from losing a stop.
 # shellcheck disable=SC2064 # Expanded at install on purpose: the text is fixed.
 {
-  trap "exit 129$TRAP_SUBST_CLOSE" HUP
-  trap "exit 143$TRAP_SUBST_CLOSE" TERM
-  trap "exit 130$TRAP_SUBST_CLOSE" INT
+  trap "exit 129$FM_TRAP_SUBST_CLOSE" HUP
+  trap "exit 143$FM_TRAP_SUBST_CLOSE" TERM
+  trap "exit 130$FM_TRAP_SUBST_CLOSE" INT
 }
 activate || { echo "supervision-host stood down: the host record could not be written"; exit 0; }
 log_line "start	gen=$GEN	primary=$PRIMARY"
