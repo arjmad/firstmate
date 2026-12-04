@@ -1120,7 +1120,7 @@ health_record() {  # <engine-error 0|1> <reports>
 # when the turn failed on the engine itself. Runs in the host's own shell,
 # never a subshell, because it advances the host's grant and turn state.
 handle_wake() {  # <reason-lines>
-  local reason=$1 first scope status corrupted rows tasks unscoped rc turn readback
+  local reason=$1 first scope status corrupted rows tasks unscoped rc rewait turn readback
   local receipts usage result errors unacked mirror
   LAST_TURN=
   ENGINE_ERROR=0
@@ -1258,10 +1258,12 @@ handle_wake() {  # <reason-lines>
     rc=$?
   done
   # The turn can exit as the signal lands, which leaves no live child to wait
-  # on; bash keeps its status, so one more wait reads the turn's own.
+  # on; bash keeps its status, so one more wait reads the turn's own. A bash
+  # that kept none answers 127, and the first status stands.
   if [ "$rc" -gt 128 ]; then
     wait "$ENGINE_SUBSHELL"
-    rc=$?
+    rewait=$?
+    [ "$rewait" -eq 127 ] || rc=$rewait
   fi
   ENGINE_SUBSHELL=
   ENGINE_RUNNING=0

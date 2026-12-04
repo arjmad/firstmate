@@ -85,7 +85,9 @@ cleanup() {
   [ "$(cut -f1 "$OWNER" 2>/dev/null)" != "$$" ] || rm -f "$OWNER"
 }
 trap cleanup EXIT
-trap 'exit 0' TERM INT
+# FM_TRAP_SUBST_CLOSE (bin/fm-wake-lib.sh) keeps bash 5.2 from losing a stop.
+# shellcheck disable=SC2064 # Expanded at install on purpose: the text is fixed.
+trap "exit 0$FM_TRAP_SUBST_CLOSE" TERM INT
 
 session_owned() {
   [ "$(cat "$STATE/.lock" 2>/dev/null)" = "$SESSION" ] \
@@ -112,6 +114,10 @@ retry_delivery() {
 }
 
 NEXT_RETRY=$((SECONDS + RETRY))
+# Arms in a row that delivered a wake before their watcher was seen healthy.
+# A few are a real wake racing the readiness poll; an arm that does so every
+# time would restart without end, so that run fails as any failed start does.
+EARLY_CLOSES=0
 while session_owned && [ -e "$CONFIG/supervision-handoff-ack" ] && [ ! -e "$STATE/.afk" ]; do
   OUT=$(mktemp "$STATE/.supervision-handoff-arm.XXXXXX") || exit 1
   # The arm must survive both this owner and the original hook's process group.
@@ -131,7 +137,7 @@ while session_owned && [ -e "$CONFIG/supervision-handoff-ack" ] && [ ! -e "$STAT
       # does, so it is replaced the same way; any other exit is a failure.
       rc=0
       wait "$ARM" 2>/dev/null || rc=$?
-      if [ "$rc" -eq 0 ]; then
+      if [ "$rc" -eq 0 ] && [ "$EARLY_CLOSES" -lt 3 ]; then
         closed_unseen=1
         break
       fi
@@ -146,6 +152,8 @@ while session_owned && [ -e "$CONFIG/supervision-handoff-ack" ] && [ ! -e "$STAT
     sleep 0.2
   done
   if [ "$closed_unseen" -eq 1 ]; then
+    EARLY_CLOSES=$((EARLY_CLOSES + 1))
+    [ "$(cat "$PENDING" 2>/dev/null)" = "$TOKEN" ] || exit 0
     PREDECESSOR=$ARM
     ARM=
     rm -f "$OUT"
@@ -158,6 +166,7 @@ while session_owned && [ -e "$CONFIG/supervision-handoff-ack" ] && [ ! -e "$STAT
   [ -f "$LEFT" ] && [ ! -L "$LEFT" ] \
     && [ "$(cat "$LEFT")" = "$ARM"$'\t'"$identity" ] || exit 1
   ARM_RECORDED=1
+  EARLY_CLOSES=0
   if [ "$READY_PRINTED" -eq 0 ]; then
     grep -E -m1 '^watcher: (started|attached) pid=[0-9]+' "$OUT"
     READY_PRINTED=1
