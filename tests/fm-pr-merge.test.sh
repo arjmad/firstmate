@@ -2480,9 +2480,9 @@ EOF
   FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" \
     >"$case_dir/stdout" 2>"$case_dir/stderr" || fail "secondmate-merge-covers: merge failed"
 
-  assert_grep "done [key=merged-task-x1]: merged task-x1 $url covers=noticed-handed-a,noticed-handed-b" \
-    <(sed -E 's/ \[at=[0-9]+\]//' "$replies") \
-    "secondmate-merge-covers: the merged line did not name the rows the ship covers: $(cat "$replies")"
+  sed -E 's/ \[at=[0-9]+\]//' "$replies" \
+    | grep -qFx "done [key=merged-task-x1]: merged task-x1 $url covers=noticed-handed-a,noticed-handed-b" \
+    || fail "secondmate-merge-covers: the merged line did not name exactly the rows the ship covers: $(cat "$replies")"
   [ "$(grep -c 'key=merged-task-x1' "$replies")" -eq 1 ] \
     || fail "secondmate-merge-covers: one merge produced more than one upward merge line"
   pass "a secondmate's merged line names the rows its ship covers"
