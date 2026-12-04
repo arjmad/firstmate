@@ -77,8 +77,9 @@ row_now() { awk -F '\t' '$1 == 0 { print $2 }' "$(record)"; }
 show_row() { lab "$FM/bin/fm-tasks-axi.sh" show "$1" --full; }
 row_state() { show_row "$1" | sed -n 's/^  state: //p'; }
 row_done() { [ "$(row_state "$1")" = "done" ]; }
-# A reply line of the model's own, never the prompt echoed above it.
-said() { screen | grep -q "$1"; }
+# An extended pattern on the screen; a reply line opens with "● ", which the
+# prompt echoed above it never does.
+said() { screen | grep -Eq "$1"; }
 
 choose() {  # <screen> <option>
   local cursor target moves key
@@ -170,7 +171,7 @@ tmux -L "$SOCK" send-keys -t primary Enter
 sleep 1
 selector_open && tmux -L "$SOCK" send-keys -t primary Enter
 wait_until 60 no_record || fail "step 3: the PostToolUse hook never ran"$'\n'"$(diagnose)"
-wait_until 240 said '● \(FIRST=\|NONE\)' || fail "step 3: the turn never ended"$'\n'"$(diagnose)"
+wait_until 240 said '● (FIRST=|NONE)' || fail "step 3: the turn never ended"$'\n'"$(diagnose)"
 said '● FIRST=Large' || fail "Claude $CLAUDE_VERSION did not hand the hook's first-answer context to the model"$'\n'"$(diagnose)"
 show_row "$row" | grep -qF 'Answer: Large' || fail "step 3: the first answer did not stand"$'\n'"$(show_row "$row")"
 show_row "$row" | grep -qF 'through the helm picker' && fail "step 3: the refused picker answer was recorded"
