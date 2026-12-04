@@ -113,8 +113,9 @@ JQ_DEFS='
     (until(utf8bytelength <= ($n - 3); .[0:length - 1]) | sub(" $"; "")) + "..." end;
 '
 
-# Free row id for a question: its base id when absent or still an open captain
-# call, else the first free suffix. Fails when the backlog cannot be read.
+# Free row id for a question, as "<id>\t<absent|open>": its base id when
+# absent or still an open captain call, else the first free suffix. Fails when
+# the backlog cannot be read.
 row_for() {  # <question-text>
   local base hash id n=1 rc
   hash=$(sha256_text "$1") || return 1
@@ -125,7 +126,8 @@ row_for() {  # <question-text>
     rc=0
     "$HOLD" open "$id" --distinguish-absent >/dev/null 2>&1 || rc=$?
     case "$rc" in
-      0|3) printf '%s\n' "$id"; return 0 ;;
+      0) printf '%s\topen\n' "$id"; return 0 ;;
+      3) printf '%s\tabsent\n' "$id"; return 0 ;;
       1) n=$((n + 1)) ;;
       *) return 1 ;;
     esac
@@ -134,7 +136,7 @@ row_for() {  # <question-text>
 }
 
 command_open() {
-  local tool_id=${1:-} input plan record tmp line i text title ask reason options recommend id row
+  local tool_id=${1:-} input plan record tmp line i text title ask reason options recommend id row found
   local -a args
   tool_use_id_valid "$tool_id" || exit 0
   input=$(cat 2>/dev/null || true)
@@ -180,8 +182,11 @@ command_open() {
     options=$(printf '%s' "$line" | jq -r '.options')
     recommend=$(printf '%s' "$line" | jq -r '.recommend')
     id=-
-    if row=$(row_for "$text"); then
-      args=(hold "$row" --title "$title" --reason "$reason" --kind reversible --ask "$ask")
+    if found=$(row_for "$text"); then
+      row=${found%%$'\t'*}
+      args=(hold "$row" --reason "$reason" --kind reversible --ask "$ask")
+      # An open call keeps the title it was filed with: hold refuses a new one.
+      [ "${found#*$'\t'}" = open ] || args+=(--title "$title")
       [ -z "$options" ] || args+=(--options "$options" --recommend "$recommend")
       if "$HOLD" "${args[@]}" >/dev/null 2>&1; then
         id=$row
@@ -194,13 +199,14 @@ command_open() {
 }
 
 # The newest answer a closed call records and where it came from, as
-# "<source>\t<answer>", read from its resolution record.
+# "<source>\t<answer>", read from its resolution record; the newest record
+# leads the body.
 recorded_answer() {  # <row>
   "$SCRIPT_DIR/fm-tasks-axi.sh" show "$1" --full 2>/dev/null \
     | sed -n 's/^  body: //p' | head -n 1 | jq -r '
         (if type == "string" then . else "" end) as $b
-        | ([$b | scan("Captain answered this call through ([^\n]*)\\.")] | last // [""])[0] as $src
-        | ([$b | scan("(?:^|\n)Answer: ([^\n]*)")] | last // [""])[0] as $ans
+        | ([$b | scan("Captain answered this call through ([^\n]*)\\.")] | first // [""])[0] as $src
+        | ([$b | scan("(?:^|\n)Answer: ([^\n]*)")] | first // [""])[0] as $ans
         | "\($src)\t\($ans)"' 2>/dev/null
 }
 
@@ -236,7 +242,10 @@ command_answered() {
       closed="${closed:+$closed, }$row"
       continue
     fi
-    if printf '%s\n' "$out" | grep -qF "skipped: $row (already closed)"; then
+    # Closed already, or by an answer that won the row's lock after the
+    # intake's first read: either way an earlier answer stands.
+    if printf '%s\n' "$out" | grep -qF "skipped: $row (already closed)" \
+      || { rc=0; "$HOLD" open "$row" >/dev/null 2>&1 || rc=$?; [ "$rc" -eq 1 ]; }; then
       IFS="$(printf '\t')" read -r source said <<< "$(recorded_answer "$row")"
       [ -n "$source" ] || source='another place'
       if [ -n "$said" ] && [ "$(printf '%s' "$said" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]')" ]; then

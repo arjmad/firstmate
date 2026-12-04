@@ -92,6 +92,11 @@ test_a_picker_question_is_one_held_call() {
   open_picker "$home" toolu_filed2 "$input" >/dev/null 2>&1 || fail "the re-asked picker must be allowed"
   [ "$(row_of "$home" toolu_filed2)" = "$row" ] || fail "a re-asked open question must reuse its call"
   [ "$(grep -c '^- \[ \] helm-q-' "$home/data/backlog.md")" -eq 1 ] || fail "a re-ask must not file a second row"
+
+  # A re-ask under another header is still that call, with its first title.
+  open_picker "$home" toolu_filed3 "$(printf '%s' "$input" | jq -c '.questions[0].header = "Release"')" >/dev/null 2>&1 \
+    || fail "the re-asked picker must be allowed"
+  [ "$(row_of "$home" toolu_filed3)" = "$row" ] || fail "a re-ask under a new header must still be filed on its call"
   pass "an allowed picker files each question as one held call with the same options, and a re-ask reuses it"
 }
 
