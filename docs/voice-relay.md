@@ -331,7 +331,7 @@ On this end the record also carries `events`, the order of every non-audio event
 - The model stops speaking when you talk over it, and leaves nothing stale to play once you release the key.
 - A reply has ended when its audio has been quiet for `--reply-quiet-ms`, 900 by default, because the WebSocket sends no event that says so.
 - The model delegates for real work and not for a status question it can answer from the records.
-- `session.input_transcript.delta` carries `start_ms` and `session.delegation.created` carries `offset_ms`, both counted in milliseconds of input audio since `session.start`, because the relay ties each handover to the words under one talk key by that clock.
+- `session.input_transcript.delta` carries `start_ms` and `session.delegation.created` carries `offset_ms`, both counted in milliseconds of input audio since `session.start`, because the relay ties each handover to the words under one talk key by that clock, and queues nothing but asks for a repeat when either field is missing.
 - `session.commentary.append` on the delegation id makes the model say the note id.
 - `session.usage.updated` and `session.closed` carry `usage.seconds`.
 - The voice says a request is queued only after a real delegation, so what it said matches the queued notices.
