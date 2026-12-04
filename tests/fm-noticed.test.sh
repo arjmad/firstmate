@@ -337,6 +337,15 @@ test_a_refiled_idea_is_held_only_when_never_held() {
   out=$(noticed "$home" file idea fee-cache --title "Cache the fee table" --why "fewer API calls" --from t3)
   assert_equals "skipped: idea-fee-cache (answered earlier)" "$out" "a repaired idea was asked again once archived"
 
+  # A never-held idea already in flight is left to its work.
+  tasks "$home" add idea-running "Running idea" --kind idea --body "Idea 2026-10-26 by t1: Running idea" >/dev/null \
+    || fail "could not add the in-flight fixture"
+  tasks "$home" start idea-running >/dev/null || fail "could not start the in-flight fixture"
+  out=$(noticed "$home" file idea running --title "Running idea" --why "seen" --from t2) \
+    || fail "an in-flight idea could not take new evidence: $out"
+  assert_equals "matched: idea-running" "$out" "an in-flight idea was not matched as it is"
+  assert_contains "$(tasks "$home" show idea-running)" "held: no" "an in-flight idea was held mid-work"
+
   # Released by the captain: matched, and never held again.
   noticed "$home" file idea bundle-slow --title "Bundle slow movers" --why "frees cash" --from t1 >/dev/null \
     || fail "could not file the released fixture"
@@ -369,7 +378,7 @@ test_a_refiled_idea_is_held_only_when_never_held() {
   err=$(noticed "$home" file idea direct --title "Direct idea" --why "again" --from t3 2>&1 >/dev/null) || rc=$?
   rm -f "$home/fakebin/tasks-axi"
   expect_code 1 "$rc" "a filing that could not read a released idea did not fail"
-  assert_contains "$err" "idea-direct already exists" "the failure does not say the row already exists"
+  assert_contains "$err" "idea-direct was already there" "the failure does not say the row was already there"
   assert_contains "$(tasks "$home" show idea-direct)" "held: no" "a released idea the first read missed was held again"
 
   # A deferral whose date passed reads unheld but is still his call: left as it is.

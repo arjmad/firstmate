@@ -89,10 +89,10 @@
 #          Monday sweep reads it from `list idea`; it refuses --call. A held
 #          row whose hold fails right after this filing added it is removed
 #          again (exit 1), so no unheld row is left to dispatch, and a row the
-#          first read missed but the add finds is held only when no hold or
-#          answer ever landed on it, else exit 1. An open idea
-#          filed again is held only when its record shows no hold or answer
-#          ever landed; one the captain answered stays as he left it, and one
+#          first read missed but the add finds is left as it is (exit 1). An open idea
+#          filed again is held only while queued with a record that shows no
+#          hold or answer ever landed; one the captain answered stays as he
+#          left it, and one
 #          held once with no recorded answer exits 1 unheld, because a failed
 #          hold cannot be told from a release there. --now
 #          marks a noticed item urgent or doing harm (money, customers,
@@ -124,7 +124,8 @@
 #          line plus ` (the <Label> line in <task-id>/<file>)`, or, when `file`
 #          failed (its reason on stderr), `unfiled: <Label>: <line>
 #          (<task-id>/<file>)`, which names an idea row `file` added but could
-#          neither hold nor remove again.
+#          neither hold nor remove again, or one held once with no recorded
+#          answer, which waits for the captain.
 #          Prints nothing when the task left neither. Exit 1 when a line was
 #          left unfiled, else 0.
 # list     The open items of one kind, or both, held or not, with the date
@@ -662,11 +663,13 @@ cmd_file() {
           || { echo "fm-noticed: $id is held but its hold was not noted in its body" >&2; exit 1; }
         list_noticed "$id" "$(shown_field "$show" title)" "$now"
       elif [ "$kind" = idea ]; then
-        # Every idea is held; one no hold ever landed on (an older failed
-        # hold) is held now, and one the captain may have released never is.
+        # Every idea is held; a queued one no hold ever landed on (an older
+        # failed hold) is held now, and one the captain may have released
+        # never is. One already in flight is left to its work.
         show=$("$TASKS" show "$id" --full) || { echo "fm-noticed: could not read $id back" >&2; exit 1; }
         case "$(hold_record "$show")" in
           never)
+            [ "$(shown_field "$show" state)" = queued ] || { printf 'matched: %s\n' "$id"; return 0; }
             "$HOLD" hold "$id" --kind reversible --reason "$(hold_reason "$kind" "$title" "$why" "$from")" >/dev/null \
               || { echo "fm-noticed: $id is open but could not be held; hold it with bin/fm-captain-hold.sh before anything dispatches" >&2; exit 1; }
             grep -Fxq -- "$id" "$FILED" 2>/dev/null || printf '%s\n' "$id" >> "$FILED"
@@ -750,12 +753,14 @@ Routine: firstmate fixes or drops this on its own." >/dev/null \
   local added
   added=$("$TASKS" add "$id" "$title" --kind "$kind" ${repo:+--repo "$repo"} --body "$body" --json) \
     || { echo "fm-noticed: could not add $id" >&2; exit 1; }
-  # A row the read above missed may be one the captain answered: hold only a
-  # row this add created, or one no hold or answer ever landed on.
+  # A row the read above missed may be one the captain answered, so a row the
+  # add found is never held; an add result that cannot be read holds only a
+  # queued row no hold or answer ever landed on.
   added=$(printf '%s' "$added" | jq -r --arg id "$id" \
     'if .task.id != $id then "" elif .already == true then "already" else "created" end' 2>/dev/null) || added=
-  [ "$added" = created ] || { show=$("$TASKS" show "$id" --full 2>/dev/null) && [ "$(hold_record "$show")" = never ]; } \
-    || { echo "fm-noticed: $id already exists but could not be read; file it again" >&2; exit 1; }
+  [ "$added" = created ] || { [ -z "$added" ] && show=$("$TASKS" show "$id" --full 2>/dev/null) \
+    && [ "$(shown_field "$show" state)" = queued ] && [ "$(hold_record "$show")" = never ]; } \
+    || { echo "fm-noticed: $id was already there, though the first read missed it, so nothing was held or attached; file it again" >&2; exit 1; }
   if ! "$HOLD" hold "$id" --kind reversible --reason "$(hold_reason "$kind" "$title" "$why" "$from" "$call")" >/dev/null; then
     if [ "$added" = created ]; then
       take_back "$id"
@@ -781,7 +786,7 @@ short_title() {  # <text>
 }
 
 cmd_collect() {
-  local id=${1:-} scout=${2:-} file label line kind slug rel outcome rc=0 files
+  local id=${1:-} scout=${2:-} file label line kind slug rel outcome rc=0 files record
   [ $# -eq 1 ] || { [ $# -eq 2 ] && [ "$scout" = --scout ]; } || refuse "collect takes one task id and an optional --scout"
   [[ $id =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || refuse "bad task id $id"
   slug=left-by-$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')
@@ -800,7 +805,14 @@ cmd_collect() {
         if outcome=$("$SCRIPT_DIR/fm-noticed.sh" file "$kind" "$slug" --title "$(short_title "$line")" --why "$line" \
           --from "$id" --evidence "data/$rel"); then
           printf '%s (the %s line in %s)\n' "$(printf '%s\n' "$outcome" | head -1)" "$label" "$rel"
-        elif [ "$kind" = idea ] && [ "$(hold_record "$("$TASKS" show "$kind-$slug" --full 2>/dev/null)")" = never ]; then
+        elif [ "$kind" = idea ] && record=$(hold_record "$("$TASKS" show "$kind-$slug" --full 2>/dev/null)") \
+          && [ "$record" = unclear ]; then
+          # Held once and unheld with no recorded answer: filing it again
+          # fails the same way, so it waits for his word.
+          printf 'unfiled: %s: %s (%s; %s is open and unheld, held once with no recorded answer: ask the captain before holding it)\n' \
+            "$label" "$line" "$rel" "$kind-$slug"
+          rc=1
+        elif [ "$kind" = idea ] && [ "$record" = never ]; then
           # Added, its hold failed, and file could not take it back: an
           # unheld idea is dispatchable work.
           printf 'unfiled: %s: %s (%s; %s was added but not held: hold it with bin/fm-captain-hold.sh before anything dispatches)\n' \
