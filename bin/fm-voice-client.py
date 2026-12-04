@@ -614,6 +614,9 @@ class Client:
         self.keys = None
         # A talk key already pressed, during the previous reply, for this turn.
         self.pre_pressed = False
+        # Set once q or the end of input is read anywhere, so the next talk-key
+        # wait ends the session even if more lines were typed behind it.
+        self.quit_typed = False
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -1245,6 +1248,8 @@ class Client:
         """Wait for the talk key in barge-in mode. False means the captain is done."""
         if not self._interactive():
             return True
+        if self.quit_typed:
+            return False
         if self.pre_pressed:
             self.pre_pressed = False
             return True
@@ -1293,7 +1298,7 @@ class Client:
                 except queue.Empty:
                     continue
                 if line is None or line.strip().lower() == "q":
-                    self.keys.put(line)
+                    self.quit_typed = True
                     return False
                 self.pre_pressed = True
                 return True
@@ -1369,10 +1374,10 @@ class Client:
         elif self._keyed():
             say("  listening. Enter to send.")
             line = self._key()
-            # q, or the end of input, sends what was said and then stops: it is
-            # put back so the next talk-key wait reads it and ends the session.
+            # q, or the end of input, sends what was said and then stops the
+            # session at the next talk-key wait.
             if line is None or line.strip().lower() == "q":
-                self.keys.put(line)
+                self.quit_typed = True
         else:
             say("  listening. Enter to send.")
             try:

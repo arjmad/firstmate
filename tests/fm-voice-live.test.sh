@@ -527,17 +527,30 @@ async def main():
     check("expense" not in queued[1], "the first request leaked: %r" % queued[1])
 
     # A delegation that lands while the key is still held, before its words are
-    # transcribed, still queues them, and not the next key press's words.
+    # transcribed, still queues them: not the earlier question no note took,
+    # which only gives context, nor words said after the model delegated, nor
+    # the next key press's words.
+    await key(7000)
+    hear("is the build green", 7100)
+    await session.talk_end()
     await key(8000)
     delegate("d3", 8900)
     await asyncio.sleep(0.2)
     hear("send the invoice", 8100)
+    hear(" and then wait", 9000)
     await session.talk_end()
     await key(9400)
     hear("and what about the tests", 9500)
-    await asyncio.sleep(0.6)
-    check(len(queued) == 3 and queued[2] == "send the invoice",
+    await asyncio.sleep(0.8)
+    check(queued[2:] == ["send the invoice\nEarlier in the call: is the build green"],
           "the held-key handover queued %r" % queued[2:])
+
+    # A delegation whose words never arrive queues nothing rather than a guess.
+    await session.talk_end()
+    await key(11000)
+    delegate("d4", 11500)
+    await asyncio.sleep(2.3)
+    check(len(queued) == 3, "a wordless handover queued %r" % queued[3:])
 
 
 asyncio.run(main())
