@@ -47,6 +47,11 @@ kind from FM_FAKE_SCRIPT, which lives on disk so it survives a reconnect:
   handover  hear FM_FAKE_REQUEST, say it is handing over, delegate to the client,
             and speak what the client's commentary says
 
+A later commentary on a delegation already answered, which is how the first
+mate's answer reaches the voice, is spoken when it lands, or refused as one
+failed command when FM_FAKE_REFUSE_LATE is set. Whether the live service speaks
+it is for the live check, not this stand-in, to show.
+
 Speech arriving while it is answering stops the answer, as GPT-Live yields when
 talked over. Between answers it streams all-zero audio chunks at real time, as
 the live service was measured to on 2026-12-04. One JSON line per session goes
@@ -200,12 +205,27 @@ class Connection:
             await self._emit({"type": "session.thinking.appended",
                               "client_event_id": event.get("event_id")})
         elif kind == "session.commentary.append":
+            if os.environ.get("FM_FAKE_REFUSE_LATE") and \
+                    event.get("delegation_id") not in self.waiting:
+                # A late commentary on a delegation already answered, refused
+                # as one failed command, as an error naming the command does.
+                await self._emit({"type": "error", "error": {
+                    "type": "invalid_request_error", "code": "invalid_value",
+                    "message": "the delegation is already complete",
+                    "client_event_id": event.get("event_id")}})
+                return
             self.record["commentary"].append(
                 {"delegation_id": event.get("delegation_id"),
                  "content": event.get("content")})
             waiter = self.waiting.pop(event.get("delegation_id"), None)
             if waiter is not None:
                 waiter.set_result(event.get("content"))
+            else:
+                # A commentary that arrives after the handover was answered is
+                # spoken when it lands, as the model would say news it is given.
+                self.speaking = asyncio.get_running_loop().create_task(
+                    self._say("The first mate says: " + event.get("content", ""),
+                              REPLY_SECONDS))
         elif kind == "session.input_audio.append":
             self._hear(base64.b64decode(event.get("audio") or ""))
         elif kind == "session.close":
@@ -1313,5 +1333,290 @@ if down.notices != ["model-error"] * 3:
     sys.exit("error reporting: notices were %r" % down.notices)
 PY
 pass "an error notice before session.started is logged once and the session goes on"
+
+# --- the first mate's answer, in the same call ---------------------------------------
+#
+# A spoken request is queued as an fm-inbox note with request id
+# voice:<delegation id>. When the first mate answers that note with
+# `fm-inbox.sh reply`, the relay finds the answer in `fm-inbox.sh receipts` and
+# passes it to the voice on the same delegation id, so it is said in the same
+# call. Waiting for it must not hold an idle session open or open a new one, and
+# the client's line is the record whether or not the voice said it. The inbox
+# here is the real bin/fm-inbox.sh in a scratch home; the first mate is this test.
+
+ANSWER="the sign-in test is fixed in alpha pull request seven"
+ANSWER_TWO="the retry is queued behind the storage decision"
+clip "$TMP_ROOT/ask.pcm" 1.2
+cat > "$TMP_ROOT/answer-case.py" <<'PY'
+import asyncio, importlib.util, json, os, pathlib, subprocess, sys, time
+
+bindir, home, case, clip_path, answer, answer_two, deny = sys.argv[1:8]
+sys.path.insert(0, bindir)
+spec = importlib.util.spec_from_file_location(
+    "relay", str(pathlib.Path(bindir) / "fm-voice-relay.py"))
+relay = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(relay)
+import fm_voice_frame as frame
+import fm_voice_live as live
+import fm_voice_records as records
+
+live.HANDOVER_WAIT_S = 0.3
+PCM = open(clip_path, "rb").read()
+reads = [0]
+real_read = records.read_answers
+
+
+def counted(*args, **kwargs):
+    reads[0] += 1
+    return real_read(*args, **kwargs)
+
+
+records.read_answers = counted
+
+
+def check(cond, label):
+    if not cond:
+        sys.exit("answer %s: %s; notices %r" % (case, label, down.notices))
+
+
+class Down:
+    def __init__(self):
+        self.notices = []
+        self.audio = 0
+
+    def send(self, kind, payload=b""):
+        if kind == frame.AUDIO:
+            self.audio += len(payload)
+
+    def send_json(self, kind, obj):
+        if kind == frame.NOTICE:
+            self.notices.append(dict(obj, _at=time.monotonic()))
+
+    def arm_turn(self):
+        pass
+
+    def first_audio(self):
+        return None
+
+    def of(self, event):
+        return [n for n in self.notices if n["event"] == event]
+
+
+down = Down()
+
+
+async def until(cond, timeout, label):
+    deadline = time.monotonic() + timeout
+    while not cond():
+        check(time.monotonic() < deadline, "timed out waiting for " + label)
+        await asyncio.sleep(0.05)
+
+
+def reply(note_id, text):
+    subprocess.run([os.path.join(bindir, "fm-inbox.sh"), "reply", note_id, text],
+                   env=dict(os.environ, FM_HOME=home), stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, check=True)
+
+
+async def main():
+    idle = {"after-close": "1.5", "no-answer": "1.5"}.get(case, "30")
+    argv = ["--serve", "--home", home, "--idle-close", idle, "--answer-poll", "0.2",
+            "--reply-quiet-ms", "300"]
+    if case == "no-answer":
+        argv += ["--answer-wait", "2.5"]
+    options = relay.resolve_settings(relay.parse_args(argv))
+    session = relay.new_session(options, down)
+    await session.start()
+    state = {"session": session}
+
+    async def ask():
+        for kind in (frame.TALK_START, None, frame.TALK_END):
+            if kind is None:
+                for at in range(0, len(PCM), 3200):
+                    await relay.handle_uplink_frame(
+                        frame.AUDIO, PCM[at:at + 3200], state["session"], options, down)
+                    await asyncio.sleep(0.1)
+                continue
+            state["session"], _ = await relay.handle_uplink_frame(
+                kind, b"", state["session"], options, down)
+
+    await ask()
+    await until(lambda: down.of("queued"), 10, "the request to be queued")
+    first = down.of("queued")[0]
+    note = first["note_id"]
+    check(note, "the queued notice carried no note id")
+
+    if case == "in-call":
+        reply(note, answer)
+        await until(lambda: down.of("answered"), 10, "the answer")
+        told = down.of("answered")[0]
+        check(told["note_id"] == note and told["answer"] == answer,
+              "the answered notice was %r" % told)
+        check(told["in_call"] is True, "the answer was not passed to the open call")
+        heard = down.audio
+        await until(lambda: down.audio > heard, 5, "the voice to say the answer")
+    elif case == "after-close":
+        await until(lambda: session.ended.is_set(), 6, "the idle close")
+        check(down.of("idle-closed"), "no idle-closed notice")
+        held = down.of("idle-closed")[0]["_at"] - first["_at"]
+        check(held < 1.5 + 1.5, "a waiting answer held the idle session %.1fs" % held)
+        reply(note, answer)
+        await until(lambda: down.of("answered"), 10, "the answer")
+        told = down.of("answered")[0]
+        check(told["in_call"] is False and told["answer"] == answer,
+              "an answer after the close was %r" % told)
+        await asyncio.sleep(0.6)
+        check(state["session"] is session, "the answer opened a new session")
+    elif case == "no-answer":
+        await until(lambda: down.of("answer-wait-over"), 8, "the wait to end")
+        over = down.of("answer-wait-over")[0]
+        check(over["note_id"] == note, "the wait that ended was %r" % over)
+        check(session.ended.is_set(), "the idle session was held open by the wait")
+        polls = reads[0]
+        await asyncio.sleep(1.0)
+        check(reads[0] == polls, "receipts were still read after the wait ended")
+        check(not down.of("answered"), "an answer nobody gave was reported")
+    elif case == "two":
+        await until(lambda: "reply_end" in session.turn, 10, "the first reply to end")
+        await ask()
+        await until(lambda: len(down.of("queued")) == 2, 10, "the second request")
+        second = down.of("queued")[1]["note_id"]
+        check(second and second != note, "the second note was %r" % second)
+        reply(second, answer_two)
+        reply(note, answer + " for " + deny)
+        await until(lambda: len(down.of("answered")) == 2, 10, "both answers")
+        got = {n["note_id"]: n for n in down.of("answered")}
+        check(got[second]["answer"] == answer_two, "note two got %r" % got[second])
+        check(got[note]["answer"] == answer + " for " + deny,
+              "the screen lost a withheld answer: %r" % got[note])
+        check(all(n["in_call"] for n in got.values()), "an answer missed the call")
+        heard = down.audio
+        await until(lambda: down.audio > heard, 5, "the voice to say an answer")
+        await asyncio.sleep(1.0)
+    elif case == "refused":
+        reply(note, answer)
+        await until(lambda: down.of("answer-refused"), 10, "the refusal")
+        check(down.of("answered")[0]["answer"] == answer,
+              "the screen did not get the refused answer")
+        check(down.of("answer-refused")[0]["note_id"] == note,
+              "the refusal named %r" % down.of("answer-refused")[0])
+    await state["session"].close()
+    state["session"].watch.stop()
+
+
+asyncio.run(main())
+PY
+
+answer_case() {  # <case> [env...]
+  local case=$1 dir="$TMP_ROOT/answer-$1"
+  shift
+  seed_home "$dir/home"
+  : > "$dir/model-sessions.jsonl"
+  printf '0\n' > "$dir/turns"
+  env -i "${live_env[@]}" FM_FAKE_LOG="$dir/model-sessions.jsonl" \
+    FM_FAKE_STATE="$dir/turns" FM_FAKE_SCRIPT=handover FM_FAKE_REQUEST="$REQUEST" "$@" \
+    python3 "$TMP_ROOT/answer-case.py" "$ROOT/bin" "$dir/home" "$case" \
+    "$TMP_ROOT/ask.pcm" "$ANSWER" "$ANSWER_TWO" "$DENY_TOKEN" 2> "$dir/stderr" \
+    || fail "answer $case: $(cat "$dir/stderr")"
+}
+
+# What the model was sent and said, from the stand-in's one line per session.
+answer_sessions() {  # <case> <check...>
+  python3 - "$TMP_ROOT/answer-$1/model-sessions.jsonl" "$ANSWER" "$ANSWER_TWO" \
+    "$DENY_TOKEN" "$1" <<'PY'
+import json, sys
+path, answer, answer_two, deny, case = sys.argv[1:6]
+sessions = [json.loads(line) for line in open(path) if line.strip()]
+
+
+def check(cond, label):
+    if not cond:
+        sys.exit("answer %s: %s: %r" % (case, label, sessions))
+
+
+check(len(sessions) == 1, "expected one session, got %d" % len(sessions))
+said = " ".join(sessions[0]["said"])
+by_id = {}
+for c in sessions[0]["commentary"]:
+    by_id.setdefault(c["delegation_id"], []).append(c["content"])
+if case == "in-call":
+    check(list(by_id) == ["item_fake_1"], "commentary went to %r" % list(by_id))
+    queued, told = by_id["item_fake_1"]
+    check("not done" in queued and "while this call is open" in queued,
+          "the queued commentary does not say an answer may follow")
+    check(answer in told, "the answer did not reach the voice")
+    check("The first mate says" in said and answer in said, "the voice did not say it")
+elif case in ("after-close", "no-answer", "refused"):
+    check(len(sessions[0]["commentary"]) == 1,
+          "the voice was sent more than the queued line")
+    check(answer not in said, "the voice said an answer it was not given")
+elif case == "two":
+    check(len(by_id["item_fake_1"]) == 2 and len(by_id["item_fake_2"]) == 2,
+          "each delegation did not get its queued line and its answer")
+    check(answer_two in by_id["item_fake_2"][1], "the second answer went astray")
+    check(answer not in by_id["item_fake_2"][1], "the first answer went to note two")
+    check(deny not in by_id["item_fake_1"][1] and "screen" in by_id["item_fake_1"][1],
+          "a withheld answer was not replaced by a pointer to the screen")
+PY
+}
+
+answer_case in-call
+answer_sessions in-call || fail "answer in-call: what the model was sent"
+pass "an answer that comes while the call is open is said on the same delegation"
+
+answer_case after-close
+answer_sessions after-close || fail "answer after-close: what the model was sent"
+rows=$(wc -l < "$TMP_ROOT/answer-after-close/home/state/voice-live-usage.jsonl" | tr -d '[:space:]')
+[ "$rows" = 1 ] || fail "answer after-close: expected one billed session, found $rows"
+pass "an answer after the idle close goes to the client's screen and opens no session"
+
+answer_case no-answer
+answer_sessions no-answer || fail "answer no-answer: what the model was sent"
+pass "with no answer the idle close still happens and the wait ends at its bound"
+
+answer_case two
+answer_sessions two || fail "answer two: what the model was sent"
+pass "two requests in one call each get their own answer, and a denied answer stays off the voice"
+
+answer_case refused FM_FAKE_REFUSE_LATE=1
+answer_sessions refused || fail "answer refused: what the model was sent"
+pass "an answer the service refuses is still on the client's screen"
+
+# The client prints the answer as its record, and --wait-answers keeps a recorded
+# run open after its last turn until every queued request is answered.
+WAITC="$TMP_ROOT/answer-client"
+seed_home "$WAITC/home"
+mkdir -p "$WAITC/laptop-home"
+: > "$WAITC/model-sessions.jsonl"
+(
+  for _ in $(seq 1 300); do
+    note=$(find "$WAITC/home/state/inbox" -maxdepth 1 -name '*.note' 2>/dev/null | head -n 1)
+    if [ -n "$note" ]; then
+      FM_HOME="$WAITC/home" "$ROOT/bin/fm-inbox.sh" reply "$(basename "$note" .note)" \
+        "$ANSWER" >/dev/null </dev/null
+      exit 0
+    fi
+    sleep 0.1
+  done
+) &
+replier=$!
+set +e
+env -i "${live_env[@]}" FM_HOME="$WAITC/home" FM_FAKE_LOG="$WAITC/model-sessions.jsonl" \
+  FM_FAKE_SCRIPT=handover FM_FAKE_REQUEST="$REQUEST" \
+  python3 "$ROOT/bin/fm-voice-client.py" --local \
+    --relay "$ROOT/bin/fm-voice-relay.py" --relay-python python3 \
+    --relay-arg=--reply-quiet-ms=500 --relay-arg=--answer-poll=0.2 \
+    --in-file "$TMP_ROOT/ask.pcm" --out-file "$WAITC/reply.pcm" \
+    --runs 1 --wait-answers 20 > "$WAITC/runs.jsonl" 2> "$WAITC/session.log"
+code=$?
+set -e
+wait "$replier" || true
+[ "$code" = 0 ] || { cat "$WAITC/session.log" >&2; fail "answer client: the client exited $code"; }
+log=$(cat "$WAITC/session.log")
+assert_contains "$log" "the first mate answered" "the client should print the answer"
+assert_contains "$log" "$ANSWER" "the client's line should carry the answer"
+said=$(cat "$WAITC/model-sessions.jsonl")
+assert_contains "$said" "The first mate says: " "the voice should say the answer"
+pass "the client prints the first mate's answer and waits for it after the last turn"
 
 printf 'all GPT-Live voice cases passed\n'
