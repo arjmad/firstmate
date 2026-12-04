@@ -2170,6 +2170,8 @@ test_promoted_scout_relaunch_receives_the_current_delivery_contract() {
     esac
     assert_grep "$rule" "$launch" \
       "$mode: the replacement launch did not receive the current ship push and merge safety rule"
+    grep -A1 -F "$rule" "$launch" | grep -q 'needs companion <repo>: {the change it needs}' \
+      || fail "$mode: the replacement launch did not receive the ship repository-scope rule"
     assert_grep "git checkout -b fm/$id" "$launch" \
       "$mode: the replacement launch did not receive its promoted branch name"
     assert_grep 'Inventory this worktree' "$launch" \

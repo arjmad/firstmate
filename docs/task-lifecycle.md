@@ -40,6 +40,7 @@ Every ship delivers `direct-PR`, because this fleet retired the no-mistakes pipe
 Resolve the project's registered ship-branch prefix the same way, via `bin/fm-project-mode.sh --branch-prefix <project>`, and pass it explicitly to the brief, ship spawn, and scout promotion as `--branch-prefix` (default `fm/` needs no flag).
 When the work must start from and target a branch other than the project's default, such as a named feature or release branch, pass it to the ship or scout brief and spawn as `--base-branch <branch>`; any promotion reads it from task meta.
 When a ship must also change other registered projects, name each one to the brief and spawn as `--also <repo>`, so the same task gets a companion worktree of each and opens every companion PR itself (fork patch, `docs/fork-decisions.md` 2026-10-14); never dispatch a companion PR as a second task.
+A ship that finds mid-task it needs a repository its spawn did not declare reports `blocked: needs companion <repo>` instead of opening a PR there (`fm_ship_rule_one` in `bin/fm-dod-lib.sh` owns that rule), because `bin/fm-pr-check.sh --also` records only a declared companion and `--relaunch` cannot add one; re-dispatch the work as a fresh ship spawned with `--also <repo>`.
 An unregistered project or absent registry resolves to `direct-PR` with yolo off (fork patch, `docs/fork-decisions.md` 2026-11-16), and the registration gap goes to the captain.
 Record the resulting mode, `yolo` merge posture, and the one-line reason for any deviation in the backlog item note.
 
