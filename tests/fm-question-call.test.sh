@@ -135,7 +135,7 @@ test_answering_the_picker_resolves_the_held_call() {
   assert_contains "$(jq -r '.hookSpecificOutput.additionalContext' <<< "$out")" "closed their held calls ($row)" \
     "main must learn the picker's answer closed the call"
   show=$(show_row "$home" "$row")
-  [ "$(field "$show" state)" = done ] || fail "the picker's answer must close the held call: $show"
+  [ "$(field "$show" state)" = "done" ] || fail "the picker's answer must close the held call: $show"
   assert_contains "$show" "Captain answered this call through the helm picker." "the record must name the helm picker"
   assert_contains "$show" "Answer: Ship it" "the record must hold the picked label without its marker"
   [ ! -e "$home/state/question-calls/toolu_helm" ] || fail "the answered picker's record must be removed"
@@ -156,7 +156,7 @@ test_answering_on_launchpad_wins_over_the_open_picker() {
   row=$(row_of "$home" toolu_lp)
   first=$row
   launchpad_answers "$home" "$row" Wait >/dev/null || fail "Launchpad's answer must close the call"
-  [ "$(field "$(show_row "$home" "$row")" state)" = done ] || fail "the Launchpad answer must close the picker's record"
+  [ "$(field "$(show_row "$home" "$row")" state)" = "done" ] || fail "the Launchpad answer must close the picker's record"
 
   out=$(answer_picker "$home" toolu_lp "$input" "Ship it (Recommended)") || fail "the answered hook must exit 0"
   ctx=$(jq -r '.hookSpecificOutput.additionalContext' <<< "$out")

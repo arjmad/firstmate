@@ -104,6 +104,7 @@ in_scope() {
 
 # The jq definitions both subcommands share: one line of text with control
 # characters as blanks, and a label without its "(Recommended)" marker.
+# shellcheck disable=SC2016 # jq's own $n, never a shell expansion
 JQ_DEFS='
   def clean: tostring | explode | map(if . < 32 or . == 127 then 32 else . end) | implode
     | gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "");

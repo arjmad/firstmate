@@ -76,7 +76,7 @@ no_record() { [ -z "$(record)" ]; }
 row_now() { awk -F '\t' '$1 == 0 { print $2 }' "$(record)"; }
 show_row() { lab "$FM/bin/fm-tasks-axi.sh" show "$1" --full; }
 row_state() { show_row "$1" | sed -n 's/^  state: //p'; }
-row_done() { [ "$(row_state "$1")" = done ]; }
+row_done() { [ "$(row_state "$1")" = "done" ]; }
 # A reply line of the model's own, never the prompt echoed above it.
 said() { screen | grep -q "$1"; }
 
