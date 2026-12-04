@@ -289,6 +289,7 @@ fake_tasks_axi() {
   real=$(PATH=${PATH#"$home/fakebin:"} command -v tasks-axi)
   {
     printf '#!/usr/bin/env bash\n'
+    # shellcheck disable=SC2016 # positional params expand in the fake's own shell.
     printf 'case " $* " in *" --help "*) ;; *) case "$1" in %s) echo "fake: $1 failed" >&2; exit 1 ;; esac ;; esac\n' "$(IFS='|'; printf '%s' "$*")"
     printf 'exec %q "$@"\n' "$real"
   } > "$home/fakebin/tasks-axi"
