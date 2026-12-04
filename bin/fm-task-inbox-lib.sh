@@ -157,6 +157,9 @@ fm_task_inbox_record_busy() {  # <state-dir> <task-id> <record-path>
   base=${3##*/}
   { IFS=$(printf '\t') read -r previous count since last < "$dir/.busy-state"; } 2>/dev/null || true
   [ "${previous:-}" = "$base" ] || { count=0; since=; last=0; }
+  # A three-field fork record from before the 01ad11c8 sync holds the
+  # last-counted time in field 3; read it as both.
+  [ -n "${last:-}" ] || last=${since:-}
   case "${count:-}" in ''|*[!0-9]*) count=0; since= ;; esac
   case "${last:-}" in ''|*[!0-9]*) last=0 ;; esac
   if [ "${#last}" -gt 10 ]; then last=0; else last=$((10#$last)); fi

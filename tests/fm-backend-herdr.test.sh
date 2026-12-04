@@ -1724,6 +1724,10 @@ SH
 test_server_ensure_starts_the_server_as_a_session_leader() {
   local dir fb i
   command -v python3 >/dev/null 2>&1 || { echo "skip: python3 not found (session-leader probe)"; return 0; }
+  # The fork's start leads a session only on Linux with setsid (fork-decisions
+  # 2026-11-03 Herdr server session leader); elsewhere it keeps the plain start.
+  { [ "$(uname -s)" = Linux ] && command -v setsid >/dev/null 2>&1; } \
+    || { echo "skip: not Linux with setsid (session-leader probe)"; return 0; }
   dir="$TMP_ROOT/server-session-leader"; mkdir -p "$dir"
   fb=$(make_herdr_session_probe_fakebin "$dir")
   # Control: the same probe started the way the server used to start, as a

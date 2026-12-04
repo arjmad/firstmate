@@ -1215,6 +1215,19 @@ test_watcher_busy_budget_counts_once_per_grace() {
   pass "watcher: busy deferrals count at most once per grace period"
 }
 
+# A three-field record written before the 01ad11c8 sync holds the last counted
+# time in field 3, so a poll inside its grace must not count again.
+test_watcher_busy_budget_legacy_record_keeps_grace() {
+  local dir
+  dir=$(busy_case busy-legacy-grace)
+  BUSY_GRACE=60 busy_steer_check "$dir"
+  printf '001.msg\t1\t%s\n' "$(date +%s)" > "$dir/state/t1.inbox/.busy-state"
+  BUSY_GRACE=60 busy_steer_check "$dir"
+  [ ! -s "$dir/state/.wake-queue" ] && [ "$(cut -f2 "$dir/state/t1.inbox/.busy-state")" = 1 ] \
+    || fail "a legacy three-field record counted a busy poll inside its grace"
+  pass "watcher: a legacy three-field busy record keeps its grace"
+}
+
 # A clock stepped back behind the last counted deferral must not stall the budget.
 test_watcher_busy_budget_survives_clock_step_back() {
   local dir
@@ -1626,6 +1639,7 @@ test_watcher_busy_limit_validation 000 6
 test_watcher_busy_limit_validation '' 6
 test_watcher_busy_limit_validation invalid 6
 test_watcher_busy_budget_counts_once_per_grace
+test_watcher_busy_budget_legacy_record_keeps_grace
 test_watcher_busy_budget_survives_clock_step_back
 test_watcher_busy_default_budget
 test_watcher_busy_limit_validation 1 1
