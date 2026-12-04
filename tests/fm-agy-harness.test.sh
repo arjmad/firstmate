@@ -522,6 +522,13 @@ case "${1:-}" in
     exit 0 ;;
   has-session|new-session|kill-window) exit 0 ;;
   send-keys)
+    # The pre-launch pane lines ride the text-line form, one call that types
+    # the text and then presses Enter
+    # (`send-keys -t <target> -l [--] <text> \; send-keys -t <target> Enter`),
+    # told apart from a launch literal by its standalone `;`.
+    for a in "$@"; do
+      [ "$a" != ';' ] || exit 0
+    done
     literal=
     prev=
     for arg in "$@"; do
@@ -670,6 +677,10 @@ test_agy_launch_carries_the_brief_with_model_effort_and_autonomy() {
   assert_not_contains "$launch" "__AGYBIN__" "agy launch left its binary placeholder unsubstituted"
   assert_not_contains "$launch" "__MODELFLAG__" "agy launch left its model placeholder unsubstituted"
   assert_not_contains "$launch" "__BRIEF__" "agy launch left its brief placeholder unsubstituted"
+  [ "$(grep -c -- '--prompt-interactive' "$CASE_DIR/launch.log")" -eq 1 ] \
+    || fail "the agy launch log must hold exactly one agent launch"
+  assert_not_contains "$launch" "treehouse get" \
+    "the agy launch log must hold only the agent launch, not fm-spawn's pre-launch shell lines"
   meta="$HOME_DIR/state/$id.meta"
   assert_grep 'harness=agy' "$meta" "agy meta did not record its harness"
   assert_grep 'model=gemini-3.8-flash-low' "$meta" "agy meta did not record its model"
