@@ -1620,7 +1620,7 @@ test_also_dependent_repositories_are_rendered_and_bounded() {
   # rule 1, with or without --also, stops a worker before an undeclared one.
   for brief in "$home/data/brief-also-none/brief.md" "$home/data/brief-also-a1/brief.md"; do
     grep -A1 '^1\. Never push to the default branch' "$brief" \
-      | grep -q 'needs companion <repo>: {the change it needs}' \
+      | grep -qF 'needs companion <repo>: {the change it needs}` and stop' \
       || fail "rule 1 of $brief does not stop the worker before a PR in an undeclared repository"
   done
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-also-biz sample --mode direct-PR --also business >/dev/null 2>&1 \
