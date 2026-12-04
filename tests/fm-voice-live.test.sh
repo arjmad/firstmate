@@ -528,9 +528,9 @@ async def main():
     check("expense" not in queued[1], "the first request leaked: %r" % queued[1])
 
     # A delegation that lands while the key is still held, before its words are
-    # transcribed, still queues them: not the earlier question no note took,
-    # which only gives context, nor words said after the model delegated, nor
-    # the next key press's words.
+    # transcribed, still queues them, whole, including words said under that key
+    # after the model delegated: not the earlier question no note took, which
+    # only gives context, nor the next key press's words.
     await key(7000)
     hear("is the build green", 7100)
     await session.talk_end()
@@ -543,7 +543,8 @@ async def main():
     await key(9400)
     hear("and what about the tests", 9500)
     await asyncio.sleep(0.8)
-    check(queued[2:] == ["send the invoice\nEarlier in the call: is the build green"],
+    check(queued[2:] == ["send the invoice and then wait\n"
+                         "Earlier in the call: is the build green"],
           "the held-key handover queued %r" % queued[2:])
 
     # A delegation whose words never arrive queues nothing rather than a guess.
@@ -564,7 +565,15 @@ async def main():
     check(len(queued) == 4 and queued[3].startswith("restart the queue"),
           "a doubled handover queued %r" % queued[3:])
 
-    # A delegation with no offset is the key last released, not the one held now.
+    # A delegation with no offset cannot be tied to a talk key, so it queues
+    # nothing and the model is told to ask for a repeat.
+    told = []
+
+    async def keep(obj):
+        if obj.get("type") == "session.commentary.append":
+            told.append(obj["content"])
+
+    session._send = keep
     await key(15000)
     hear("archive the logs", 15100)
     await session.talk_end()
@@ -573,7 +582,19 @@ async def main():
     session._handle({"type": "session.delegation.created",
                      "delegation": {"id": "d7", "target": "client"}})
     await asyncio.sleep(0.9)
-    check(queued[4:] == ["archive the logs"], "an untimed handover queued %r" % queued[4:])
+    check(len(queued) == 4, "an untimed delegation queued %r" % queued[4:])
+    check(told and "say it again" in told[-1], "no repeat asked for: %r" % told)
+
+    # Once a transcript arrives with no start_ms, no later handover is guessed.
+    await session.talk_end()
+    await key(18000)
+    session._handle({"type": "session.input_transcript.delta",
+                     "delta": "delete the old branch"})
+    await session.talk_end()
+    delegate("d8", 18900)
+    await asyncio.sleep(0.9)
+    check(len(queued) == 4, "an untimed transcript queued %r" % queued[4:])
+    check("say it again" in told[-1], "no repeat asked for: %r" % told)
 
 
 asyncio.run(main())
@@ -812,7 +833,8 @@ pass "one held session: answered from records, interrupted mid-answer, real work
 # Enter key, read on its own thread, and the reply plays through the speaker. This
 # drives that path with typed lines on stdin and a stand-in sounddevice that opens
 # no real device: Enter, speak, Enter; Enter again while the long answer plays,
-# which interrupts it; speak, Enter; then q, which ends the session cleanly.
+# which interrupts it; speak, Enter; then q at once, before the answer's first
+# audio, which lets that answer play and then ends the session cleanly.
 
 KEYS="$TMP_ROOT/keys"
 mkdir -p "$KEYS/sd"
@@ -878,7 +900,7 @@ class RawInputStream(_Stream):
 PY
 
 set +e
-{ sleep 1; echo; sleep 1.5; echo; sleep 2; echo; sleep 1.2; echo; sleep 3; echo q; } | \
+{ sleep 1; echo; sleep 1.5; echo; sleep 2; echo; sleep 1.2; echo; sleep 0.1; echo q; } | \
   env -i "${live_env[@]}" PYTHONPATH="$FAKE:$KEYS/sd" FM_HOME="$KEYS/home" \
     FM_FAKE_STATE="$KEYS/turn-counter" FM_FAKE_LOG="$KEYS/model-sessions.jsonl" \
     FM_FAKE_SCRIPT=long,status FM_FAKE_SD_LOG="$KEYS/speaker.json" \
@@ -908,8 +930,9 @@ log = open(os.path.join(root, "session.log")).read()
 check(len(runs) == 2, "expected two turns before q, got %d" % len(runs))
 check(runs[0]["interrupted_by_captain"] and runs[0]["answered"],
       "the Enter key did not interrupt the first answer: %r" % runs[0])
-check(runs[1]["answered"] and not runs[1]["interrupted_by_captain"],
-      "the second question was not answered: %r" % runs[1])
+check(runs[1]["answered"] and not runs[1]["interrupted_by_captain"]
+      and runs[1]["reply_audio_seconds"] > 0,
+      "the second question, with q typed behind it, was not answered: %r" % runs[1])
 check(len(sessions) == 1 and sessions[0]["interrupted"] == 1,
       "the model was not interrupted in one session: %r" % sessions)
 check(speaker["audible_samples"] < 3.0 * speaker["rate"],

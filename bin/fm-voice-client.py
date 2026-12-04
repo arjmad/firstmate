@@ -1292,8 +1292,8 @@ class Client:
                         and first + received + 0.25 > now):
                     log(self.verbose, "interrupting the reply after {}s".format(after))
                     return True
-            # Once q is typed, the turn already sent is let finish: a line typed
-            # behind q neither interrupts it nor opens another.
+            # Once q is typed, the turn already sent is let finish: q, and any
+            # line typed behind it, neither cuts its reply nor opens a turn.
             if self.keys is not None and self._interactive() and not self.quit_typed:
                 try:
                     line = self.keys.get_nowait()
@@ -1301,7 +1301,7 @@ class Client:
                     continue
                 if line is None or line.strip().lower() == "q":
                     self.quit_typed = True
-                    return False
+                    continue
                 self.pre_pressed = True
                 return True
 
@@ -1493,6 +1493,9 @@ class Client:
                 # so nothing waits for it to be spoken in full.
                 if not self.barge:
                     self._let_reply_finish(record)
+                elif self.quit_typed:
+                    # q was typed: the reply already sent plays out first.
+                    self.playback.drain()
         return rc
 
 

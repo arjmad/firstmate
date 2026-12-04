@@ -460,6 +460,9 @@ class LiveSession:
         # Slots a handover is writing to the inbox right now, so a second
         # delegation for the same words does not queue them twice.
         self.claimed = set()
+        # Set once a transcript arrives with no start_ms: from then on no
+        # handover can be tied to its words, so each asks for a repeat.
+        self.untimed = False
         self.teardown = None
         # Set when this session is about to close itself, before it says so,
         # so a talk key arriving in between gets a new session.
@@ -760,30 +763,23 @@ class LiveSession:
             words = event.get("delta") or ""
             self.heard_now += words
             start = event.get("start_ms")
-            if not isinstance(start, (int, float)):
-                # Untimed words belong to the talk key they were spoken under,
-                # however late they are transcribed.
-                start = self.slots[-1] if self.slots else 0.0
-            self.heard.append((start, words))
+            if isinstance(start, (int, float)):
+                self.heard.append((start, words))
+            elif words.strip():
+                # Words with no time cannot be placed under a talk key, so no
+                # handover is guessed from them for the rest of the session.
+                self.untimed = True
         elif kind == "session.delegation.created":
             delegation = event.get("delegation") or {}
             if delegation.get("target") == "client" and delegation.get("id"):
                 self.pending.add(delegation["id"])
                 self._mark("tool_use")
-                # The request is what the model had heard under the talk key
-                # in force at offset_ms, so it is bound to that key and that
-                # point on the audio clock now, before the captain can say
-                # anything else.
+                # The request is what was said under the talk key in force at
+                # offset_ms, so it is bound to that key now, before the captain
+                # can say anything else. With no offset it cannot be bound.
                 offset = event.get("offset_ms")
-                if isinstance(offset, (int, float)):
-                    slot = self._slot(offset)
-                else:
-                    # Untimed: the talk key last released, since one held now
-                    # is a new question the model cannot have acted on yet.
-                    slot = max(0, len(self.slots) - 1 - (1 if self.talking else 0))
-                    offset = float("inf")
-                task = asyncio.create_task(self._hand_over(
-                    delegation["id"], slot, offset))
+                slot = self._slot(offset) if isinstance(offset, (int, float)) else None
+                task = asyncio.create_task(self._hand_over(delegation["id"], slot))
                 self.handovers.add(task)
                 task.add_done_callback(self.handovers.discard)
         elif kind == "session.usage.updated":
@@ -820,15 +816,15 @@ class LiveSession:
     def _slot(self, at_ms):
         return max(0, bisect.bisect_right(self.slots, at_ms) - 1)
 
-    def _words_in(self, slot, until=None):
-        return "".join(w for s, w in self.heard if self._slot(s) == slot
-                       and (until is None or s <= until)).strip()
+    def _words_in(self, slot):
+        return "".join(w for s, w in self.heard if self._slot(s) == slot).strip()
 
-    def _request_text(self, slot, offset):
+    def _request_text(self, slot):
         """Return the request for a delegation bound to a talk-key slot.
 
-        The delegation event carries no task text. The request is the words
-        spoken under that talk key up to offset_ms, and nothing a handover has
+        The delegation event carries no task text. The request is every word
+        spoken under that talk key, including any said after the model
+        delegated, so a request is never cut short, and nothing a handover has
         already taken. What the captain said in the untaken slots before it
         follows, marked as such, because "yes, do that" means nothing to the
         first mate without the question before it. A slot with no words, or one
@@ -836,7 +832,7 @@ class LiveSession:
         """
         if slot < self.consumed:
             return ""
-        text = self._words_in(slot, offset)[:1000]
+        text = self._words_in(slot)[:1000]
         if not text:
             return ""
         earlier = " / ".join(
@@ -845,7 +841,7 @@ class LiveSession:
             text += "\nEarlier in the call: " + earlier[-600:].strip()
         return text
 
-    async def _hand_over(self, delegation_id, slot, offset):
+    async def _hand_over(self, delegation_id, slot):
         """Queue the captain's spoken request, then tell the model what happened."""
         try:
             # The delegation can land before the words it acted on are
@@ -853,15 +849,22 @@ class LiveSession:
             # words are read after a fixed wait the model's acknowledgement
             # covers.
             await asyncio.sleep(HANDOVER_WAIT_S)
-            text = self._request_text(slot, offset)
             note_id = ""
-            if slot in self.claimed or slot < self.consumed:
+            if slot is None or self.untimed:
+                text = ""
+                content = ("Nothing was queued: the service sent no timing for "
+                           "the captain's words, so which words were the request "
+                           "could not be told. Ask them to say it again.")
+            elif slot in self.claimed or slot < self.consumed:
+                text = ""
                 content = ("Nothing new was queued: that request was already "
                            "handed to the first mate in this call.")
-            elif not text:
+            elif not self._request_text(slot):
+                text = ""
                 content = ("Nothing was queued: the words of the captain's request "
                            "could not be told apart. Ask them to say it again.")
             else:
+                text = self._request_text(slot)
                 self.claimed.add(slot)
                 try:
                     result = await asyncio.to_thread(
