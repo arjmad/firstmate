@@ -675,6 +675,21 @@ async def main():
     check(any("refused" in t for t in told) and any("Queued for" in t for t in told),
           "the two handovers said %r" % told)
 
+    # The service floors start_ms to a 200 ms grid, so the first word under a
+    # key can be stamped just before the key went down: live, " This" came at
+    # 18400 ms under a key pressed at 18454 ms. It is still that key's word.
+    await key(23000)
+    hear("is anything waiting", 23100)
+    await session.talk_end()
+    await key(26054)
+    hear("This", 26000)
+    hear(" is a voice test, queue a note", 26200)
+    await session.talk_end()
+    delegate("d11", 28000)
+    await asyncio.sleep(0.9)
+    check(len(queued) == 6 and queued[5].startswith("This is a voice test"),
+          "a word stamped on the grid before its key queued %r" % queued[5:])
+
 
 asyncio.run(main())
 PY
