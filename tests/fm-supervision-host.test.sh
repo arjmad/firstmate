@@ -100,6 +100,43 @@ test_host_stopped_right_after_a_handled_wake_exits_and_frees_the_queue() {
 }
 
 
+# Bash 5.2 runs a pending trap while it parses the next command substitution
+# of the same command, and parses the trap's text as if inside that "$(", so
+# a plain trap action fails with "unexpected EOF while looking for matching
+# `)'" and the stop signal is lost. A cksum shim sends TERM from inside the
+# first of the two substitutions the attended main-key check expands in the
+# host's own process, which loses the signal every time on bash 5.2.
+
+test_term_during_a_command_substitution_still_stops_the_host() {
+  local home real
+  home=$(make_home term-in-subst attended)
+  real=$(command -v cksum) || fail "fixture: no cksum on PATH"
+  cat > "$home/fakebin/cksum" <<SH
+#!/usr/bin/env bash
+# Fire once, and only from a pipeline inside the host's own substitution.
+host=\$(awk -F '\t' '\$1 == "host" { print \$2; exit }' "\$FM_HOME/state/.supervision-host" 2>/dev/null)
+grandparent=\$(ps -o ppid= -p "\$PPID" 2>/dev/null | tr -d ' ')
+if [ -n "\$host" ] && [ "\$grandparent" = "\$host" ] \\
+  && mv "\$FM_HOME/term-in-subst.armed" "\$FM_HOME/term-in-subst.fired" 2>/dev/null; then
+  kill -TERM "\$host"
+fi
+exec "$real" "\$@"
+SH
+  chmod +x "$home/fakebin/cksum"
+  start_host "$home"
+  wait_until 150 watcher_live "$home" || fail "TERM in a substitution: the host never started a watcher cycle"
+  : > "$home/term-in-subst.armed"
+  append_status "$home" 'step one'
+  wait_until_deadline 30 host_exited "$home" \
+    || fail "TERM in a substitution: the host did not stop on a TERM sent inside its command substitution: $(cat "$home/host.out")"
+  [ -e "$home/term-in-subst.fired" ] || fail "fixture: the TERM was never sent from inside the host's substitution"
+  expect_code 143 "$(cat "$home/host.rc")" "a TERM inside a command substitution must stop the host through its TERM trap"
+  assert_no_re 'unexpected EOF' "$home/host.out" "the host's TERM trap failed to parse"
+  assert_absent "$home/state/.supervision-host" "the host's EXIT cleanup did not run after the TERM"
+  pass "host: a TERM that lands inside a command substitution still stops the host through its trap"
+}
+
+
 # A wrapper may launch the engine in another time zone than the host's (one
 # observed wrapper exports a TZ the main session's hooks never see). The
 # process-table identity that ties the branch grant to the host must read the
@@ -1149,6 +1186,7 @@ fm_test_run \
   test_park_exit_probe_uses_half_second_child_sleeps \
   test_attended_routine_wake_is_handled_on_the_engine_and_stays_off_main \
   test_host_stopped_right_after_a_handled_wake_exits_and_frees_the_queue \
+  test_term_during_a_command_substitution_still_stops_the_host \
   test_engine_in_another_time_zone_handles_its_granted_rows \
   test_attended_captain_outcome_reaches_main_through_branch_outcomes \
   test_captain_leaving_mid_turn_keeps_its_captain_outcome_for_the_return \
