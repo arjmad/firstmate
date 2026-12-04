@@ -85,6 +85,9 @@ Options:
   --live-voice <id>     GPT-Live voice.              default from config
   --reply-quiet-ms <ms> gpt-live: quiet audio that ends a reply. default 900
   --idle-close <sec>    gpt-live: close a session nobody talks to. default 180
+  --answer-poll <sec>   gpt-live: how often to look for the first mate's
+                        answer to a queued request.  default 3
+  --answer-wait <sec>   gpt-live: how long to wait for that answer. default 1800
   --verbose             log the session to stderr.
 """
 
@@ -935,7 +938,9 @@ async def renew(session, options, down):
     # name at call time rather than through type(), so it stays the one place a
     # Nova Sonic session is built.
     if isinstance(session, live.LiveSession):
-        fresh = live.LiveSession(options, down, session.credentials)
+        # The relay's one AnswerWatch goes on, so an answer to a note queued
+        # in the session being replaced still reaches the client.
+        fresh = live.LiveSession(options, down, session.credentials, session.watch)
     else:
         fresh = Session(options, down, session.credentials)
     try:
@@ -1044,7 +1049,10 @@ async def serve(options):
         # Whether a talk key pressed during a reply interrupts it rather than
         # waiting for it. Only a session that stays open across turns can be
         # interrupted; see renew() for why a Nova Sonic one cannot.
-        "barge_in": not session.RENEWS_PER_TURN})
+        "barge_in": not session.RENEWS_PER_TURN,
+        # Whether the first mate's answers to queued requests come back in the
+        # call, which only the GPT-Live end's AnswerWatch does.
+        "answers": hasattr(session, "watch")})
 
     status = 0
     # A fault the client cannot see for itself, held so the teardown can name it
@@ -1077,6 +1085,11 @@ async def serve(options):
             down.send_json(frame.NOTICE, {"event": "turn-failed",
                                           "error": reason})
         await session.close()
+        # An answer still awaited stays in fm-inbox's reply record, and
+        # nothing looks for it once the client has gone.
+        watch = getattr(session, "watch", None)
+        if watch is not None:
+            watch.stop()
         down.send(frame.BYE)
         down.close()
     return status
@@ -1086,7 +1099,8 @@ def new_session(options, down):
     """Return an unstarted session on the model end this home chose."""
     if options.engine == live.ENGINE:
         return live.LiveSession(
-            options, down, live.ApiKey(options.key_command, options.verbose))
+            options, down, live.ApiKey(options.key_command, options.verbose),
+            live.AnswerWatch(options, down))
     return Session(options, down, Credentials(options.profile, options.verbose))
 
 
@@ -1250,6 +1264,14 @@ def parse_args(argv):
                         help="gpt-live: close a session with no talking for this "
                              "many seconds, 0 never. default {}".format(
                                  live.IDLE_CLOSE_S))
+    parser.add_argument("--answer-poll", type=float, default=live.ANSWER_POLL_S,
+                        help="gpt-live: seconds between looks for the first "
+                             "mate's answer to a queued request. default {:g}"
+                             .format(live.ANSWER_POLL_S))
+    parser.add_argument("--answer-wait", type=float, default=live.ANSWER_WAIT_S,
+                        help="gpt-live: seconds to wait for that answer after "
+                             "the request is queued. default {:g}".format(
+                                 live.ANSWER_WAIT_S))
     parser.add_argument("--home")
     parser.add_argument("--scope", choices=records.SCOPES)
     parser.add_argument("--tail-ms", type=int, default=TAIL_MS)
@@ -1263,6 +1285,8 @@ def parse_args(argv):
         parser.error("--reply-quiet-ms must be at least 100")
     if options.idle_close < 0:
         parser.error("--idle-close cannot be negative")
+    if options.answer_poll <= 0 or options.answer_wait <= 0:
+        parser.error("--answer-poll and --answer-wait must be more than 0")
     return options
 
 

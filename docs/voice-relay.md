@@ -201,6 +201,10 @@ Two settings control it, both optional and both in `config/`:
 `voice-read-deny` exists so that one future open item carrying a customer name
 can be excluded in a single line rather than by turning the feature off.
 
+On the GPT-Live end, one other text reaches the model: the first mate's reply to a request the captain queued in the call, which is written for the captain and passed on so the voice can say it.
+The read scope does not govern it, because it is not read from the records, but the deny list does: a reply that matches is not sent, and the voice is told the answer is on the captain's screen.
+[The GPT-Live model end](#the-gpt-live-model-end) says when a reply is passed on.
+
 The wider scope is not free. Measured on 2026-08-21 on the same question, on the
 relay as first written, so compare the two sides with each other rather than with
 the table above: the wide answer is 2872 bytes against 445, and it costs both time
@@ -296,6 +300,18 @@ The first two hold for the Nova Sonic end only: the GPT-Live end below does both
   The model says so in its own words and does not read the note id out; the client's `handed to the first mate:` line shows the words queued, and the turn record's `queued_note` carries the note id.
   No backend text model is involved, so there is no second bill, and the key needs Live access only.
   A key without Responses access gets a `missing_scope` notice at every session start, because GPT-Live's history compaction needs that access; the session goes on, the relay reports the notice once, and a session that closes after 180 idle seconds does not need compaction.
+- **The first mate's answer, in the same call:** when the first mate answers a spoken request with `bin/fm-inbox.sh reply`, the relay finds the reply in `bin/fm-inbox.sh receipts` and passes it to the model with a second `session.commentary.append` on the request's delegation id, so the voice says it in the same call.
+  It waits for the captain's key to be up and the voice to be quiet, so the answer does not talk over a question or a reply.
+  The relay looks every `--answer-poll` seconds, 3 by default, and only while an answer is awaited, for at most `--answer-wait` seconds, 1800 by default, after the request was queued.
+  While it waits, the voice has been told the request is queued and not done, and not to guess the answer.
+  Waiting never counts as activity and never opens a session, so an idle session still closes after `--idle-close` seconds.
+  The client prints every answer on a `the first mate answered` line, and that line, not the voice, is the record, as the `handed to the first mate:` line is for the request.
+  An answer that comes after the session that queued its request closed is printed only, marked as not spoken, and a later session does not say it, because it was not told of the request.
+  A turn the model has still not answered 15 seconds after the key came up is ended, unanswered, before an answer is said, so the answer is not counted as that turn's reply.
+  An answer that comes after the client disconnected stays in the note's reply record, where `bin/fm-inbox.sh receipts` shows it.
+  For a recorded run, `--wait-answers <seconds>` keeps the client's call open after its last turn until each queued request is answered or its wait ends; typing `q` stops without waiting, and the Nova Sonic end, which has no answer watch, is never waited on.
+  The client copy on the laptop needs this version for the answer lines.
+  Offline tests cover all of this against the stand-in; whether GPT-Live speaks a second commentary on a delegation it already answered is shown only by a live call.
 - **The trial rule:** every spoken note opens with "[voice: spoken, not confirmed]" ahead of your words: speech is never your word on an ask-first item, such as spending money, a send outside the fleet, prices, listings, a delete, credentials or taking a service down.
   The voice may discuss and queue one, and it says the first mate will ask you to confirm on screen.
   `config/voice-spoken-confirms` set to `yes` is the one switch that drops the clause, and it applies to both model ends.

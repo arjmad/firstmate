@@ -38,6 +38,15 @@ docs/voice-relay.md says what that first live call showed.
               is involved, so there is no second bill. A key with no Responses
               permission gets a missing_scope notice at every start, because
               history compaction is off, and the session goes on.
+  Answer      The note is queued with request id voice:<delegation id>, and
+              AnswerWatch looks for the first mate's reply on it in
+              bin/fm-inbox.sh receipts. A reply that comes while the session is
+              open is passed to the model with a second
+              session.commentary.append on the same delegation id, once the
+              captain's key is up and the voice is quiet, so the voice says it in
+              the same call. The client is told every answer, in the call or not,
+              and its line is the record. The watch never opens a session and
+              never counts as activity, so an idle session still closes on time.
   Barge-in    Push to talk stays the default. A talk key pressed while the model
               is speaking is an interruption: the client drops what it has not
               played yet, this end drops model audio while the key is held, and
@@ -110,6 +119,16 @@ REPLY_QUIET_MS = 900
 # How long a reply stays open after a handover result is handed back, waiting for
 # the model to start saying it.
 COMMENTARY_GRACE_S = 3.0
+# How often the first mate's answers are looked for while one is awaited, and
+# how long one is awaited after its request was queued. Each look runs
+# bin/fm-inbox.sh receipts once, which reads the inbox and nothing else.
+ANSWER_POLL_S = 3.0
+ANSWER_WAIT_S = 1800
+# An answer is held while a turn is still waiting for its reply, for at most
+# this long after the key came up, so it does not talk across that reply.
+ANSWER_SETTLE_S = 15.0
+# The most of an answer the voice is given; the client's line has it whole.
+ANSWER_LIMIT = 800
 IDLE_CLOSE_S = 180
 # How long a handover waits for the words it acted on to be transcribed.
 HANDOVER_WAIT_S = 2.0
@@ -347,6 +366,13 @@ def instructions(model, spoken_confirms):
         "{}. When the app tells you the request is queued, say it is queued for "
         "the first mate and that it is not done. Never say you have done, "
         "started, fixed, sent or built anything yourself.".format(delegate),
+        "",
+        "# The first mate's answers",
+        "The first mate may answer a request while the call is still open. The "
+        "app then passes you its answer on that request. Tell the captain at "
+        "once, in one or two sentences of your own words, and say it is the "
+        "first mate's answer. Never say the first mate has answered, or what it "
+        "said, unless the app passed you its answer.",
     ]
     if not spoken_confirms:
         text += [
@@ -411,6 +437,123 @@ def request_id_for(delegation_id):
     return "voice:" + (clean or uuid.uuid4().hex)
 
 
+def answer_content(note_id, body, withheld):
+    """Return what the model is told when the first mate answers a request."""
+    if withheld:
+        return ("The first mate answered the captain's request (note {}), but its "
+                "answer is withheld from voice. Tell the captain the answer is on "
+                "their screen.".format(note_id))
+    text = " ".join((body or "").split())
+    if len(text) > ANSWER_LIMIT:
+        text = (text[:ANSWER_LIMIT].rstrip()
+                + " (cut short; the whole answer is on the captain's screen)")
+    return ("The first mate answered the captain's request (note {}): \"{}\" Tell "
+            "the captain now, briefly and in your own words, that this is the "
+            "first mate's answer. Do not add to it.".format(note_id, text))
+
+
+# ------------------------------------------------------------- the answers
+
+
+class AnswerWatch:
+    """Wait for the first mate's answers to the notes this relay queued.
+
+    One per relay, shared by every session it opens, because an answer can come
+    after the session that queued its note closed for being idle. It reads
+    bin/fm-inbox.sh receipts, which owns the reply record, and matches the
+    awaited note ids against every reply there, and it looks only while an
+    answer is awaited, each for at most --answer-wait seconds. It never opens a
+    session and never counts as activity, so it cannot keep an idle session open
+    or start a new one.
+
+    A reply on an awaited note goes to the client at once as an answered
+    notice, which is the record. While the session that queued the note is
+    open, the answer is also passed to the model on the note's delegation id
+    once that session can speak it (answer-spoken); after that session closed,
+    the client is told it was not spoken (answer-not-spoken).
+    """
+
+    def __init__(self, options, down):
+        self.down = down
+        self.verbose = options.verbose
+        self.home = options.home or records.default_home()
+        self.root = os.path.dirname(os.path.abspath(__file__))
+        self.poll = getattr(options, "answer_poll", None) or ANSWER_POLL_S
+        self.wait = getattr(options, "answer_wait", None) or ANSWER_WAIT_S
+        self.waiting = {}
+        self.ready = []
+        self.task = None
+
+    def expect(self, note_id, delegation_id, session):
+        self.waiting[note_id] = {
+            "delegation_id": delegation_id, "session": session,
+            "until": time.monotonic() + self.wait}
+        if self.task is None or self.task.done():
+            self.task = asyncio.get_running_loop().create_task(self._run())
+
+    def stop(self):
+        if self.task is not None:
+            self.task.cancel()
+
+    async def _run(self):
+        due = 0.0
+        while self.waiting or self.ready:
+            now = time.monotonic()
+            try:
+                if self.waiting and now >= due:
+                    due = now + self.poll
+                    await self._look()
+                for note_id, entry in list(self.waiting.items()):
+                    if now >= entry["until"]:
+                        del self.waiting[note_id]
+                        self.down.send_json(frame.NOTICE, {
+                            "event": "answer-wait-over", "note_id": note_id,
+                            "after_seconds": self.wait})
+                await self._deliver()
+            except Exception as exc:                   # noqa: BLE001
+                # One bad pass must not end the wait for every answer.
+                log(True, "answers: {}: {}".format(type(exc).__name__, exc))
+            if self.waiting or self.ready:
+                await asyncio.sleep(0.1)
+
+    async def _look(self):
+        try:
+            replies = await asyncio.to_thread(
+                records.read_answers, self.home, self.root)
+        except records.RecordError as exc:
+            log(self.verbose, "answers: {}".format(exc))
+            return
+        for reply in replies:
+            entry = self.waiting.pop(reply.get("id"), None)
+            if entry is not None:
+                body = reply.get("body") or ""
+                self.down.send_json(frame.NOTICE, {
+                    "event": "answered", "note_id": reply["id"], "answer": body,
+                    "request_id": request_id_for(entry["delegation_id"])})
+                self.ready.append((reply["id"], entry, body))
+
+    async def _deliver(self):
+        """Hand on at most one answer per pass, so each is spoken on its own."""
+        for item in list(self.ready):
+            note_id, entry, body = item
+            session = entry["session"]
+            if session.gone():
+                why = "the voice session that took it had closed"
+            elif session.can_answer():
+                why = await session.answer(entry["delegation_id"], note_id, body)
+            else:
+                continue
+            self.ready.remove(item)
+            if why is None:
+                self.down.send_json(frame.NOTICE, {
+                    "event": "answer-spoken", "note_id": note_id})
+            else:
+                self.down.send_json(frame.NOTICE, {
+                    "event": "answer-not-spoken", "note_id": note_id,
+                    "reason": why})
+            return
+
+
 # ------------------------------------------------------------------ a session
 
 
@@ -425,7 +568,7 @@ class LiveSession:
 
     RENEWS_PER_TURN = False
 
-    def __init__(self, options, down, credentials):
+    def __init__(self, options, down, credentials, watch=None):
         self.options = options
         self.down = down
         self.credentials = credentials
@@ -492,6 +635,14 @@ class LiveSession:
         self.event_counts = {}
         # Bytes of model audio dropped under the current talk key.
         self.dropped = 0
+        # The relay passes its one AnswerWatch to every session it opens; a
+        # session opened on its own, as --self-test does, keeps its own.
+        self.owns_watch = watch is None
+        self.watch = watch or AnswerWatch(options, down)
+        # When the last answer was passed to the model, and which note each
+        # answer's event id carried, so a refused one can be named.
+        self.answer_at = None
+        self.answers = {}
 
     # ------------------------------------------------------------- protocol
 
@@ -601,6 +752,8 @@ class LiveSession:
             except Exception:                          # noqa: BLE001
                 pass
         await self._finish_tasks()
+        if self.owns_watch:
+            self.watch.stop()
         self._flush_transcripts()
         self._record_usage()
         self.ended.set()
@@ -874,6 +1027,12 @@ class LiveSession:
             self.last_error = detail
             refused = str(event.get("client_event_id") or error.get("client_event_id")
                           or "")
+            if refused.startswith("answer-"):
+                # The answer stays on the client's screen, where its notice
+                # already put it; only the voice did not get it.
+                self.down.send_json(frame.NOTICE, {
+                    "event": "answer-refused", "error": detail,
+                    "note_id": self.answers.get(refused)})
             if refused.startswith("records-") and not refused.startswith(
                     "records-counts-"):
                 # The records were refused, most likely for length, and a voice
@@ -973,7 +1132,12 @@ class LiveSession:
                         "event": "queued", "request": text, "note_id": note_id})
                     content = ("Queued for the first mate as note {}. It is not "
                                "done and nothing has started; the first mate picks "
-                               "it up at its next check.".format(note_id or "(no id)"))
+                               "it up at its next check. If the first mate answers "
+                               "while this call is open, the app passes you its "
+                               "answer on this request; until then, do not guess "
+                               "what it will say.".format(note_id or "(no id)"))
+                    if note_id:
+                        self.watch.expect(note_id, delegation_id, self)
                     if not self.spoken_confirms:
                         content += (" Spoken requests are not confirmed: if it "
                                     "spends money, sends outside the fleet, changes "
@@ -999,6 +1163,66 @@ class LiveSession:
         finally:
             self.pending.discard(delegation_id)
             self.last_activity = time.monotonic()
+
+    # ----------------------------------------------------------- an answer
+
+    def gone(self):
+        """Whether this session can no longer say anything."""
+        return (self.ended.is_set() or self.closing or self.retiring
+                or self.failed)
+
+    def can_answer(self):
+        """Whether the first mate's answer can be said now without talking
+        over the captain, a reply in progress, or a reply still to come."""
+        if self.gone() or self.talking or self.pending:
+            return False
+        now = time.monotonic()
+        turn = self.turn
+        if ("talk_end" in turn and "reply_end" not in turn
+                and now - turn["talk_end"] < ANSWER_SETTLE_S):
+            return False
+        for told in (self.commentary_at, self.answer_at):
+            if (told is not None and (self.last_audio or 0) <= told
+                    and now - told < COMMENTARY_GRACE_S):
+                return False
+        quiet = self.options.reply_quiet_ms / 1000.0
+        return self.last_audio is None or now - self.last_audio >= quiet
+
+    async def answer(self, delegation_id, note_id, body):
+        """Pass the first mate's answer to the model on its request's delegation.
+
+        Returns None once it is sent, or why it was not. The deny list applies
+        to an answer as it does to the records: a matching answer is not sent,
+        and the model is told it is on the captain's screen instead.
+        """
+        try:
+            # Matched as written and as sent, whose whitespace is folded.
+            withheld = records._denied(records.deny_list(self.home), body,
+                                       " ".join(body.split()))
+        except (records.RecordError, OSError, ValueError):
+            # A deny list that cannot be read withholds rather than guesses.
+            withheld = True
+        event_id = "answer-" + uuid.uuid4().hex[:12]
+        self.answers[event_id] = note_id
+        try:
+            await self._send({"type": "session.commentary.append",
+                              "event_id": event_id, "delegation_id": delegation_id,
+                              "content": answer_content(note_id, body, withheld)})
+        except Exception as exc:                       # noqa: BLE001
+            why = "it could not be sent: {}: {}".format(type(exc).__name__, exc)
+            log(self.verbose, "answer for {} not spoken: {}".format(note_id, why))
+            return why
+        if "talk_end" in self.turn and "reply_end" not in self.turn:
+            # The turn the model never answered ends here, unanswered, so the
+            # answer's audio is not taken for its reply.
+            self._mark("reply_end")
+            self.turn_done.set()
+        self.answer_at = time.monotonic()
+        self.trace.append({"at": "answer", "event": "answer-sent",
+                           "note_id": note_id, "withheld": withheld})
+        log(self.verbose, "passed the first mate's answer to note {} to the "
+                          "voice".format(note_id))
+        return None
 
     # ------------------------------------------------------------ the clock
 
