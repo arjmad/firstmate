@@ -41,8 +41,10 @@ was written; docs/voice-relay.md lists what the first live call must confirm.
               yields. Outside a key press this end streams silence paced at real
               time, so the model's clock keeps running and it can tell the
               captain has stopped.
-  Reply end   The WebSocket sends no event that says a reply finished. A reply
-              ends when its audio has been quiet for --reply-quiet-ms, and never
+  Reply end   The WebSocket sends no event that says a reply finished. The
+              service streams output audio all session long, all zeros while
+              the model is silent, and those chunks are dropped here. A reply
+              ends when no other audio has come for --reply-quiet-ms, and never
               while a handover is still being queued.
   Billing     Per session second, talking or not. An idle session closes after
               --idle-close seconds and the next talk key opens a fresh one, and a
@@ -760,7 +762,11 @@ class LiveSession:
             self.started.set()
         elif kind == "session.output_audio.delta":
             pcm = base64.b64decode(event.get("delta") or "")
-            if not pcm:
+            if not pcm.strip(b"\x00"):
+                # The service streams output audio all session long, and a chunk
+                # the model is not speaking in is all zeros. That is not reply
+                # audio: counted, a reply never goes quiet and the first audio
+                # is silence. A pause inside a reply is never all zeros.
                 return
             now = time.monotonic()
             self.last_audio = now
