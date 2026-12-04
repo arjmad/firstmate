@@ -105,7 +105,8 @@ test_host_stopped_right_after_a_handled_wake_exits_and_frees_the_queue() {
 # a plain trap action fails with "unexpected EOF while looking for matching
 # `)'" and the stop signal is lost. A cksum shim sends TERM from inside the
 # first of the two substitutions the attended main-key check expands in the
-# host's own process, which loses the signal every time on bash 5.2.
+# host's own process, which loses the signal every time on bash 5.2. Bash 3.2,
+# 4.4 and 5.3 never lose it, so only a bash 5.2 run (the CI runner's) can fail.
 
 test_term_during_a_command_substitution_still_stops_the_host() {
   local home real
