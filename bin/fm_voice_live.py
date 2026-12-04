@@ -75,6 +75,7 @@ notice or the ledger.
 
 import array
 import asyncio
+import bisect
 import base64
 import datetime
 import json
@@ -444,12 +445,17 @@ class LiveSession:
         self.ledger_before = 0.0
         self.heard_now = ""
         self.said_now = ""
-        # What the captain said, one entry per utterance, and the index of the
-        # first one no handover has taken yet. heard_now is the utterance still
-        # being transcribed, which becomes utterances[len(utterances)] when
-        # flushed.
-        self.utterances = []
+        # The session's input audio clock, in milliseconds of audio sent, which
+        # is the timeline transcript start_ms and delegation offset_ms are on.
+        # Each talk key opens a slot at the clock's reading, and each transcribed
+        # fragment belongs to the slot its start_ms falls in, so a handover can
+        # be tied to the words the model had heard rather than to whatever was
+        # said most recently. consumed is the first slot no handover has taken.
+        self.audio_ms = 0.0
+        self.slots = []
+        self.heard = []
         self.consumed = 0
+        self.teardown = None
         # Set when this session is about to close itself, before it says so,
         # so a talk key arriving in between gets a new session.
         self.retiring = False
@@ -534,10 +540,19 @@ class LiveSession:
                           "delegation_id": None, "content": text})
 
     async def close(self):
-        if self.closing:
-            await self._finish_tasks()
-            return
-        self.closing = True
+        """Close the session. Every caller waits for the same teardown to finish.
+
+        The idle and budget closes run in the background while a talk key can
+        already be renewing the session, and the renewal's budget check reads
+        the ledger, so no caller may return before this session's seconds are in
+        it.
+        """
+        if self.teardown is None:
+            self.closing = True
+            self.teardown = asyncio.ensure_future(self._teardown())
+        await self.teardown
+
+    async def _teardown(self):
         for task in self.tasks[1:]:
             task.cancel()
         if self.ws is not None and not self.ended.is_set():
@@ -602,6 +617,7 @@ class LiveSession:
                 self.options.reply_quiet_ms / 1000.0):
             self.trace.append({"at": "talk_start", "event": "barge-in"})
         self.turn = {"began": now}
+        self.slots.append(self.audio_ms)
         self.commentary_at = None
         self.tool_calls = 0
         self.tool_names = []
@@ -617,6 +633,7 @@ class LiveSession:
             return
         self.last_activity = time.monotonic()
         out = self.upsampler.feed(pcm)
+        self.audio_ms += len(out) / (LIVE_RATE * 2 / 1000.0)
         if out:
             await self._send({"type": "session.input_audio.append",
                               "audio": base64.b64encode(out).decode()})
@@ -641,6 +658,7 @@ class LiveSession:
             try:
                 await self._send({"type": "session.input_audio.append",
                                   "audio": base64.b64encode(SILENCE).decode()})
+                self.audio_ms += CHUNK_S * 1000
             except Exception as exc:                   # noqa: BLE001
                 log(self.verbose, "silence pump stopped: {}: {}".format(
                     type(exc).__name__, exc))
@@ -664,7 +682,6 @@ class LiveSession:
         self.heard_now = ""
         self.said_now = ""
         if heard:
-            self.utterances.append(heard)
             self.down.send_json(frame.TEXT, {"role": "USER", "text": heard})
         if said:
             self.down.send_json(frame.TEXT, {"role": "ASSISTANT", "text": said})
@@ -735,19 +752,25 @@ class LiveSession:
         elif kind == "session.output_transcript.delta":
             self.said_now += event.get("delta") or ""
         elif kind == "session.input_transcript.delta":
-            self.heard_now += event.get("delta") or ""
+            words = event.get("delta") or ""
+            self.heard_now += words
+            start = event.get("start_ms")
+            if not isinstance(start, (int, float)):
+                start = self.audio_ms
+            self.heard.append((start, words))
         elif kind == "session.delegation.created":
             delegation = event.get("delegation") or {}
             if delegation.get("target") == "client" and delegation.get("id"):
                 self.pending.add(delegation["id"])
                 self._mark("tool_use")
-                # The request is the utterance the model had heard when it
-                # delegated: the one still open, or, if the captain has already
-                # started talking again, the one before it. Bound now, so a
-                # question spoken over the acknowledgement is never queued.
-                index = len(self.utterances) - (1 if self.talking else 0)
+                # The request is what the model had heard by offset_ms, so it
+                # is bound to that point on the audio clock now, before the
+                # captain can say anything else.
+                offset = event.get("offset_ms")
+                if not isinstance(offset, (int, float)):
+                    offset = self.audio_ms
                 task = asyncio.create_task(
-                    self._hand_over(delegation["id"], index))
+                    self._hand_over(delegation["id"], offset))
                 self.handovers.add(task)
                 task.add_done_callback(self.handovers.discard)
         elif kind == "session.usage.updated":
@@ -781,43 +804,50 @@ class LiveSession:
 
     # ------------------------------------------------------------- handover
 
-    def _utterance(self, index):
-        if 0 <= index < len(self.utterances):
-            return self.utterances[index]
-        if index == len(self.utterances):
-            return self.heard_now.strip()
-        return ""
+    def _slot(self, at_ms):
+        return max(0, bisect.bisect_right(self.slots, at_ms) - 1)
 
-    def _request_text(self, index):
-        """Return (the request, with earlier words for context, and its index).
+    def _request_text(self, offset):
+        """Return (the request, with earlier words for context, and its slot).
 
-        The delegation event carries no task text, so the request is the
-        utterance bound when the model delegated, or the one before it when
-        that one has no words yet. What the captain said earlier since the last
-        handover follows it, marked as such, because "yes, do that" means
-        nothing to the first mate without the question before it.
+        The delegation event carries no task text. The request is the talk-key
+        slot holding the last words the model heard before offset_ms, and only
+        slots no earlier handover took count. What the captain said in the
+        untaken slots before it follows, marked as such, because "yes, do that"
+        means nothing to the first mate without the question before it. No
+        words in reach means no request, which is said rather than guessed.
         """
-        if not self._utterance(index) and index - 1 >= self.consumed:
-            index -= 1
-        if index < self.consumed or not self._utterance(index):
-            return "", index
-        text = self._utterance(index)[:1000]
-        earlier = " / ".join(self.utterances[self.consumed:index])[-600:].strip()
-        if earlier:
-            text += "\nEarlier in the call: " + earlier
-        return text, index
+        heard = [(start, words) for start, words in self.heard
+                 if start <= offset and self._slot(start) >= self.consumed]
+        if not heard:
+            return "", None
+        slot = self._slot(max(start for start, _ in heard))
 
-    async def _hand_over(self, delegation_id, index):
+        def words_in(index):
+            return "".join(w for s, w in self.heard if self._slot(s) == index).strip()
+
+        text = words_in(slot)[:1000]
+        earlier = " / ".join(
+            t for t in (words_in(i) for i in range(self.consumed, slot)) if t)
+        if earlier:
+            text += "\nEarlier in the call: " + earlier[-600:].strip()
+        return text, slot
+
+    async def _hand_over(self, delegation_id, offset):
         """Queue the captain's spoken request, then tell the model what happened."""
         try:
-            # The delegation can land a moment before the last words of the
-            # request are transcribed, so the request is read a beat later.
-            await asyncio.sleep(0.3)
-            text, index = self._request_text(index)
+            # The delegation can land before the words it acted on are
+            # transcribed, so the request is waited for, briefly.
+            text, slot = "", None
+            for _ in range(20):
+                await asyncio.sleep(0.1)
+                text, slot = self._request_text(offset)
+                if text:
+                    break
             note_id = ""
             if not text:
-                content = ("Nothing was queued: no words of the captain's request "
-                           "were transcribed. Ask them to say it again.")
+                content = ("Nothing was queued: the words of the captain's request "
+                           "could not be told apart. Ask them to say it again.")
             else:
                 try:
                     result = await asyncio.to_thread(
@@ -826,7 +856,7 @@ class LiveSession:
                     note_id = result.get("note_id", "")
                     # Only what this note took is marked taken, so the next
                     # handover neither repeats it nor loses newer words.
-                    self.consumed = max(self.consumed, index + 1)
+                    self.consumed = max(self.consumed, slot + 1)
                     self.down.send_json(frame.NOTICE, {
                         "event": "queued", "request": text, "note_id": note_id})
                     content = ("Queued for the first mate as note {}. It is not "

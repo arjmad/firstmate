@@ -1311,7 +1311,10 @@ class Client:
             first = self.turn.get("first_frame")
         if first is None:
             return False
-        if self.playback.turn_bytes / float(OUT_RATE * 2) <= after:
+        # Played from its first frame, the reply ends here. One that ends
+        # before the interruption time, or has already ended, is not cut.
+        ends = first + self.playback.turn_bytes / float(OUT_RATE * 2)
+        if ends <= first + after or ends <= time.monotonic():
             return False
         remaining = first + after - time.monotonic()
         if remaining > 0:
@@ -1366,8 +1369,10 @@ class Client:
         elif self._keyed():
             say("  listening. Enter to send.")
             line = self._key()
-            if line is None:
-                self.keys.put(None)
+            # q, or the end of input, sends what was said and then stops: it is
+            # put back so the next talk-key wait reads it and ends the session.
+            if line is None or line.strip().lower() == "q":
+                self.keys.put(line)
         else:
             say("  listening. Enter to send.")
             try:

@@ -118,6 +118,10 @@ class Connection:
         self.speaking = None
         self.in_speech = False
         self.silent = 0
+        # The input audio clock, in ms of audio received, which transcript
+        # start_ms and delegation offset_ms are measured on.
+        self.clock_ms = 0.0
+        self.spoke_at = 0.0
         self.closed = False
         self.waiting = {}
         self.record = {
@@ -190,12 +194,14 @@ class Connection:
 
     def _hear(self, pcm):
         self.record["audio_bytes_in"] += len(pcm)
+        self.clock_ms += len(pcm) / 48.0
         samples = struct.unpack("<%dh" % (len(pcm) // 2), pcm[: len(pcm) // 2 * 2])
         loud = any(abs(s) > 1000 for s in samples)
         if loud:
             self.silent = 0
             if not self.in_speech:
                 self.in_speech = True
+                self.spoke_at = self.clock_ms
                 if self.speaking is not None and not self.speaking.done():
                     self.speaking.cancel()
                     self.record["interrupted"] += 1
@@ -205,19 +211,21 @@ class Connection:
             if self.silent >= RATE // 2:
                 self.in_speech = False
                 self.speaking = asyncio.get_running_loop().create_task(
-                    self._answer(_next_kind()))
+                    self._answer(_next_kind(), self.spoke_at))
 
-    async def _answer(self, kind):
+    async def _answer(self, kind, spoke_at):
         self.record["turns"].append(kind)
         await self._emit({"type": "session.input_transcript.delta",
-                          "delta": HEARD[kind], "start_ms": 0, "end_ms": 900})
+                          "delta": HEARD[kind], "start_ms": int(spoke_at),
+                          "end_ms": int(self.clock_ms)})
         await asyncio.sleep(THINK)
         if kind == "handover":
             await self._say("I will hand that to the first mate.", REPLY_SECONDS)
             delegation = "item_fake_%d" % len(self.record["turns"])
             told = asyncio.get_running_loop().create_future()
             self.waiting[delegation] = told
-            await self._emit({"type": "session.delegation.created", "offset_ms": 900,
+            await self._emit({"type": "session.delegation.created",
+                              "offset_ms": int(self.clock_ms),
                               "delegation": {"id": delegation, "type": "delegation",
                                              "target": "client"}})
             content = await asyncio.wait_for(told, timeout=10)
@@ -426,10 +434,12 @@ pass "the session gets 24 kHz audio and records cut to fit, with withheld text k
 
 # --- which words a handover queues ------------------------------------------------
 #
-# The delegation event carries no task text, so the relay binds each handover to
-# the utterance the model had heard when it delegated. A question the captain
-# speaks over the acknowledgement must not become the queued request, and a
-# handover must not swallow words spoken after it.
+# The delegation event carries no task text, so the relay ties each handover to
+# the words the model had heard by the delegation's offset_ms, on the same audio
+# clock the transcript's start_ms uses, one slot per talk key. A question spoken
+# over the acknowledgement must not become the request, a delegation that lands
+# while the key is still held or before its words are transcribed must still
+# queue them, and a handover must not take words spoken after it.
 
 BIND="$TMP_ROOT/bind-home"
 seed_home "$BIND"
@@ -471,7 +481,8 @@ records.queue_request = fake_queue
 
 
 async def main():
-    options = types.SimpleNamespace(verbose=False, home=sys.argv[2], scope=None)
+    options = types.SimpleNamespace(verbose=False, home=sys.argv[2], scope=None,
+                                    reply_quiet_ms=900)
     session = live.LiveSession(options, Down(), None)
 
     async def no_send(obj):
@@ -479,33 +490,54 @@ async def main():
 
     session._send = no_send
 
-    def hear(words):
-        session._handle({"type": "session.input_transcript.delta", "delta": words})
+    def hear(words, start):
+        session._handle({"type": "session.input_transcript.delta", "delta": words,
+                         "start_ms": start, "end_ms": start + 800})
 
-    # The captain asks for work, the model starts to acknowledge it, and the
-    # captain talks over it with a status question before the delegation lands.
-    hear("file the expense report")
-    session._flush_transcripts()
-    session.talking = True
-    hear("what is in flight")
-    session._handle({"type": "session.delegation.created",
-                     "delegation": {"id": "d1", "target": "client"}})
+    def delegate(name, offset):
+        session._handle({"type": "session.delegation.created", "offset_ms": offset,
+                         "delegation": {"id": name, "target": "client"}})
+
+    async def key(at_ms):
+        session.audio_ms = at_ms
+        await session.talk_start()
+
+    # The captain asks for work, and talks over the acknowledgement with a status
+    # question before the delegation lands.
+    await key(0)
+    hear("file the expense report", 100)
+    await session.talk_end()
+    await key(2000)
+    hear("what is in flight", 2100)
+    delegate("d1", 1500)
     await asyncio.sleep(0.5)
     check(queued == ["file the expense report"], "the first handover queued %r" % queued)
 
-    # A later request, spoken after the status question, carries that question
-    # only as earlier context, and nothing of the first request.
-    session.talking = False
-    session._flush_transcripts()
-    hear("now book the courier")
-    session._handle({"type": "session.delegation.created",
-                     "delegation": {"id": "d2", "target": "client"}})
+    # A later request carries the status question only as earlier context.
+    await session.talk_end()
+    await key(5000)
+    hear("now book the courier", 5100)
+    await session.talk_end()
+    delegate("d2", 6000)
     await asyncio.sleep(0.5)
     check(len(queued) == 2 and queued[1].startswith("now book the courier"),
           "the second handover queued %r" % queued)
     check("Earlier in the call: what is in flight" in queued[1],
           "the second handover lost its context: %r" % queued[1])
     check("expense" not in queued[1], "the first request leaked: %r" % queued[1])
+
+    # A delegation that lands while the key is still held, before its words are
+    # transcribed, still queues them, and not the next key press's words.
+    await key(8000)
+    delegate("d3", 8900)
+    await asyncio.sleep(0.2)
+    hear("send the invoice", 8100)
+    await session.talk_end()
+    await key(9400)
+    hear("and what about the tests", 9500)
+    await asyncio.sleep(0.6)
+    check(len(queued) == 3 and queued[2] == "send the invoice",
+          "the held-key handover queued %r" % queued[2:])
 
 
 asyncio.run(main())
@@ -589,6 +621,9 @@ exec env -i "${desktop_env[@]}" "$@"
 SH
 chmod +x "$E2E/bin/ssh"
 
+# --interrupt-after cuts every reply but the last that would still be playing at
+# 1.5 s. Only the 4 s answer is that long: a handover turn's two short sentences
+# hold 0.8 s of audio, however soon the note is queued between them.
 set +e
 env -i PATH="$E2E/bin:$PATH" HOME="$E2E/laptop-home" PYTHONDONTWRITEBYTECODE=1 \
   python3 "$E2E/laptop/fm-voice-client.py" \
@@ -597,7 +632,7 @@ env -i PATH="$E2E/bin:$PATH" HOME="$E2E/laptop-home" PYTHONDONTWRITEBYTECODE=1 \
     --relay-arg=--reply-quiet-ms=500 \
     --in-file "$E2E/q1.pcm" --in-file "$E2E/q2.pcm" --in-file "$E2E/q3.pcm" \
     --in-file "$E2E/q4.pcm" \
-    --out-file "$E2E/reply.pcm" --interrupt-after 0.8 \
+    --out-file "$E2E/reply.pcm" --interrupt-after 1.5 \
     --runs 4 > "$E2E/runs.jsonl" 2> "$E2E/session.log"
 e2e_code=$?
 set -e
@@ -611,7 +646,7 @@ independent=$(python3 "$ROOT/bin/fm_voice_records.py" status --home "$E2E/home" 
 printf '%s' "$independent" > "$E2E/independent.json"
 
 python3 - "$E2E" "$LIVE_KEY" "$LIVE_MODEL" "$REQUEST" "$NEVER_TOKEN" "$DENY_TOKEN" \
-  "$TMP_ROOT/key-reads" <<'PY' || { cat "$E2E/session.log" >&2; fail "the conversation did not hold"; }
+  "$TMP_ROOT/key-reads" <<'PY' || { cat "$E2E/session.log" "$E2E/runs.jsonl" >&2; fail "the conversation did not hold"; }
 import json, os, sys
 
 root, key, model, request, never, deny, key_reads = sys.argv[1:8]
