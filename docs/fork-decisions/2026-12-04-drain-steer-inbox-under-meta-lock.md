@@ -2,7 +2,7 @@ Decision: the watcher's drain steer to a secondmate enters that mate's steering 
 It diverges from upstream, whose `secondmate_ring_to_drain` writes the steer with no task lock, because teardown holds the metadata lock from the archive until the record is gone, and a forced secondmate teardown holds every child's metadata lock the same way, so a steer written in that window was lost.
 It extends the [board-round inbox metadata-lock patch](2026-12-04-board-round-inbox-under-meta-lock.md), which closed the same window for board rounds.
 The steer tries the lock once and never waits on a teardown; a busy lock or a retired record writes nothing, rings nothing, and the next watcher tick tries again.
-A retired record raises no parent alarm, and a busy lock defers the alarm only while the stall is under `BUSY_TURN_MAX_SECS`, the bound a busy turn already gets, so a lock that never frees cannot hide a frozen queue.
+A retired record raises no parent alarm, and a busy lock defers the alarm only until the stall is one stall interval past `BUSY_TURN_MAX_SECS`, the bound a busy turn already gets, so a lock that never frees cannot hide a frozen queue and a ring first due when a long busy turn ends still gets retries.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |

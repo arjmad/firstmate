@@ -1138,7 +1138,9 @@ test_secondmate_drain_ring_waits_for_the_mates_metadata_lock() {
 }
 
 # A metadata lock that never frees must not hide a frozen queue: once the
-# stall reaches BUSY_TURN_MAX_SECS the parent alarm fires, still with no steer.
+# stall is one stall interval past BUSY_TURN_MAX_SECS the parent alarm fires,
+# still with no steer. A ring first due right at that bound, as when a long
+# busy turn ends, is still retried rather than alarmed on a momentary lock.
 test_secondmate_drain_ring_lock_wait_is_bounded() {
   local dir state fakebin
   dir=$(make_case secondmate-drain-ring-lock-bound)
@@ -1146,6 +1148,15 @@ test_secondmate_drain_ring_lock_wait_is_bounded() {
   fakebin="$dir/fakebin"
   drain_ring_lock_fixture "$dir"
   drain_ring_lock_hold "$dir"
+  printf '1003\n' > "$dir/now"
+  PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_SENT="$dir/sent" \
+    FM_SECONDMATE_WAKE_STALL_SECS=1 FM_BUSY_TURN_MAX_SECS=3 FM_POLL=1 FM_SIGNAL_GRACE=0 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    secondmate_stall_watch_leg "$dir" "at-bound" tick
+  ! grep -F 'secondmate wake-loop stalled' "$dir/watch-at-bound.out" >/dev/null \
+    || fail "a held lock alarmed at the busy-turn bound with no retry: $(cat "$dir/watch-at-bound.out")"
+  [ ! -s "$state/.wake-queue" ] || fail "a held lock at the busy-turn bound published a parent stall notification"
   printf '1005\n' > "$dir/now"
   PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
     FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_SENT="$dir/sent" \

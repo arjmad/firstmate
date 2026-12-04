@@ -1181,8 +1181,9 @@ secondmate_ring_to_drain() {  # <task> <window>
 # parent notification is withheld until that same row stays frozen for another
 # stall interval. Unknown, busy-over-bound, and ring-unsafe panes keep the
 # parent alarm; a ring that finds the mate's record retired waits for a later
-# tick instead, and so does one that finds it locked, but only while this
-# interval is under BUSY_TURN_MAX_SECS. Empty inbox and a fresh child beacon are not idle proof.
+# tick instead, and so does one that finds it locked, but only until this
+# interval is one stall interval past BUSY_TURN_MAX_SECS, so a ring first due
+# when a long busy turn ends still gets retries before the alarm. Empty inbox and a fresh child beacon are not idle proof.
 # Receipts close the append-before-marker crash window without changing the
 # foreign queue.
 secondmate_wake_stall_tick() {
@@ -1266,7 +1267,7 @@ EOF
           continue
           ;;
         2) continue ;;
-        3) [ "$idle" -ge "$BUSY_TURN_MAX_SECS" ] || continue ;;
+        3) [ "$idle" -ge $((BUSY_TURN_MAX_SECS + threshold)) ] || continue ;;
       esac
     fi
     receipt="$receipt_dir/$row_key"
