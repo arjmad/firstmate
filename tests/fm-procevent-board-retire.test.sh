@@ -80,8 +80,15 @@ round() {  # <home> <source-id> <sequence> <epoch> <silent|said> [unread]
 
 registered() { [ -f "$1/state/procevent/$2.source" ]; }
 
+# The shipped .tasks.toml names no archive (upstream #8949), so the key is
+# added under [markdown] when absent and replaced when present.
 archive_at() {  # <home> <archive path relative to the home>
-  sed "s#^archive = .*#archive = \"$2\"#" "$1/.tasks.toml" > "$1/tasks.toml.new" || fail "cannot point the archive at $2"
+  awk -v line="archive = \"$2\"" '
+    /^archive = / { next }
+    { print }
+    /^\[markdown\]$/ { print line }
+  ' "$1/.tasks.toml" > "$1/tasks.toml.new" || fail "cannot point the archive at $2"
+  grep -qxF "archive = \"$2\"" "$1/tasks.toml.new" || fail "cannot point the archive at $2"
   mv "$1/tasks.toml.new" "$1/.tasks.toml" || fail "cannot point the archive at $2"
 }
 
