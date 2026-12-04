@@ -1239,7 +1239,7 @@ test_read_only_scout_files_and_attests_nothing() {
   assert_no_grep "brain filing below" "$brief" "read-only scout Setup still points at a brain filing"
   assert_no_grep "under the completion gate below" "$brief" "read-only scout still points at a removed completion gate"
   assert_grep "Report done; firstmate attests the inventory." "$brief" "read-only scout does not leave the attestation to firstmate"
-  assert_grep "The worktree is for reading and running only - make no edits and no commits in it" "$brief" "read-only scout lost its read-and-run worktree line"
+  assert_grep "The worktree is for reading and running only - change no tracked file and make no commits" "$brief" "read-only scout lost its read-and-run worktree line"
   assert_no_grep "The worktree is your laboratory" "$brief" "read-only scout still invites edits and scratch commits"
   assert_grep "File nothing to any brain, backlog, or task record, and run no captain-hold command" "$brief" \
     "read-only scout does not forbid filing"
