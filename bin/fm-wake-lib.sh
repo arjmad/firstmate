@@ -29,6 +29,7 @@ _FM_UNAME=$(uname 2>/dev/null || echo unknown)
 # read the ")" as a syntax error. Bash 3.2, 4.4 and 5.3 never had the bug.
 # Install it with double quotes, as `trap "exit 143$FM_TRAP_SUBST_CLOSE" TERM`;
 # it sits in a variable because ShellCheck parses a literal trap's text.
+# shellcheck disable=SC2034 # Read by the scripts that install those traps.
 FM_TRAP_SUBST_CLOSE=$'\n)'
 
 # Most wake-library consumers need only queue and lock primitives, including
