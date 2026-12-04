@@ -2549,6 +2549,9 @@ test_finished_child_reads_finished() {
   mate=$(bind_local_mate "$home" kid)
   fb=$(make_child_stubs "$mate")
   make_child "$mate" scoutdone scout idle 'done: report written'
+  # This fork reads a scout's done as blocked until its report exists.
+  mkdir -p "$mate/data/scoutdone"
+  printf 'report\n' > "$mate/data/scoutdone/report.md"
   out=$(received_result "$fb" "$mate" "$home" kid scoutdone "")
   [ "$out" = "scoutdone done finished" ] \
     || fail "a completed scout must record done and finished: $out"

@@ -1166,7 +1166,7 @@ test_ship_and_scout_teach_validation_round_pause() {
       "the status protocol did not require declaring a background-work wait"
     assert_grep 'before waiting on your own pipeline run, a long foreground command, or your own validation round' "$protocol" \
       "the status protocol did not require declaring a pipeline or foreground wait"
-    assert_grep 'paused \[wait=job\] \[at=<epoch>\]: {job and completion condition}' "$protocol" \
+    assert_grep 'paused [wait=job] [at=<epoch>]: {job and completion condition}' "$protocol" \
       "the status protocol did not tag an own-job wait [wait=job]"
     assert_grep "Read \`$protocol\` before your first" "$brief" \
       "$kind brief does not name the status protocol file"

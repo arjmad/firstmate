@@ -970,14 +970,14 @@ test_watcher_waits_on_busy_pane() {
   local dir wakes
   dir=$(busy_case busywait)
   mkdir -p "$dir/config"
-  busy_steer_check "$dir" "" ''
+  busy_steer_check "$dir" "" 2
   [ ! -s "$dir/state/.wake-queue" ] || fail "first busy deferral must wait"
-  busy_steer_check "$dir" "" ''
+  busy_steer_check "$dir" "" 2
   grep -q 'stuck-busy after 2 consecutive busy-deferred due doorbells' "$dir/state/.wake-queue" \
     || fail "without the flag, two busy deferrals did not escalate across watcher restart"
   [ ! -s "$dir/send.log" ] || fail "busy escalation typed into the pane"
   wakes=$(wc -l < "$dir/state/.wake-queue")
-  busy_steer_check "$dir" "" ''
+  busy_steer_check "$dir" "" 2
   [ "$(wc -l < "$dir/state/.wake-queue")" = "$wakes" ] || fail "busy escalation repeated"
   [ -f "$dir/state/t1.inbox/001.msg" ] || fail "busy escalation lost the steer"
   pass "watcher: busy deferrals survive restart, escalate once at the bound, and never type"
