@@ -10,6 +10,10 @@ mid-sentence and carrying context from one question to the next are step three,
 and [what this build does not do](#what-this-build-does-not-do) is explicit about
 where the edge is.
 
+The relay has two model ends, and `config/voice-engine` chooses one.
+`nova-sonic`, what an absent file means, is the Bedrock session most of this page describes.
+`gpt-live` holds one OpenAI GPT-Live session open for the whole conversation, so it can be interrupted and remembers earlier turns; [the GPT-Live model end](#the-gpt-live-model-end) covers what differs.
+
 ## The shape
 
 Your laptop captures the audio and plays the reply. This desktop holds the
@@ -273,6 +277,65 @@ these are the shapes.
 - **Doing any project work.** Real work is queued for the first mate and the
   agent says so out loud. It has no tool that changes a project.
 
+The first two hold for the Nova Sonic end only: the GPT-Live end below does both.
+
+## The GPT-Live model end
+
+`config/voice-engine` set to `gpt-live` puts OpenAI's full-duplex speech model behind the same relay, client, records reader and handover.
+`bin/fm_voice_live.py` owns it, and its header holds the protocol detail.
+
+**What differs from Nova Sonic.**
+
+- **One session for the whole conversation:** the model keeps earlier turns in mind, and nothing reconnects per turn.
+- **Interrupting works:** press Enter while it is talking: the client drops the reply it has not played yet, and the relay opens your turn at once.
+  While the talk key is held the relay drops the model's audio, and the model, which listens while it speaks, hears you and stops.
+  Push to talk stays the only mode, because an open microphone near desk speakers lets the model hear itself.
+- **Records arrive as context, not a tool call:** GPT-Live has no function tools of its own, so the relay appends the same status answer the reader allows as silent context (`session.thinking.append`) when the session starts and again at every talk key.
+  The read scope and the deny list apply unchanged.
+- **Handover is client delegation:** when the model decides you asked for real work it delegates to the relay, which queues your transcribed words with `bin/fm-inbox.sh note --request-id voice:<delegation id>` and hands the note id back for the model to say.
+  No backend text model is involved, so there is no second bill, and the key needs Live access only.
+- **The trial rule:** every spoken note opens with "[voice: spoken, not confirmed]" ahead of your words: speech is never your word on an ask-first item, such as spending money, a send outside the fleet, prices, listings, a delete, credentials or taking a service down.
+  The voice may discuss and queue one, and it says the first mate will ask you to confirm on screen.
+  `config/voice-spoken-confirms` set to `yes` is the one switch that drops the clause, and it applies to both model ends.
+- **Billing is per session second**, talking or not, at the rate on OpenAI's pricing page.
+  A session with nobody talking closes after `--idle-close` seconds, 180 by default, and the next talk key opens a fresh one.
+  A talk key held for 90 seconds is released for you, so a forgotten key cannot stream the room.
+  Each session's seconds are appended to `state/voice-live-usage.jsonl`, and `config/voice-live-max-minutes` refuses a new session once that ledger reaches it and closes an open one when it would pass it.
+
+**Setting it up on the relay host.**
+
+```
+python3 -m venv ~/.fm-voice-venv
+~/.fm-voice-venv/bin/pip install 'websockets>=13'
+```
+
+Then write the settings into the home's `config/`; [`docs/configuration.md`](configuration.md) is their registry.
+`voice-live-model` and `voice-live-key-command` are required and have no default, because both name somebody's account.
+The key command prints the API key on its stdout, runs once per relay with that stdout a pipe, and the key stays in the relay's memory: never in argv, a log line, a notice or the ledger.
+
+Check it without a microphone, from the home, with a recorded question:
+
+```
+~/.fm-voice-venv/bin/python bin/fm-voice-relay.py --self-test <clip.pcm>
+```
+
+On this end the record also carries `events`, the order of every non-audio event the service sent, and `session_seconds`.
+
+**Talking to it:** the client is the one in [setting up the laptop](#setting-up-the-laptop), and the ready line says when the talk key can interrupt.
+`--runs 0` takes turns until you type `q` and Enter, and its per-turn JSON records belong in a file, as in `--runs 0 > voice-runs.jsonl`.
+
+**What the first live call must confirm:** the relay was built from OpenAI's documentation and tested against a stand-in, so each of these is an assumption until a live session shows it:
+
+- The session starts with `session.start` and answers `session.started` before anything else is sent.
+- Silence streamed at real time between key presses lets the model tell you have stopped.
+- The model stops speaking when you talk over it, and leaves nothing stale to play once you release the key.
+- A reply has ended when its audio has been quiet for `--reply-quiet-ms`, 900 by default, because the WebSocket sends no event that says so.
+- The model delegates for real work and not for a status question it can answer from the records.
+- `session.input_transcript.delta` carries `start_ms` and `session.delegation.created` carries `offset_ms`, both counted in milliseconds of input audio since `session.start`, because the relay ties each handover to the words under one talk key by that clock, and queues nothing but asks for a repeat when either field is missing.
+- `session.commentary.append` on the delegation id makes the model say the note id.
+- `session.usage.updated` and `session.closed` carry `usage.seconds`.
+- The voice says a request is queued only after a real delegation, so what it said matches the queued notices.
+
 ## Cost
 
 `$0.00293` per exchange, derived from the first pass's token counts and session seconds, which is roughly a dollar for three hundred and forty questions.
@@ -291,6 +354,8 @@ sending every row.
 | Wire format between the two machines | `bin/fm_voice_frame.py` |
 | The relay, the model session, the tools | `bin/fm-voice-relay.py` |
 | The laptop end, capture and playback | `bin/fm-voice-client.py` |
+| The GPT-Live model end | `bin/fm_voice_live.py` |
 | What may be read, and queueing real work | `bin/fm_voice_records.py` |
 | The queue the handover writes to | `bin/fm-inbox.sh` |
 | The boundary as an executable check | `tests/fm-voice-relay.test.sh` |
+| The GPT-Live end against a stand-in | `tests/fm-voice-live.test.sh` |

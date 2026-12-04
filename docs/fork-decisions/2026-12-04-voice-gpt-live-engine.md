@@ -1,0 +1,12 @@
+2026-12-03: The captain, at the helm, chose OpenAI's GPT-Live as the voice in front of the relay, desk first, with paid OpenAI usage for the trial capped at 20 dollars and a key used for voice only.
+The fork adds it as a second model end beside Nova Sonic rather than replacing it, because the fleet has no AWS account for Nova Sonic and Nova Sonic reconnects per turn, so it cannot be interrupted.
+Speech never counts as the captain's word on an ask-first item by default; the helm proposed that rule and the captain has not ruled on it, so it is one switch, `config/voice-spoken-confirms`.
+
+| What | Files or functions | Upstream code touched | Status | Last checked sync |
+| --- | --- | --- | --- | --- |
+| A GPT-Live model end that holds one WebSocket session across turns, answers from the records given as context, hands real work over by client delegation, and closes when idle | `bin/fm_voice_live.py` (new) | none | carried | 01ad11c8 |
+| The relay chooses its model end from `config/voice-engine`, builds a session per end, tells the client whether barge-in works, and renews per turn only for Nova Sonic | `bin/fm-voice-relay.py` (`new_session`, `renew`, `handle_uplink_frame`, `serve`, `self_test`, `parse_args`, `resolve_settings`, `Session.RENEWS_PER_TURN`) | `bin/fm-voice-relay.py` | carried | 01ad11c8 |
+| The client interrupts a reply with the talk key when the relay allows it, takes one clip per turn, and runs until `q` with `--runs 0` | `bin/fm-voice-client.py` (`take_turn`, `_await_talk_key`, `_wait_reply_or_interrupt`, `_push_to_talk`, `run`, `FileCapture`, `SpeakerPlayback.flush`, `parse_args`) | `bin/fm-voice-client.py` | carried | 01ad11c8 |
+| Spoken notes carry a "spoken, not confirmed" mark behind one switch, and the handover can queue with an fm-inbox request id | `bin/fm_voice_records.py` (`spoken_confirms`, `spoken_note`, `queue_request`) | `bin/fm_voice_records.py` | carried | 01ad11c8 |
+| The GPT-Live end is tested against a stand-in, and the new suite is classified | `tests/fm-voice-live.test.sh` (new), `bin/fm-test-run.sh` (`fm-voice-live.test.sh` in the standalone family) | `bin/fm-test-run.sh` | carried | 01ad11c8 |
+| The docs describe the second model end and register its settings | `docs/voice-relay.md` (The GPT-Live model end), `docs/configuration.md` (voice-engine, voice-live-*, voice-spoken-confirms), `docs/scripts.md` (`fm_voice_live.py`) | `docs/voice-relay.md`, `docs/configuration.md`, `docs/scripts.md` | carried | 01ad11c8 |
