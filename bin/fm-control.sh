@@ -1208,8 +1208,8 @@ resolve_relaunch_profile() {
         | grep -qxF "$(fm_polytoken_hooks_file "$WT")" \
       || fm_polytoken_require_hooks_free "$WT" || return 1
   fi
-  # Likewise config/crew-exclude-tools, the worker-denied MCP server list, and
-  # config/crew-compact-window: a malformed or unreadable config file, or a
+  # Likewise config/crew-exclude-tools and the worker-denied MCP server list:
+  # a malformed or unreadable config file, or a
   # replacement launch that cannot honor the list, refuses here, before the
   # old agent stops. Secondmate agents are not covered.
   if [ "$KIND" != secondmate ]; then
@@ -1217,7 +1217,6 @@ resolve_relaunch_profile() {
     # Quiet on success: the spawn this relaunch runs prints the deny-all warning once.
     fm_worker_denied_mcp_servers_check "$TARGET_HARNESS" 0 "$BACKEND" >/dev/null 2>&1 \
       || { fm_worker_denied_mcp_servers_check "$TARGET_HARNESS" 0 "$BACKEND" >/dev/null; return 1; }
-    fm_crew_compact_window_check "$TARGET_HARNESS" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" >/dev/null || return 1
     if [ "$NO_CONTENT" = 0 ] && [ "$(fm_meta_get "$META" content)" = on ]; then
       local content_hidden content_denied
       content_hidden=$(fm_exclude_tools_check "$TARGET_HARNESS" 0 "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" 2>/dev/null) || return 1
