@@ -264,9 +264,148 @@ test_collect_names_an_idea_it_added_but_could_not_hold() {
     FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
     FM_NOTICED_NOW=2026-10-27 "$bin/fm-noticed.sh" collect ship-1 2>/dev/null) || rc=$?
   expect_code 1 "$rc" "collect did not report the idea it could not hold"
+  assert_equals "unfiled: Idea: cache the fee table weekly (ship-1/notes.md)" \
+    "$out" "the idea whose hold failed was not printed as unfiled"
+  tasks "$home" show idea-left-by-ship-1 >/dev/null 2>&1 \
+    && fail "the idea row whose hold failed was left open and unheld"
+  # A row file could not take back again is named, since an unheld idea is
+  # work anything could dispatch without his word.
+  fake_tasks_axi "$home" rm
+  rc=0
+  out=$(PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_NOTICED_NOW=2026-10-27 "$bin/fm-noticed.sh" collect ship-1 2>/dev/null) || rc=$?
+  expect_code 1 "$rc" "collect did not report the idea it could not hold or take back"
   assert_equals "unfiled: Idea: cache the fee table weekly (ship-1/notes.md; idea-left-by-ship-1 was added but not held: hold it with bin/fm-captain-hold.sh before anything dispatches)" \
     "$out" "the unheld idea row was not named"
-  pass "collect names an idea row it added but could not hold"
+  pass "collect takes back an idea row it added but could not hold, and names one it could not take back"
+}
+
+# fake_tasks_axi <home> <verb>...: tasks-axi fails each named verb, except a
+# help read, and runs every other call for real.
+fake_tasks_axi() {
+  local home=$1 real
+  shift
+  real=$(PATH=${PATH#"$home/fakebin:"} command -v tasks-axi)
+  {
+    printf '#!/usr/bin/env bash\n'
+    # shellcheck disable=SC2016 # positional params expand in the fake's own shell.
+    printf 'case " $* " in *" --help "*) ;; *) case "$1" in %s) echo "fake: $1 failed" >&2; exit 1 ;; esac ;; esac\n' "$(IFS='|'; printf '%s' "$*")"
+    printf 'exec %q "$@"\n' "$real"
+  } > "$home/fakebin/tasks-axi"
+  chmod +x "$home/fakebin/tasks-axi"
+}
+
+# A hold that fails after the add leaves no open, unheld (dispatchable) idea:
+# the row is taken back, and a later filing starts fresh and holds it.
+test_an_idea_whose_hold_fails_is_not_left_unheld() {
+  local home out rc=0 err
+  home=$(make_home hold-fails)
+  fake_tasks_axi "$home" hold
+  err=$(noticed "$home" file idea fee-cache --title "Cache the fee table" --why "fewer API calls" --from t1 2>&1 >/dev/null) || rc=$?
+  expect_code 1 "$rc" "a filing whose hold failed did not fail"
+  assert_contains "$err" "idea-fee-cache" "the failure does not name the row"
+  tasks "$home" show idea-fee-cache >/dev/null 2>&1 \
+    && fail "a failed hold left idea-fee-cache open and unheld"
+  rm -f "$home/fakebin/tasks-axi"
+  out=$(noticed "$home" file idea fee-cache --title "Cache the fee table" --why "fewer API calls" --from t2) \
+    || fail "the idea could not be filed again: $out"
+  assert_equals "filed: idea-fee-cache" "$out" "the idea was not filed fresh after its failed hold"
+  assert_contains "$(tasks "$home" show idea-fee-cache)" "held: yes" "the refiled idea is not held"
+  pass "an idea whose hold fails is taken back, not left open and unheld"
+}
+
+# An open idea that was never held (an older failed hold left it so) is held
+# when filed again; one the captain released is never held again.
+test_a_refiled_idea_is_held_only_when_never_held() {
+  local home out rc=0 err show
+  home=$(make_home refile-hold)
+  tasks "$home" add idea-fee-cache "Cache the fee table" --kind idea --body "Idea 2026-10-26 by t1: Cache the fee table" >/dev/null \
+    || fail "could not add the never-held fixture"
+  out=$(noticed "$home" file idea fee-cache --title "Cache the fee table" --why "fewer API calls" --from t2) \
+    || fail "a never-held idea could not be filed again: $out"
+  assert_equals "matched: idea-fee-cache (held it: no hold had landed)" "$out" "a never-held idea was not held on refile"
+  show=$(tasks "$home" show idea-fee-cache --full)
+  assert_contains "$show" "held: yes" "a refiled never-held idea is still unheld"
+  assert_contains "$show" "[reversible]" "the refiled idea is not a reversible call"
+  assert_contains "$show" "Seen again 2026-10-27 by t2: fewer API calls" "the refile's evidence was not attached"
+  # The repair records the filing, so the idea is never re-asked once answered and archived.
+  tasks "$home" "done" idea-fee-cache >/dev/null || fail "could not close the repaired fixture"
+  printf '%s\n' 'backend = "markdown"' '[markdown]' 'path = "data/backlog.md"' \
+    'archive = "data/done-archive.md"' 'done_keep = 0' > "$home/.tasks.toml"
+  tasks "$home" prune >/dev/null || fail "could not archive the repaired fixture"
+  out=$(noticed "$home" file idea fee-cache --title "Cache the fee table" --why "fewer API calls" --from t3)
+  assert_equals "skipped: idea-fee-cache (answered earlier)" "$out" "a repaired idea was asked again once archived"
+
+  # A never-held idea already in flight is left to its work.
+  tasks "$home" add idea-running "Running idea" --kind idea --body "Idea 2026-10-26 by t1: Running idea" >/dev/null \
+    || fail "could not add the in-flight fixture"
+  tasks "$home" start idea-running >/dev/null || fail "could not start the in-flight fixture"
+  out=$(noticed "$home" file idea running --title "Running idea" --why "seen" --from t2) \
+    || fail "an in-flight idea could not take new evidence: $out"
+  assert_equals "matched: idea-running" "$out" "an in-flight idea was not matched as it is"
+  assert_contains "$(tasks "$home" show idea-running)" "held: no" "an in-flight idea was held mid-work"
+
+  # Released by the captain: matched, and never held again.
+  noticed "$home" file idea bundle-slow --title "Bundle slow movers" --why "frees cash" --from t1 >/dev/null \
+    || fail "could not file the released fixture"
+  printf 'Do it\n' > "$home/answer.txt"
+  PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-captain-hold.sh" answer idea-bundle-slow \
+    --decision-file "$home/answer.txt" --release >/dev/null || fail "could not release the fixture"
+  out=$(noticed "$home" file idea bundle-slow --title "Bundle slow movers" --why "still frees cash" --from t2) \
+    || fail "a released idea could not take new evidence: $out"
+  assert_equals "matched: idea-bundle-slow" "$out" "a released idea was not matched"
+  assert_contains "$(tasks "$home" show idea-bundle-slow)" "held: no" "a released idea was held again"
+  # A first read that fails sends a filing with no record of the slug to add,
+  # which finds the released row: it is still never held.
+  tasks "$home" add idea-direct "Direct idea" --kind idea --body "Idea 2026-10-26 by t1: Direct idea" >/dev/null \
+    || fail "could not add the unrecorded fixture"
+  PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-captain-hold.sh" hold idea-direct --kind reversible \
+    --reason "Idea" >/dev/null || fail "could not hold the unrecorded fixture"
+  PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-captain-hold.sh" answer idea-direct \
+    --decision-file "$home/answer.txt" --release >/dev/null || fail "could not release the unrecorded fixture"
+  {
+    printf '#!/usr/bin/env bash\n'
+    # shellcheck disable=SC2016 # positional params expand in the fake's own shell.
+    printf 'if [ "$1" = show ] && [ ! -e %q ]; then : > %q; exit 1; fi\n' "$home/show-failed" "$home/show-failed"
+    printf 'exec %q "$@"\n' "$(command -v tasks-axi)"
+  } > "$home/fakebin/tasks-axi"
+  chmod +x "$home/fakebin/tasks-axi"
+  rc=0
+  err=$(noticed "$home" file idea direct --title "Direct idea" --why "again" --from t3 2>&1 >/dev/null) || rc=$?
+  rm -f "$home/fakebin/tasks-axi"
+  expect_code 1 "$rc" "a filing that could not read a released idea did not fail"
+  assert_contains "$err" "idea-direct was already there" "the failure does not say the row was already there"
+  assert_contains "$(tasks "$home" show idea-direct)" "held: no" "a released idea the first read missed was held again"
+
+  # A deferral whose date passed reads unheld but is still his call: left as it is.
+  noticed "$home" file idea dated --title "Dated idea" --why "later" --from t1 >/dev/null \
+    || fail "could not file the dated fixture"
+  PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-captain-hold.sh" hold idea-dated --kind reversible \
+    --reason "revisit" --until 2026-01-01 >/dev/null || fail "could not date the fixture's hold"
+  out=$(noticed "$home" file idea dated --title "Dated idea" --why "again" --from t2) \
+    || fail "a past-dated idea could not take new evidence: $out"
+  assert_equals "matched: idea-dated" "$out" "a past-dated idea was not matched"
+  show=$(tasks "$home" show idea-dated --full)
+  assert_contains "$show" "hold_until: 2026-01-01" "a past-dated idea lost its deferral"
+  assert_contains "$show" "[reversible] revisit" "a past-dated idea was re-held with a new reason"
+
+  # Held once and unheld with no recorded answer: the record cannot tell a
+  # failed hold from a release, so the filing fails loudly and holds nothing.
+  noticed "$home" file idea bare --title "Bare idea" --why "first" --from t1 >/dev/null \
+    || fail "could not file the bare-unhold fixture"
+  tasks "$home" unhold idea-bare >/dev/null || fail "could not unhold the fixture"
+  err=$(noticed "$home" file idea bare --title "Bare idea" --why "again" --from t2 2>&1 >/dev/null) || rc=$?
+  expect_code 1 "$rc" "an unheld idea with a hold record and no answer was matched quietly"
+  assert_contains "$err" "idea-bare" "the refusal does not name the row"
+  assert_contains "$(tasks "$home" show idea-bare)" "held: no" "an idea that may have been released was held again"
+  assert_contains "$(tasks "$home" show idea-bare --full)" "Seen again 2026-10-27 by t2: again" \
+    "the refused refile dropped its evidence"
+  pass "a refiled idea is held when it never was, and never when the captain may have released it"
 }
 
 test_close_settles_an_item_and_list_keeps_answered_ones() {
@@ -828,6 +967,8 @@ test_a_firstmate_ship_on_the_nova_repo_files_under_its_own_id
 test_collect_reads_the_report_then_notes
 test_collect_names_a_line_it_could_not_file
 test_collect_names_an_idea_it_added_but_could_not_hold
+test_an_idea_whose_hold_fails_is_not_left_unheld
+test_a_refiled_idea_is_held_only_when_never_held
 test_close_settles_an_item_and_list_keeps_answered_ones
 test_now_marks_an_item_urgent
 test_a_fix_on_its_own_waits_for_the_triage
