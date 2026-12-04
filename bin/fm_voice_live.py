@@ -14,12 +14,13 @@ is not the first mate. Real work is queued only through bin/fm-inbox.sh note, an
 the voice never claims the work is done.
 
 HOW THE PROTOCOL IS USED. These are OpenAI's documented GPT-Live events over a
-server-to-server WebSocket. None was checked against the live service when this
-was written; docs/voice-relay.md lists what the first live call must confirm.
+server-to-server WebSocket, checked against the live service on 2026-12-04;
+docs/voice-relay.md says what that first live call showed.
 
   Transport   wss://api.openai.com/v1/live/sessions, Authorization: Bearer.
               The first message is session.start; nothing else is sent until
-              session.started arrives.
+              session.started arrives. An error event ends nothing by itself:
+              a session ends with session.closed or the socket closing.
   Audio       One format for both directions, fixed at start: 24 kHz mono 16-bit
               PCM. The captain's 16 kHz capture is resampled here, so the client
               and the frame format stay the same for both model ends.
@@ -30,10 +31,13 @@ was written; docs/voice-relay.md lists what the first live call must confirm.
   Handover    Client delegation. When the model decides the captain asked for
               real work, it emits session.delegation.created. That event carries
               no task text, so the request queued is the captain's own transcribed
-              speech since the last handover. The note id comes back to the model
-              with session.commentary.append on the same delegation id, and the
-              model says it out loud. No backend text model is involved, so there
-              is no second bill and the key needs no Responses permission.
+              speech under the talk key in force at the delegation's offset_ms.
+              The outcome goes back to the model with session.commentary.append
+              on the same delegation id, and the model says it is queued in its
+              own words; it does not read the note id out. No backend text model
+              is involved, so there is no second bill. A key with no Responses
+              permission gets a missing_scope notice at every start, because
+              history compaction is off, and the session goes on.
   Barge-in    Push to talk stays the default. A talk key pressed while the model
               is speaking is an interruption: the client drops what it has not
               played yet, this end drops model audio while the key is held, and
@@ -1060,7 +1064,7 @@ async def self_test(options):
     """Speak one clip into a real session, print what happened as JSON, and close.
 
     The record carries the order of every non-audio event the service sent, so
-    one run answers the protocol questions docs/voice-relay.md lists for the
+    one run rechecks the protocol facts docs/voice-relay.md lists from the
     first live call.
     """
     with open(options.self_test, "rb") as handle:

@@ -8,8 +8,9 @@
 # what each session was opened with and sent. Everything else is real: the client,
 # the frame format, the relay, the records reader and bin/fm-inbox.sh.
 #
-# The stand-in is a hypothesis about the protocol, not proof of it.
-# docs/voice-relay.md lists what the first live call has to confirm.
+# The stand-in is a model of the protocol, not proof of it. It follows what the
+# first live call showed (docs/voice-relay.md): zero audio between answers, and
+# start_ms and offset_ms on session time.
 set -u
 
 # shellcheck source=tests/lib.sh

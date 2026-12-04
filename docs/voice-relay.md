@@ -292,8 +292,10 @@ The first two hold for the Nova Sonic end only: the GPT-Live end below does both
   Push to talk stays the only mode, because an open microphone near desk speakers lets the model hear itself.
 - **Records arrive as context, not a tool call:** GPT-Live has no function tools of its own, so the relay appends the same status answer the reader allows as silent context (`session.thinking.append`) when the session starts and again at every talk key.
   The read scope and the deny list apply unchanged.
-- **Handover is client delegation:** when the model decides you asked for real work it delegates to the relay, which queues your transcribed words with `bin/fm-inbox.sh note --request-id voice:<delegation id>` and hands the note id back for the model to say.
+- **Handover is client delegation:** when the model decides you asked for real work it delegates to the relay, which queues the words you spoke under that talk key with `bin/fm-inbox.sh note --request-id voice:<delegation id>` and tells the model the note is queued.
+  The model says so in its own words and does not read the note id out; the client's `handed to the first mate:` line and the turn record's `queued_note` carry the id.
   No backend text model is involved, so there is no second bill, and the key needs Live access only.
+  A key without Responses access gets a `missing_scope` notice at every session start, because GPT-Live's history compaction needs that access; the session goes on, the relay reports the notice once, and a session that closes after 180 idle seconds does not need compaction.
 - **The trial rule:** every spoken note opens with "[voice: spoken, not confirmed]" ahead of your words: speech is never your word on an ask-first item, such as spending money, a send outside the fleet, prices, listings, a delete, credentials or taking a service down.
   The voice may discuss and queue one, and it says the first mate will ask you to confirm on screen.
   `config/voice-spoken-confirms` set to `yes` is the one switch that drops the clause, and it applies to both model ends.
@@ -303,6 +305,9 @@ The first two hold for the Nova Sonic end only: the GPT-Live end below does both
   Each session's seconds are appended to `state/voice-live-usage.jsonl`, and `config/voice-live-max-minutes` refuses a new session once that ledger reaches it and closes an open one when it would pass it.
 
 **Setting it up on the relay host.**
+The relay needs a Python with `websockets` 13 or later.
+On a host whose packages `~/nix` owns, use a Nix Python, `python3.withPackages (ps: [ ps.websockets ])`, and pass its `bin/python` wherever this page says `~/.fm-voice-venv/bin/python`; do not create a venv or run pip there.
+On any other host:
 
 ```
 python3 -m venv ~/.fm-voice-venv
@@ -319,22 +324,32 @@ Check it without a microphone, from the home, with a recorded question:
 ~/.fm-voice-venv/bin/python bin/fm-voice-relay.py --self-test <clip.pcm>
 ```
 
-On this end the record also carries `events`, the order of every non-audio event the service sent, and `session_seconds`.
+On this end the record also carries `events`, the order of every non-audio event the service sent with each error's `type`, `code`, `param` and `client_event_id`, how much model audio was dropped under each talk key, and `session_seconds`.
+`--verbose` also logs each talk key, each transcribed word and each delegation on the session clock.
 
 **Talking to it:** the client is the one in [setting up the laptop](#setting-up-the-laptop), and the ready line says when the talk key can interrupt.
 `--runs 0` takes turns until you type `q` and Enter, and its per-turn JSON records belong in a file, as in `--runs 0 > voice-runs.jsonl`.
 
-**What the first live call must confirm:** the relay was built from OpenAI's documentation and tested against a stand-in, so each of these is an assumption until a live session shows it:
+**What the first live call showed** (2026-12-04, `gpt-live-1.1`, three recorded questions through the real client and relay):
 
-- The session starts with `session.start` and answers `session.started` before anything else is sent.
-- Silence streamed at real time between key presses lets the model tell you have stopped.
-- The model stops speaking when you talk over it, and leaves nothing stale to play once you release the key.
-- A reply has ended when its audio has been quiet for `--reply-quiet-ms`, 900 by default, because the WebSocket sends no event that says so.
-- The model delegates for real work and not for a status question it can answer from the records.
-- `session.input_transcript.delta` carries `start_ms` and `session.delegation.created` carries `offset_ms`, both counted in milliseconds of input audio since `session.start`, because the relay ties each handover to the words under one talk key by that clock, and queues nothing but asks for a repeat when either field is missing.
-- `session.commentary.append` on the delegation id makes the model say the note id.
-- `session.usage.updated` and `session.closed` carry `usage.seconds`.
-- The voice says a request is queued only after a real delegation, so what it said matches the queued notices.
+- The session starts with `session.start` and answers `session.started` before the relay sends anything else.
+  An `error` event can come first, and it is not a refusal: OpenAI's session guide says an error answers one failed command or is a notice, and a session ends only with `session.closed` or the socket closing.
+  The relay refuses a start only when the session ends or times out before `session.started`, and names the last error.
+- The service streams output audio all session long, in 100 ms chunks that are all zeros while the model is silent; a pause inside a reply is never all zeros.
+  The relay drops the zero chunks, so a reply ends when no other audio has come for `--reply-quiet-ms`, 900 by default, the first-audio time is the first spoken sound, and an unused session reaches its idle close.
+- Silence streamed between key presses lets the model tell you have stopped: every question was answered, with first audio 0.45 to 1.0 seconds after the key came up.
+- The model stops speaking when you talk over it: an interrupted answer said nothing after the next key went down, and after each key came up the first words played were the new answer.
+- The model delegated for the request and not for the status questions.
+- `session.input_transcript.delta` carries `start_ms` and `session.delegation.created` carries `offset_ms`, both on session time, in milliseconds since the session opened, not on input audio sent.
+  `start_ms` is floored to a 200 ms grid, so the first word under a key can be stamped just before the key went down.
+  The relay places each talk key on the session clock and each word 250 ms after its `start_ms`, and still queues nothing but asks for a repeat when either field is missing.
+- `session.commentary.append` on the delegation id makes the model say the request is queued and not done, in its own words and without the note id.
+- `session.usage.updated` and `session.closed` carry `usage.seconds`, and the ledger records the server's figure.
+- With clips fed at true speed, the voice said a request was queued only after a real delegation.
+  Once, when the clips reached it at under half speed, the model said a request was queued without delegating, so nothing was queued: the client's `handed to the first mate:` line, not the voice, is the record of what was queued.
+
+The client feeds a recorded clip on a deadline, because on a host whose sleeps wake late, one sleep per 100 ms chunk fed the clips at under half speed and the model answered into the gaps.
+The microphone and speaker are still unverified; [setting up the laptop](#setting-up-the-laptop) says why.
 
 ## Cost
 
