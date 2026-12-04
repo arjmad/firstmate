@@ -550,9 +550,14 @@ handle_autoarm_signal() {
   autoarm_exit_suppressed "firstmate watcher auto-arm interrupted by $signal - the failure episode notice was already consumed" "$SESSION_IDENTITY"
 }
 
-trap 'handle_autoarm_signal HUP' HUP
-trap 'handle_autoarm_signal TERM' TERM
-trap 'handle_autoarm_signal INT' INT
+# FM_TRAP_SUBST_CLOSE (bin/fm-wake-lib.sh) keeps bash 5.2 from losing a stop;
+# the handler always exits.
+# shellcheck disable=SC2064 # Expanded at install on purpose: the text is fixed.
+{
+  trap "handle_autoarm_signal HUP$FM_TRAP_SUBST_CLOSE" HUP
+  trap "handle_autoarm_signal TERM$FM_TRAP_SUBST_CLOSE" TERM
+  trap "handle_autoarm_signal INT$FM_TRAP_SUBST_CLOSE" INT
+}
 
 # X mode cadence: source the generated config so an X instance polls at its
 # 30s cadence (fm-bootstrap.sh x_mode_setup contract).

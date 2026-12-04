@@ -1337,18 +1337,12 @@ if ! host_still_owner; then
   stand_down "this session does not own supervision"
 fi
 trap cleanup EXIT
-# Bash 5.2 can run a pending trap while it parses a command substitution and
-# then parses the trap's text as the body of that open "$(": a plain "exit N"
-# fails with "unexpected EOF while looking for matching `)'" and the signal is
-# lost. The second line closes that "$(" for bash 5.2; every other parse runs
-# the exit on the first line and never reads the second.
-# The text sits in a variable because ShellCheck parses a literal trap's text.
-TRAP_SUBST_CLOSE=$'\n)'
+# FM_TRAP_SUBST_CLOSE (bin/fm-wake-lib.sh) keeps bash 5.2 from losing a stop.
 # shellcheck disable=SC2064 # Expanded at install on purpose: the text is fixed.
 {
-  trap "exit 129$TRAP_SUBST_CLOSE" HUP
-  trap "exit 143$TRAP_SUBST_CLOSE" TERM
-  trap "exit 130$TRAP_SUBST_CLOSE" INT
+  trap "exit 129$FM_TRAP_SUBST_CLOSE" HUP
+  trap "exit 143$FM_TRAP_SUBST_CLOSE" TERM
+  trap "exit 130$FM_TRAP_SUBST_CLOSE" INT
 }
 activate || { echo "supervision-host stood down: the host record could not be written"; exit 0; }
 log_line "start	gen=$GEN	primary=$PRIMARY"

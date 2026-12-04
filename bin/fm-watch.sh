@@ -3744,18 +3744,17 @@ fm_active_check_stop() {
 
 # Stop-signal dispositions, installed with the EXIT trap below. HUP and TERM
 # keep bash's native fatal-signal handling, which runs watcher_cleanup through
-# the EXIT trap and then exits on every supported bash. A trap body such as
-# 'exit 1' is not reliable for them: bash 5.2 runs a pending trap inside the
-# parse of the next command substitution, the body then fails to parse ("trap:
-# line 2: unexpected EOF while looking for matching `)'", or nothing at all),
-# and the signal is consumed, so a stop request could leave this watcher
-# polling forever while its stopper waits (fixed upstream in bash 5.3). Bash
-# 3.2 holds HUP and TERM until a running command substitution's child exits, so
-# pane reads and the event wait go through watcher_waited instead. INT keeps
-# its trap because bash ignores a direct SIGINT while a child runs.
+# the EXIT trap and then exits on every supported bash, so bash 5.2 cannot drop
+# them inside a command substitution (FM_TRAP_SUBST_CLOSE in
+# bin/fm-wake-lib.sh), and a stop request never leaves this watcher polling
+# while its stopper waits. Bash 3.2 holds HUP and TERM until a running command
+# substitution's child exits, so pane reads and the event wait go through
+# watcher_waited instead. INT keeps a trap because bash ignores a direct SIGINT
+# while a child runs; its text ends with FM_TRAP_SUBST_CLOSE for bash 5.2.
 watcher_stop_signals() {
   trap - HUP TERM
-  trap 'exit 1' INT
+  # shellcheck disable=SC2064 # Expanded at install on purpose: the text is fixed.
+  trap "exit 1$FM_TRAP_SUBST_CLOSE" INT
 }
 
 run_check_capture() {

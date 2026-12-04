@@ -553,9 +553,14 @@ handle_attached_signal() {
   exit "$rc"
 }
 
-trap 'handle_attached_signal HUP 129' HUP
-trap 'handle_attached_signal TERM 143' TERM
-trap 'handle_attached_signal INT 130' INT
+# FM_TRAP_SUBST_CLOSE (bin/fm-wake-lib.sh) keeps bash 5.2 from losing a stop;
+# the handler always exits.
+# shellcheck disable=SC2064 # Expanded at install on purpose: the text is fixed.
+{
+  trap "handle_attached_signal HUP 129$FM_TRAP_SUBST_CLOSE" HUP
+  trap "handle_attached_signal TERM 143$FM_TRAP_SUBST_CLOSE" TERM
+  trap "handle_attached_signal INT 130$FM_TRAP_SUBST_CLOSE" INT
+}
 
 watch_output_has_wake() {
   local out=$1
@@ -793,9 +798,13 @@ handle_arm_signal() {
   exit "$rc"
 }
 
-trap 'handle_arm_signal HUP 129' HUP
-trap 'handle_arm_signal TERM 143' TERM
-trap 'handle_arm_signal INT 130' INT
+# FM_TRAP_SUBST_CLOSE (bin/fm-wake-lib.sh): the handler always exits.
+# shellcheck disable=SC2064 # Expanded at install on purpose: the text is fixed.
+{
+  trap "handle_arm_signal HUP 129$FM_TRAP_SUBST_CLOSE" HUP
+  trap "handle_arm_signal TERM 143$FM_TRAP_SUBST_CLOSE" TERM
+  trap "handle_arm_signal INT 130$FM_TRAP_SUBST_CLOSE" INT
+}
 
 child_out=$(mktemp "$STATE/.watch-arm-output.XXXXXX") || {
   echo "watcher: FAILED - no live watcher with a fresh beacon"
