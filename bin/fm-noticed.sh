@@ -89,7 +89,8 @@
 #          Monday sweep reads it from `list idea`; it refuses --call. A held
 #          row whose hold fails right after this filing added it is removed
 #          again (exit 1), so no unheld row is left to dispatch, and a row the
-#          first read missed but the add finds is never held (exit 1). An open idea
+#          first read missed but the add finds is held only when no hold or
+#          answer ever landed on it, else exit 1. An open idea
 #          filed again is held only when its record shows no hold or answer
 #          ever landed; one the captain answered stays as he left it, and one
 #          held once with no recorded answer exits 1 unheld, because a failed
@@ -753,7 +754,7 @@ Routine: firstmate fixes or drops this on its own." >/dev/null \
   # row this add created, or one no hold or answer ever landed on.
   added=$(printf '%s' "$added" | jq -r --arg id "$id" \
     'if .task.id != $id then "" elif .already == true then "already" else "created" end' 2>/dev/null) || added=
-  [ "$added" = created ] || [ "$(hold_record "$("$TASKS" show "$id" --full 2>/dev/null)")" = never ] \
+  [ "$added" = created ] || { show=$("$TASKS" show "$id" --full 2>/dev/null) && [ "$(hold_record "$show")" = never ]; } \
     || { echo "fm-noticed: $id already exists but could not be read; file it again" >&2; exit 1; }
   if ! "$HOLD" hold "$id" --kind reversible --reason "$(hold_reason "$kind" "$title" "$why" "$from" "$call")" >/dev/null; then
     if [ "$added" = created ]; then
