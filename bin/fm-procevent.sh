@@ -930,7 +930,7 @@ publish_result_unlock() {  # <source-id> <owner-meta-lock-or-empty>
 publish_result_source_lock_bounded() {  # <source-id>
   local wait=${FM_TASK_INBOX_LOCK_WAIT_SECS:-$FM_TASK_INBOX_LOCK_WAIT_DEFAULT} deadline
   case "$wait" in ''|*[!0-9]*) wait=$FM_TASK_INBOX_LOCK_WAIT_DEFAULT ;; esac
-  deadline=$(( $(date +%s) + wait ))
+  deadline=$(( $(date +%s) + 10#$wait ))
   until fm_procevent_source_lock_try_acquire "$1"; do
     [ "$(date +%s)" -lt "$deadline" ] || return 1
     sleep 0.1
