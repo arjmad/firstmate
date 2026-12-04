@@ -140,9 +140,8 @@ class Connection:
         self.speaking = None
         self.in_speech = False
         self.silent = 0
-        # The input audio clock, in ms of audio received, which transcript
-        # start_ms and delegation offset_ms are measured on.
-        self.clock_ms = 0.0
+        # Transcript start_ms and delegation offset_ms are on session time, in
+        # ms since the connection opened, as measured live, not audio received.
         self.spoke_at = 0.0
         self.closed = False
         self.voicing = False
@@ -227,16 +226,18 @@ class Connection:
 
     # ------------------------------------------------------------- listening
 
+    def _clock_ms(self):
+        return (time.monotonic() - self.began) * 1000.0
+
     def _hear(self, pcm):
         self.record["audio_bytes_in"] += len(pcm)
-        self.clock_ms += len(pcm) / 48.0
         samples = struct.unpack("<%dh" % (len(pcm) // 2), pcm[: len(pcm) // 2 * 2])
         loud = any(abs(s) > 1000 for s in samples)
         if loud:
             self.silent = 0
             if not self.in_speech:
                 self.in_speech = True
-                self.spoke_at = self.clock_ms
+                self.spoke_at = self._clock_ms()
                 if self.speaking is not None and not self.speaking.done():
                     self.speaking.cancel()
                     self.record["interrupted"] += 1
@@ -252,7 +253,7 @@ class Connection:
         self.record["turns"].append(kind)
         await self._emit({"type": "session.input_transcript.delta",
                           "delta": HEARD[kind], "start_ms": int(spoke_at),
-                          "end_ms": int(self.clock_ms)})
+                          "end_ms": int(self._clock_ms())})
         await asyncio.sleep(THINK)
         if kind == "handover":
             await self._say("I will hand that to the first mate.", REPLY_SECONDS)
@@ -260,7 +261,7 @@ class Connection:
             told = asyncio.get_running_loop().create_future()
             self.waiting[delegation] = told
             await self._emit({"type": "session.delegation.created",
-                              "offset_ms": int(self.clock_ms),
+                              "offset_ms": int(self._clock_ms()),
                               "delegation": {"id": delegation, "type": "delegation",
                                              "target": "client"}})
             content = await asyncio.wait_for(told, timeout=10)
@@ -482,8 +483,10 @@ pass "the session gets 24 kHz audio and records cut to fit, with withheld text k
 # --- which words a handover queues ------------------------------------------------
 #
 # The delegation event carries no task text, so the relay ties each handover to
-# the words the model had heard by the delegation's offset_ms, on the same audio
-# clock the transcript's start_ms uses, one slot per talk key. A question spoken
+# the words the model had heard by the delegation's offset_ms, on the session
+# clock the transcript's start_ms uses, one slot per talk key. That clock is
+# session time, not audio sent (measured live 2026-12-04), so the keys here are
+# pressed on a session clock while no audio flows at all. A question spoken
 # over the acknowledgement must not become the request, a delegation that lands
 # while the key is still held or before its words are transcribed must still
 # queue them, and a handover must not take words spoken after it.
@@ -539,6 +542,10 @@ async def main():
     options = types.SimpleNamespace(verbose=False, home=sys.argv[2], scope=None,
                                     reply_quiet_ms=900)
     session = live.LiveSession(options, Down(), None)
+    # The session clock, in seconds since the session opened, moved by key().
+    now = [0.0]
+    live.time = types.SimpleNamespace(monotonic=lambda: now[0])
+    session.opened_at = 0.0
 
     async def no_send(obj):
         pass
@@ -554,7 +561,7 @@ async def main():
                          "delegation": {"id": name, "target": "client"}})
 
     async def key(at_ms):
-        session.audio_ms = at_ms
+        now[0] = at_ms / 1000.0
         await session.talk_start()
 
     # The captain asks for work, and talks over the acknowledgement with a status
