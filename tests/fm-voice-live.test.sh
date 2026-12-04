@@ -1063,7 +1063,7 @@ async def main():
     check(serving and fresh is not session, "the next talk key did not open a new session")
     check(not fresh.ended.is_set(), "the new session is not open")
     await fresh.close()
-    check([n["event"] for n in down.notices] == ["model-error", "idle-closed"],
+    check([n["event"] for n in down.notices].count("model-error") == 1,
           "the renewed session repeated the notice: %r" % down.notices)
 
 

@@ -120,6 +120,11 @@ MAX_TALK_S = 90
 
 LEDGER = "voice-live-usage.jsonl"
 
+# Each distinct service error this relay has already reported. A notice can come
+# with every session, such as missing_scope at every start, and an idle close
+# opens a new session, so it is told once per relay, not once per session.
+TOLD = set()
+
 SETTINGS = {
     "model": ("voice-live-model", "FM_VOICE_LIVE_MODEL", "GPT-Live model id"),
     "key_command": ("voice-live-key-command", "FM_VOICE_LIVE_KEY_COMMAND",
@@ -426,6 +431,8 @@ class LiveSession:
         self.upsampler = Upsampler()
         self.started = asyncio.Event()
         self.start_error = None
+        # The newest service error, which names the cause when a start fails.
+        self.last_error = None
         self.ended = asyncio.Event()
         self.turn_done = asyncio.Event()
         self.turn = {}
@@ -523,8 +530,9 @@ class LiveSession:
             await asyncio.wait_for(self.started.wait(), timeout=START_TIMEOUT_S)
         except asyncio.TimeoutError:
             raise records.RecordError(
-                "GPT-Live did not answer session.start within {}s".format(
-                    START_TIMEOUT_S))
+                "GPT-Live did not answer session.start within {}s{}".format(
+                    START_TIMEOUT_S, "" if self.last_error is None else
+                    "; its last error was {}".format(self.last_error)))
         if self.start_error is not None:
             raise records.RecordError(
                 "GPT-Live refused the session: {}".format(self.start_error))
@@ -713,7 +721,8 @@ class LiveSession:
             broke = exc
         finally:
             if not self.started.is_set():
-                self.start_error = "the connection closed before session.started"
+                self.start_error = (self.last_error or
+                                    "the connection closed before session.started")
             self.ended.set()
             self.started.set()
             if not self.closing and not self.failed:
@@ -734,10 +743,16 @@ class LiveSession:
         self.event_counts[kind] = self.event_counts.get(kind, 0) + 1
         if not kind.endswith(".delta") and len(self.trace) < 200:
             base = self.turn.get("talk_end")
-            self.trace.append({
-                "event": kind,
-                "since_talk_end": None if base is None else round(
-                    time.monotonic() - base, 3)})
+            entry = {"event": kind,
+                     "since_talk_end": None if base is None else round(
+                         time.monotonic() - base, 3)}
+            if kind == "error":
+                # Which error, and which command it answered, without its
+                # message, so the record shows the live shape of each error.
+                error = event.get("error") or {}
+                entry.update({k: error.get(k) for k in (
+                    "type", "code", "param", "client_event_id")})
+            self.trace.append(entry)
             log(self.verbose, "event {}".format(kind))
 
         if kind == "session.started":
@@ -791,14 +806,22 @@ class LiveSession:
             seconds = (event.get("usage") or {}).get("seconds")
             if isinstance(seconds, (int, float)):
                 self.usage_seconds = seconds
+            if not self.started.is_set():
+                self.start_error = self.last_error or (
+                    "the session closed ({}) before session.started".format(
+                        self.closed_reason))
+                self.started.set()
         elif kind == "error":
+            # An error event ends nothing by itself. It answers one command that
+            # failed, or it is a notice the session goes on after, such as the
+            # missing_scope one a key with no Responses Write gets at every
+            # start. A session ends with session.closed or the socket closing
+            # (OpenAI's "Handle errors and end the session"), and a start that
+            # never reaches session.started is refused there, naming this error.
             error = event.get("error") or {}
             detail = "{}: {}".format(error.get("code") or error.get("type") or "error",
                                      error.get("message") or "")
-            log(True, "GPT-Live error {}".format(detail))
-            if not self.started.is_set():
-                self.start_error = detail
-                self.started.set()
+            self.last_error = detail
             refused = str(event.get("client_event_id") or error.get("client_event_id")
                           or "")
             if refused.startswith("records-") and not refused.startswith(
@@ -808,8 +831,11 @@ class LiveSession:
                 task = asyncio.create_task(self._push_records(counts_only=True))
                 self.handovers.add(task)
                 task.add_done_callback(self.handovers.discard)
-            self.down.send_json(frame.NOTICE, {"event": "model-error",
-                                               "error": detail})
+            if detail not in TOLD:
+                TOLD.add(detail)
+                log(True, "GPT-Live error {}".format(detail))
+                self.down.send_json(frame.NOTICE, {"event": "model-error",
+                                                   "error": detail})
 
     # ------------------------------------------------------------- handover
 
