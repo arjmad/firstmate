@@ -1131,6 +1131,38 @@ test_keeper_handles_wakes_while_the_question_is_open() {
   pass "keeper: a wake arriving while a question is open is handled, and the close only main can take reaches it on the answer"
 }
 
+# Bash 5.2 can drop a trap that is pending while it parses a command
+# substitution (FM_TRAP_SUBST_CLOSE in bin/fm-wake-lib.sh), and the host's
+# USR1 trap returns, so it cannot carry that fix. The keeper repeats its
+# hand-over request until its host exits. This host stands in for one that
+# lost the first request: it hands over only on the second.
+test_keeper_repeats_a_hand_over_its_host_missed() {
+  local home f
+  home=$(make_primary_home keeper-missed-handover)
+  rm "$home/bin"
+  mkdir "$home/bin"
+  for f in "$ROOT"/bin/*; do ln -s "$f" "$home/bin/${f##*/}"; done
+  rm "$home/bin/fm-supervision-host.sh"
+  cat > "$home/bin/fm-supervision-host.sh" <<'SH'
+#!/usr/bin/env bash
+n=0
+trap 'n=$((n + 1)); printf "%s\n" "$n" > "$FM_HOME/host-usr1"' USR1
+: > "$FM_HOME/host-started"
+while [ "$n" -lt 2 ]; do sleep 0.1; done
+echo "supervision-host stood down: handed over the watcher cycle to the next park"
+SH
+  chmod +x "$home/bin/fm-supervision-host.sh"
+  start_question "$home" toolu_missed
+  wait_until 100 question_open "$home" || fail "missed hand-over: the open question was never recorded: $(cat "$home/keeper.err" 2>/dev/null)"
+  wait_until 100 test -e "$home/host-started" || fail "missed hand-over: the keeper never started its host"
+  answer_question "$home" toolu_missed
+  wait_until 150 keeper_exited "$home" \
+    || fail "missed hand-over: the keeper waited on a host that missed its one hand-over request (requests seen: $(cat "$home/host-usr1" 2>/dev/null || echo 0))"
+  expect_code 0 "$(cat "$home/keeper.rc")" "a hand-over with nothing held exits 0"
+  [ "$(cat "$home/host-usr1")" -ge 2 ] || fail "missed hand-over: fixture: the host handed over before a second request"
+  pass "keeper: a hand-over request its host missed is repeated until the host exits"
+}
+
 # The usual case: the Stop hook's park from the previous turn is still running
 # when the captain's next prompt asks the question, so the keeper starts no
 # second host and only delivers what that park held.
@@ -1219,5 +1251,6 @@ fm_test_run \
   test_handover_leaves_the_watcher_for_the_next_park \
   test_handover_during_an_engine_turn_waits_for_the_turn \
   test_keeper_handles_wakes_while_the_question_is_open \
+  test_keeper_repeats_a_hand_over_its_host_missed \
   test_keeper_uses_the_park_already_running \
   test_keeper_without_a_held_close_exits_silently_and_inert_when_absent
