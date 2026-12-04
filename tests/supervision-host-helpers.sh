@@ -392,6 +392,21 @@ watcher_live() {  # <home>
   [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
 }
 host_exited() { [ -s "$1/host.rc" ]; }
+# True once the arm recorded in .supervision-host-left was left running rather
+# than retired: it still owns the live watcher, or its own ledger row shows its
+# watcher closed on a wake of its own. A left successor closes on the next real
+# status line within one poll, so a bare watcher_live check races that close;
+# a retired arm leaves no record, or a row that says it was stopped.
+successor_left() {  # <home>
+  local home=$1 arm watcher
+  arm=$(cut -f1 "$home/state/.supervision-host-left" 2>/dev/null)
+  case "$arm" in ''|*[!0-9]*) return 1 ;; esac
+  watcher=$(cat "$home/state/.watch.lock/pid" 2>/dev/null)
+  if [ -n "$watcher" ] && kill -0 "$watcher" 2>/dev/null && [ "$(parent_of "$watcher")" = "$arm" ]; then
+    return 0
+  fi
+  grep -Eq "^arm_pid=$arm	.*	signal=none	reason=actionable-signal	" "$home/state/.watch-cycle-exits.log" 2>/dev/null
+}
 # The recovery marker's episode kind (downtime or handling), read through its
 # owner's parser; the Claude re-arm owner delivers a close only on downtime.
 marker_kind() {  # <home>
