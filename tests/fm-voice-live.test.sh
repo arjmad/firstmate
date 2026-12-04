@@ -8,8 +8,9 @@
 # what each session was opened with and sent. Everything else is real: the client,
 # the frame format, the relay, the records reader and bin/fm-inbox.sh.
 #
-# The stand-in is a hypothesis about the protocol, not proof of it.
-# docs/voice-relay.md lists what the first live call has to confirm.
+# The stand-in is a model of the protocol, not proof of it. It follows what the
+# first live call showed (docs/voice-relay.md): zero audio between answers, and
+# start_ms and offset_ms on session time.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -47,7 +48,9 @@ kind from FM_FAKE_SCRIPT, which lives on disk so it survives a reconnect:
             and speak what the client's commentary says
 
 Speech arriving while it is answering stops the answer, as GPT-Live yields when
-talked over. One JSON line per session goes to FM_FAKE_LOG when it closes.
+talked over. Between answers it streams all-zero audio chunks at real time, as
+the live service was measured to on 2026-12-04. One JSON line per session goes
+to FM_FAKE_LOG when it closes.
 """
 
 import asyncio
@@ -68,6 +71,32 @@ SCRIPT = [s.strip() for s in os.environ.get("FM_FAKE_SCRIPT", "status").split(",
 STATE = os.environ.get("FM_FAKE_STATE", "")
 LOG = os.environ.get("FM_FAKE_LOG", "")
 REQUEST = os.environ.get("FM_FAKE_REQUEST", "open a pull request for the retry")
+# FM_FAKE_START_ERROR sends one error event between session.start and
+# session.started. missing_scope is the notice the live service sent on the first
+# call (2026-12-04) to a key with Live Write and no Responses Write; the session
+# went on. model_not_found stands for a real refusal: the error, then the socket
+# closes with no session.started.
+START_ERROR = os.environ.get("FM_FAKE_START_ERROR", "")
+START_ERRORS = {
+    "missing_scope": {
+        "type": "invalid_request_error", "code": "missing_scope",
+        "message": "History compaction is disabled for this session because the "
+                   "API key is missing api.responses.write. The session will "
+                   "continue using recent conversation history within its context "
+                   "limit. Enable Responses write permission on the API key and "
+                   "start a new session to enable history compaction."},
+    "model_not_found": {
+        "type": "invalid_request_error", "code": "model_not_found",
+        "message": "The model does not exist or you do not have access to it.",
+        "param": "session.model", "client_event_id": "start"},
+    "insufficient_quota": {
+        "type": "insufficient_quota", "code": "insufficient_quota",
+        "message": "You exceeded your current quota."},
+}
+# model_not_found closes the socket; insufficient_quota sends session.closed
+# and leaves the socket open for the client to close, as the guide's close
+# sequence does.
+START_REFUSALS = {"model_not_found"}
 HEARD = {"status": "how is the fleet doing right now",
          "long": "tell me everything about the fleet", "handover": REQUEST}
 SESSIONS = [0]
@@ -118,11 +147,12 @@ class Connection:
         self.speaking = None
         self.in_speech = False
         self.silent = 0
-        # The input audio clock, in ms of audio received, which transcript
-        # start_ms and delegation offset_ms are measured on.
-        self.clock_ms = 0.0
+        # Transcript start_ms and delegation offset_ms are on session time, in
+        # ms since the connection opened, as measured live, not audio received.
         self.spoke_at = 0.0
         self.closed = False
+        self.voicing = False
+        self.idle_audio = None
         self.waiting = {}
         self.record = {
             "uri": uri, "authorization": (headers or {}).get("Authorization"),
@@ -140,9 +170,31 @@ class Connection:
             self.record["first_message"] = kind
         if kind == "session.start":
             self.record["start"] = event.get("session")
+            if START_ERROR in START_ERRORS:
+                await self._emit({"type": "error", "event_id": "event_start_error",
+                                  "error": dict(START_ERRORS[START_ERROR])})
+            if START_ERROR == "scope_then_expired":
+                # The live key's notice, then a close for another reason.
+                await self._emit({"type": "error", "event_id": "event_start_error",
+                                  "error": dict(START_ERRORS["missing_scope"])})
+                self.closed = True
+                await self._emit({"type": "session.closed", "reason": "expired",
+                                  "usage": {"seconds": 0}})
+                return
+            if START_ERROR == "insufficient_quota":
+                self.closed = True
+                await self._emit({"type": "session.closed", "reason": "expired",
+                                  "usage": {"seconds": 0}})
+                return
+            if START_ERROR in START_REFUSALS:
+                # A refused start: the service says why, then the socket closes
+                # without a session.started.
+                await self.out.put(None)
+                return
             await self._emit({"type": "session.started", "event_id": "e1",
                               "session": {"id": "sess_fake_%d" % SESSIONS[0],
                                           "expires_at": int(time.time()) + 3600}})
+            self.idle_audio = asyncio.get_running_loop().create_task(self._silence())
         elif kind == "session.thinking.append":
             self.record["thinking"].append(event.get("content"))
             await self._emit({"type": "session.thinking.appended",
@@ -174,6 +226,8 @@ class Connection:
     async def close(self):
         if not self.closed:
             await self._close("close_requested", emit=False)
+        else:
+            await self.out.put(None)
 
     async def _close(self, reason, emit=True):
         if self.closed:
@@ -181,6 +235,8 @@ class Connection:
         self.closed = True
         if self.speaking is not None:
             self.speaking.cancel()
+        if self.idle_audio is not None:
+            self.idle_audio.cancel()
         seconds = round(time.monotonic() - self.began, 1)
         if emit:
             await self._emit({"type": "session.closed", "reason": reason,
@@ -192,16 +248,18 @@ class Connection:
 
     # ------------------------------------------------------------- listening
 
+    def _clock_ms(self):
+        return (time.monotonic() - self.began) * 1000.0
+
     def _hear(self, pcm):
         self.record["audio_bytes_in"] += len(pcm)
-        self.clock_ms += len(pcm) / 48.0
         samples = struct.unpack("<%dh" % (len(pcm) // 2), pcm[: len(pcm) // 2 * 2])
         loud = any(abs(s) > 1000 for s in samples)
         if loud:
             self.silent = 0
             if not self.in_speech:
                 self.in_speech = True
-                self.spoke_at = self.clock_ms
+                self.spoke_at = self._clock_ms()
                 if self.speaking is not None and not self.speaking.done():
                     self.speaking.cancel()
                     self.record["interrupted"] += 1
@@ -217,7 +275,7 @@ class Connection:
         self.record["turns"].append(kind)
         await self._emit({"type": "session.input_transcript.delta",
                           "delta": HEARD[kind], "start_ms": int(spoke_at),
-                          "end_ms": int(self.clock_ms)})
+                          "end_ms": int(self._clock_ms())})
         await asyncio.sleep(THINK)
         if kind == "handover":
             await self._say("I will hand that to the first mate.", REPLY_SECONDS)
@@ -225,7 +283,7 @@ class Connection:
             told = asyncio.get_running_loop().create_future()
             self.waiting[delegation] = told
             await self._emit({"type": "session.delegation.created",
-                              "offset_ms": int(self.clock_ms),
+                              "offset_ms": int(self._clock_ms()),
                               "delegation": {"id": delegation, "type": "delegation",
                                              "target": "client"}})
             content = await asyncio.wait_for(told, timeout=10)
@@ -235,18 +293,30 @@ class Connection:
         seconds = LONG_SECONDS if kind == "long" else REPLY_SECONDS
         await self._say(_status_sentence(_records(self.record["thinking"])), seconds)
 
+    async def _silence(self):
+        quiet = base64.b64encode(b"\x00" * int(RATE * 2 * CHUNK_S)).decode()
+        while not self.closed:
+            await asyncio.sleep(CHUNK_S)
+            if not self.voicing and not self.closed:
+                await self._emit({"type": "session.output_audio.delta",
+                                  "delta": quiet})
+
     async def _say(self, sentence, seconds):
         self.record["said"].append(sentence)
         await self._emit({"type": "session.output_transcript.delta", "delta": sentence,
                           "start_ms": 0, "end_ms": int(seconds * 1000)})
         tone = _tone(seconds)
         step = int(RATE * 2 * CHUNK_S)
-        for at in range(0, len(tone), step):
-            chunk = tone[at:at + step]
-            self.record["audio_bytes_out"] += len(chunk)
-            await self._emit({"type": "session.output_audio.delta",
-                              "delta": base64.b64encode(chunk).decode()})
-            await asyncio.sleep(CHUNK_S)
+        self.voicing = True
+        try:
+            for at in range(0, len(tone), step):
+                chunk = tone[at:at + step]
+                self.record["audio_bytes_out"] += len(chunk)
+                await self._emit({"type": "session.output_audio.delta",
+                                  "delta": base64.b64encode(chunk).decode()})
+                await asyncio.sleep(CHUNK_S)
+        finally:
+            self.voicing = False
 
 
 async def connect(uri, additional_headers=None, max_size=None, open_timeout=None):
@@ -435,8 +505,10 @@ pass "the session gets 24 kHz audio and records cut to fit, with withheld text k
 # --- which words a handover queues ------------------------------------------------
 #
 # The delegation event carries no task text, so the relay ties each handover to
-# the words the model had heard by the delegation's offset_ms, on the same audio
-# clock the transcript's start_ms uses, one slot per talk key. A question spoken
+# the words the model had heard by the delegation's offset_ms, on the session
+# clock the transcript's start_ms uses, one slot per talk key. That clock is
+# session time, not audio sent (measured live 2026-12-04), so the keys here are
+# pressed on a session clock while no audio flows at all. A question spoken
 # over the acknowledgement must not become the request, a delegation that lands
 # while the key is still held or before its words are transcribed must still
 # queue them, and a handover must not take words spoken after it.
@@ -492,6 +564,10 @@ async def main():
     options = types.SimpleNamespace(verbose=False, home=sys.argv[2], scope=None,
                                     reply_quiet_ms=900)
     session = live.LiveSession(options, Down(), None)
+    # The session clock, in seconds since the session opened, moved by key().
+    now = [0.0]
+    live.time = types.SimpleNamespace(monotonic=lambda: now[0])
+    session.opened_at = 0.0
 
     async def no_send(obj):
         pass
@@ -507,7 +583,7 @@ async def main():
                          "delegation": {"id": name, "target": "client"}})
 
     async def key(at_ms):
-        session.audio_ms = at_ms
+        now[0] = at_ms / 1000.0
         await session.talk_start()
 
     # The captain asks for work, and talks over the acknowledgement with a status
@@ -620,6 +696,37 @@ async def main():
           "a failed write was reported as queued: %r" % told)
     check(any("refused" in t for t in told) and any("Queued for" in t for t in told),
           "the two handovers said %r" % told)
+
+    # The service floors start_ms to a 200 ms grid, so the first word under a
+    # key can be stamped just before the key went down: live, " This" came at
+    # 18400 ms under a key pressed at 18454 ms. It is still that key's word.
+    await key(23000)
+    hear("is anything waiting", 23100)
+    await session.talk_end()
+    await key(26054)
+    hear("This", 26000)
+    hear(" is a voice test, queue a note", 26200)
+    await session.talk_end()
+    delegate("d11", 28000)
+    await asyncio.sleep(0.9)
+    check(len(queued) == 6 and queued[5].startswith("This is a voice test"),
+          "a word stamped on the grid before its key queued %r" % queued[5:])
+
+    # The slack is for a word stamped between keys, never for one stamped
+    # while the earlier key was still held: a quick second press must not take
+    # the end of the first request.
+    await key(30000)
+    hear("archive the logs", 30100)
+    hear(" after Friday", 30800)
+    now[0] = 30.9
+    await session.talk_end()
+    await key(31000)
+    hear("is it raining", 31100)
+    await session.talk_end()
+    delegate("d12", 30950)
+    await asyncio.sleep(0.9)
+    check(len(queued) == 7 and queued[6].startswith("archive the logs after Friday"),
+          "a quick second key took the end of the request: %r" % queued[6:])
 
 
 asyncio.run(main())
@@ -977,11 +1084,17 @@ pass "at the desk, Enter interrupts a reply and q ends the session cleanly"
 # must not hold one. The close costs the turn nothing: the next talk key builds a
 # fresh session the same way a failed one is replaced.
 
+#
+# Every session here opens with the missing_scope notice, as each live one does,
+# and the relay reports it once, not once per session.
+
 IDLE="$TMP_ROOT/idle"
 seed_home "$IDLE/home"
 : > "$IDLE/model-sessions.jsonl"
 env -i "${live_env[@]}" FM_FAKE_LOG="$IDLE/model-sessions.jsonl" \
-  python3 - "$ROOT/bin" "$IDLE/home" <<'PY' || fail "idle close"
+  FM_FAKE_START_ERROR=missing_scope \
+  python3 - "$ROOT/bin" "$IDLE/home" 2> "$IDLE/stderr" <<'PY' \
+  || fail "idle close: $(cat "$IDLE/stderr")"
 import asyncio, importlib.util, pathlib, sys
 sys.path.insert(0, sys.argv[1])
 spec = importlib.util.spec_from_file_location(
@@ -1022,13 +1135,15 @@ async def main():
     await session.start()
     await asyncio.sleep(1.5)
     check(session.ended.is_set(), "the idle session is still open")
-    check([n["event"] for n in down.notices] == ["idle-closed"],
+    check([n["event"] for n in down.notices] == ["model-error", "idle-closed"],
           "notices were %r" % down.notices)
     fresh, serving = await relay.handle_uplink_frame(
         frame.TALK_START, b"", session, options, down)
     check(serving and fresh is not session, "the next talk key did not open a new session")
     check(not fresh.ended.is_set(), "the new session is not open")
     await fresh.close()
+    check([n["event"] for n in down.notices].count("model-error") == 1,
+          "the renewed session repeated the notice: %r" % down.notices)
 
 
 asyncio.run(main())
@@ -1037,7 +1152,9 @@ sessions=$(wc -l < "$IDLE/model-sessions.jsonl" | tr -d '[:space:]')
 [ "$sessions" = 2 ] || fail "idle close: expected two sessions, found $sessions"
 rows=$(wc -l < "$IDLE/home/state/voice-live-usage.jsonl" | tr -d '[:space:]')
 [ "$rows" = 2 ] || fail "idle close: expected two ledger rows, found $rows"
-pass "an idle session closes and the next talk key opens a fresh one"
+notices=$(grep -c "missing_scope" "$IDLE/stderr" || true)
+[ "$notices" = 1 ] || fail "idle close: the notice was logged $notices times: $(cat "$IDLE/stderr")"
+pass "an idle session closes and the next talk key opens a fresh one, with a notice told once"
 
 # --- the minute budget ------------------------------------------------------------
 
@@ -1076,6 +1193,11 @@ key = sys.argv[2]
 assert record["engine"] == "gpt-live", record
 assert record["answered"] is True, record
 assert record["first_audio_s"] is not None and record["first_audio_s"] > 0, record
+# The stand-in streams zeros between answers, as the live service does, and
+# none of that is reply: the reply ends on its own quiet, not the turn timeout,
+# and only the spoken answer counts as reply audio.
+assert record["timed_out"] is False and record["reply_end_s"] is not None, record
+assert record["reply_audio_seconds"] <= 0.6, record
 assert "in flight" in record["said"], record
 events = [e["event"] for e in record["events"]]
 assert events[0] == "session.started", events
@@ -1084,5 +1206,112 @@ assert record["session_seconds"] > 0, record
 assert key not in sys.argv[1]
 PY
 pass "the gpt-live self-test answers and records the order of the service's events"
+
+# --- an error that does not end the session ----------------------------------------
+#
+# GPT-Live sends `error` for a rejected command or a notice, and a session ends
+# only with session.closed or the socket closing. The first live call got this
+# notice before session.started, from a key with Live Write and no Responses
+# Write, and the relay took it for a refusal. A notice is logged once, without the
+# key, and the session goes on; a start the service really refuses still exits 2
+# and names why.
+
+NOTICE="$TMP_ROOT/notice"
+seed_home "$NOTICE/home"
+set +e
+out=$(env -i "${live_env[@]}" FM_FAKE_START_ERROR=missing_scope FM_FAKE_SCRIPT=status \
+  python3 "$ROOT/bin/fm-voice-relay.py" --self-test "$TMP_ROOT/short.pcm" \
+  --home "$NOTICE/home" --reply-quiet-ms 400 2> "$NOTICE/stderr")
+code=$?
+set -e
+expect_code 0 "$code" "a start notice should not refuse the session: $(cat "$NOTICE/stderr")"
+python3 - "$out" "$LIVE_KEY" <<'PY' || fail "start notice record"
+import json, sys
+record = json.loads(sys.argv[1])
+assert record["answered"] is True, record
+assert record["relay_error"] is None, record
+events = [e["event"] for e in record["events"]]
+assert events[:2] == ["error", "session.started"], events
+errors = [e for e in record["events"] if e["event"] == "error"]
+assert errors[0].get("code") == "missing_scope", errors
+assert [n["event"] for n in record["notices"]] == ["model-error"], record["notices"]
+assert sys.argv[2] not in sys.argv[1]
+PY
+logged=$(grep -c "missing_scope" "$NOTICE/stderr" || true)
+[ "$logged" = 1 ] || fail "the start notice was logged $logged times: $(cat "$NOTICE/stderr")"
+assert_not_contains "$(cat "$NOTICE/stderr")" "$LIVE_KEY" "the notice log must not carry the key"
+assert_not_contains "$(cat "$NOTICE/stderr")" "refused" "a notice is not a refusal"
+
+set +e
+out=$(env -i "${live_env[@]}" FM_FAKE_START_ERROR=model_not_found \
+  python3 "$ROOT/bin/fm-voice-relay.py" --self-test "$TMP_ROOT/short.pcm" \
+  --home "$NOTICE/home" 2>&1)
+code=$?
+set -e
+expect_code 2 "$code" "a refused start should exit 2"
+assert_contains "$out" "GPT-Live refused the session: the connection closed before session.started" \
+  "the refusal should lead with why the start ended"
+assert_contains "$out" "model_not_found" "the refusal should name the service's error"
+assert_not_contains "$out" "$LIVE_KEY" "a refusal must not carry the key"
+
+# A refusal that ends with session.closed and leaves the socket open is over at
+# once: the relay closes the socket rather than asking a closed session to close.
+began=$(date +%s)
+set +e
+out=$(env -i "${live_env[@]}" FM_FAKE_START_ERROR=insufficient_quota \
+  python3 "$ROOT/bin/fm-voice-relay.py" --self-test "$TMP_ROOT/short.pcm" \
+  --home "$NOTICE/home" 2>&1)
+code=$?
+set -e
+took=$(( $(date +%s) - began ))
+expect_code 2 "$code" "a start closed by the service should exit 2"
+assert_contains "$out" "GPT-Live refused the session: the session closed (expired)" \
+  "the refusal should lead with why the start ended"
+assert_contains "$out" "insufficient_quota" "the refusal should name the service's error"
+[ "$took" -le 3 ] || fail "a start closed by the service took ${took}s to refuse"
+
+# Every live session opens with the missing_scope notice, so a start that then
+# ends for another reason must lead with that reason, not with the notice.
+set +e
+out=$(env -i "${live_env[@]}" FM_FAKE_START_ERROR=scope_then_expired \
+  python3 "$ROOT/bin/fm-voice-relay.py" --self-test "$TMP_ROOT/short.pcm" \
+  --home "$NOTICE/home" 2>&1)
+code=$?
+set -e
+expect_code 2 "$code" "a start closed after the notice should exit 2"
+assert_contains "$out" "GPT-Live refused the session: the session closed (expired)" \
+  "a start closed after the notice should lead with its close reason"
+
+# Once per relay is for notices, the errors that answer no command. An error
+# that answers a command is reported every time that command fails.
+env -i "${live_env[@]}" python3 - "$ROOT/bin" "$NOTICE/home" <<'PY' || fail "error reporting"
+import sys, types
+sys.path.insert(0, sys.argv[1])
+import fm_voice_frame as frame
+import fm_voice_live as live
+
+
+class Down:
+    def __init__(self):
+        self.notices = []
+
+    def send_json(self, kind, obj):
+        if kind == frame.NOTICE:
+            self.notices.append(obj["event"])
+
+
+down = Down()
+options = types.SimpleNamespace(verbose=False, home=sys.argv[2], scope=None,
+                                reply_quiet_ms=900)
+session = live.LiveSession(options, down, None)
+refused = {"type": "error", "error": {"code": "invalid_value", "message": "too long",
+                                      "client_event_id": "mute-1"}}
+notice = {"type": "error", "error": {"code": "missing_scope", "message": "no compaction"}}
+for event in (refused, refused, notice, notice):
+    session._handle(event)
+if down.notices != ["model-error"] * 3:
+    sys.exit("error reporting: notices were %r" % down.notices)
+PY
+pass "an error notice before session.started is logged once and the session goes on"
 
 printf 'all GPT-Live voice cases passed\n'

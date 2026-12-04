@@ -4782,4 +4782,43 @@ for mark in ("tool_use", "first_audio", "reply_end"):
 PY
 pass "a reply that arrives before the end of the clip is named as an unusable clock"
 
+# --- a recorded clip is fed at real time on a host whose sleeps run late --------
+#
+# On the desktop that runs the live check, every time.sleep wakes about 0.15 s
+# late (measured 2026-12-04: sleep(0.1) took 0.24 s), and a clip paced by one
+# sleep per 100 ms chunk reached the model at under half speed. The model then
+# heard pauses between the words and answered mid-question. The clip must still
+# take about its own length, however late each sleep wakes.
+
+python3 - "$ROOT/bin" <<'PY' || fail "file capture pacing"
+import importlib.util, os, queue, sys, threading, time, types
+
+spec = importlib.util.spec_from_file_location(
+    "client", os.path.join(sys.argv[1], "fm-voice-client.py"))
+client = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(client)
+
+real_sleep = time.sleep
+client.time = types.SimpleNamespace(
+    monotonic=time.monotonic, sleep=lambda s: real_sleep(s + 0.15))
+clip = os.path.join(os.environ.get("TMPDIR", "/tmp"), "fm-voice-pacing-%d.pcm" % os.getpid())
+with open(clip, "wb") as handle:
+    handle.write(b"\x01\x00" * client.IN_RATE * 2)
+try:
+    capture = client.FileCapture(clip)
+    out, talking = queue.Queue(), threading.Event()
+    talking.set()
+    capture.start(out, talking)
+    began = time.monotonic()
+    capture.begin_turn()
+    if not capture.wait_exhausted(10):
+        sys.exit("file capture pacing: the clip never finished")
+    took = time.monotonic() - began
+    if not 1.8 <= took <= 2.4:
+        sys.exit("file capture pacing: a 2 s clip took %.2fs to feed" % took)
+finally:
+    os.unlink(clip)
+PY
+pass "a recorded clip is fed at real time even when every sleep wakes late"
+
 printf 'all voice relay cases passed\n'

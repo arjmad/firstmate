@@ -14,12 +14,13 @@ is not the first mate. Real work is queued only through bin/fm-inbox.sh note, an
 the voice never claims the work is done.
 
 HOW THE PROTOCOL IS USED. These are OpenAI's documented GPT-Live events over a
-server-to-server WebSocket. None was checked against the live service when this
-was written; docs/voice-relay.md lists what the first live call must confirm.
+server-to-server WebSocket, checked against the live service on 2026-12-04;
+docs/voice-relay.md says what that first live call showed.
 
   Transport   wss://api.openai.com/v1/live/sessions, Authorization: Bearer.
               The first message is session.start; nothing else is sent until
-              session.started arrives.
+              session.started arrives. An error event ends nothing by itself:
+              a session ends with session.closed or the socket closing.
   Audio       One format for both directions, fixed at start: 24 kHz mono 16-bit
               PCM. The captain's 16 kHz capture is resampled here, so the client
               and the frame format stay the same for both model ends.
@@ -30,10 +31,13 @@ was written; docs/voice-relay.md lists what the first live call must confirm.
   Handover    Client delegation. When the model decides the captain asked for
               real work, it emits session.delegation.created. That event carries
               no task text, so the request queued is the captain's own transcribed
-              speech since the last handover. The note id comes back to the model
-              with session.commentary.append on the same delegation id, and the
-              model says it out loud. No backend text model is involved, so there
-              is no second bill and the key needs no Responses permission.
+              speech under the talk key in force at the delegation's offset_ms.
+              The outcome goes back to the model with session.commentary.append
+              on the same delegation id, and the model says it is queued in its
+              own words; it does not read the note id out. No backend text model
+              is involved, so there is no second bill. A key with no Responses
+              permission gets a missing_scope notice at every start, because
+              history compaction is off, and the session goes on.
   Barge-in    Push to talk stays the default. A talk key pressed while the model
               is speaking is an interruption: the client drops what it has not
               played yet, this end drops model audio while the key is held, and
@@ -41,8 +45,10 @@ was written; docs/voice-relay.md lists what the first live call must confirm.
               yields. Outside a key press this end streams silence paced at real
               time, so the model's clock keeps running and it can tell the
               captain has stopped.
-  Reply end   The WebSocket sends no event that says a reply finished. A reply
-              ends when its audio has been quiet for --reply-quiet-ms, and never
+  Reply end   The WebSocket sends no event that says a reply finished. The
+              service streams output audio all session long, all zeros while
+              the model is silent, and those chunks are dropped here. A reply
+              ends when no other audio has come for --reply-quiet-ms, and never
               while a handover is still being queued.
   Billing     Per session second, talking or not. An idle session closes after
               --idle-close seconds and the next talk key opens a fresh one, and a
@@ -107,6 +113,12 @@ COMMENTARY_GRACE_S = 3.0
 IDLE_CLOSE_S = 180
 # How long a handover waits for the words it acted on to be transcribed.
 HANDOVER_WAIT_S = 2.0
+# Transcript start_ms is floored to a 200 ms grid, and this end's session clock
+# starts a little before the service's, so the first word under a talk key can
+# be stamped up to this much before the key went down. A word stamped that
+# close before a key, and after the key before it came up, is that key's;
+# delegation offsets get no slack, so a handover never moves forward.
+TRANSCRIPT_SLACK_MS = 250
 START_TIMEOUT_S = 20
 
 # session.thinking.append takes at most 500 tokens. JSON costs roughly one token
@@ -119,6 +131,11 @@ CONTEXT_LIMIT = 1000
 MAX_TALK_S = 90
 
 LEDGER = "voice-live-usage.jsonl"
+
+# Each distinct service error this relay has already reported. A notice can come
+# with every session, such as missing_scope at every start, and an idle close
+# opens a new session, so it is told once per relay, not once per session.
+TOLD = set()
 
 SETTINGS = {
     "model": ("voice-live-model", "FM_VOICE_LIVE_MODEL", "GPT-Live model id"),
@@ -426,6 +443,8 @@ class LiveSession:
         self.upsampler = Upsampler()
         self.started = asyncio.Event()
         self.start_error = None
+        # The newest service error, which names the cause when a start fails.
+        self.last_error = None
         self.ended = asyncio.Event()
         self.turn_done = asyncio.Event()
         self.turn = {}
@@ -447,14 +466,16 @@ class LiveSession:
         self.ledger_before = 0.0
         self.heard_now = ""
         self.said_now = ""
-        # The session's input audio clock, in milliseconds of audio sent, which
-        # is the timeline transcript start_ms and delegation offset_ms are on.
-        # Each talk key opens a slot at the clock's reading, and each transcribed
-        # fragment belongs to the slot its start_ms falls in, so a handover can
-        # be tied to the words the model had heard rather than to whatever was
-        # said most recently. consumed is the first slot no handover has taken.
-        self.audio_ms = 0.0
+        # Transcript start_ms and delegation offset_ms are on session time, in
+        # milliseconds since the session opened, whether or not audio was
+        # flowing (measured live, 2026-12-04). Each talk key opens a slot at
+        # that clock's reading, and each transcribed fragment belongs to the
+        # slot its start_ms falls in, so a handover can be tied to the words the
+        # model had heard rather than to whatever was said most recently.
+        # consumed is the first slot no handover has taken.
         self.slots = []
+        # When each slot's key came up, on the same clock; None while held.
+        self.releases = []
         self.heard = []
         self.consumed = 0
         # Slots a handover is writing to the inbox right now, so a second
@@ -469,6 +490,8 @@ class LiveSession:
         self.retiring = False
         self.trace = []
         self.event_counts = {}
+        # Bytes of model audio dropped under the current talk key.
+        self.dropped = 0
 
     # ------------------------------------------------------------- protocol
 
@@ -522,9 +545,9 @@ class LiveSession:
         try:
             await asyncio.wait_for(self.started.wait(), timeout=START_TIMEOUT_S)
         except asyncio.TimeoutError:
-            raise records.RecordError(
+            raise records.RecordError(self._start_refusal(
                 "GPT-Live did not answer session.start within {}s".format(
-                    START_TIMEOUT_S))
+                    START_TIMEOUT_S)))
         if self.start_error is not None:
             raise records.RecordError(
                 "GPT-Live refused the session: {}".format(self.start_error))
@@ -625,14 +648,27 @@ class LiveSession:
                 self.options.reply_quiet_ms / 1000.0):
             self.trace.append({"at": "talk_start", "event": "barge-in"})
         self.turn = {"began": now}
-        self.slots.append(self.audio_ms)
+        self.dropped = 0
+        self.slots.append(self._session_ms(now))
+        self.releases.append(None)
         self.commentary_at = None
         self.tool_calls = 0
         self.tool_names = []
         self.turn_done.clear()
         self.down.arm_turn()
         await self._push_records()
-        log(self.verbose, "talk start")
+        log(self.verbose, "talk start at {:.0f} ms".format(self.slots[-1]))
+
+    def _start_refusal(self, cause):
+        """Say why a start ended, then the service's last error, which every
+        live session's missing_scope notice makes a poor cause on its own."""
+        if self.last_error is None:
+            return cause
+        return "{}; the service's last error was {}".format(cause, self.last_error)
+
+    def _session_ms(self, at):
+        """Return a monotonic instant on the service's session clock."""
+        return (at - self.opened_at) * 1000.0
 
     async def audio(self, pcm):
         if not self.talking:
@@ -641,7 +677,6 @@ class LiveSession:
             return
         self.last_activity = time.monotonic()
         out = self.upsampler.feed(pcm)
-        self.audio_ms += len(out) / (LIVE_RATE * 2 / 1000.0)
         if out:
             await self._send({"type": "session.input_audio.append",
                               "audio": base64.b64encode(out).decode()})
@@ -651,8 +686,18 @@ class LiveSession:
             return
         self.talking = False
         self.turn["talk_end"] = time.monotonic()
+        self.releases[-1] = self._session_ms(self.turn["talk_end"])
         self.last_activity = self.turn["talk_end"]
-        log(self.verbose, "talk end")
+        log(self.verbose, "talk end at {:.0f} ms".format(
+            self._session_ms(self.turn["talk_end"])))
+        # How much the model said under this key, none of it played: the
+        # talked-over end of a reply, or the start of an answer begun before
+        # the key came up.
+        dropped_s = round(self.dropped / (LIVE_RATE * 2.0), 2)
+        self.trace.append({"at": "talk_end", "event": "talk-end",
+                           "dropped_s": dropped_s})
+        log(self.verbose, "talk end, {}s of model audio dropped under the key".format(
+            dropped_s))
 
     async def _pump(self):
         """Stream silence at real time whenever the talk key is up."""
@@ -666,7 +711,6 @@ class LiveSession:
             try:
                 await self._send({"type": "session.input_audio.append",
                                   "audio": base64.b64encode(SILENCE).decode()})
-                self.audio_ms += CHUNK_S * 1000
             except Exception as exc:                   # noqa: BLE001
                 log(self.verbose, "silence pump stopped: {}: {}".format(
                     type(exc).__name__, exc))
@@ -707,13 +751,18 @@ class LiveSession:
                 except Exception as exc:               # noqa: BLE001
                     broke = exc
                     break
+                if event.get("type") == "session.closed":
+                    # The session is over even if the socket stays open, so a
+                    # teardown closes the socket rather than asking it to close.
+                    break
         except Exception as exc:                       # noqa: BLE001
             log(self.verbose, "model stream dropped: {}: {}".format(
                 type(exc).__name__, exc))
             broke = exc
         finally:
             if not self.started.is_set():
-                self.start_error = "the connection closed before session.started"
+                self.start_error = self._start_refusal(
+                    "the connection closed before session.started")
             self.ended.set()
             self.started.set()
             if not self.closing and not self.failed:
@@ -734,10 +783,16 @@ class LiveSession:
         self.event_counts[kind] = self.event_counts.get(kind, 0) + 1
         if not kind.endswith(".delta") and len(self.trace) < 200:
             base = self.turn.get("talk_end")
-            self.trace.append({
-                "event": kind,
-                "since_talk_end": None if base is None else round(
-                    time.monotonic() - base, 3)})
+            entry = {"event": kind,
+                     "since_talk_end": None if base is None else round(
+                         time.monotonic() - base, 3)}
+            if kind == "error":
+                # Which error, and which command it answered, without its
+                # message, so the record shows the live shape of each error.
+                error = event.get("error") or {}
+                entry.update({k: error.get(k) for k in (
+                    "type", "code", "param", "client_event_id")})
+            self.trace.append(entry)
             log(self.verbose, "event {}".format(kind))
 
         if kind == "session.started":
@@ -745,7 +800,11 @@ class LiveSession:
             self.started.set()
         elif kind == "session.output_audio.delta":
             pcm = base64.b64decode(event.get("delta") or "")
-            if not pcm:
+            if not pcm.strip(b"\x00"):
+                # The service streams output audio all session long, and a chunk
+                # the model is not speaking in is all zeros. That is not reply
+                # audio: counted, a reply never goes quiet and the first audio
+                # is silence. A pause inside a reply is never all zeros.
                 return
             now = time.monotonic()
             self.last_audio = now
@@ -753,14 +812,18 @@ class LiveSession:
             if self.talking:
                 # The captain is talking over it. What the model said before it
                 # heard them is not worth playing into their question.
+                self.dropped += len(pcm)
                 return
             if "talk_end" in self.turn and "first_audio" not in self.turn:
                 self._mark("first_audio")
             self.down.send(frame.AUDIO, pcm)
         elif kind == "session.output_transcript.delta":
             self.said_now += event.get("delta") or ""
+            log(self.verbose, "said {!r} at {} ms".format(
+                event.get("delta") or "", event.get("start_ms")))
         elif kind == "session.input_transcript.delta":
             words = event.get("delta") or ""
+            log(self.verbose, "heard {!r} at {} ms".format(words, event.get("start_ms")))
             self.heard_now += words
             start = event.get("start_ms")
             if isinstance(start, (int, float)):
@@ -778,6 +841,8 @@ class LiveSession:
                 # offset_ms, so it is bound to that key now, before the captain
                 # can say anything else. With no offset it cannot be bound.
                 offset = event.get("offset_ms")
+                log(self.verbose, "delegation {} at {} ms".format(
+                    delegation["id"], offset))
                 slot = self._slot(offset) if isinstance(offset, (int, float)) else None
                 task = asyncio.create_task(self._hand_over(delegation["id"], slot))
                 self.handovers.add(task)
@@ -791,14 +856,22 @@ class LiveSession:
             seconds = (event.get("usage") or {}).get("seconds")
             if isinstance(seconds, (int, float)):
                 self.usage_seconds = seconds
+            if not self.started.is_set():
+                self.start_error = self._start_refusal(
+                    "the session closed ({}) before session.started".format(
+                        self.closed_reason))
+                self.started.set()
         elif kind == "error":
+            # An error event ends nothing by itself. It answers one command that
+            # failed, or it is a notice the session goes on after, such as the
+            # missing_scope one a key with no Responses Write gets at every
+            # start. A session ends with session.closed or the socket closing
+            # (OpenAI's "Handle errors and end the session"), and a start that
+            # never reaches session.started is refused there, naming this error.
             error = event.get("error") or {}
             detail = "{}: {}".format(error.get("code") or error.get("type") or "error",
                                      error.get("message") or "")
-            log(True, "GPT-Live error {}".format(detail))
-            if not self.started.is_set():
-                self.start_error = detail
-                self.started.set()
+            self.last_error = detail
             refused = str(event.get("client_event_id") or error.get("client_event_id")
                           or "")
             if refused.startswith("records-") and not refused.startswith(
@@ -808,16 +881,32 @@ class LiveSession:
                 task = asyncio.create_task(self._push_records(counts_only=True))
                 self.handovers.add(task)
                 task.add_done_callback(self.handovers.discard)
-            self.down.send_json(frame.NOTICE, {"event": "model-error",
-                                               "error": detail})
+            # A notice answers no command and can come with every session, so
+            # it is told once per relay; a failed command is told every time.
+            if refused or detail not in TOLD:
+                if not refused:
+                    TOLD.add(detail)
+                log(True, "GPT-Live error {}".format(detail))
+                self.down.send_json(frame.NOTICE, {"event": "model-error",
+                                                   "error": detail})
 
     # ------------------------------------------------------------- handover
 
     def _slot(self, at_ms):
         return max(0, bisect.bisect_right(self.slots, at_ms) - 1)
 
+    def _word_slot(self, at_ms):
+        """Return the slot of a word stamped at_ms, allowing for the grid."""
+        after = bisect.bisect_right(self.slots, at_ms)
+        if (0 < after < len(self.slots)
+                and self.slots[after] - at_ms <= TRANSCRIPT_SLACK_MS
+                and self.releases[after - 1] is not None
+                and at_ms >= self.releases[after - 1]):
+            return after
+        return max(0, after - 1)
+
     def _words_in(self, slot):
-        return "".join(w for s, w in self.heard if self._slot(s) == slot).strip()
+        return "".join(w for s, w in self.heard if self._word_slot(s) == slot).strip()
 
     def _request_text(self, slot):
         """Return the request for a delegation bound to a talk-key slot.
@@ -942,6 +1031,7 @@ class LiveSession:
                                                    "after_seconds": MAX_TALK_S})
                 self.talking = False
                 turn["talk_end"] = now
+                self.releases[-1] = self._session_ms(now)
                 self.last_activity = now
             idle = self.options.idle_close
             if (idle and not self.talking and not self.pending
@@ -1003,7 +1093,7 @@ async def self_test(options):
     """Speak one clip into a real session, print what happened as JSON, and close.
 
     The record carries the order of every non-audio event the service sent, so
-    one run answers the protocol questions docs/voice-relay.md lists for the
+    one run rechecks the protocol facts docs/voice-relay.md lists from the
     first live call.
     """
     with open(options.self_test, "rb") as handle:
