@@ -1672,6 +1672,7 @@ for order in (("answer-spoken", "answer-refused"), ("answer-refused", "answer-sp
     c.playback = Playback()
     threading.Thread(target=c._downlink, daemon=True).start()
     writer = frame.Writer(os.fdopen(write_end, "wb"))
+    writer.send_json(frame.NOTICE, {"event": "ready", "answers": True})
     for event in ("queued", "answered") + order:
         writer.send_json(frame.NOTICE, {"event": event, "note_id": "n1", "answer": "a"})
     # Fixture: every notice has been read before the wait starts, so the wait
@@ -1686,7 +1687,85 @@ for order in (("answer-spoken", "answer-refused"), ("answer-refused", "answer-sp
     took = time.monotonic() - began
     if took > 3:
         sys.exit("answer refusal order: %s then %s held the call %.1fs" % (order + (took,)))
+
+# A relay with no answer watch, the Nova Sonic end, is not waited on at all.
+read_end, write_end = os.pipe()
+c = client.Client(client.parse_args(["--local", "--relay", "x", "--wait-answers", "30"]))
+c.reader = frame.Reader(os.fdopen(read_end, "rb"))
+c.playback = Playback()
+threading.Thread(target=c._downlink, daemon=True).start()
+writer = frame.Writer(os.fdopen(write_end, "wb"))
+writer.send_json(frame.NOTICE, {"event": "ready", "engine": "nova-sonic"})
+writer.send_json(frame.NOTICE, {"event": "queued", "note_id": "n1", "request": "r"})
+writer.send_json(frame.NOTICE, {"event": "answer-wait-over", "note_id": "fixture"})
+deadline = time.monotonic() + 5
+while "fixture" not in c.settled:
+    if time.monotonic() > deadline:
+        sys.exit("answer refusal order: the nova-sonic notices were not read")
+    time.sleep(0.02)
+began = time.monotonic()
+c._wait_answers()
+if time.monotonic() - began > 1:
+    sys.exit("a relay with no answer watch held the call for an answer")
 PY
-pass "a refused answer holds nothing whichever notice comes first"
+pass "a refused answer holds nothing whichever notice comes first, and nova-sonic is not waited on"
+
+# An answer ends a turn the model never answered before it is said, so its audio
+# is not taken for that turn's reply; a send that fails says why, not "closed".
+python3 - "$ROOT/bin" "$TMP_ROOT/answer-unit" <<'PY' || fail "answer unit"
+import asyncio, os, sys, time, types
+sys.path.insert(0, sys.argv[1])
+os.makedirs(os.path.join(sys.argv[2], "config"), exist_ok=True)
+import fm_voice_frame as frame
+import fm_voice_live as live
+
+
+class Down:
+    def __init__(self):
+        self.sent = []
+
+    def send(self, kind, payload=b""):
+        pass
+
+    def send_json(self, kind, obj):
+        self.sent.append((kind, obj))
+
+
+async def main():
+    down = Down()
+    options = types.SimpleNamespace(verbose=False, home=sys.argv[2], scope=None,
+                                    reply_quiet_ms=300)
+    session = live.LiveSession(options, down, None)
+    sent = []
+
+    async def send(obj):
+        sent.append(obj)
+
+    session._send = send
+    session.opened_at = time.monotonic() - 30
+    session.turn = {"began": time.monotonic() - 20, "talk_end": time.monotonic() - 16}
+    if not session.can_answer():
+        sys.exit("answer unit: an unanswered turn past the settle time still held it")
+    if await session.answer("d1", "n1", "done") is not None:
+        sys.exit("answer unit: the answer was not sent")
+    marks = [o.get("mark") for k, o in down.sent if k == frame.MARK]
+    if marks != ["reply_end"] or "reply_end" not in session.turn:
+        sys.exit("answer unit: the unanswered turn was not ended first: %r" % marks)
+    if sent[-1]["type"] != "session.commentary.append" or sent[-1]["delegation_id"] != "d1":
+        sys.exit("answer unit: the answer went out as %r" % sent[-1])
+
+    async def broken(obj):
+        raise ConnectionError("socket gone")
+
+    session._send = broken
+    session.answer_at = None
+    why = await session.answer("d2", "n2", "done")
+    if not why or "socket gone" not in why:
+        sys.exit("answer unit: a failed send said %r" % why)
+
+
+asyncio.run(main())
+PY
+pass "an answer ends an unanswered turn before it is said, and a failed send names its cause"
 
 printf 'all GPT-Live voice cases passed\n'

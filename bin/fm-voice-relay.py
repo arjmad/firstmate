@@ -1049,7 +1049,10 @@ async def serve(options):
         # Whether a talk key pressed during a reply interrupts it rather than
         # waiting for it. Only a session that stays open across turns can be
         # interrupted; see renew() for why a Nova Sonic one cannot.
-        "barge_in": not session.RENEWS_PER_TURN})
+        "barge_in": not session.RENEWS_PER_TURN,
+        # Whether the first mate's answers to queued requests come back in the
+        # call, which only the GPT-Live end's AnswerWatch does.
+        "answers": hasattr(session, "watch")})
 
     status = 0
     # A fault the client cannot see for itself, held so the teardown can name it

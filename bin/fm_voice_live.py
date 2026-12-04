@@ -538,15 +538,19 @@ class AnswerWatch:
             note_id, entry, body = item
             session = entry["session"]
             if session.gone():
-                spoken = False
+                why = "the voice session that took it had closed"
             elif session.can_answer():
-                spoken = await session.answer(entry["delegation_id"], note_id, body)
+                why = await session.answer(entry["delegation_id"], note_id, body)
             else:
                 continue
             self.ready.remove(item)
-            self.down.send_json(frame.NOTICE, {
-                "event": "answer-spoken" if spoken else "answer-not-spoken",
-                "note_id": note_id})
+            if why is None:
+                self.down.send_json(frame.NOTICE, {
+                    "event": "answer-spoken", "note_id": note_id})
+            else:
+                self.down.send_json(frame.NOTICE, {
+                    "event": "answer-not-spoken", "note_id": note_id,
+                    "reason": why})
             return
 
 
@@ -1187,9 +1191,9 @@ class LiveSession:
     async def answer(self, delegation_id, note_id, body):
         """Pass the first mate's answer to the model on its request's delegation.
 
-        Returns whether it was sent. The deny list applies to an answer as it
-        does to the records: a matching answer is not sent, and the model is
-        told it is on the captain's screen instead.
+        Returns None once it is sent, or why it was not. The deny list applies
+        to an answer as it does to the records: a matching answer is not sent,
+        and the model is told it is on the captain's screen instead.
         """
         try:
             # Matched as written and as sent, whose whitespace is folded.
@@ -1205,15 +1209,20 @@ class LiveSession:
                               "event_id": event_id, "delegation_id": delegation_id,
                               "content": answer_content(note_id, body, withheld)})
         except Exception as exc:                       # noqa: BLE001
-            log(self.verbose, "answer for {} not sent: {}: {}".format(
-                note_id, type(exc).__name__, exc))
-            return False
+            why = "it could not be sent: {}: {}".format(type(exc).__name__, exc)
+            log(self.verbose, "answer for {} not spoken: {}".format(note_id, why))
+            return why
+        if "talk_end" in self.turn and "reply_end" not in self.turn:
+            # The turn the model never answered ends here, unanswered, so the
+            # answer's audio is not taken for its reply.
+            self._mark("reply_end")
+            self.turn_done.set()
         self.answer_at = time.monotonic()
         self.trace.append({"at": "answer", "event": "answer-sent",
                            "note_id": note_id, "withheld": withheld})
         log(self.verbose, "passed the first mate's answer to note {} to the "
                           "voice".format(note_id))
-        return True
+        return None
 
     # ------------------------------------------------------------ the clock
 

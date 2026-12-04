@@ -92,8 +92,9 @@ Options:
   --gap-seconds <sec>    quiet beat after an answer finishes.  default 0.5
   --wait-answers <sec>   after the last turn, keep the call open up to this long
                          for the first mate's answers to requests queued in it.
-                         default 0, no wait. For a recorded run; with the
-                         keyboard, the call stays open until you type q.
+                         default 0, no wait. For a recorded run against the
+                         gpt-live end; with the keyboard the call stays open
+                         anyway until you type q, which stops without waiting.
   --verbose              log the session to stderr.
 
 One JSON record per turn goes to stdout; everything human goes to stderr, so
@@ -976,7 +977,8 @@ class Client:
                         say("  handed to the first mate: {}".format(
                             obj.get("request", "")))
                         with self.lock:
-                            if obj.get("note_id"):
+                            # Only a relay that watches for answers sends them.
+                            if obj.get("note_id") and self.ready_notice.get("answers"):
                                 self.awaited.add(obj["note_id"])
                             if arrived_in == self.turn_id:
                                 self.turn["queued"] = obj.get("note_id", "")
@@ -996,9 +998,9 @@ class Client:
                             self.answered_at = time.monotonic()
                         self._settle(obj.get("note_id"))
                     elif event == "answer-not-spoken":
-                        say("client: the voice session that took note {} had "
-                            "closed, so its answer was not spoken; the line "
-                            "above is the record".format(obj.get("note_id", "")))
+                        say("client: the answer to note {} was not spoken: {}; "
+                            "its answered line is the record".format(
+                                obj.get("note_id", ""), obj.get("reason", "")))
                         self._settle(obj.get("note_id"))
                     elif event == "answer-refused":
                         say("client: the voice could not take the first mate's "
@@ -1568,11 +1570,13 @@ class Client:
     def run(self):
         rc = 0
         index = 0
+        stopped = False
         while self.options.runs == 0 or index < self.options.runs:
             index += 1
             record = self.take_turn(index)
             if record is QUIT:
                 say("client: stopping.")
+                stopped = True
                 break
             # take_turn refusing is the one place a closed connection stops the
             # session, so the outcome is the same wherever the connection went:
@@ -1625,7 +1629,8 @@ class Client:
                 elif self.quit_typed:
                     # q was typed: the reply already sent plays out first.
                     self.playback.drain()
-        if self.options.wait_answers:
+        # q means stop now, answers or not.
+        if self.options.wait_answers and not stopped and not self.quit_typed:
             self._wait_answers()
         return rc
 

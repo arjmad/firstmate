@@ -307,8 +307,10 @@ The first two hold for the Nova Sonic end only: the GPT-Live end below does both
   Waiting never counts as activity and never opens a session, so an idle session still closes after `--idle-close` seconds.
   The client prints every answer on a `the first mate answered` line, and that line, not the voice, is the record, as the `handed to the first mate:` line is for the request.
   An answer that comes after the session that queued its request closed is printed only, marked as not spoken, and a later session does not say it, because it was not told of the request.
+  A turn the model has still not answered 15 seconds after the key came up is ended, unanswered, before an answer is said, so the answer is not counted as that turn's reply.
   An answer that comes after the client disconnected stays in the note's reply record, where `bin/fm-inbox.sh receipts` shows it.
-  For a recorded run, `--wait-answers <seconds>` keeps the client's call open after its last turn until each queued request is answered; the client copy on the laptop needs this version for the answer lines.
+  For a recorded run, `--wait-answers <seconds>` keeps the client's call open after its last turn until each queued request is answered or its wait ends; typing `q` stops without waiting, and the Nova Sonic end, which has no answer watch, is never waited on.
+  The client copy on the laptop needs this version for the answer lines.
   Offline tests cover all of this against the stand-in; whether GPT-Live speaks a second commentary on a delegation it already answered is shown only by a live call.
 - **The trial rule:** every spoken note opens with "[voice: spoken, not confirmed]" ahead of your words: speech is never your word on an ask-first item, such as spending money, a send outside the fleet, prices, listings, a delete, credentials or taking a service down.
   The voice may discuss and queue one, and it says the first mate will ask you to confirm on screen.
