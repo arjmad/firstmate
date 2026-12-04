@@ -979,7 +979,9 @@ Before reporting done, read and follow \`$FM_ROOT/.agents/skills/captain-hold-li
 A question your findings leave for the captain is not a reason to wait: put it in the report (and board) with its choices and your recommendation, and declare done.
 Only when the reviewed inventory is empty, run \`FM_HOME=$(shell_quote "$FM_HOME") bash $(shell_quote "$FM_ROOT/bin/fm-captain-hold.sh") complete $(shell_quote "$ID") --none\`.
 EOF
+SCOUT_WORKTREE_LINE='The worktree is your laboratory - install, run, edit, and make scratch commits freely; all of it is discarded at teardown.'
 if [ "$READ_ONLY" -eq 1 ]; then
+  SCOUT_WORKTREE_LINE='The worktree is for reading and running only - make no edits and no commits in it; it is discarded at teardown.'
   SCOUT_SURVIVES="This is a read-only scout: the report and its notes files beside it in \`$DATA/$ID/\` are the only things that survive, so anything worth keeping must be in them."
   SCOUT_DECISION_HOLD='put any decision it leaves him in the report'
   IFS= read -r -d '' SCOUT_WRITE_RULE <<EOF || true
@@ -1005,7 +1007,7 @@ $HERDR_SECTION
 # Setup
 $SETUP_BASE
 This is a SCOUT task: the deliverable is a written report, not a PR.
-The worktree is your laboratory - install, run, edit, and make scratch commits freely; all of it is discarded at teardown.
+$SCOUT_WORKTREE_LINE
 $SCOUT_SURVIVES
 
 # Rules

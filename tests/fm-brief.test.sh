@@ -1212,6 +1212,8 @@ test_scout_completion_write_exception_is_task_scoped() {
       "scout did not receive the empty-inventory command for its own task and home"
     assert_grep "read and follow \`$ROOT/.agents/skills/captain-hold-lifecycle/SKILL.md\`" "$brief" \
       "scout DoD no longer points at the completion-gate owner"
+    assert_grep "The worktree is your laboratory - install, run, edit, and make scratch commits freely" "$brief" \
+      "ordinary scout lost its laboratory worktree line"
   done
   # captain-hold-lifecycle owns the exception's limits (a1-54).
   hold="$ROOT/.agents/skills/captain-hold-lifecycle/SKILL.md"
@@ -1237,6 +1239,8 @@ test_read_only_scout_files_and_attests_nothing() {
   assert_no_grep "brain filing below" "$brief" "read-only scout Setup still points at a brain filing"
   assert_no_grep "under the completion gate below" "$brief" "read-only scout still points at a removed completion gate"
   assert_grep "Report done; firstmate attests the inventory." "$brief" "read-only scout does not leave the attestation to firstmate"
+  assert_grep "The worktree is for reading and running only - make no edits and no commits in it" "$brief" "read-only scout lost its read-and-run worktree line"
+  assert_no_grep "The worktree is your laboratory" "$brief" "read-only scout still invites edits and scratch commits"
   assert_grep "File nothing to any brain, backlog, or task record, and run no captain-hold command" "$brief" \
     "read-only scout does not forbid filing"
   assert_grep "write only the report, notes files beside it in \`$home/data/audit-scout/\`, and the status file below." "$brief" \
