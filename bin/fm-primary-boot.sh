@@ -14,6 +14,13 @@
 # with a fresh beat. Registered checks remain owned by that normal watcher.
 set -eu
 
+case "${1:-}" in
+  -h|--help)
+    awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"
+    exit 0
+    ;;
+esac
+
 [ "$#" -eq 2 ] || {
   printf 'usage: %s <absolute-home> <herdr-session>\n       %s --pane <absolute-home>\n' "$0" "$0" >&2
   exit 2
