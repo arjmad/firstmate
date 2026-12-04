@@ -1048,6 +1048,92 @@ test_secondmate_proven_idle_ring_lets_the_child_drain() {
   pass "a proven-idle leftover row is rung so the child home can drain without a parent alarm"
 }
 
+# Teardown holds a mate's metadata lock from its record-export archive until
+# the record is gone, so the drain steer waits for it: a held lock writes no
+# steer, rings nothing and raises no parent alarm, and the next tick rings once
+# the lock is free.
+test_secondmate_drain_ring_waits_for_the_mates_metadata_lock() {
+  local dir state sub fakebin holder marker i
+  dir=$(make_case secondmate-drain-ring-meta-lock)
+  state="$dir/state"
+  sub="$dir/secondmate"
+  fakebin="$dir/fakebin"
+  marker="$dir/meta-lock-held"
+  mkdir -p "$sub/state"
+  printf 'mate\n' > "$sub/.fm-secondmate-home"
+  printf 'window=firstmate:fm-mate\nkind=secondmate\nharness=claude\nbackend=tmux\nhome=%s\n' \
+    "$sub" > "$state/mate.meta"
+  printf '100\t7\tcheck\trouted\tcheck: routed row\n' > "$sub/state/.wake-queue"
+  install_secondmate_alive_tmux "$fakebin"
+  install_secondmate_stall_date "$fakebin"
+  "$ROOT/bin/fm-busy-event.sh" arm "$state" mate >/dev/null \
+    || fail "could not arm the mate's busy contract"
+  "$ROOT/bin/fm-busy-event.sh" apply "$state" mate idle --current-gen \
+    --source claude-hook --event stop >/dev/null \
+    || fail "could not mark the mate idle"
+
+  printf '1000\n' > "$dir/now"
+  PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_SENT="$dir/sent" \
+    FM_SECONDMATE_WAKE_STALL_SECS=1 FM_POLL=1 FM_SIGNAL_GRACE=0 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    secondmate_stall_watch_leg "$dir" "first" progress mate "$(printf '1000\t100-7')"
+
+  bash -c '
+    . "$1"
+    fm_lock_acquire_wait "$2"
+    touch "$3"
+    exec sleep 60
+  ' _ "$ROOT/bin/fm-wake-lib.sh" "$state/.meta-mate.lock" "$marker" >/dev/null 2>&1 &
+  holder=$!
+  i=0
+  while [ ! -e "$marker" ] && [ "$i" -lt 100 ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  [ -e "$marker" ] || { kill "$holder" 2>/dev/null; fail "the metadata lock holder did not start"; }
+  printf '1002\n' > "$dir/now"
+  PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_SENT="$dir/sent" \
+    FM_SECONDMATE_WAKE_STALL_SECS=1 FM_POLL=1 FM_SIGNAL_GRACE=0 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    secondmate_stall_watch_leg "$dir" "held" tick
+  kill "$holder" 2>/dev/null
+  wait "$holder" 2>/dev/null
+  [ ! -e "$state/mate.inbox" ] || fail "a drain steer was written while the mate's metadata lock was held"
+  [ ! -s "$dir/sent" ] || fail "the mate was rung while its metadata lock was held: $(cat "$dir/sent")"
+  [ ! -e "$state/.secondmate-wake-ring-mate" ] || fail "a ring marker was written for a ring that never happened"
+  ! grep -F 'secondmate wake-loop stalled' "$dir/watch-held.out" >/dev/null \
+    || fail "a held metadata lock raised the parent alarm: $(cat "$dir/watch-held.out")"
+  [ ! -s "$state/.wake-queue" ] || fail "a held metadata lock published a parent stall notification"
+
+  PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_SENT="$dir/sent" \
+    FM_FAKE_CHILD_WAKE_QUEUE="$sub/state/.wake-queue" \
+    FM_SECONDMATE_WAKE_STALL_SECS=1 FM_POLL=1 FM_SIGNAL_GRACE=0 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    secondmate_stall_watch_leg "$dir" "freed" drained mate "$sub/state/.wake-queue"
+  [ -n "$(find "$state/mate.inbox" -maxdepth 1 -name '*.msg' 2>/dev/null)" ] \
+    || fail "the drain steer was not written once the metadata lock was free"
+  grep -F '[ENTER]' "$dir/sent" >/dev/null \
+    || fail "the mate was not rung once the metadata lock was free"
+  pass "a drain ring waits for the mate's metadata lock without an alarm, then rings"
+}
+
+# A drain steer whose mate record retired before the steer took the metadata
+# lock writes nothing, so it cannot re-create the inbox teardown removed.
+test_secondmate_drain_ring_skips_a_retired_mate() {
+  local dir rc=0
+  dir=$(make_case secondmate-drain-ring-retired)
+  FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" bash -c '
+    . "$1/bin/fm-watch.sh"
+    secondmate_ring_to_drain mate firstmate:fm-mate
+  ' _ "$ROOT" > "$dir/out" 2>&1 || rc=$?
+  expect_code 2 "$rc" "a drain steer to a retired mate: $(cat "$dir/out")"
+  [ ! -e "$dir/state/mate.inbox" ] || fail "a drain steer re-created a retired mate's inbox"
+  pass "a drain steer to a retired mate writes nothing"
+}
+
 # The idle proof that gates a drain ring reads the mate's pane. A TERM that
 # lands while that read is blocked must still stop the watcher at once and run
 # its cleanup, as it does for every other pane read.
@@ -3918,6 +4004,8 @@ test_secondmate_reprovisioned_queue_starts_a_fresh_interval
 test_secondmate_active_turn_defers_stall_until_the_turn_ends
 test_secondmate_long_lived_mate_mid_turn_is_not_a_stall
 test_secondmate_proven_idle_ring_lets_the_child_drain
+test_secondmate_drain_ring_waits_for_the_mates_metadata_lock
+test_secondmate_drain_ring_skips_a_retired_mate
 test_term_stops_a_watcher_blocked_in_the_drain_ring_idle_capture
 test_secondmate_busy_and_unknown_panes_are_not_rung
 test_secondmate_genuine_stall_after_idle_ring_still_alarms

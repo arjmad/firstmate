@@ -8089,6 +8089,99 @@ SH
   pass "a board round published after the archive commit is archived or reaches firstmate, never lost with the inbox"
 }
 
+# Replace the copied exporter with one that, right after it commits <task>'s
+# archive, runs the watcher's drain steer to <task> exactly as a watcher of the
+# home owning <state> would, then copies whatever <task>'s inbox holds.
+install_drain_steer_after_archive() {  # <case-dir> <home> <state> <task>
+  local case_dir=$1 home=$2 state=$3 task=$4
+  rm -f "$case_dir/test-root/bin/fm-record-export.sh"
+  cat > "$case_dir/test-root/bin/fm-record-export.sh" <<SH
+#!/usr/bin/env bash
+"$ROOT/bin/fm-record-export.sh" "\$@" || exit \$?
+[ "\${1-}" = archive-task ] && [ "\${2-}" = "$task" ] || exit 0
+FM_TASK_INBOX_LOCK_WAIT_SECS=1 FM_HOME="$home" FM_STATE_OVERRIDE="$state" \
+  bash -c '. "\$1/bin/fm-watch.sh"; secondmate_ring_to_drain "\$2" "firstmate:fm-\$2"' \
+  _ "$ROOT" "$task" >/dev/null 2>&1 || true
+mkdir -p "$case_dir/inbox-after-commit/handled"
+for f in "$state/$task.inbox"/*.msg "$state/$task.inbox/handled"/*.msg; do
+  [ -f "\$f" ] && cp "\$f" "$case_dir/inbox-after-commit/\${f#"$state/$task.inbox/"}"
+done
+exit 0
+SH
+  chmod +x "$case_dir/test-root/bin/fm-record-export.sh"
+}
+
+# A forced secondmate teardown fixture: task-x1 is a secondmate whose home
+# holds one child task, and both carry an inbox steer the archive must keep.
+make_forced_secondmate_export_case() {  # <case-name>; prints the case dir
+  local case_dir home
+  case_dir=$(make_case "$1")
+  write_meta "$case_dir" local-only secondmate
+  prepare_teardown_source_copy "$case_dir"
+  home="$case_dir/secondmate-home"
+  mkdir -p "$home/state/child.inbox/handled" "$home/data" "$home/config" "$home/projects" \
+    "$case_dir/state/task-x1.inbox/handled"
+  printf 'task-x1\n' > "$home/.fm-secondmate-home"
+  printf 'home=%s\n' "$home" >> "$case_dir/state/task-x1.meta"
+  fm_write_meta "$home/state/child.meta" \
+    "window=firstmate:fm-child" \
+    "kind=scout" \
+    "mode=local-only" \
+    "project=$case_dir/project" \
+    "worktree=$case_dir/wt" \
+    "spawn_gen=child-generation"
+  printf 'done: child complete\n' > "$home/state/child.status"
+  printf 'pending child steer\n' > "$home/state/child.inbox/001.msg"
+  printf 'pending mate steer\n' > "$case_dir/state/task-x1.inbox/001.msg"
+  printf '%s\n' "$case_dir/export" > "$case_dir/config/record-export-root"
+  printf '%s\n' "$case_dir"
+}
+
+# Every inbox record present right after the archive commit must be in the
+# archive: anything else is removed with the inbox and lost.
+assert_inbox_after_commit_archived() {  # <case-dir> <archive> <label>
+  local case_dir=$1 archive=$2 label=$3 rel
+  assert_present "$archive/manifest.v1.json" "$label: archive did not commit"
+  assert_present "$case_dir/inbox-after-commit/001.msg" "$label: fixture inbox copy is missing the archived steer"
+  while IFS= read -r rel; do
+    rel=${rel#./}
+    cmp -s "$case_dir/inbox-after-commit/$rel" "$archive/inbox/$rel" \
+      || fail "$label: inbox record $rel written after the archive commit is not in the archive: $(cat "$case_dir/inbox-after-commit/$rel")"
+  done < <(cd "$case_dir/inbox-after-commit" && find . -name '*.msg')
+}
+
+# The watcher's drain steer to a secondmate can run while that secondmate is
+# torn down. One written after the archive commit must not land in the inbox
+# the archive no longer covers.
+test_record_export_keeps_a_drain_steer_out_after_the_archive_commit() {
+  local case_dir rc=0
+  case_dir=$(make_forced_secondmate_export_case record-export-late-drain-steer)
+  install_drain_steer_after_archive "$case_dir" "$case_dir" "$case_dir/state" task-x1
+  run_copied_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "record-export-late-drain-steer teardown: $(cat "$case_dir/stderr")"
+  assert_inbox_after_commit_archived "$case_dir" \
+    "$case_dir/export/archive/task-x1/teardown-test-task-x1" record-export-late-drain-steer
+  assert_absent "$case_dir/state/task-x1.meta" "record-export-late-drain-steer: teardown did not complete"
+  assert_absent "$case_dir/state/task-x1.inbox" "record-export-late-drain-steer: teardown retained the inbox"
+  pass "a watcher drain steer after a secondmate's archive commit never lands in the inbox the archive missed"
+}
+
+# A forced secondmate teardown archives each child of its home. The home's own
+# watcher can steer a child there; a steer written after that child's archive
+# commit must not land in the inbox the archive no longer covers.
+test_record_export_keeps_a_child_drain_steer_out_after_the_child_archive_commit() {
+  local case_dir rc=0
+  case_dir=$(make_forced_secondmate_export_case record-export-late-child-steer)
+  install_drain_steer_after_archive "$case_dir" "$case_dir/secondmate-home" \
+    "$case_dir/secondmate-home/state" child
+  run_copied_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "record-export-late-child-steer teardown: $(cat "$case_dir/stderr")"
+  assert_inbox_after_commit_archived "$case_dir" \
+    "$case_dir/export/archive/child/child-generation" record-export-late-child-steer
+  assert_absent "$case_dir/secondmate-home" "record-export-late-child-steer: teardown retained the child home"
+  pass "a drain steer after a forced secondmate child's archive commit never lands in the inbox the archive missed"
+}
+
 test_status_archive_reuse_and_retention() {
   local case_dir rc archive
   case_dir=$(make_case status-archive-reuse)
@@ -8518,6 +8611,8 @@ test_record_export_archives_before_teardown_or_preserves_sources_on_failure
 test_record_export_captures_forced_secondmate_sub_state
 test_record_export_waits_for_endpoint_quiescence_before_archiving
 test_record_export_keeps_a_round_published_after_the_archive_commit
+test_record_export_keeps_a_drain_steer_out_after_the_archive_commit
+test_record_export_keeps_a_child_drain_steer_out_after_the_child_archive_commit
 test_status_archive_nested_secondmate_children
 test_status_archive_missing_status_noop
 test_status_archive_reuse_and_retention
