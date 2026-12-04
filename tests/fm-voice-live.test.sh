@@ -478,6 +478,7 @@ def fake_queue(text, home, root, request_id):
 
 
 records.queue_request = fake_queue
+live.HANDOVER_WAIT_S = 0.6
 
 
 async def main():
@@ -510,7 +511,7 @@ async def main():
     await key(2000)
     hear("what is in flight", 2100)
     delegate("d1", 1500)
-    await asyncio.sleep(0.5)
+    await asyncio.sleep(0.9)
     check(queued == ["file the expense report"], "the first handover queued %r" % queued)
 
     # A later request carries the status question only as earlier context.
@@ -519,7 +520,7 @@ async def main():
     hear("now book the courier", 5100)
     await session.talk_end()
     delegate("d2", 6000)
-    await asyncio.sleep(0.5)
+    await asyncio.sleep(0.9)
     check(len(queued) == 2 and queued[1].startswith("now book the courier"),
           "the second handover queued %r" % queued)
     check("Earlier in the call: what is in flight" in queued[1],
@@ -535,7 +536,7 @@ async def main():
     await session.talk_end()
     await key(8000)
     delegate("d3", 8900)
-    await asyncio.sleep(0.2)
+    await asyncio.sleep(0.5)
     hear("send the invoice", 8100)
     hear(" and then wait", 9000)
     await session.talk_end()
@@ -549,8 +550,30 @@ async def main():
     await session.talk_end()
     await key(11000)
     delegate("d4", 11500)
-    await asyncio.sleep(2.3)
+    await asyncio.sleep(0.9)
     check(len(queued) == 3, "a wordless handover queued %r" % queued[3:])
+
+    # Two delegations for the same words queue one note.
+    await session.talk_end()
+    await key(13000)
+    hear("restart the queue", 13100)
+    await session.talk_end()
+    delegate("d5", 14000)
+    delegate("d6", 14100)
+    await asyncio.sleep(0.9)
+    check(len(queued) == 4 and queued[3].startswith("restart the queue"),
+          "a doubled handover queued %r" % queued[3:])
+
+    # A delegation with no offset is the key last released, not the one held now.
+    await key(15000)
+    hear("archive the logs", 15100)
+    await session.talk_end()
+    await key(16000)
+    hear("is it raining", 16100)
+    session._handle({"type": "session.delegation.created",
+                     "delegation": {"id": "d7", "target": "client"}})
+    await asyncio.sleep(0.9)
+    check(queued[4:] == ["archive the logs"], "an untimed handover queued %r" % queued[4:])
 
 
 asyncio.run(main())

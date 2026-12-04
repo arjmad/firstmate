@@ -1292,7 +1292,9 @@ class Client:
                         and first + received + 0.25 > now):
                     log(self.verbose, "interrupting the reply after {}s".format(after))
                     return True
-            if self.keys is not None and self._interactive():
+            # Once q is typed, the turn already sent is let finish: a line typed
+            # behind q neither interrupts it nor opens another.
+            if self.keys is not None and self._interactive() and not self.quit_typed:
                 try:
                     line = self.keys.get_nowait()
                 except queue.Empty:

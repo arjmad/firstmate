@@ -105,6 +105,8 @@ REPLY_QUIET_MS = 900
 # the model to start saying it.
 COMMENTARY_GRACE_S = 3.0
 IDLE_CLOSE_S = 180
+# How long a handover waits for the words it acted on to be transcribed.
+HANDOVER_WAIT_S = 2.0
 START_TIMEOUT_S = 20
 
 # session.thinking.append takes at most 500 tokens. JSON costs roughly one token
@@ -455,6 +457,9 @@ class LiveSession:
         self.slots = []
         self.heard = []
         self.consumed = 0
+        # Slots a handover is writing to the inbox right now, so a second
+        # delegation for the same words does not queue them twice.
+        self.claimed = set()
         self.teardown = None
         # Set when this session is about to close itself, before it says so,
         # so a talk key arriving in between gets a new session.
@@ -770,10 +775,15 @@ class LiveSession:
                 # point on the audio clock now, before the captain can say
                 # anything else.
                 offset = event.get("offset_ms")
-                if not isinstance(offset, (int, float)):
-                    offset = self.audio_ms
+                if isinstance(offset, (int, float)):
+                    slot = self._slot(offset)
+                else:
+                    # Untimed: the talk key last released, since one held now
+                    # is a new question the model cannot have acted on yet.
+                    slot = max(0, len(self.slots) - 1 - (1 if self.talking else 0))
+                    offset = float("inf")
                 task = asyncio.create_task(self._hand_over(
-                    delegation["id"], self._slot(offset), offset))
+                    delegation["id"], slot, offset))
                 self.handovers.add(task)
                 task.add_done_callback(self.handovers.discard)
         elif kind == "session.usage.updated":
@@ -839,21 +849,20 @@ class LiveSession:
         """Queue the captain's spoken request, then tell the model what happened."""
         try:
             # The delegation can land before the words it acted on are
-            # transcribed, so they are waited for, up to 2 s, until they stop
-            # changing for 0.3 s.
-            text, steady = "", 0
-            for _ in range(20):
-                await asyncio.sleep(0.1)
-                now = self._request_text(slot, offset)
-                steady = steady + 1 if now and now == text else 0
-                text = now
-                if steady >= 3:
-                    break
+            # transcribed, and nothing marks a transcript complete, so the
+            # words are read after a fixed wait the model's acknowledgement
+            # covers.
+            await asyncio.sleep(HANDOVER_WAIT_S)
+            text = self._request_text(slot, offset)
             note_id = ""
-            if not text:
+            if slot in self.claimed or slot < self.consumed:
+                content = ("Nothing new was queued: that request was already "
+                           "handed to the first mate in this call.")
+            elif not text:
                 content = ("Nothing was queued: the words of the captain's request "
                            "could not be told apart. Ask them to say it again.")
             else:
+                self.claimed.add(slot)
                 try:
                     result = await asyncio.to_thread(
                         records.queue_request, text, self.home, self.root,
@@ -876,6 +885,8 @@ class LiveSession:
                 except records.RecordError as exc:
                     content = ("Nothing was queued: the first mate's queue refused "
                                "it ({}). Say so.".format(str(exc)[:200]))
+                finally:
+                    self.claimed.discard(slot)
             self.tool_calls += 1
             self.tool_names.append("hand_over_to_firstmate")
             if not self.ended.is_set():
