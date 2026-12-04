@@ -3297,9 +3297,8 @@ test_scout_teardown_files_what_it_noticed() {
   case_dir=$(make_case scout-noticed)
   write_meta "$case_dir" no-mistakes scout
   prepare_scout_teardown "$case_dir"
-  printf '%s\n' '## Noticed and ideas' 'Noticed: the packet canary is red twice' \
+  printf '%s\n' '## Noticed and ideas' 'Noticed: the packet canary is red twice' 'Idea: cache the fee table weekly' \
     >> "$case_dir/data/task-x1/report.md"
-  printf '%s\n' 'Idea: cache the fee table weekly' > "$case_dir/data/task-x1/notes.md"
 
   rc=0
   FM_SUPERVISION_ACTOR=branch run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
@@ -3321,7 +3320,7 @@ test_scout_teardown_files_what_it_noticed() {
   esac
   assert_grep "noticed-queue: filed: noticed-left-by-task-x1 (the Noticed line in task-x1/report.md)" \
     "$case_dir/stdout" "scout-noticed: teardown did not name the noticed row it filed"
-  assert_grep "noticed-queue: filed: idea-left-by-task-x1 (the Idea line in task-x1/notes.md)" \
+  assert_grep "noticed-queue: filed: idea-left-by-task-x1 (the Idea line in task-x1/report.md)" \
     "$case_dir/stdout" "scout-noticed: teardown did not name the idea row it filed"
   assert_no_grep "kept-checkout" "$case_dir/stdout" \
     "scout-noticed: a teardown that kept no checkout filed a kept-checkout row"

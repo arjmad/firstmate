@@ -85,20 +85,7 @@ test_a_duplicate_attaches_evidence() {
   assert_contains "$(printf '%s\n' "$show" | grep '^  body: ')" "end-of-first-why" \
     "attaching evidence cut the earlier body short"
   assert_equals 1 "$(noticed "$home" unseen | wc -l | tr -d ' ')" "a duplicate was listed twice"
-  # An idea row left unheld (its first filing's hold failed) is held when filed again.
-  tasks "$home" add idea-fee-cache "Cache the fee table" --kind idea >/dev/null || fail "could not add the unheld idea"
-  out=$(noticed "$home" file idea fee-cache --title "Cache the fee table" --why "fees drift" --from t3) \
-    || fail "filing an unheld idea again failed: $out"
-  assert_equals "matched: idea-fee-cache" "$out" "an unheld open idea was not matched"
-  assert_contains "$(tasks "$home" show idea-fee-cache)" "held: yes" "an unheld open idea was not held when filed again"
-  # Held that way, it is still never re-asked once answered and archived.
-  tasks "$home" "done" idea-fee-cache >/dev/null || fail "could not close the repaired idea"
-  printf '%s\n' 'backend = "markdown"' '[markdown]' 'path = "data/backlog.md"' \
-    'archive = "data/done-archive.md"' 'done_keep = 0' > "$home/.tasks.toml"
-  tasks "$home" prune >/dev/null || fail "could not archive the repaired idea"
-  out=$(noticed "$home" file idea fee-cache --title "Cache the fee table" --why "fees drift" --from t4)
-  assert_equals "skipped: idea-fee-cache (answered earlier)" "$out" "a repaired idea was asked again once archived"
-  pass "a duplicate attaches its evidence to the open item, and an unheld idea is held when filed again and never re-asked"
+  pass "a duplicate attaches its evidence to the open item"
 }
 
 test_closed_items_come_back_or_stay_answered() {
@@ -210,13 +197,17 @@ test_a_firstmate_ship_on_the_nova_repo_files_under_its_own_id() {
 test_collect_reads_the_report_then_notes() {
   local home out
   home=$(make_home collect)
-  mkdir -p "$home/data/scout-1" "$home/data/ship-1" "$home/data/quiet-1"
+  mkdir -p "$home/data/scout-1" "$home/data/scout-2" "$home/data/ship-1" "$home/data/quiet-1"
   printf '# Report\n\n## Noticed and ideas\n- Noticed: none\n- **Idea:** cache the fee table weekly\n' \
     > "$home/data/scout-1/report.md"
   printf 'Noticed: a quoted research note\nIdea: an idea jotted mid-task\n' > "$home/data/scout-1/notes.md"
   out=$(noticed "$home" collect scout-1)
   assert_equals "filed: idea-left-by-scout-1 (the Idea line in scout-1/report.md)" "$out" \
     "the report's none did not settle Noticed, or its idea was not the one filed"
+  # A scout whose report leaves no closing line files nothing from its mid-task notes.
+  printf '# Report\n\nNothing stood out.\n' > "$home/data/scout-2/report.md"
+  printf 'Noticed: a quoted research note\nIdea: an idea jotted mid-task\n' > "$home/data/scout-2/notes.md"
+  assert_equals "" "$(noticed "$home" collect scout-2)" "a scout's mid-task notes were filed"
   tasks "$home" show idea-left-by-scout-1 --full | grep -q 'cache the fee table weekly' \
     || fail "the filed idea does not carry the report's line"
   printf 'Noticed: jotted early\nIdea: one\nwork notes\nNoticed: Thor printer offline, labels stall\nIdea: two\n' \
@@ -255,6 +246,25 @@ test_collect_names_a_line_it_could_not_file() {
   assert_equals "unfiled: Noticed: Thor printer offline (ship-1/notes.md)" "$out" \
     "the line collect could not file was not printed"
   pass "collect prints a line it could not file and exits 1"
+}
+
+# An idea collect added but could not hold is named, since an unheld idea is
+# work anything could dispatch without his word.
+test_collect_names_an_idea_it_added_but_could_not_hold() {
+  local home out rc=0 bin
+  home=$(make_home collect-unheld)
+  bin="$home/bin"
+  cp -R "$ROOT/bin" "$bin"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$bin/fm-captain-hold.sh"
+  mkdir -p "$home/data/ship-1"
+  printf 'Idea: cache the fee table weekly\n' > "$home/data/ship-1/notes.md"
+  out=$(PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_NOTICED_NOW=2026-10-27 "$bin/fm-noticed.sh" collect ship-1 2>/dev/null) || rc=$?
+  expect_code 1 "$rc" "collect did not report the idea it could not hold"
+  assert_equals "unfiled: Idea: cache the fee table weekly (ship-1/notes.md; idea-left-by-ship-1 was added but not held: hold it with bin/fm-captain-hold.sh before anything dispatches)" \
+    "$out" "the unheld idea row was not named"
+  pass "collect names an idea row it added but could not hold"
 }
 
 test_close_settles_an_item_and_list_keeps_answered_ones() {
@@ -815,6 +825,7 @@ test_a_kind_prefixed_slug_is_refused
 test_a_firstmate_ship_on_the_nova_repo_files_under_its_own_id
 test_collect_reads_the_report_then_notes
 test_collect_names_a_line_it_could_not_file
+test_collect_names_an_idea_it_added_but_could_not_hold
 test_close_settles_an_item_and_list_keeps_answered_ones
 test_now_marks_an_item_urgent
 test_a_fix_on_its_own_waits_for_the_triage

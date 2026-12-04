@@ -102,15 +102,17 @@
 #          a body a hold or answer just changed.
 # collect  File the last `Noticed:` and the last `Idea:` line a finished task
 #          left - the end-of-task lines, after any jotted mid-task - from
-#          data/<task-id>/report.md, else data/<task-id>/notes.md, as `file`
+#          data/<task-id>/report.md, or data/<task-id>/notes.md for a task
+#          with no report (a scout's notes are mid-task jots), as `file`
 #          does with slug left-by-<task-id> (lowercased, each run of other
 #          characters one `-`), the line as --why, its first 120 bytes as
 #          --title, --from the task and the file as --evidence, so the row
-#          exists whoever ran the teardown that called it. A report line
-#          reading `none` settles that label: the notes are not read for it.
-#          One line per label found: `file`'s outcome line plus
-#          ` (the <Label> line in <task-id>/<file>)`, or, when `file` failed
-#          (its reason on stderr), `unfiled: <Label>: <line> (<task-id>/<file>)`.
+#          exists whoever ran the teardown that called it. A line reading
+#          `none` files nothing. One line per label found: `file`'s outcome
+#          line plus ` (the <Label> line in <task-id>/<file>)`, or, when `file`
+#          failed (its reason on stderr), `unfiled: <Label>: <line>
+#          (<task-id>/<file>)`, which names an idea row `file` added but could
+#          not hold.
 #          Prints nothing when the task left neither. Exit 1 when a line was
 #          left unfiled, else 0.
 # list     The open items of one kind, or both, held or not, with the date
@@ -606,12 +608,6 @@ cmd_file() {
         append_body "$id" "Held for the captain $TODAY (call: $call)." \
           || { echo "fm-noticed: $id is held but its hold was not noted in its body" >&2; exit 1; }
         list_noticed "$id" "$(shown_field "$show" title)" "$now"
-      elif [ "$kind" = idea ] && [ "$(shown_field "$show" held)" != yes ]; then
-        # An idea whose first filing was added but never held is held now, as
-        # that filing meant it to be.
-        "$HOLD" hold "$id" --kind reversible --reason "$(hold_reason "$kind" "$title" "$why" "$from")" >/dev/null \
-          || { echo "fm-noticed: $id is open but could not be held; hold it with bin/fm-captain-hold.sh before anything dispatches" >&2; exit 1; }
-        grep -Fxq -- "$id" "$FILED" 2>/dev/null || printf '%s\n' "$id" >> "$FILED"
       elif [ "$now" = 1 ]; then
         list_noticed "$id" "$(shown_field "$show" title)" 1
       fi
@@ -703,12 +699,16 @@ short_title() {  # <text>
 }
 
 cmd_collect() {
-  local id=${1:-} file label line kind slug rel outcome rc=0
+  local id=${1:-} file label line kind slug rel outcome rc=0 files
   [ $# -eq 1 ] || refuse "collect needs one task id"
   [[ $id =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || refuse "bad task id $id"
   slug=left-by-$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')
+  # A scout's closing lines are its report's; its notes.md holds what it jotted
+  # mid-task, so notes.md is read only for a task with no report.
+  files=("$DATA/$id/notes.md")
+  [ ! -f "$DATA/$id/report.md" ] || files=("$DATA/$id/report.md")
   for label in Noticed Idea; do
-    for file in "$DATA/$id/report.md" "$DATA/$id/notes.md"; do
+    for file in "${files[@]}"; do
       [ -f "$file" ] || continue
       line=$(sed -nE "s/^[[:space:]]*([-*][[:space:]]+)?(\*\*)?$label:(\*\*)?[[:space:]]*//p" "$file" | tail -1)
       [ -n "$line" ] || continue
@@ -718,6 +718,11 @@ cmd_collect() {
         if outcome=$("$SCRIPT_DIR/fm-noticed.sh" file "$kind" "$slug" --title "$(short_title "$line")" --why "$line" \
           --from "$id" --evidence "data/$rel"); then
           printf '%s (the %s line in %s)\n' "$(printf '%s\n' "$outcome" | head -1)" "$label" "$rel"
+        elif [ "$kind" = idea ] && [ "$(shown_field "$("$TASKS" show "$kind-$slug" 2>/dev/null)" held)" = no ]; then
+          # Added, then its hold failed: an unheld idea is dispatchable work.
+          printf 'unfiled: %s: %s (%s; %s was added but not held: hold it with bin/fm-captain-hold.sh before anything dispatches)\n' \
+            "$label" "$line" "$rel" "$kind-$slug"
+          rc=1
         else
           printf 'unfiled: %s: %s (%s)\n' "$label" "$line" "$rel"
           rc=1
