@@ -342,7 +342,7 @@ On this end the record also carries `events`, the order of every non-audio event
 - The model delegated for the request and not for the status questions.
 - `session.input_transcript.delta` carries `start_ms` and `session.delegation.created` carries `offset_ms`, both on session time, in milliseconds since the session opened, not on input audio sent.
   `start_ms` is floored to a 200 ms grid, so the first word under a key can be stamped just before the key went down.
-  The relay places each talk key on the session clock and each word 250 ms after its `start_ms`, and still queues nothing but asks for a repeat when either field is missing.
+  The relay places each talk key on the session clock, gives a word stamped up to 250 ms before a key went down to that key when the key before it had already come up, and still queues nothing but asks for a repeat when either field is missing.
 - `session.commentary.append` on the delegation id makes the model say the request is queued and not done, in its own words and without the note id.
 - `session.usage.updated` and `session.closed` carry `usage.seconds`, and the ledger records the server's figure.
 - With clips fed at true speed, the voice said a request was queued only after a real delegation.

@@ -96,7 +96,7 @@ START_ERRORS = {
 # model_not_found closes the socket; insufficient_quota sends session.closed
 # and leaves the socket open for the client to close, as the guide's close
 # sequence does.
-START_REFUSALS = {"model_not_found", "insufficient_quota"}
+START_REFUSALS = {"model_not_found"}
 HEARD = {"status": "how is the fleet doing right now",
          "long": "tell me everything about the fleet", "handover": REQUEST}
 SESSIONS = [0]
