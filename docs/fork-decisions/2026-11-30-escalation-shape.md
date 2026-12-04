@@ -6,4 +6,4 @@ No upstream proposal: the order and length follow this captain's stated preferen
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| Section 9's escalation shape defers order and length to the captain's guidance, leads with the outcome, and names each option's risk | `AGENTS.md` (section 9, the escalation lines) | `AGENTS.md` | carried | f6e4915f |
+| Section 9's escalation shape defers order and length to the captain's guidance, leads with the outcome, and names each option's risk | `AGENTS.md` (section 9, the escalation lines) | `AGENTS.md` | carried | 01ad11c8 |

@@ -60,7 +60,7 @@ For a typed exit, `exit` reads the composer's state before typing the exit comma
 `exit` also refuses, naming the dialog as `blocked on a prompt`, when the screen already shows a recognised dialog that a further Enter would answer before the exit command is typed; it sends no Escape and chooses no option, so closing the dialog is left to the operator.
 A dialog the submitting Enter opens is the post-exit confirmation dialog above, which the exit-confirm table confirms or refuses, and the submit path itself never sends a retry Enter into it.
 A stopped agent whose pane still shows the dialog text is not refused.
-[`fm_composer_blocking_dialog`](../bin/fm-composer-lib.sh) owns the recognised set, which today is only Claude's background-task exit picker; [its verification record](verification/runtime-backends.md#claude-background-task-exit-picker) lists the dialogs that are not covered.
+[`fm_composer_blocking_dialog`](../bin/fm-composer-lib.sh) owns the recognised set; see the evidence for [Claude's exit picker](verification/runtime-backends.md#claude-background-task-exit-picker) and [Codex's hook review and browser](verification/runtime-backends.md#hook-review-and-browser-composer-classification).
 T3 Code has no composer and its `/mcp` tools offer no session stop, so `exit` refuses there before sending anything ([`t3code-backend.md`](t3code-backend.md#current-lifecycle-and-safety)).
 
 **Teardown and discard are not verbs and will not become verbs.**

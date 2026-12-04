@@ -48,7 +48,9 @@ export FM_COMPOSER_PROOF_POLLS=1 FM_COMPOSER_CLEAR_RECHECKS=0
 # reads 1.out, call 2 reads 2.out, ...) so a test can script a short sequence
 # of calls precisely. A missing response file means "succeed with empty
 # stdout" (mirrors send-text/send-keys/pane close/tab close, which are silent
-# on success in the real CLI - verified in herdr-verification-p2.md).
+# on success in the real CLI - verified in herdr-verification-p2.md). The
+# long-lived `server --session` launch is logged but takes no response slot,
+# because it runs in the background and races the caller's next call.
 make_herdr_fakebin() {  # <dir> -> echoes fakebin dir
   local dir=$1 fb="$1/fakebin"
   mkdir -p "$fb"
@@ -1478,7 +1480,7 @@ test_container_ensure_refuses_an_ambiguous_home_label() {
 # --- container_ensure / create_task ------------------------------------------
 
 test_container_ensure_starts_server_and_workspace() {
-  local dir log resp fb out
+  local dir log resp fb out i
   dir="$TMP_ROOT/container"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
   # 1: version_check status --json (server not running yet, irrelevant to client check)
   printf '{"client":{"version":"0.7.1","protocol":14}}\n' > "$resp/1.out"
@@ -1683,6 +1685,66 @@ test_server_ensure_releases_caller_output() {
   [ "$out" = started ] || fail "server_ensure did not start the server, got '$out'"
   [ "$elapsed" -lt 10 ] || fail "server_ensure held its caller's output open for ${elapsed}s, until the server exited"
   pass "fm_backend_herdr_server_ensure: the started server does not hold its caller's output open"
+}
+
+# make_herdr_session_probe_fakebin: `status` reports running while
+# $FM_HERDR_SERVER_MARKER exists; `server` execs python3, so the probed pid IS
+# the fake server's own, and records in $FM_HERDR_SESSION_LOG whether it leads
+# its own session - the getsid(0) == getpid() fact herdr reports as
+# capabilities.detached_server_daemon, which `herdr machine add` requires.
+make_herdr_session_probe_fakebin() {  # <dir> -> echoes fakebin dir
+  local dir=$1 fb="$1/fakebin"
+  mkdir -p "$fb"
+  cat > "$fb/herdr" <<'SH'
+#!/usr/bin/env bash
+set -u
+case "${1:-}" in
+  status)
+    if [ -e "$FM_HERDR_SERVER_MARKER" ]; then
+      printf '{"server":{"running":true}}\n'
+    else
+      printf '{"server":{"running":false}}\n'
+    fi
+    ;;
+  server)
+    exec python3 -I -c '
+import os, sys
+leader = os.getsid(0) == os.getpid()
+with open(sys.argv[1], "w") as log:
+    log.write("leader=%s\n" % ("yes" if leader else "no"))
+open(sys.argv[2], "w").close()
+' "$FM_HERDR_SESSION_LOG" "$FM_HERDR_SERVER_MARKER"
+    ;;
+esac
+SH
+  chmod +x "$fb/herdr"
+  printf '%s\n' "$fb"
+}
+
+test_server_ensure_starts_the_server_as_a_session_leader() {
+  local dir fb i
+  command -v python3 >/dev/null 2>&1 || { echo "skip: python3 not found (session-leader probe)"; return 0; }
+  # The fork's start leads a session only on Linux with setsid (fork-decisions
+  # 2026-11-03 Herdr server session leader); elsewhere it keeps the plain start.
+  { [ "$(uname -s)" = Linux ] && command -v setsid >/dev/null 2>&1; } \
+    || { echo "skip: not Linux with setsid (session-leader probe)"; return 0; }
+  dir="$TMP_ROOT/server-session-leader"; mkdir -p "$dir"
+  fb=$(make_herdr_session_probe_fakebin "$dir")
+  # Control: the same probe started the way the server used to start, as a
+  # plain background job, does not lead a session, so the assertion below
+  # cannot pass vacuously.
+  ( PATH="$fb:$PATH" FM_HERDR_SESSION_LOG="$dir/control" FM_HERDR_SERVER_MARKER="$dir/control-running" \
+      herdr server --session fmtest </dev/null >/dev/null 2>&1 & )
+  i=0
+  while [ ! -e "$dir/control-running" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+  [ "$(cat "$dir/control" 2>/dev/null)" = leader=no ] \
+    || fail "a plain background job did not report leader=no, so this case cannot tell the launches apart: $(cat "$dir/control" 2>/dev/null)"
+  PATH="$fb:$PATH" FM_HERDR_SESSION_LOG="$dir/log" FM_HERDR_SERVER_MARKER="$dir/running" \
+    bash -c 'unset FM_HERDR_SETSID_BIN; . "$0/bin/backends/herdr.sh"; fm_backend_herdr_server_ensure fmtest' "$ROOT"
+  expect_code 0 $? "server_ensure should start the server"
+  [ "$(cat "$dir/log" 2>/dev/null)" = leader=yes ] \
+    || fail "server_ensure started a server that does not lead its own session, which herdr machine add refuses: $(cat "$dir/log" 2>/dev/null)"
+  pass "fm_backend_herdr_server_ensure: starts the server as a session leader, so herdr reports it as a detached server daemon"
 }
 
 # run_owned_server_ensure: run server_ensure for fmtest against
@@ -7203,6 +7265,7 @@ test_server_ensure_keeps_plain_start_without_lingering_manager
 test_linux_slice_prefix_decision
 test_linux_slice_prefix_finds_the_user_bus_without_xdg_runtime_dir
 test_server_ensure_releases_caller_output
+test_server_ensure_starts_the_server_as_a_session_leader
 test_server_ensure_starts_a_firstmate_owned_server
 test_server_ensure_never_starts_an_externally_managed_server
 test_server_ensure_uses_a_running_externally_managed_server

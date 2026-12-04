@@ -383,26 +383,18 @@ fm_backend_herdr_workspace_label() {
 # compatible if a future herdr build honors it. Never used by
 # fm_backend_herdr_version_check, which is intentionally session-independent
 # (reads only .client.* fields).
-# fm_backend_herdr_client_bin: the herdr client a call for <session> starts
-# with - the selected client when this session's selection already ran, else
-# plain herdr.
-fm_backend_herdr_client_bin() {  # <session>
-  if [ "${FM_BACKEND_HERDR_CLIENT_SESSION:-}" = "$1" ]; then
-    fm_backend_herdr_bin
-  else
-    printf 'herdr'
-  fi
-}
-
 fm_backend_herdr_cli() {  # <session> <herdr-subcommand-and-args...>
   local session=$1 rc=0 err failed_bin selected_bin client_bin
   shift
-  client_bin=$(fm_backend_herdr_client_bin "$session")
+  client_bin=$(fm_backend_herdr_cli_client "$session")
   # stderr is buffered (stdout streams untouched) so a protocol_mismatch
   # refusal can be recognized and retried once on a compatible client; see
   # "client selection" below. A failed command's stderr is replayed verbatim.
-  # The long-lived `server` launch is exec'd straight through: buffering its
-  # stderr would hold this call open for the server's whole lifetime.
+  # `server` subcommands run unbuffered as a child of this call, because
+  # buffering a foreground server's stderr would hold this call open for the
+  # server's whole lifetime. fm_backend_herdr_server_ensure does not start the
+  # long-lived server through here; it starts it, as a session leader on Linux
+  # where setsid resolves.
   if [ "${1:-}" = server ]; then
     HERDR_SESSION="$session" "$client_bin" "$@" --session "$session"
     return $?
@@ -453,6 +445,17 @@ fm_backend_herdr_cli() {  # <session> <herdr-subcommand-and-args...>
 # PATH-first client.
 fm_backend_herdr_bin() {
   printf '%s' "${FM_BACKEND_HERDR_BIN:-herdr}"
+}
+
+# fm_backend_herdr_cli_client: the client fm_backend_herdr_cli starts with for
+# <session>: the selected client when that exact session has one, else the
+# first `herdr` on PATH.
+fm_backend_herdr_cli_client() {  # <session>
+  if [ "${FM_BACKEND_HERDR_CLIENT_SESSION:-}" = "$1" ]; then
+    fm_backend_herdr_bin
+  else
+    printf 'herdr'
+  fi
 }
 
 # fm_backend_herdr_client_candidates: every distinct executable named herdr on
@@ -1783,6 +1786,29 @@ fm_backend_herdr_server_owner_name() {  # <owner-marker>
   printf '%s' "${name:-an external service manager}"
 }
 
+# fm_backend_herdr_session_leader: run <command...> as the leader of a new
+# session, the way herdr's own server launchers do. herdr reports
+# capabilities.detached_server_daemon from getsid(0) == getpid() at server
+# start, and `herdr machine add` refuses to save a machine whose server reports
+# false. setsid(1) is used where it exists (Linux); macOS has none, so perl's
+# POSIX::setsid stands in. Either forks first only when the caller leads its
+# process group, because setsid() refuses a group leader. With neither tool the
+# command still runs, in the caller's session, so the server works but saved
+# SSH machines refuse it; bin/fm-remote-doctor.sh reports that server.
+fm_backend_herdr_session_leader() {  # <command...>
+  if command -v setsid >/dev/null 2>&1; then
+    setsid "$@"
+  elif command -v perl >/dev/null 2>&1; then
+    perl -MPOSIX -e '
+      if (getpgrp() == $$) { my $pid = fork(); defined $pid or die "fork: $!\n"; exit 0 if $pid; }
+      defined(POSIX::setsid()) or die "setsid: $!\n";
+      exec { $ARGV[0] } @ARGV or die "exec $ARGV[0]: $!\n";
+    ' -- "$@"
+  else
+    "$@"
+  fi
+}
+
 # fm_backend_herdr_server_ensure: start the herdr server for <session>
 # headless (no TUI client) if not already running, mirroring tmux's `tmux
 # has-session || tmux new-session -d`. Verified: a bare socket CLI call does
@@ -1834,7 +1860,7 @@ fm_backend_herdr_server_ensure() {  # <session>
   (
     unset FM_HOME FM_ROOT_OVERRIDE FM_STATE_OVERRIDE FM_DATA_OVERRIDE FM_PROJECTS_OVERRIDE FM_CONFIG_OVERRIDE \
       CURSOR_AGENT CURSOR_INVOKED_AS CLAUDECODE PI_CODING_AGENT FM_PI_HARNESS GROK_AGENT FM_SUPERVISION_MODEL HERDR_AGENT
-    client_bin=$(fm_backend_herdr_client_bin "$session")
+    client_bin=$(fm_backend_herdr_cli_client "$session")
     # On Linux under a lingering user manager the server, and every pane it
     # later spawns, goes in firstmate's slice rather than the caller's SSH
     # session scope (bin/fm-linux-slice-lib.sh).

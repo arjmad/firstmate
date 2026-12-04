@@ -10,7 +10,9 @@ Balance hints come from successful Ubuntu CI samples, not from local runs.
 The concurrent isolation proof in [fm-test-isolation-proof.md](fm-test-isolation-proof.md) establishes concurrency safety, not serial CI duration.
 Local timings are not interchangeable with CI timings: platform and machine load can affect each script differently and change their relative weights.
 
-The committed table records the slowest successful `duration_ms` per `tests/*.test.sh` across green main CI runs [43359484992](https://github.com/kunchenguid/firstmate/actions/runs/43359484992), [43331691300](https://github.com/kunchenguid/firstmate/actions/runs/43331691300), and [43209319634](https://github.com/kunchenguid/firstmate/actions/runs/43209319634), refreshed 2026-11-13.
+The committed table records the median successful `duration_ms` per `tests/*.test.sh` across green main CI runs [47097184207](https://github.com/kunchenguid/firstmate/actions/runs/47097184207), [47088910373](https://github.com/kunchenguid/firstmate/actions/runs/47088910373), [47083511760](https://github.com/kunchenguid/firstmate/actions/runs/47083511760), [46952505319](https://github.com/kunchenguid/firstmate/actions/runs/46952505319), [46917905059](https://github.com/kunchenguid/firstmate/actions/runs/46917905059), [46836205214](https://github.com/kunchenguid/firstmate/actions/runs/46836205214), and [46804713521](https://github.com/kunchenguid/firstmate/actions/runs/46804713521), refreshed 2026-12-03.
+Each script contributes one successful sample per run.
+Any entry that is not one of those medians is named in the file's own header, together with the refresh it waits for.
 Failed or cancelled scripts are ignored, so a timeout does not become a packing weight.
 
 This fork keeps the slower of each upstream row and the fork's own slowest successful CI sample for every script both measured, and the fork's own sample for its fork-only scripts, so the modeled budget holds against the fork's runners; the file header says the same.
@@ -20,16 +22,13 @@ On 2026-12-03 `fm-pr-merge` reached that bound on its own on slower runners, so 
 Their four rows come from the two-wide parallel lanes of the split's own fork run [47108465594](https://github.com/arjmad/firstmate/actions/runs/47108465594).
 Fork samples taken while the fork was private ran on the slower 2-vCPU runner, so they are upper estimates until fork CI measures them again.
 Refresh from timing artifacts of the repository whose runners execute the lane, with `gh-axi run download <run-id> -R <owner>/firstmate`.
-Observed maxima provide conservative packing weights, not an upper bound on future durations.
+The upstream medians and the fork's maxima are packing weights, not an upper bound on future durations.
 A passing coverage guard does not establish a healthy job duration; refresh the table from uploaded timing artifacts when a member grows or the lane gains scripts.
 
-The native-Windows-only `tests/fm-pi-windows-shell-invocation.test.sh` retains a separate measurement and is skipped by the portable CI shards.
-Measure that script through the focused Git Bash runner rather than a portable skip.
+The native-Windows-only `tests/fm-pi-windows-shell-invocation.test.sh` is skipped by the portable CI shards, and the table records that Ubuntu skip duration.
+Measure a real Windows duration through the focused Git Bash runner rather than a portable skip.
 
 A timed-out shard may upload no artifact, so a complete green run is what keeps the slowest scripts measured in the shard that needs them most.
-
-The 2026-11-13 `tests/fm-pi-bash-timeout.test.sh` serial hint is a provisional local measurement of 1486 ms, the slowest of five successful `bin/fm-test-run.sh tests/fm-pi-bash-timeout.test.sh` samples (1288-1486 ms) on a macOS arm64 host, collected separately from coverage and lint checks.
-Replace it with an Ubuntu timing-artifact maximum at the next CI refresh; this is not whole-shard CI timing evidence.
 
 ## Parallel lanes
 

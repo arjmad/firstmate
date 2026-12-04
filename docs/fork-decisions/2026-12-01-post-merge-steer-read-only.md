@@ -5,5 +5,5 @@ No upstream proposal yet: live-checkout post-update deploys that restart a servi
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| After a merge's sync, one `post-merge:` receipt per live checkout whose post-update command ran, matched only on the sync's own success line, so a `STUCK:` line quoting one gives none | `bin/fm-pr-merge.sh` (post-merge sync block, header), `tests/fm-pr-merge.test.sh`, `docs/configuration.md` | same files | carried | f6e4915f |
-| The post-merge steer passes each receipt on and asks only for read-only checks, overriding a planned redeploy or restart and never relaying a post-update verdict as owed | `.agents/skills/ship-landing/SKILL.md`, `bin/fm-branch-prompt.sh` (Standing merges), `tests/fm-branch-supervision.test.sh` | same files | carried | f6e4915f |
+| After a merge's sync, one `post-merge:` receipt per live checkout whose post-update command ran, matched only on the sync's own success line, so a `STUCK:` line quoting one gives none | `bin/fm-pr-merge.sh` (post-merge sync block, header), `tests/fm-pr-merge.test.sh`, `docs/configuration.md` | same files | carried | 01ad11c8 |
+| The post-merge steer passes each receipt on and asks only for read-only checks, overriding a planned redeploy or restart and never relaying a post-update verdict as owed | `.agents/skills/ship-landing/SKILL.md`, `bin/fm-branch-prompt.sh` (Standing merges), `tests/fm-branch-supervision.test.sh` | same files | carried | 01ad11c8 |

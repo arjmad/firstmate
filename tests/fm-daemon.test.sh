@@ -1573,6 +1573,7 @@ test_housekeeping_overdue_queue_failure_resume_discards() {
   for event in working paused; do
     # shellcheck disable=SC2031 # The sourced daemon may set its own route inside the case subshell; the message reads this loop's value.
     for route in housekeeping signal stale; do
+      # shellcheck disable=SC2031 # route is only read after the subshell; the loop sets it in this shell.
       (
         dir=$(make_supercase "overdue-resume-$event-$route")
         arm_pause_ceiling "$dir"
