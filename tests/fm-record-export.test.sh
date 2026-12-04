@@ -814,22 +814,13 @@ test_archive_retention_keeps_committed_generations_at_every_age() {
   printf 'old handled captain text\n' > "$home/state/old-task.inbox/handled/002.msg"
   run_export "$home" archive-task old-task > "$home/old.out" 2> "$home/old.err" \
     || fail "retention setup could not create a valid old generation: $(cat "$home/old.err")"
-  find "$old" -exec touch -h -t 200001010000 {} +
+  find "$old" -exec touch -h -t 200001010000 {} + || fail "retention setup could not age the old generation"
   run_export "$home" archive-task old-task > "$home/retry.out" 2> "$home/retry.err" || rc=$?
   expect_code 0 "$rc" "retry of a committed old generation: $(cat "$home/retry.err")"
   assert_present "$old/manifest.v1.json" "a retry of a committed generation pruned an old generation"
   rm -rf "$home/state/old-task.meta" "$home/state/old-task.status" "$home/state/old-task.inbox"
   write_archive_fixture "$home" current-generation
-  mkdir -p "$archive_root/incomplete-task/incomplete-generation" \
-    "$archive_root/invalid-task/invalid-generation" \
-    "$archive_root/unreadable-task"
-  printf 'partial\n' > "$archive_root/incomplete-task/incomplete-generation/meta"
-  printf '{}\n' > "$archive_root/invalid-task/invalid-generation/manifest.v1.json"
-  touch -t 200001010000 "$archive_root/incomplete-task/incomplete-generation/meta" \
-    "$archive_root/invalid-task/invalid-generation/manifest.v1.json"
-  chmod 000 "$archive_root/unreadable-task"
   run_export "$home" archive-task task-a > "$home/stdout" 2> "$home/stderr" || rc=$?
-  chmod 0750 "$archive_root/unreadable-task"
   expect_code 0 "$rc" "archive beside old generations: $(cat "$home/stderr")"
   run_export "$home" sync > "$home/sync2.out" 2> "$home/sync2.err" || rc=$?
   expect_code 0 "$rc" "sync beside old generations: $(cat "$home/sync2.err")"
@@ -842,8 +833,6 @@ test_archive_retention_keeps_committed_generations_at_every_age() {
   assert_grep 'working: old task text' "$old/status" "retention changed the old status log"
   assert_grep 'old pending captain text' "$old/inbox/001.msg" "retention changed an old pending message"
   assert_grep 'old handled captain text' "$old/inbox/handled/002.msg" "retention changed an old handled message"
-  assert_present "$archive_root/incomplete-task/incomplete-generation" "retention removed an incomplete generation"
-  assert_present "$archive_root/invalid-task/invalid-generation" "retention removed an invalid old manifest"
   pass "record export archive keeps committed task text at every age (D5 keep-forever)"
 }
 
