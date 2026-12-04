@@ -908,8 +908,8 @@ EOF
 SHARED_INFRA_RULE=${SHARED_INFRA_RULE%$'\n'}
 BRAIN_FILING_RULE=$(fm_brain_filing_rule)
 # Noticed and ideas (fork patch, docs/fork-decisions/2026-10-27-noticed-queue.md):
-# bin/fm-teardown.sh collects these lines through bin/fm-noticed.sh collect,
-# which owns the format.
+# bin/fm-teardown.sh files these lines through bin/fm-noticed.sh collect,
+# which owns the format and the filing.
 if [ "$KIND" = scout ]; then
   NOTICED_WHERE="your report's closing section"
 else

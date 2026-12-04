@@ -19,9 +19,13 @@ One funnel: workers, Cade, Codex and the second mate hand what they notice to fi
 ## Filing
 
 Firstmate is the only writer.
-Teardown, which firstmate runs, files one kind itself: `noticed-kept-checkout-<task>`, a scratch checkout it kept in `data/<task>/`.
+Teardown, which firstmate runs, files two kinds itself, so a row never waits on someone reading its output.
+A task's closing `Noticed:` and `Idea:` lines become routine `noticed-left-by-<task>` and held `idea-left-by-<task>` rows (`bin/fm-noticed.sh collect`), each named in a `noticed-queue: filed:` (or `matched:`, `handed-up:`) line.
+On such a line, check the row as steps 1 and 2 below check an item: when it repeats an open item, file that item's slug with the row's line as evidence and close the row with `bin/fm-noticed.sh close <row> --evidence "same as <id>"`; refile it under its own slug with `--now` or `--call` when it needs one.
+A `noticed-queue: unfiled:` line, which a supervision branch or park outcome carries on, is one teardown could not file: file it by hand, or hold the idea row it names as added but not held.
+The other kind is `noticed-kept-checkout-<task>`, a scratch checkout it kept in `data/<task>/`.
 Settle that row by proving each checkout landed, deleting only those and any whose discard the captain himself recorded, and holding the rest for the captain as one `--call ask-first` discard list, because deleting unlanded work is ask-first.
-Items arrive five ways: a teardown's `noticed-queue:` lines, a fleet-handoff notice in the inbox (`[<agent>] notice: ...`), a secondmate's `needs-decision [key=noticed-queue-<id>]: noticed-queue <kind> <id> ...` parent-channel line, a scout report, and what firstmate itself notices.
+Items arrive five ways: a teardown's `noticed-queue:` lines, a fleet-handoff notice in the inbox (`[<agent>] notice: ...`), a secondmate's `needs-decision [key=noticed-queue-<id>]: noticed-queue <kind> <id> ...` parent-channel line, a scout report's findings (its closing `Noticed:` and `Idea:` lines are teardown's, above), and what firstmate itself notices.
 File a secondmate's line here from its fields, then close its key with `bin/fm-send.sh <mate-id> --resolve-key noticed-queue-<id> "filed in the main home as <id>"`.
 Each task yields at most one noticed and one idea; `none` and an empty section are normal.
 

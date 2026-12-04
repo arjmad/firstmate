@@ -197,21 +197,76 @@ test_a_firstmate_ship_on_the_nova_repo_files_under_its_own_id() {
 test_collect_reads_the_report_then_notes() {
   local home out
   home=$(make_home collect)
-  mkdir -p "$home/data/scout-1" "$home/data/ship-1" "$home/data/quiet-1"
+  mkdir -p "$home/data/scout-1" "$home/data/scout-2" "$home/data/ship-1" "$home/data/quiet-1"
   printf '# Report\n\n## Noticed and ideas\n- Noticed: none\n- **Idea:** cache the fee table weekly\n' \
     > "$home/data/scout-1/report.md"
   printf 'Noticed: a quoted research note\nIdea: an idea jotted mid-task\n' > "$home/data/scout-1/notes.md"
-  out=$(noticed "$home" collect scout-1)
-  assert_equals "Idea: cache the fee table weekly (scout-1/report.md)" "$out" \
-    "the report's none did not settle Noticed, or its idea was not the one collected"
+  out=$(noticed "$home" collect scout-1 --scout)
+  assert_equals "filed: idea-left-by-scout-1 (the Idea line in scout-1/report.md)" "$out" \
+    "the report's none did not settle Noticed, or its idea was not the one filed"
+  # A scout whose report leaves no closing line files nothing from its mid-task notes.
+  printf '# Report\n\nNothing stood out.\n' > "$home/data/scout-2/report.md"
+  printf 'Noticed: a quoted research note\nIdea: an idea jotted mid-task\n' > "$home/data/scout-2/notes.md"
+  assert_equals "" "$(noticed "$home" collect scout-2 --scout)" "a scout's mid-task notes were filed"
+  tasks "$home" show idea-left-by-scout-1 --full | grep -q 'cache the fee table weekly' \
+    || fail "the filed idea does not carry the report's line"
+  # A ship's closing lines are in its notes, even beside a report it wrote.
+  printf '# Report\n\nDropped, no PR.\n' > "$home/data/ship-1/report.md"
   printf 'Noticed: jotted early\nIdea: one\nwork notes\nNoticed: Thor printer offline, labels stall\nIdea: two\n' \
     > "$home/data/ship-1/notes.md"
   out=$(noticed "$home" collect ship-1)
-  assert_equals "Noticed: Thor printer offline, labels stall (ship-1/notes.md)
-Idea: two (ship-1/notes.md)" "$out" "the end-of-task lines were not the ones collected"
+  assert_equals "filed: noticed-left-by-ship-1 (the Noticed line in ship-1/notes.md)
+filed: idea-left-by-ship-1 (the Idea line in ship-1/notes.md)" "$out" "the end-of-task lines were not the ones filed"
+  tasks "$home" show noticed-left-by-ship-1 --full | grep -q 'Thor printer offline, labels stall' \
+    || fail "the filed noticed row does not carry the last noticed line"
+  out=$(noticed "$home" collect ship-1)
+  assert_equals "matched: noticed-left-by-ship-1 (the Noticed line in ship-1/notes.md)
+matched: idea-left-by-ship-1 (the Idea line in ship-1/notes.md)" "$out" \
+    "a second collect of the same task filed a second row"
+  # A task id that itself starts noticed- still files under one prefix.
+  mkdir -p "$home/data/noticed-Fix_2.x"
+  printf 'Noticed: the drain double-prints\n' > "$home/data/noticed-Fix_2.x/notes.md"
+  out=$(noticed "$home" collect noticed-Fix_2.x)
+  assert_equals "filed: noticed-left-by-noticed-fix-2-x (the Noticed line in noticed-Fix_2.x/notes.md)" "$out" \
+    "a task id starting noticed- was not filed under its left-by slug"
   assert_equals "" "$(noticed "$home" collect quiet-1)" "a task with nothing left printed something"
   noticed "$home" collect .. >/dev/null 2>&1 && fail "collect read outside the task's own records"
-  pass "collect takes the end-of-task noticed and idea lines, and a report's none settles its label"
+  pass "collect files the end-of-task noticed and idea lines once each, and a report's none settles its label"
+}
+
+# A line collect cannot file is printed unfiled, with the exit status saying
+# so, so the teardown that called it can warn instead of losing it.
+test_collect_names_a_line_it_could_not_file() {
+  local home out rc=0
+  home=$(make_home collect-unfiled)
+  mkdir -p "$home/data/ship-1"
+  printf 'Noticed: Thor printer offline\n' > "$home/data/ship-1/notes.md"
+  chmod a-w "$home/data/backlog.md" "$home/data"
+  out=$(noticed "$home" collect ship-1 2>/dev/null) || rc=$?
+  chmod u+w "$home/data" "$home/data/backlog.md"
+  expect_code 1 "$rc" "collect did not report the line it could not file"
+  assert_equals "unfiled: Noticed: Thor printer offline (ship-1/notes.md)" "$out" \
+    "the line collect could not file was not printed"
+  pass "collect prints a line it could not file and exits 1"
+}
+
+# An idea collect added but could not hold is named, since an unheld idea is
+# work anything could dispatch without his word.
+test_collect_names_an_idea_it_added_but_could_not_hold() {
+  local home out rc=0 bin
+  home=$(make_home collect-unheld)
+  bin="$home/bin"
+  cp -R "$ROOT/bin" "$bin"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$bin/fm-captain-hold.sh"
+  mkdir -p "$home/data/ship-1"
+  printf 'Idea: cache the fee table weekly\n' > "$home/data/ship-1/notes.md"
+  out=$(PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_NOTICED_NOW=2026-10-27 "$bin/fm-noticed.sh" collect ship-1 2>/dev/null) || rc=$?
+  expect_code 1 "$rc" "collect did not report the idea it could not hold"
+  assert_equals "unfiled: Idea: cache the fee table weekly (ship-1/notes.md; idea-left-by-ship-1 was added but not held: hold it with bin/fm-captain-hold.sh before anything dispatches)" \
+    "$out" "the unheld idea row was not named"
+  pass "collect names an idea row it added but could not hold"
 }
 
 test_close_settles_an_item_and_list_keeps_answered_ones() {
@@ -771,6 +826,8 @@ test_refusals
 test_a_kind_prefixed_slug_is_refused
 test_a_firstmate_ship_on_the_nova_repo_files_under_its_own_id
 test_collect_reads_the_report_then_notes
+test_collect_names_a_line_it_could_not_file
+test_collect_names_an_idea_it_added_but_could_not_hold
 test_close_settles_an_item_and_list_keeps_answered_ones
 test_now_marks_an_item_urgent
 test_a_fix_on_its_own_waits_for_the_triage

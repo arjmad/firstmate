@@ -6,7 +6,7 @@
 #   fm-noticed.sh file noticed|idea <slug> --title <text> --why <text>
 #                 [--from <task-or-agent>] [--repo <name>] [--evidence <text>]
 #                 [--now] [--call ask-first|ruling|retire|machinery]
-#   fm-noticed.sh collect <task-id>
+#   fm-noticed.sh collect <task-id> [--scout]
 #   fm-noticed.sh list [noticed|idea]
 #   fm-noticed.sh unseen
 #   fm-noticed.sh shown <id>...
@@ -16,7 +16,8 @@
 # .agents/skills/noticed-queue/SKILL.md owns the policy: who files, when, how
 # to match a duplicate, and what the Monday sweep and triage do. This script
 # owns the mechanics. Firstmate is its only caller, directly or through
-# bin/fm-teardown.sh, which files a scratch checkout it kept.
+# bin/fm-teardown.sh, which files the lines a finished task left (collect) and
+# a scratch checkout it kept.
 #
 # AN ITEM IS ITS SLUG. The task id is noticed-<slug> or idea-<slug>, and the
 # backlog kind is noticed or idea, so `fm-tasks-axi.sh list --kind noticed`
@@ -99,11 +100,23 @@
 #          as a firstmate ship on the nova repo. A body rewrite takes
 #          bin/fm-captain-hold.sh's per-task control lock, so it never replays
 #          a body a hold or answer just changed.
-# collect  Print the last `Noticed:` and the last `Idea:` line a finished task
+# collect  File the last `Noticed:` and the last `Idea:` line a finished task
 #          left - the end-of-task lines, after any jotted mid-task - from
-#          data/<task-id>/report.md, else data/<task-id>/notes.md. A report
-#          line reading `none` settles that label: the notes are not read for
-#          it. Prints nothing when the task left neither; exit 0 either way.
+#          data/<task-id>/report.md, else data/<task-id>/notes.md; with
+#          --scout from the report alone, where a scout's brief puts them
+#          (its notes.md holds mid-task jots). It files each as `file`
+#          does with slug left-by-<task-id> (lowercased, each run of other
+#          characters one `-`), the line as --why, its first 120 bytes as
+#          --title, --from the task and the file as --evidence, so the row
+#          exists whoever ran the teardown that called it. A report line
+#          reading `none` settles that label: the notes are not read for it.
+#          One line per label found: `file`'s outcome
+#          line plus ` (the <Label> line in <task-id>/<file>)`, or, when `file`
+#          failed (its reason on stderr), `unfiled: <Label>: <line>
+#          (<task-id>/<file>)`, which names an idea row `file` added but could
+#          not hold.
+#          Prints nothing when the task left neither. Exit 1 when a line was
+#          left unfiled, else 0.
 # list     The open items of one kind, or both, held or not, with the date
 #          each was filed (tasks-axi's list; the sweep reads age from
 #          `created`).
@@ -677,22 +690,50 @@ Routine: firstmate fixes or drops this on its own." >/dev/null \
   similar_hint "$kind" "$id" "$repo" "$title $why $evidence" || true
 }
 
+# A title of at most 120 bytes, cut on a character boundary and marked with
+# "...", because the line itself can run to a paragraph; --why keeps it whole.
+short_title() {  # <text>
+  local LC_ALL=C cut
+  if [ "${#1}" -le 120 ]; then printf '%s' "$1"; return; fi
+  cut=$(printf '%s' "$1" | cut -b1-117)
+  while [ -n "$cut" ] && ! printf '%s' "$cut" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1; do cut=${cut%?}; done
+  printf '%s...' "$cut"
+}
+
 cmd_collect() {
-  local id=${1:-} file label line
-  [ $# -eq 1 ] || refuse "collect needs one task id"
+  local id=${1:-} scout=${2:-} file label line kind slug rel outcome rc=0 files
+  [ $# -eq 1 ] || { [ $# -eq 2 ] && [ "$scout" = --scout ]; } || refuse "collect takes one task id and an optional --scout"
   [[ $id =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || refuse "bad task id $id"
+  slug=left-by-$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')
+  # A scout's brief puts its closing lines in its report, and its notes.md
+  # holds what it jotted mid-task, so a scout's notes are never read.
+  files=("$DATA/$id/report.md" "$DATA/$id/notes.md")
+  [ -z "$scout" ] || files=("$DATA/$id/report.md")
   for label in Noticed Idea; do
-    for file in "$DATA/$id/report.md" "$DATA/$id/notes.md"; do
+    for file in "${files[@]}"; do
       [ -f "$file" ] || continue
       line=$(sed -nE "s/^[[:space:]]*([-*][[:space:]]+)?(\*\*)?$label:(\*\*)?[[:space:]]*//p" "$file" | tail -1)
       [ -n "$line" ] || continue
       if ! printf '%s\n' "$line" | grep -qiE '^(none\.?|n/a)?[[:space:]]*$'; then
-        printf '%s: %s (%s)\n' "$label" "$line" "${file#"$DATA"/}"
+        kind=$(printf '%s' "$label" | tr '[:upper:]' '[:lower:]')
+        rel=${file#"$DATA"/}
+        if outcome=$("$SCRIPT_DIR/fm-noticed.sh" file "$kind" "$slug" --title "$(short_title "$line")" --why "$line" \
+          --from "$id" --evidence "data/$rel"); then
+          printf '%s (the %s line in %s)\n' "$(printf '%s\n' "$outcome" | head -1)" "$label" "$rel"
+        elif [ "$kind" = idea ] && [ "$(shown_field "$("$TASKS" show "$kind-$slug" 2>/dev/null)" held)" = no ]; then
+          # Added, then its hold failed: an unheld idea is dispatchable work.
+          printf 'unfiled: %s: %s (%s; %s was added but not held: hold it with bin/fm-captain-hold.sh before anything dispatches)\n' \
+            "$label" "$line" "$rel" "$kind-$slug"
+          rc=1
+        else
+          printf 'unfiled: %s: %s (%s)\n' "$label" "$line" "$rel"
+          rc=1
+        fi
       fi
       break
     done
   done
-  return 0
+  return "$rc"
 }
 
 cmd_list() {

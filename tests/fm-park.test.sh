@@ -1181,14 +1181,16 @@ test_land_outcome_carries_open_covered_rows() {
 #!/usr/bin/env bash
 printf '%s\n' 'teardown lane complete (window none, worktree /pool/3)' \
   'covers: noticed-wrong-size is still open; lane carried it, so close it with lane'"'"'s evidence or rewrite it to the step it still holds (ship-landing skill)' \
-  'noticed-queue: lane left nothing'
+  'noticed-queue: filed: noticed-left-by-lane (the Noticed line in lane/notes.md)' \
+  'noticed-queue: unfiled: Idea: cache the fee table (lane/notes.md)'
 SH
   chmod +x "$w/fakebin/fm-teardown.sh"
   out=$(run_park "$w" land lane --if-eligible 2>&1)
   [ "$out" = "cleaned up lane: PR $GH_URL merged; lane torn down and its working copy returned
-covers: noticed-wrong-size is still open; lane carried it, so close it with lane's evidence or rewrite it to the step it still holds (ship-landing skill)" ] \
+covers: noticed-wrong-size is still open; lane carried it, so close it with lane's evidence or rewrite it to the step it still holds (ship-landing skill)
+noticed-queue: unfiled: Idea: cache the fee table (lane/notes.md)" ] \
     || fail "land-covers: $out"
-  pass "a landed lane's outcome carries each open row its own row covered"
+  pass "a landed lane's outcome carries each open row its own row covered, and each line teardown could not file"
 }
 
 test_land_report_keeps_lost_pool_slot_details() {

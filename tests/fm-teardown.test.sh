@@ -3289,29 +3289,64 @@ test_teardown_applies_a_merged_ships_home_patch() {
   pass "teardown applies the merged ship's home patch the helm was shown, files a revised, unshown or unmerged one, skips one applied by hand, and leaves a forced one alone"
 }
 
-# What a finished task noticed outside its work, and its idea, reach firstmate
-# in teardown's output, since teardown is the one step every ending passes.
-test_scout_teardown_prints_what_it_noticed() {
-  local case_dir rc
+# What a finished task noticed outside its work, and its idea, become backlog
+# rows at teardown, the one step every ending passes, whoever runs it: a
+# supervision branch or a detached park cleanup reads none of its output.
+test_scout_teardown_files_what_it_noticed() {
+  local case_dir rc row
   case_dir=$(make_case scout-noticed)
   write_meta "$case_dir" no-mistakes scout
   prepare_scout_teardown "$case_dir"
-  printf '%s\n' '## Noticed and ideas' 'Noticed: the packet canary is red twice' \
+  printf '%s\n' '## Noticed and ideas' 'Noticed: the packet canary is red twice' 'Idea: cache the fee table weekly' \
     >> "$case_dir/data/task-x1/report.md"
-  printf '%s\n' 'Idea: cache the fee table weekly' > "$case_dir/data/task-x1/notes.md"
+
+  rc=0
+  FM_SUPERVISION_ACTOR=branch run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "scout-noticed: teardown failed: $(cat "$case_dir/stderr")"
+  row=$(FM_HOME="$case_dir" "$ROOT/bin/fm-tasks-axi.sh" show noticed-left-by-task-x1 --full 2>&1) \
+    || fail "scout-noticed: the noticed line is not a backlog row: $row"
+  case "$row" in
+    *"the packet canary is red twice"*) ;;
+    *) fail "scout-noticed: the noticed row does not carry the line: $row" ;;
+  esac
+  case "$row" in
+    *"held: yes"*) fail "scout-noticed: the noticed row is held for the captain instead of routine: $row" ;;
+  esac
+  row=$(FM_HOME="$case_dir" "$ROOT/bin/fm-tasks-axi.sh" show idea-left-by-task-x1 --full 2>&1) \
+    || fail "scout-noticed: the idea line is not a backlog row: $row"
+  case "$row" in
+    *"cache the fee table weekly"*) ;;
+    *) fail "scout-noticed: the idea row does not carry the line: $row" ;;
+  esac
+  assert_grep "noticed-queue: filed: noticed-left-by-task-x1 (the Noticed line in task-x1/report.md)" \
+    "$case_dir/stdout" "scout-noticed: teardown did not name the noticed row it filed"
+  assert_grep "noticed-queue: filed: idea-left-by-task-x1 (the Idea line in task-x1/report.md)" \
+    "$case_dir/stdout" "scout-noticed: teardown did not name the idea row it filed"
+  assert_no_grep "kept-checkout" "$case_dir/stdout" \
+    "scout-noticed: a teardown that kept no checkout filed a kept-checkout row"
+  pass "scout teardown files the one noticed and one idea line the task left as backlog rows"
+}
+
+# A line teardown cannot file stays in its output, marked unfiled, and the
+# teardown warns, so a cleanup that loses it does so visibly.
+test_scout_teardown_names_a_line_it_could_not_file() {
+  local case_dir rc
+  case_dir=$(make_case scout-noticed-unfiled)
+  write_meta "$case_dir" no-mistakes scout
+  prepare_scout_teardown "$case_dir"
+  printf '%s\n' 'Noticed: the packet canary is red twice' >> "$case_dir/data/task-x1/report.md"
+  # A home with no backlog yet, whose data directory cannot take one, refuses
+  # every new row; teardown has no row of its own to close there.
+  chmod a-w "$case_dir/data"
 
   rc=0
   run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  expect_code 0 "$rc" "scout-noticed: teardown failed: $(cat "$case_dir/stderr")"
-  assert_grep "noticed-queue: task-x1 left Noticed: the packet canary is red twice (task-x1/report.md)" \
-    "$case_dir/stdout" "scout-noticed: the noticed line was not printed"
-  assert_grep "noticed-queue: task-x1 left Idea: cache the fee table weekly (task-x1/notes.md)" \
-    "$case_dir/stdout" "scout-noticed: the idea line was not printed"
-  assert_grep "noticed-queue: file each through bin/fm-noticed.sh" "$case_dir/stdout" \
-    "scout-noticed: teardown did not say how to file them"
-  assert_no_grep "kept-checkout" "$case_dir/stdout" \
-    "scout-noticed: a teardown that kept no checkout filed a kept-checkout row"
-  pass "scout teardown prints the one noticed and one idea line the task left"
+  chmod u+w "$case_dir/data"
+  expect_code 0 "$rc" "scout-noticed-unfiled: teardown failed: $(cat "$case_dir/stderr")"
+  assert_grep "noticed-queue: unfiled: Noticed: the packet canary is red twice (task-x1/report.md)" \
+    "$case_dir/stdout" "scout-noticed-unfiled: the line teardown could not file left its output: $(cat "$case_dir/stdout" "$case_dir/stderr")"
+  assert_grep "could not file" "$case_dir/stderr" "scout-noticed-unfiled: teardown did not warn"
+  pass "scout teardown keeps a line it could not file in its output and warns"
 }
 
 # A finished task's reproducible scratch leaves data/<id>/ at teardown, while a
@@ -3330,10 +3365,13 @@ test_teardown_deletes_task_data_scratch() {
   mkdir -p "$d/node_modules/dep"
   printf 'x\n' > "$d/node_modules/dep/index.js"
   printf '\177ELF\002\001\001\000\000\000\000\000\000\000\000\000\002\000payload' > "$d/tool"
+  # A scout's mid-task jot is not a closing line: its brief puts those in the report.
+  printf '%s\n' 'Idea: a jot from mid-task' > "$d/notes.md"
 
   rc=0
   run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
   expect_code 0 "$rc" "scratch-prune: teardown failed: $(cat "$case_dir/stderr")"
+  assert_no_grep "idea-left-by" "$case_dir/stdout" "scratch-prune: a scout's mid-task note was filed as its closing idea"
   assert_absent "$d/scratch-clone" "scratch-prune: the clean pushed clone survived"
   assert_absent "$d/node_modules" "scratch-prune: node_modules survived"
   assert_absent "$d/tool" "scratch-prune: the tool binary survived"
@@ -8393,7 +8431,8 @@ test_secondmate_teardown_removes_its_pool_root_and_leaves_a_sibling
 test_return_that_removes_copy_warns_cannot_verify
 test_scout_ignored_files_survive_scratch_clean
 test_teardown_applies_a_merged_ships_home_patch
-test_scout_teardown_prints_what_it_noticed
+test_scout_teardown_files_what_it_noticed
+test_scout_teardown_names_a_line_it_could_not_file
 test_teardown_names_a_due_self_update
 test_teardown_deletes_task_data_scratch
 test_teardown_forgets_claude_trust_for_a_retired_slot
