@@ -1136,15 +1136,29 @@ secondmate_idle_ring_safe() {  # <window>
 # wake queue; this parent never rewrites that foreign queue. 0 iff the ring
 # typed the doorbell (returned 0, or 4 with its turn start unconfirmed): the
 # caller then waits one more interval and alerts if the mate never drains.
+# The steer enters the inbox only under the mate's metadata lock, which
+# teardown holds from its record-export archive until the record is gone, and
+# only while that record still names this window. 2 when the lock is busy or
+# the record retired or moved: nothing was written, and the caller retries on
+# a later tick. A single try never waits, so it cannot hold up a teardown.
 secondmate_ring_to_drain() {  # <task> <window>
-  local task=$1 w=$2 rec backend delivery_id rc=0
+  local task=$1 w=$2 rec backend delivery_id meta meta_lock rc=0
   backend=$(window_backend "$w")
   delivery_id=$(LC_ALL=C od -An -v -tx1 -N 8 /dev/urandom 2>/dev/null | tr -d ' \n') || return 1
   case "$delivery_id" in ''|*[!0-9a-f]*) return 1 ;; esac
   [ "${#delivery_id}" -eq 16 ] || return 1
+  meta="$STATE/$task.meta"
+  meta_lock=$(fm_meta_lock_path "$meta") || return 1
+  fm_lock_try_acquire "$meta_lock" || return 2
+  if [ ! -f "$meta" ] || [ -L "$meta" ] || [ "$(fm_backend_target_of_meta "$meta")" != "$w" ]; then
+    fm_lock_release "$meta_lock"
+    return 2
+  fi
   rec=$(fm_task_inbox_write "$STATE" "$task" \
     "${FM_FROMFIRST_MARK}delivery=${delivery_id} Drain pending rows in this home's wake queue, then resume idle supervision." \
-    fire-and-forget) || return 1
+    fire-and-forget) || rc=1
+  fm_lock_release "$meta_lock"
+  [ "$rc" -eq 0 ] || return 1
   fm_task_inbox_ring "$backend" "$w" "$rec" "$(window_label "$w")" || rc=$?
   [ "$rc" -eq 0 ] || [ "$rc" -eq 4 ]
 }
@@ -1165,13 +1179,14 @@ secondmate_ring_to_drain() {  # <task> <window>
 # composer is not pending is rung once so its own home can drain, and the
 # parent notification is withheld until that same row stays frozen for another
 # stall interval. Unknown, busy-over-bound, and ring-unsafe panes keep the
-# parent alarm. Empty inbox and a fresh child beacon are not idle proof.
+# parent alarm; a ring that finds the mate's record locked or retired waits
+# for a later tick instead. Empty inbox and a fresh child beacon are not idle proof.
 # Receipts close the append-before-marker crash window without changing the
 # foreign queue.
 secondmate_wake_stall_tick() {
   local now=$(( $(date +%s) )) threshold=$SECONDMATE_WAKE_STALL_SECS
   local meta task kind remote_host home queue row epoch seq row_key marker progress_marker ring_marker progress observed_at observed_key
-  local receipt receipt_dir notify_key queued idle reason episode_alerted already_rung w
+  local receipt receipt_dir notify_key queued idle reason episode_alerted already_rung ring_rc w
   # Endpoint metadata admits this queue-loop check; secondmate-liveness owns registered mates whose endpoint is missing or dead.
   for meta in "$STATE"/*.meta; do
     [ -e "$meta" ] || continue
@@ -1240,11 +1255,16 @@ EOF
       [ "$(cat "$ring_marker" 2>/dev/null || true)" = "$row_key" ] && already_rung=1
     fi
     if [ "$already_rung" -eq 0 ] && secondmate_idle_ring_safe "$w"; then
-      if secondmate_ring_to_drain "$task" "$w"; then
-        fm_wake_secondmate_ring_marker_write "$task" "$row_key" || return 1
-        fm_wake_secondmate_progress_marker_write "$task" "$now" "$row_key" || return 1
-        continue
-      fi
+      ring_rc=0
+      secondmate_ring_to_drain "$task" "$w" || ring_rc=$?
+      case "$ring_rc" in
+        0)
+          fm_wake_secondmate_ring_marker_write "$task" "$row_key" || return 1
+          fm_wake_secondmate_progress_marker_write "$task" "$now" "$row_key" || return 1
+          continue
+          ;;
+        2) continue ;;
+      esac
     fi
     receipt="$receipt_dir/$row_key"
     if [ "$(cat "$receipt" 2>/dev/null || true)" = "$row_key" ]; then
