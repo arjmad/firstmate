@@ -798,46 +798,53 @@ test_archive_refuses_unsafe_sources_and_destinations() {
   pass "teardown archive refuses malformed generations, unknown artifacts, symlinks, and non-regular files"
 }
 
-test_archive_retention_prunes_only_old_committed_generations() {
-  local home export_root archive_root rc=0
+test_archive_retention_keeps_committed_generations_at_every_age() {
+  local home export_root archive_root old rel rc=0
   home=$(make_home archive-retention)
   export_root="$TMP_ROOT/export-archive-retention"
   archive_root="$export_root/archive"
+  old="$archive_root/old-task/old-generation"
   printf '%s\n' "$export_root" > "$home/config/record-export-root"
   run_export "$home" sync > "$home/sync.out" 2> "$home/sync.err" \
     || fail "retention setup could not initialize its root: $(cat "$home/sync.err")"
+  mkdir -p "$home/state/old-task.inbox/handled"
   printf 'spawn_gen=old-generation\n' > "$home/state/old-task.meta"
+  printf 'working: old task text\n' > "$home/state/old-task.status"
+  printf 'old pending captain text\n' > "$home/state/old-task.inbox/001.msg"
+  printf 'old handled captain text\n' > "$home/state/old-task.inbox/handled/002.msg"
   run_export "$home" archive-task old-task > "$home/old.out" 2> "$home/old.err" \
     || fail "retention setup could not create a valid old generation: $(cat "$home/old.err")"
-  touch -t 200001010000 "$archive_root/old-task/old-generation/manifest.v1.json"
+  find "$old" -exec touch -h -t 200001010000 {} +
+  run_export "$home" archive-task old-task > "$home/retry.out" 2> "$home/retry.err" || rc=$?
+  expect_code 0 "$rc" "retry of a committed old generation: $(cat "$home/retry.err")"
+  assert_present "$old/manifest.v1.json" "a retry of a committed generation pruned an old generation"
+  rm -rf "$home/state/old-task.meta" "$home/state/old-task.status" "$home/state/old-task.inbox"
   write_archive_fixture "$home" current-generation
-  mkdir -p "$archive_root/current-task/current-generation" \
-    "$archive_root/incomplete-task/incomplete-generation" \
+  mkdir -p "$archive_root/incomplete-task/incomplete-generation" \
     "$archive_root/invalid-task/invalid-generation" \
-    "$archive_root/unknown-task/unknown-generation" \
     "$archive_root/unreadable-task"
-  printf '{}\n' > "$archive_root/current-task/current-generation/manifest.v1.json"
   printf 'partial\n' > "$archive_root/incomplete-task/incomplete-generation/meta"
   printf '{}\n' > "$archive_root/invalid-task/invalid-generation/manifest.v1.json"
-  printf '{}\n' > "$archive_root/unknown-task/unknown-generation/manifest.v1.json"
-  printf 'unknown\n' > "$archive_root/unknown-task/unknown-generation/extra"
   touch -t 200001010000 "$archive_root/incomplete-task/incomplete-generation/meta" \
-    "$archive_root/invalid-task/invalid-generation/manifest.v1.json" \
-    "$archive_root/unknown-task/unknown-generation/manifest.v1.json"
+    "$archive_root/invalid-task/invalid-generation/manifest.v1.json"
   chmod 000 "$archive_root/unreadable-task"
   run_export "$home" archive-task task-a > "$home/stdout" 2> "$home/stderr" || rc=$?
   chmod 0750 "$archive_root/unreadable-task"
-  expect_code 0 "$rc" "archive retention"
-  assert_absent "$archive_root/old-task/old-generation" "retention kept an expired committed generation"
-  assert_present "$archive_root/current-task/current-generation" "retention removed a current generation"
+  expect_code 0 "$rc" "archive beside old generations: $(cat "$home/stderr")"
+  run_export "$home" sync > "$home/sync2.out" 2> "$home/sync2.err" || rc=$?
+  expect_code 0 "$rc" "sync beside old generations: $(cat "$home/sync2.err")"
+  assert_present "$archive_root/task-a/current-generation/manifest.v1.json" "archive did not commit the current generation"
+  assert_present "$old/manifest.v1.json" "retention removed a committed generation older than 30 days"
+  for rel in meta status inbox/001.msg inbox/handled/002.msg; do
+    assert_present "$old/$rel" "retention removed old task text $rel"
+  done
+  assert_grep 'spawn_gen=old-generation' "$old/meta" "retention changed old task metadata"
+  assert_grep 'working: old task text' "$old/status" "retention changed the old status log"
+  assert_grep 'old pending captain text' "$old/inbox/001.msg" "retention changed an old pending message"
+  assert_grep 'old handled captain text' "$old/inbox/handled/002.msg" "retention changed an old handled message"
   assert_present "$archive_root/incomplete-task/incomplete-generation" "retention removed an incomplete generation"
   assert_present "$archive_root/invalid-task/invalid-generation" "retention removed an invalid old manifest"
-  assert_present "$archive_root/unknown-task/unknown-generation" "retention removed a generation with unknown artifacts"
-  assert_grep 'warning: refusing to prune unsafe record export archive' "$home/stderr" \
-    "unsafe retention candidate did not warn"
-  assert_grep 'warning: could not scan record export archive' "$home/stderr" \
-    "unreadable retention subtree did not warn"
-  pass "record export retention mirrors 30 completed days and prunes only owned committed generations"
+  pass "record export archive keeps committed task text at every age (D5 keep-forever)"
 }
 
 test_export_root_stays_cold_to_firstmate_readers() {
@@ -894,7 +901,7 @@ test_archive_revalidates_sources_immediately_before_publication
 test_archive_waits_for_the_task_lock_before_enumerating_sources
 test_archive_allows_missing_optional_records
 test_archive_refuses_unsafe_sources_and_destinations
-test_archive_retention_prunes_only_old_committed_generations
+test_archive_retention_keeps_committed_generations_at_every_age
 test_export_root_stays_cold_to_firstmate_readers
 
 echo "ALL TESTS PASSED"
