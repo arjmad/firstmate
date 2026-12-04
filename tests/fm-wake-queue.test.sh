@@ -1048,17 +1048,10 @@ test_secondmate_proven_idle_ring_lets_the_child_drain() {
   pass "a proven-idle leftover row is rung so the child home can drain without a parent alarm"
 }
 
-# Teardown holds a mate's metadata lock from its record-export archive until
-# the record is gone, so the drain steer waits for it: a held lock writes no
-# steer, rings nothing and raises no parent alarm, and the next tick rings once
-# the lock is free.
-test_secondmate_drain_ring_waits_for_the_mates_metadata_lock() {
-  local dir state sub fakebin holder marker i
-  dir=$(make_case secondmate-drain-ring-meta-lock)
-  state="$dir/state"
-  sub="$dir/secondmate"
-  fakebin="$dir/fakebin"
-  marker="$dir/meta-lock-held"
+# A proven-idle mate with one leftover row, observed once at 1000, so the next
+# tick past the stall interval would ring it.
+drain_ring_lock_fixture() {  # <dir>
+  local dir=$1 state=$1/state sub=$1/secondmate fakebin=$1/fakebin
   mkdir -p "$sub/state"
   printf 'mate\n' > "$sub/.fm-secondmate-home"
   printf 'window=firstmate:fm-mate\nkind=secondmate\nharness=claude\nbackend=tmux\nhome=%s\n' \
@@ -1071,35 +1064,59 @@ test_secondmate_drain_ring_waits_for_the_mates_metadata_lock() {
   "$ROOT/bin/fm-busy-event.sh" apply "$state" mate idle --current-gen \
     --source claude-hook --event stop >/dev/null \
     || fail "could not mark the mate idle"
-
   printf '1000\n' > "$dir/now"
   PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
     FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_SENT="$dir/sent" \
     FM_SECONDMATE_WAKE_STALL_SECS=1 FM_POLL=1 FM_SIGNAL_GRACE=0 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
     secondmate_stall_watch_leg "$dir" "first" progress mate "$(printf '1000\t100-7')"
+}
 
+# Hold the mate's metadata lock, as teardown does, from a live process whose
+# pid DRAIN_RING_LOCK_HOLDER names.
+drain_ring_lock_hold() {  # <dir>
+  local dir=$1 i=0
   bash -c '
     . "$1"
     fm_lock_acquire_wait "$2"
     touch "$3"
     exec sleep 60
-  ' _ "$ROOT/bin/fm-wake-lib.sh" "$state/.meta-mate.lock" "$marker" >/dev/null 2>&1 &
-  holder=$!
-  i=0
-  while [ ! -e "$marker" ] && [ "$i" -lt 100 ]; do
+  ' _ "$ROOT/bin/fm-wake-lib.sh" "$dir/state/.meta-mate.lock" "$dir/meta-lock-held" >/dev/null 2>&1 &
+  DRAIN_RING_LOCK_HOLDER=$!
+  while [ ! -e "$dir/meta-lock-held" ] && [ "$i" -lt 100 ]; do
     sleep 0.05
     i=$((i + 1))
   done
-  [ -e "$marker" ] || { kill "$holder" 2>/dev/null; fail "the metadata lock holder did not start"; }
+  [ -e "$dir/meta-lock-held" ] || {
+    kill "$DRAIN_RING_LOCK_HOLDER" 2>/dev/null
+    fail "the metadata lock holder did not start"
+  }
+}
+
+drain_ring_lock_release() {
+  kill "$DRAIN_RING_LOCK_HOLDER" 2>/dev/null
+  wait "$DRAIN_RING_LOCK_HOLDER" 2>/dev/null
+}
+
+# Teardown holds a mate's metadata lock for its whole run, across its
+# record-export archive until the record is gone, so the drain steer waits for
+# it: a held lock writes no steer, rings nothing and raises no parent alarm,
+# and the next tick rings once the lock is free.
+test_secondmate_drain_ring_waits_for_the_mates_metadata_lock() {
+  local dir state sub fakebin
+  dir=$(make_case secondmate-drain-ring-meta-lock)
+  state="$dir/state"
+  sub="$dir/secondmate"
+  fakebin="$dir/fakebin"
+  drain_ring_lock_fixture "$dir"
+  drain_ring_lock_hold "$dir"
   printf '1002\n' > "$dir/now"
   PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
     FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_SENT="$dir/sent" \
     FM_SECONDMATE_WAKE_STALL_SECS=1 FM_POLL=1 FM_SIGNAL_GRACE=0 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
     secondmate_stall_watch_leg "$dir" "held" tick
-  kill "$holder" 2>/dev/null
-  wait "$holder" 2>/dev/null
+  drain_ring_lock_release
   [ ! -e "$state/mate.inbox" ] || fail "a drain steer was written while the mate's metadata lock was held"
   [ ! -s "$dir/sent" ] || fail "the mate was rung while its metadata lock was held: $(cat "$dir/sent")"
   [ ! -e "$state/.secondmate-wake-ring-mate" ] || fail "a ring marker was written for a ring that never happened"
@@ -1118,6 +1135,27 @@ test_secondmate_drain_ring_waits_for_the_mates_metadata_lock() {
   grep -F '[ENTER]' "$dir/sent" >/dev/null \
     || fail "the mate was not rung once the metadata lock was free"
   pass "a drain ring waits for the mate's metadata lock without an alarm, then rings"
+}
+
+# A metadata lock that never frees must not hide a frozen queue: once the
+# stall reaches BUSY_TURN_MAX_SECS the parent alarm fires, still with no steer.
+test_secondmate_drain_ring_lock_wait_is_bounded() {
+  local dir state fakebin
+  dir=$(make_case secondmate-drain-ring-lock-bound)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  drain_ring_lock_fixture "$dir"
+  drain_ring_lock_hold "$dir"
+  printf '1005\n' > "$dir/now"
+  PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_SENT="$dir/sent" \
+    FM_SECONDMATE_WAKE_STALL_SECS=1 FM_BUSY_TURN_MAX_SECS=3 FM_POLL=1 FM_SIGNAL_GRACE=0 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    secondmate_stall_watch_leg "$dir" "held-long" alert
+  drain_ring_lock_release
+  [ ! -e "$state/mate.inbox" ] || fail "a drain steer was written while the mate's metadata lock was held"
+  [ ! -s "$dir/sent" ] || fail "the mate was rung while its metadata lock was held: $(cat "$dir/sent")"
+  pass "a metadata lock held past the busy-turn bound still raises the parent alarm"
 }
 
 # A drain steer whose mate record retired before the steer took the metadata
@@ -4005,6 +4043,7 @@ test_secondmate_active_turn_defers_stall_until_the_turn_ends
 test_secondmate_long_lived_mate_mid_turn_is_not_a_stall
 test_secondmate_proven_idle_ring_lets_the_child_drain
 test_secondmate_drain_ring_waits_for_the_mates_metadata_lock
+test_secondmate_drain_ring_lock_wait_is_bounded
 test_secondmate_drain_ring_skips_a_retired_mate
 test_term_stops_a_watcher_blocked_in_the_drain_ring_idle_capture
 test_secondmate_busy_and_unknown_panes_are_not_rung

@@ -1137,10 +1137,11 @@ secondmate_idle_ring_safe() {  # <window>
 # typed the doorbell (returned 0, or 4 with its turn start unconfirmed): the
 # caller then waits one more interval and alerts if the mate never drains.
 # The steer enters the inbox only under the mate's metadata lock, which
-# teardown holds from its record-export archive until the record is gone, and
-# only while that record still names this window. 2 when the lock is busy or
-# the record retired or moved: nothing was written, and the caller retries on
-# a later tick. A single try never waits, so it cannot hold up a teardown.
+# teardown holds for its whole run, across its record-export archive until
+# the record is gone, and only while that record still names this window.
+# The lock is tried once, so the steer never waits on a teardown. Nothing is
+# written on 2, when the record retired or moved, or on 3, when the lock is
+# busy; the caller retries on a later tick.
 secondmate_ring_to_drain() {  # <task> <window>
   local task=$1 w=$2 rec backend delivery_id meta meta_lock rc=0
   backend=$(window_backend "$w")
@@ -1149,7 +1150,7 @@ secondmate_ring_to_drain() {  # <task> <window>
   [ "${#delivery_id}" -eq 16 ] || return 1
   meta="$STATE/$task.meta"
   meta_lock=$(fm_meta_lock_path "$meta") || return 1
-  fm_lock_try_acquire "$meta_lock" || return 2
+  fm_lock_try_acquire "$meta_lock" || return 3
   if [ ! -f "$meta" ] || [ -L "$meta" ] || [ "$(fm_backend_target_of_meta "$meta")" != "$w" ]; then
     fm_lock_release "$meta_lock"
     return 2
@@ -1179,8 +1180,9 @@ secondmate_ring_to_drain() {  # <task> <window>
 # composer is not pending is rung once so its own home can drain, and the
 # parent notification is withheld until that same row stays frozen for another
 # stall interval. Unknown, busy-over-bound, and ring-unsafe panes keep the
-# parent alarm; a ring that finds the mate's record locked or retired waits
-# for a later tick instead. Empty inbox and a fresh child beacon are not idle proof.
+# parent alarm; a ring that finds the mate's record retired waits for a later
+# tick instead, and so does one that finds it locked, but only while this
+# interval is under BUSY_TURN_MAX_SECS. Empty inbox and a fresh child beacon are not idle proof.
 # Receipts close the append-before-marker crash window without changing the
 # foreign queue.
 secondmate_wake_stall_tick() {
@@ -1264,6 +1266,7 @@ EOF
           continue
           ;;
         2) continue ;;
+        3) [ "$idle" -ge "$BUSY_TURN_MAX_SECS" ] || continue ;;
       esac
     fi
     receipt="$receipt_dir/$row_key"
