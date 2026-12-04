@@ -993,7 +993,10 @@ async def handle_uplink_frame(kind, payload, session, options, down):
         return session, True
     try:
         if kind == frame.TALK_START:
+            # retiring is a GPT-Live session that has announced it is closing
+            # itself but has not finished, which a talk key must not reuse.
             if (session.failed or session.ended.is_set()
+                    or getattr(session, "retiring", False)
                     or (session.replies
                         and getattr(session, "RENEWS_PER_TURN", True))):
                 session = await renew(session, options, down)

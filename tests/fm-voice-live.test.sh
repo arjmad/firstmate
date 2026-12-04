@@ -263,7 +263,7 @@ chmod +x "$KEYBIN/fake-api-key"
 cat > "$KEYBIN/broken-api-key" <<SH
 #!/usr/bin/env bash
 printf '%s\n' "$LIVE_KEY"
-echo "the vault is locked" >&2
+echo "the vault is locked, key was $LIVE_KEY" >&2
 exit 4
 SH
 chmod +x "$KEYBIN/broken-api-key"
@@ -347,8 +347,8 @@ expect_code 2 "$code" "a misspelled engine should refuse"
 assert_contains "$out" "voice-engine" "the refusal should name the engine file"
 pass "the gpt-live end refuses until its model, key command and engine are configured"
 
-# A key command that fails is named by its command and its stderr, never by its
-# stdout, because the stdout is the key.
+# A key command that fails is named by its command and exit status only: its
+# stdout is the key, and a helper failing part way can echo the key on stderr.
 printf 'gpt-live\n' > "$CFG/config/voice-engine"
 printf '%s\n' "$KEYBIN/broken-api-key" > "$CFG/config/voice-live-key-command"
 clip "$TMP_ROOT/short.pcm" 1
@@ -358,7 +358,7 @@ out=$(env -i "${live_env[@]}" python3 "$ROOT/bin/fm-voice-relay.py" \
 code=$?
 set -e
 expect_code 2 "$code" "a failing key command should refuse"
-assert_contains "$out" "the vault is locked" "the refusal should carry the command's stderr"
+assert_contains "$out" "broken-api-key exited 4" "the refusal should name the command and its status"
 assert_not_contains "$out" "$LIVE_KEY" "a failing key command must not echo the key"
 pass "a failing key command is named without printing what it printed"
 
@@ -423,6 +423,94 @@ check("Delegate to the backend" in live.instructions("gpt-live-1.1", False),
       "gpt-live-1.1 did not get the documented delegation wording")
 PY
 pass "the session gets 24 kHz audio and records cut to fit, with withheld text kept out"
+
+# --- which words a handover queues ------------------------------------------------
+#
+# The delegation event carries no task text, so the relay binds each handover to
+# the utterance the model had heard when it delegated. A question the captain
+# speaks over the acknowledgement must not become the queued request, and a
+# handover must not swallow words spoken after it.
+
+BIND="$TMP_ROOT/bind-home"
+seed_home "$BIND"
+env -i "${live_env[@]}" python3 - "$ROOT/bin" "$BIND" <<'PY' || fail "handover binding"
+import asyncio, sys, types
+sys.path.insert(0, sys.argv[1])
+import fm_voice_live as live
+import fm_voice_records as records
+
+
+def check(cond, label):
+    if not cond:
+        sys.exit("handover binding: " + label)
+
+
+class Down:
+    def send(self, kind, payload=b""):
+        pass
+
+    def send_json(self, kind, obj):
+        pass
+
+    def arm_turn(self):
+        pass
+
+    def first_audio(self):
+        return None
+
+
+queued = []
+
+
+def fake_queue(text, home, root, request_id):
+    queued.append(text)
+    return {"note_id": "n%d" % len(queued)}
+
+
+records.queue_request = fake_queue
+
+
+async def main():
+    options = types.SimpleNamespace(verbose=False, home=sys.argv[2], scope=None)
+    session = live.LiveSession(options, Down(), None)
+
+    async def no_send(obj):
+        pass
+
+    session._send = no_send
+
+    def hear(words):
+        session._handle({"type": "session.input_transcript.delta", "delta": words})
+
+    # The captain asks for work, the model starts to acknowledge it, and the
+    # captain talks over it with a status question before the delegation lands.
+    hear("file the expense report")
+    session._flush_transcripts()
+    session.talking = True
+    hear("what is in flight")
+    session._handle({"type": "session.delegation.created",
+                     "delegation": {"id": "d1", "target": "client"}})
+    await asyncio.sleep(0.5)
+    check(queued == ["file the expense report"], "the first handover queued %r" % queued)
+
+    # A later request, spoken after the status question, carries that question
+    # only as earlier context, and nothing of the first request.
+    session.talking = False
+    session._flush_transcripts()
+    hear("now book the courier")
+    session._handle({"type": "session.delegation.created",
+                     "delegation": {"id": "d2", "target": "client"}})
+    await asyncio.sleep(0.5)
+    check(len(queued) == 2 and queued[1].startswith("now book the courier"),
+          "the second handover queued %r" % queued)
+    check("Earlier in the call: what is in flight" in queued[1],
+          "the second handover lost its context: %r" % queued[1])
+    check("expense" not in queued[1], "the first request leaked: %r" % queued[1])
+
+
+asyncio.run(main())
+PY
+pass "a handover queues the words the model heard, not words spoken over it"
 
 # --- the trial rule ---------------------------------------------------------------
 #

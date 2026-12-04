@@ -1097,7 +1097,7 @@ class Client:
         # In barge-in mode the talk key is waited for BEFORE the turn is opened,
         # because the previous reply is still arriving while the captain decides
         # to speak, and a turn opened early would be credited with its tail.
-        if self.barge and not self._await_talk_key(index):
+        if self._keyed() and not self._await_talk_key(index):
             return QUIT
         with self.lock:
             if self.closed.is_set():
@@ -1216,6 +1216,15 @@ class Client:
     def _interactive(self):
         return self.options.talk_seconds is None and not self.options.in_file
 
+    def _keyed(self):
+        """Whether the talk key is read on its own thread: barge-in or --runs 0.
+
+        Both need a typed line seen before a turn opens, the first so a key
+        pressed during a reply can interrupt it and the second so q can stop
+        the session instead of starting a turn.
+        """
+        return self._interactive() and (self.barge or self.options.runs == 0)
+
     def _key(self):
         """Return the next line typed, or None once the keyboard input has ended."""
         if self.keys is None:
@@ -1257,7 +1266,9 @@ class Client:
         """
         limit = time.monotonic() + deadline
         after = self.options.interrupt_after
-        while not self.reply_done.wait(0.05):
+        while True:
+            if self.reply_done.wait(0.05):
+                return self._interrupt_buffered(index, after)
             if time.monotonic() >= limit:
                 say("client: no reply within {}s".format(deadline))
                 return False
@@ -1286,7 +1297,27 @@ class Client:
                     return False
                 self.pre_pressed = True
                 return True
-        return False
+
+    def _interrupt_buffered(self, index, after):
+        """Honour --interrupt-after for a reply that has arrived but is still playing.
+
+        A model can send a reply faster than it is spoken, so its end mark can
+        come before the interruption time while the answer is still being
+        heard. The interruption then lands when asked, measured as playback.
+        """
+        if after is None or not self._more_after(index):
+            return False
+        with self.lock:
+            first = self.turn.get("first_frame")
+        if first is None:
+            return False
+        if self.playback.turn_bytes / float(OUT_RATE * 2) <= after:
+            return False
+        remaining = first + after - time.monotonic()
+        if remaining > 0:
+            time.sleep(remaining)
+        log(self.verbose, "interrupting the buffered reply after {}s".format(after))
+        return True
 
     def _wait_audio_quiet(self, deadline):
         """Wait for the reply audio to stop arriving before reading the turn.
@@ -1316,7 +1347,7 @@ class Client:
         connection stays visible rather than hiding inside the total.
         """
         seconds = self.options.talk_seconds
-        if seconds is None and not self.options.in_file and not self.barge:
+        if seconds is None and not self.options.in_file and not self._keyed():
             try:
                 input("\nrun {}: press Enter, speak, then press Enter again.".format(
                     index))
@@ -1332,7 +1363,7 @@ class Client:
             time.sleep(seconds)
         elif self.options.in_file:
             self.capture.wait_exhausted(self.options.timeout)
-        elif self.barge:
+        elif self._keyed():
             say("  listening. Enter to send.")
             line = self._key()
             if line is None:

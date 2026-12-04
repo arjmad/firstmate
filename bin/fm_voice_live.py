@@ -169,8 +169,9 @@ def read_api_key(command, verbose=False):
     """Run the configured key command once and return what it printed.
 
     Its stdout is a pipe, which is what `fleet-api-key --raw` requires before it
-    prints a raw key. A failure names the command and its stderr, and never the
-    stdout, because the stdout is the key.
+    prints a raw key. A failure names the command and its exit status and
+    nothing it printed: the stdout is the key, and a helper that fails part way
+    can put the key on its stderr too. Running the command by hand shows why.
     """
     try:
         argv = shlex.split(command)
@@ -192,14 +193,14 @@ def read_api_key(command, verbose=False):
     try:
         done = subprocess.run(
             argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, env=env, timeout=60, check=False)
+            stderr=subprocess.DEVNULL, env=env, timeout=60, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise records.RecordError("the key command {} did not run: {}".format(
             argv[0], exc))
     if done.returncode != 0:
-        raise records.RecordError("the key command {} exited {}: {}".format(
-            argv[0], done.returncode,
-            done.stderr.decode("utf-8", "replace").strip()[:300]))
+        raise records.RecordError(
+            "the key command {} exited {}; run it by hand to see why".format(
+                argv[0], done.returncode))
     key = done.stdout.decode("utf-8", "replace").strip()
     if not key or any(c.isspace() for c in key):
         raise records.RecordError(
@@ -443,10 +444,17 @@ class LiveSession:
         self.ledger_before = 0.0
         self.heard_now = ""
         self.said_now = ""
-        self.heard_turns = []
+        # What the captain said, one entry per utterance, and the index of the
+        # first one no handover has taken yet. heard_now is the utterance still
+        # being transcribed, which becomes utterances[len(utterances)] when
+        # flushed.
+        self.utterances = []
+        self.consumed = 0
+        # Set when this session is about to close itself, before it says so,
+        # so a talk key arriving in between gets a new session.
+        self.retiring = False
         self.trace = []
         self.event_counts = {}
-        self.dropped_while_talking = 0
 
     # ------------------------------------------------------------- protocol
 
@@ -476,6 +484,15 @@ class LiveSession:
             URL, additional_headers={"Authorization": "Bearer " + key},
             max_size=None, open_timeout=START_TIMEOUT_S)
         self.opened_at = time.monotonic()
+        try:
+            await self._open(began)
+        except BaseException:
+            # The socket is open and billing, so a start that fails after this
+            # point closes it and records its seconds like any other session.
+            await self.close()
+            raise
+
+    async def _open(self, began):
         self.tasks.append(asyncio.create_task(self._read_model()))
         session = {
             "model": self.options.live_model,
@@ -545,8 +562,11 @@ class LiveSession:
 
     async def _finish_tasks(self):
         if self.tasks:
-            await asyncio.wait_for(
-                asyncio.gather(*self.tasks, return_exceptions=True), timeout=10)
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*self.tasks, return_exceptions=True), timeout=10)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                pass
         if self.handovers:
             await asyncio.gather(*self.handovers, return_exceptions=True)
 
@@ -644,7 +664,7 @@ class LiveSession:
         self.heard_now = ""
         self.said_now = ""
         if heard:
-            self.heard_turns.append(heard)
+            self.utterances.append(heard)
             self.down.send_json(frame.TEXT, {"role": "USER", "text": heard})
         if said:
             self.down.send_json(frame.TEXT, {"role": "ASSISTANT", "text": said})
@@ -708,7 +728,6 @@ class LiveSession:
             if self.talking:
                 # The captain is talking over it. What the model said before it
                 # heard them is not worth playing into their question.
-                self.dropped_while_talking += len(pcm)
                 return
             if "talk_end" in self.turn and "first_audio" not in self.turn:
                 self._mark("first_audio")
@@ -722,7 +741,13 @@ class LiveSession:
             if delegation.get("target") == "client" and delegation.get("id"):
                 self.pending.add(delegation["id"])
                 self._mark("tool_use")
-                task = asyncio.create_task(self._hand_over(delegation["id"]))
+                # The request is the utterance the model had heard when it
+                # delegated: the one still open, or, if the captain has already
+                # started talking again, the one before it. Bound now, so a
+                # question spoken over the acknowledgement is never queued.
+                index = len(self.utterances) - (1 if self.talking else 0)
+                task = asyncio.create_task(
+                    self._hand_over(delegation["id"], index))
                 self.handovers.add(task)
                 task.add_done_callback(self.handovers.discard)
         elif kind == "session.usage.updated":
@@ -756,32 +781,39 @@ class LiveSession:
 
     # ------------------------------------------------------------- handover
 
-    def _request_text(self):
-        """Return what the captain asked for, with what else they said for context.
+    def _utterance(self, index):
+        if 0 <= index < len(self.utterances):
+            return self.utterances[index]
+        if index == len(self.utterances):
+            return self.heard_now.strip()
+        return ""
 
-        The delegation event carries no task text, so the request is the latest
-        thing the captain said. What they said earlier since the last handover
-        follows it, marked as such, because "yes, do that" means nothing to the
-        first mate without the question before it.
+    def _request_text(self, index):
+        """Return (the request, with earlier words for context, and its index).
+
+        The delegation event carries no task text, so the request is the
+        utterance bound when the model delegated, or the one before it when
+        that one has no words yet. What the captain said earlier since the last
+        handover follows it, marked as such, because "yes, do that" means
+        nothing to the first mate without the question before it.
         """
-        turns = list(self.heard_turns)
-        if self.heard_now.strip():
-            turns.append(self.heard_now.strip())
-        if not turns:
-            return ""
-        text = turns[-1][:1000]
-        earlier = " / ".join(turns[:-1])[-600:].strip()
+        if not self._utterance(index) and index - 1 >= self.consumed:
+            index -= 1
+        if index < self.consumed or not self._utterance(index):
+            return "", index
+        text = self._utterance(index)[:1000]
+        earlier = " / ".join(self.utterances[self.consumed:index])[-600:].strip()
         if earlier:
             text += "\nEarlier in the call: " + earlier
-        return text
+        return text, index
 
-    async def _hand_over(self, delegation_id):
+    async def _hand_over(self, delegation_id, index):
         """Queue the captain's spoken request, then tell the model what happened."""
         try:
             # The delegation can land a moment before the last words of the
             # request are transcribed, so the request is read a beat later.
             await asyncio.sleep(0.3)
-            text = self._request_text()
+            text, index = self._request_text(index)
             note_id = ""
             if not text:
                 content = ("Nothing was queued: no words of the captain's request "
@@ -792,10 +824,9 @@ class LiveSession:
                         records.queue_request, text, self.home, self.root,
                         request_id_for(delegation_id))
                     note_id = result.get("note_id", "")
-                    # Shown to the captain, then forgotten, so the next handover
-                    # does not repeat this request as earlier context.
-                    self._flush_transcripts()
-                    self.heard_turns = []
+                    # Only what this note took is marked taken, so the next
+                    # handover neither repeats it nor loses newer words.
+                    self.consumed = max(self.consumed, index + 1)
                     self.down.send_json(frame.NOTICE, {
                         "event": "queued", "request": text, "note_id": note_id})
                     content = ("Queued for the first mate as note {}. It is not "
@@ -861,6 +892,7 @@ class LiveSession:
             if (idle and not self.talking and not self.pending
                     and now - self.last_activity >= idle):
                 log(self.verbose, "closing the idle session after {}s".format(idle))
+                self.retiring = True
                 self.down.send_json(frame.NOTICE, {"event": "idle-closed",
                                                    "after_seconds": idle})
                 self.closer = asyncio.get_running_loop().create_task(self.close())
@@ -869,6 +901,7 @@ class LiveSession:
             if (budget is not None and self.opened_at is not None
                     and self.ledger_before + now - self.opened_at >= budget * 60):
                 log(True, "closing the session: the GPT-Live minute budget is spent")
+                self.retiring = True
                 self.down.send_json(frame.NOTICE, {"event": "budget-spent",
                                                    "max_minutes": budget})
                 self.closer = asyncio.get_running_loop().create_task(self.close())
