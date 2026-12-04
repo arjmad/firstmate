@@ -459,11 +459,18 @@ class FileCapture:
         self._done.clear()
 
         def run():
+            # Paced on a deadline, not one sleep per chunk: a sleep can wake
+            # late (0.15 s late on a host measured 2026-12-04), and lateness
+            # added up per chunk fed the clip at under half speed.
+            due = time.monotonic()
             for at in range(0, len(self._pcm), CHUNK):
                 if not self._talking.is_set():
                     return
                 self._q.put(self._pcm[at:at + CHUNK])
-                time.sleep(CHUNK / float(IN_RATE * 2))
+                due += CHUNK / float(IN_RATE * 2)
+                wait = due - time.monotonic()
+                if wait > 0:
+                    time.sleep(wait)
             self._done.set()
 
         threading.Thread(target=run, daemon=True).start()

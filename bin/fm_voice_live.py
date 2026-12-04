@@ -673,6 +673,8 @@ class LiveSession:
         self.talking = False
         self.turn["talk_end"] = time.monotonic()
         self.last_activity = self.turn["talk_end"]
+        log(self.verbose, "talk end at {:.0f} ms".format(
+            self._session_ms(self.turn["talk_end"])))
         # How much the model said under this key, none of it played: the
         # talked-over end of a reply, or the start of an answer begun before
         # the key came up.
@@ -798,6 +800,8 @@ class LiveSession:
             self.down.send(frame.AUDIO, pcm)
         elif kind == "session.output_transcript.delta":
             self.said_now += event.get("delta") or ""
+            log(self.verbose, "said {!r} at {} ms".format(
+                event.get("delta") or "", event.get("start_ms")))
         elif kind == "session.input_transcript.delta":
             words = event.get("delta") or ""
             log(self.verbose, "heard {!r} at {} ms".format(words, event.get("start_ms")))
