@@ -1642,4 +1642,51 @@ assert_contains "$log" "could not take the first mate's answer" "the refusal sho
 [ "$WAITC_SECONDS" -lt 15 ] || fail "answer client: a refused answer held the call ${WAITC_SECONDS}s"
 pass "a refused answer does not hold the recorded call open"
 
+# The refusal can reach the client before or after the relay says the answer
+# was passed on, and in either order no audio is waited for.
+python3 - "$ROOT/bin" <<'PY' || fail "answer refusal order"
+import importlib.util, os, pathlib, sys, threading, time
+sys.path.insert(0, sys.argv[1])
+import fm_voice_frame as frame
+spec = importlib.util.spec_from_file_location(
+    "client", str(pathlib.Path(sys.argv[1]) / "fm-voice-client.py"))
+client = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(client)
+client.say = lambda message: None
+
+
+class Playback:
+    turn_bytes = 0
+
+    def write(self, pcm, turn):
+        pass
+
+    def drain(self):
+        pass
+
+
+for order in (("answer-spoken", "answer-refused"), ("answer-refused", "answer-spoken")):
+    read_end, write_end = os.pipe()
+    c = client.Client(client.parse_args(["--local", "--relay", "x", "--wait-answers", "30"]))
+    c.reader = frame.Reader(os.fdopen(read_end, "rb"))
+    c.playback = Playback()
+    threading.Thread(target=c._downlink, daemon=True).start()
+    writer = frame.Writer(os.fdopen(write_end, "wb"))
+    for event in ("queued", "answered") + order:
+        writer.send_json(frame.NOTICE, {"event": event, "note_id": "n1", "answer": "a"})
+    # Fixture: every notice has been read before the wait starts, so the wait
+    # is not ended early by a call that has queued nothing yet.
+    deadline = time.monotonic() + 5
+    while not ("n1" in c.refused and "n1" in c.settled):
+        if time.monotonic() > deadline:
+            sys.exit("answer refusal order: the notices were not read")
+        time.sleep(0.02)
+    began = time.monotonic()
+    c._wait_answers()
+    took = time.monotonic() - began
+    if took > 3:
+        sys.exit("answer refusal order: %s then %s held the call %.1fs" % (order + (took,)))
+PY
+pass "a refused answer holds nothing whichever notice comes first"
+
 printf 'all GPT-Live voice cases passed\n'

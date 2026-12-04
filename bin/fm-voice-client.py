@@ -646,6 +646,7 @@ class Client:
         self.last_audio_at = None
         self.answered_at = None
         self.answered_note = None
+        self.refused = set()
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -988,8 +989,11 @@ class Client:
                             " / ".join(line.strip() for line in str(
                                 obj.get("answer", "")).splitlines() if line.strip())))
                     elif event == "answer-spoken":
-                        self.answered_note = obj.get("note_id")
-                        self.answered_at = time.monotonic()
+                        # A refusal can overtake this notice, and then no audio
+                        # will come for it.
+                        if obj.get("note_id") not in self.refused:
+                            self.answered_note = obj.get("note_id")
+                            self.answered_at = time.monotonic()
                         self._settle(obj.get("note_id"))
                     elif event == "answer-not-spoken":
                         say("client: the voice session that took note {} had "
@@ -1001,6 +1005,7 @@ class Client:
                             "answer to note {}; its answered line is the record"
                             .format(obj.get("note_id", "")))
                         # No audio will come for it, so nothing waits for any.
+                        self.refused.add(obj.get("note_id"))
                         if obj.get("note_id") == self.answered_note:
                             self.answered_at = None
                     elif event == "answer-wait-over":
