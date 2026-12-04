@@ -276,7 +276,14 @@ An unbound source feeds nothing, so the path is opt-in per source.
 
 ### Channels that feed the intake
 
-Two channels feed that one intake today, and both are ordinary callers rather than special cases.
+Three channels feed that one intake today, and all are ordinary callers rather than special cases.
+
+`bin/fm-question-call.sh` is the helm picker channel:
+
+- When `bin/fm-question-pretool-check.sh` allows a Claude `AskUserQuestion` picker in a primary home, each of its questions is first held as one captain call carrying the picker's options, so Launchpad's Your calls shows it too.
+- Submitting the picker feeds each answer as one keyed line through `the helm picker`, so the first answer, at the helm or on Launchpad, closes the call and the later one is refused as already answered.
+- Main's turn is told which calls closed, or which first answer stands; the script's header owns the filing, its ids, the choices that fit, and that report.
+- A picker another hook refuses, or one cancelled with Escape, records no answer, so its call stays open where Launchpad shows it.
 
 `bin/fm-send.sh --resolve-key` is the chat channel:
 
