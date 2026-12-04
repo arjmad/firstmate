@@ -200,6 +200,57 @@ EOF
   pass "a forwarding row closes with the secondmate's merged PR"
 }
 
+# The secondmate often works a handed-off row under a ship of its own that
+# names the row on its `Covers:` line, so the only merged line names the ship.
+# That line's covers= field names the row, which closes the forwarding row
+# with the ship's PR; a row it does not name exactly (one whose id only
+# extends this one) stays open.
+test_forwarding_row_closes_with_a_covering_ships_merge() {
+  local home="$TMP_ROOT/fwd-covers-main" sub="$TMP_ROOT/fwd-covers-sub" out before
+  setup_homes "$home" "$sub"
+  fm_test_tasks_toml "$home/.tasks.toml"
+  cat > "$home/data/backlog.md" <<'EOF'
+## In flight
+
+## Queued
+- [ ] noticed-gate-cpus - the gate sizes its workers by the processor count (repo: business) (kind: noticed)
+  The detail.
+
+  Owner: fleet
+- [ ] noticed-gate-cpus-docs - the gate's docs name the processor count (repo: business) (kind: noticed)
+  The detail.
+
+  Owner: fleet
+
+## Done
+EOF
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design noticed-gate-cpus noticed-gate-cpus-docs 2>&1) \
+    || fail "handoff failed: $out"
+  assert_forwarding_row "$home/data/backlog.md" noticed-gate-cpus design "the handoff left no forwarding row"
+  {
+    printf 'working [key=gate-cpus-1203] [at=1794600000]: dispatched noticed-gate-cpus\n'
+    printf 'done [key=child-outcome-gate-cpus-1203-done-aa1161c3] [at=1794600100]: child gate-cpus-1203 done: PR https://github.com/o/business/pull/1088 checks green pr=https://github.com/o/business/pull/1088 mode=direct-PR yolo=on\n'
+  } >> "$home/state/design.status"
+  before=$(cat "$home/data/backlog.md")
+  run_home_inbox "$home" close-handed-off >/dev/null 2>&1 || fail "close-handed-off failed before the merge"
+  [ "$before" = "$(cat "$home/data/backlog.md")" ] || fail "a ship's done line, not its merge, changed a forwarding row"
+
+  printf 'done [key=merged-gate-cpus-1203] [at=1794600200]: merged gate-cpus-1203 https://github.com/o/business/pull/1088 branch covers=noticed-gate-cpus,noticed-other\n' \
+    >> "$home/state/design.status"
+  out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed: $out"
+  grep -Eq '^- \[x\] noticed-gate-cpus - Handed off to secondmate design: .*https://github\.com/o/business/pull/1088.* \(merged [0-9-]+\)$' \
+    "$home/data/backlog.md" \
+    || fail "a covering ship's merge did not close the forwarding row with its PR: $(grep -F 'noticed-gate-cpus ' "$home/data/backlog.md")"
+  assert_contains "$(tasks-axi show noticed-gate-cpus --file "$home/data/backlog.md" --backend markdown)" \
+    'secondmate design reported it done: merged as gate-cpus-1203, which covered it' \
+    "the closed row does not name the ship that carried it"
+  [ ! -e "$home/state/inbox/.handed-off/noticed-gate-cpus" ] || fail "a closed forwarding row kept its handed-off record"
+  grep -Eq '^- \[ \] noticed-gate-cpus-docs - ' "$home/data/backlog.md" \
+    || fail "a merge whose covers= names only a prefix of the row closed it: $(grep -F noticed-gate-cpus-docs "$home/data/backlog.md")"
+  [ -e "$home/state/inbox/.handed-off/noticed-gate-cpus-docs" ] || fail "an uncovered row stopped being watched"
+  pass "a forwarding row closes when the secondmate's covering ship merges"
+}
+
 # A failed outcome closes the forwarding row as failed, not as delivered work,
 # and the owed handoff note still gets its one reply through the close.
 test_forwarding_row_closes_as_failed() {
@@ -1740,6 +1791,7 @@ EOF
 
 test_handoff_wakes_live_local_receiver
 test_forwarding_row_closes_with_the_mates_merged_pr
+test_forwarding_row_closes_with_a_covering_ships_merge
 test_forwarding_row_closes_as_failed
 test_failed_forwarding_row_carries_the_failure_until_a_merge
 test_merge_after_an_interrupted_failed_close_clears_the_failure

@@ -2448,6 +2448,46 @@ test_secondmate_merge_line_carries_the_task_corrs() {
   pass "a secondmate's merged line carries every corr its keyed lines recorded for the task"
 }
 
+# A secondmate often works a row the main home handed it under a ship of its
+# own, naming that row on the ship's `Covers:` line. The merged line names the
+# rows the ship carried, so the main home can close the forwarding rows it
+# left for them; the ship's own id, prose after a sentence end, and a
+# `Covers:` line outside the row's indented body (a loose note, a row in
+# another format) are not carried.
+test_secondmate_merge_line_names_the_rows_the_ship_covers() {
+  local case_dir replies url
+  url=https://github.com/example/repo/pull/66
+  case_dir=$(make_home_case secondmate-merge-covers remote)
+  add_gh_mocks "$case_dir" 9999999999999999999999999999999999999999
+  : >"$case_dir/gh-axi.log"
+  replies="$case_dir/state/parent-replies.status"
+  cat >"$case_dir/home/data/backlog.md" <<'EOF'
+## In flight
+- [ ] task-x1 - Business: size the gate's workers by the CPUs granted (repo: business) (kind: ship)
+  Covers: noticed-handed-a, task-x1. method=poteto-mode. Part of ready-rows-1203.
+  Covers: noticed-handed-b
+
+  Owner: fleet
+Covers: noticed-loose-note
+* [ ] legacy-row - a row in another format
+  Covers: noticed-legacy-row
+
+## Queued
+
+## Done
+EOF
+
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" \
+    >"$case_dir/stdout" 2>"$case_dir/stderr" || fail "secondmate-merge-covers: merge failed"
+
+  sed -E 's/ \[at=[0-9]+\]//' "$replies" \
+    | grep -qFx "done [key=merged-task-x1]: merged task-x1 $url covers=noticed-handed-a,noticed-handed-b" \
+    || fail "secondmate-merge-covers: the merged line did not name exactly the rows the ship covers: $(cat "$replies")"
+  [ "$(grep -c 'key=merged-task-x1' "$replies")" -eq 1 ] \
+    || fail "secondmate-merge-covers: one merge produced more than one upward merge line"
+  pass "a secondmate's merged line names the rows its ship covers"
+}
+
 test_secondmate_merge_retry_with_new_corrs_reports_once() {
   local case_dir replies url
   url=https://github.com/example/repo/pull/65
@@ -2967,6 +3007,7 @@ test_gitlab_head_override_args_refuse_before_recording
 test_secondmate_merge_reports_upward_once
 test_secondmate_merge_reports_on_the_local_route
 test_secondmate_merge_line_carries_the_task_corrs
+test_secondmate_merge_line_names_the_rows_the_ship_covers
 test_secondmate_merge_retry_with_new_corrs_reports_once
 test_gitlab_merge_reports_upward
 test_queued_gitlab_merge_leaves_the_poll_armed

@@ -1081,9 +1081,10 @@ strip_outcome_fields() {  # <text>
 # What one parent-channel line says about handed-off item <item>: nothing
 # (non-zero), or `<done|removed> <pr> <report> <text>` split by the unit
 # separator. A ship child's done (its line carries mode=, a scout's none) and an
-# inactive done are not answers: the ship's merged line is.
+# inactive done are not answers: the ship's merged line is, whether the ship is
+# the item itself or another task whose covers= names it exactly.
 handed_off_outcome() {  # <item> <status-line>
-  local item=$1 line=$2 verb key note pr='' report='' text=''
+  local item=$1 line=$2 verb key note pr='' report='' text='' task covers
   status_line_verb "$line" verb
   case "$verb" in done|failed) ;; *) return 1 ;; esac
   key=$(_fm_decision_key "$line" '') || return 1
@@ -1099,6 +1100,16 @@ handed_off_outcome() {  # <item> <status-line>
     text=$note
   else
     case "$key" in
+      merged-?*)
+        [ "$verb" = "done" ] || return 1
+        task=${key#merged-}
+        case "$note" in "merged $task "?*) ;; *) return 1 ;; esac
+        covers=$(note_field "$note" covers) || return 1
+        case ",$covers," in *",$item,"*) ;; *) return 1 ;; esac
+        pr=${note#"merged $task "}
+        pr=${pr%%[[:space:]]*}
+        text="merged as $task, which covered it"
+        ;;
       child-outcome-*)
         case "$note" in "child $item $verb:"*) ;; *) return 1 ;; esac
         text=${note#"child $item $verb:"}
@@ -1126,12 +1137,18 @@ handed_off_outcome() {  # <item> <status-line>
 # each state/inbox/.handed-off/<item> (holding the mate id) the latest line
 # there naming the item decides:
 #   done [key=merged-<item>]: merged <item> <url>              done, with the PR
+#   done [key=merged-<task>]: merged <task> <url> covers=...,<item>,...
+#                                                     done, with the PR
 #   done [key=child-outcome-...]: child <item> done: ...        done, scouts only
 #   failed [key=child-outcome-...]: child <item> failed: ...    removed
 #   failed [key=inactive-outcome-...]: ... child=<item> ...     removed
 #   done|failed [key=<item>]: <note>, with no URL on a done     done, or removed
 # A ship child's done is not an answer, because no-mistakes publishes it before
-# validation and a PR may never merge; its merged line is.
+# validation and a PR may never merge; its merged line is. The mate often works
+# a handed-off row under a ship of its own that names the row on its `Covers:`
+# line, and its merged line then carries covers= (bin/fm-merge-outcome-lib.sh),
+# so that ship's merge closes the row; a covered row the mate's landing rewrote
+# to a remaining step still reads done here, its rest tracked in the mate home.
 # When the item's forwarding row (bin/fm-backlog-handoff.sh) is open here, the
 # outcome closes it through bin/fm-tasks-axi.sh `done`, whose close writes the
 # handoff note's reply when one is owed: a done with the PR as its link (the
