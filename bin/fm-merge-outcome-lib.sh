@@ -26,6 +26,13 @@
 # is committed, so a failed commit stays eligible for at-least-once retry and
 # may rarely duplicate rather than leave a merge silent.
 #
+# A secondmate's merged line also ends in ` covers=<id>[,<id>...]` when the
+# task's own backlog row names other rows on its `Covers:` line
+# (bin/fm-backlog-row-lib.sh): a mate often works a row the main home handed it
+# under a ship of its own, and the main home closes the forwarding row it left
+# for that row from this field (bin/fm-inbox.sh close-handed-off). A row that
+# cannot be read only leaves the field off.
+#
 # Sourced by bin/fm-pr-merge.sh, bin/fm-watch.sh, and tests. No side effects on
 # source beyond its sourced libraries.
 
@@ -36,6 +43,8 @@ _FM_MERGE_OUTCOME_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$_FM_MERGE_OUTCOME_LIB_DIR/fm-parent-channel-lib.sh"
 # shellcheck source=bin/fm-lease-lib.sh
 . "$_FM_MERGE_OUTCOME_LIB_DIR/fm-lease-lib.sh"
+# shellcheck source=bin/fm-backlog-row-lib.sh
+. "$_FM_MERGE_OUTCOME_LIB_DIR/fm-backlog-row-lib.sh"
 
 # shellcheck disable=SC2034 # Public result consumed by sourcing callers.
 FM_MERGE_OUTCOME_ALREADY_RECORDED=false
@@ -71,7 +80,7 @@ FM_MERGE_OUTCOME_ALREADY_RECORDED=false
 fm_merge_outcome_report() {  # <home> <state> <task-id> <pr-url> <origin> [authority]
   local home=$1 state=$2 id=$3 url=$4 origin=$5
   local authority=${6-} suffix=
-  local self_rc=0 destination='' line lock status=0 wake=true
+  local self_rc=0 destination='' line note covers lock status=0 wake=true
   local provider host path number
   # shellcheck disable=SC2034 # Sourced wake helpers consume these scoped globals.
   local STATE FM_WAKE_QUEUE FM_WAKE_QUEUE_LOCK
@@ -93,7 +102,10 @@ fm_merge_outcome_report() {  # <home> <state> <task-id> <pr-url> <origin> [autho
   if destination=$(fm_parent_channel_destination "$home" "$state"); then
     # The line answers every request the mate tied to this task, so a merge
     # the supervision host lands needs no hand-written correlated done line.
-    line="done [key=merged-$id]$(fm_parent_channel_task_corrs "$destination" "$id"): merged $id $FM_PR_URL$suffix"
+    note="merged $id $FM_PR_URL$suffix"
+    covers=$(fm_backlog_row_covers "${FM_DATA_OVERRIDE:-$home/data}/backlog.md" "$id" 2>/dev/null | paste -sd, - 2>/dev/null) || covers=''
+    [ -z "$covers" ] || note="$note covers=$covers"
+    line="done [key=merged-$id]$(fm_parent_channel_task_corrs "$destination" "$id"): $note"
   else
     self_rc=$?
     [ "$self_rc" -eq 1 ] || return 3
@@ -117,7 +129,7 @@ fm_merge_outcome_report() {  # <home> <state> <task-id> <pr-url> <origin> [autho
   fi
 
   if [ -n "$destination" ] \
-    && ! fm_parent_channel_note_recorded "$destination" "merged-$id" "merged $id $FM_PR_URL$suffix"; then
+    && ! fm_parent_channel_note_recorded "$destination" "merged-$id" "$note"; then
     fm_parent_channel_append_once "$destination" "$(status_stamp_line "$line")" || status=1
   fi
   # Only the branch's own merge run is silent: the branch is there to close

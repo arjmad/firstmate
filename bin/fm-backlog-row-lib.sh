@@ -63,7 +63,10 @@
 #
 # Only a line that opens with `Covers:` counts, and it holds row ids alone.
 # bin/fm-teardown.sh reads it when it closes the ship's row and prints one
-# `covers:` line per named row still open; it never closes one itself.
+# `covers:` line per named row still open; it never closes one itself. In a
+# secondmate home bin/fm-merge-outcome-lib.sh also reads it
+# (fm_backlog_row_covers), so the ship's merged line names the rows it carried
+# and the main home can close the forwarding rows it left for them.
 #
 # A forwarding row is the row bin/fm-backlog-handoff.sh leaves in the source
 # home when it hands a row to a secondmate, under the same id (fork patch,
@@ -214,13 +217,45 @@ fm_backlog_row_field_of_body() {
 
 # fm_backlog_row_covers_of_body <decoded-body>: print each row id the body's
 # `Covers:` lines name, once each and in order; a trailing `.`, `;` or `:` is
-# dropped, and a token not shaped like a row id is skipped.
+# dropped and ends that line's ids, since prose may follow it ("Covers: a.
+# method=poteto-mode. Part of b."), and a token not shaped like a row id is
+# skipped.
 fm_backlog_row_covers_of_body() {
   printf '%s\n' "${1:-}" \
     | sed -En 's/^[[:space:]]*Covers:[[:space:]]*//p' \
-    | tr -s ', \t' '\n' \
-    | sed -E 's/[.;:]+$//' \
-    | awk '/^[A-Za-z0-9][A-Za-z0-9._-]*$/ && !seen[$0]++'
+    | awk '{
+        n = split($0, tok, /[, \t]+/)
+        for (i = 1; i <= n; i++) {
+          t = tok[i]
+          last = (t ~ /[.;:]+$/)
+          sub(/[.;:]+$/, "", t)
+          if (t ~ /^[A-Za-z0-9][A-Za-z0-9._-]*$/ && !seen[t]++) print t
+          if (last) break
+        }
+      }'
+}
+
+# fm_backlog_row_covers <markdown-backlog> <id>: print each row id the row
+# <id> in that file names on its `Covers:` lines, as
+# fm_backlog_row_covers_of_body reads them, without <id> itself; prints nothing
+# for a row that is absent or names none. Like fm_backlog_forwarding_row it
+# reads the file itself.
+fm_backlog_row_covers() {
+  local body
+  [ -f "${1:-}" ] && [ -n "${2:-}" ] || return 0
+  body=$(awk -v key="$2" '
+    /^##[[:space:]]/ { if (capturing) exit; next }
+    /^- \[[ x]\] / {
+      if (capturing) exit
+      id = $0
+      sub(/^- \[[ x]\] +/, "", id)
+      sub(/[ \t].*/, "", id)
+      capturing = (id == key)
+      next
+    }
+    capturing { print }
+  ' "$1")
+  fm_backlog_row_covers_of_body "$body" | grep -vxF -- "$2" || true
 }
 
 fm_backlog_row_trim_trailing_blank() {  # <text>
