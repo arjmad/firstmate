@@ -2150,6 +2150,7 @@ A kit is one JSON object with only these keys:
 `allowedMcpServers` is required and lists the MCP servers the worker may load, each name using only letters, digits, `_` and `-`.
 `skillOverrides` is optional and maps a skill name of the same characters, `:` and `.`, such as `my-plugin:review`, to `off`, `user-invocable-only`, or `name-only`; Claude Code merges it with the user settings' own `skillOverrides` one key at a time.
 Each Claude ship and scout spawn and relaunch adds the kit's two keys to its inline `--settings` JSON, beside `deniedMcpServers`, which still applies on top.
+A worker on firstmate's own repository also gets `"off"` entries for its supervisor-only project skills merged into `skillOverrides`, with or without a kit ([fork decision](fork-decisions/2026-12-05-self-repo-worker-skips-supervisor-skills.md)).
 The helm, the captain's own sessions, a secondmate's own agent, and other runtimes never get a kit.
 
 When the directory is missing, no kit applies and the worker keeps its whole kit, as before.

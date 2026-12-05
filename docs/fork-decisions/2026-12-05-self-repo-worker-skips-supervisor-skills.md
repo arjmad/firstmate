@@ -1,0 +1,10 @@
+2026-12-05: Arjun approved deep-audit item guidance-63 at his helm walk of the 2026-12-05 audit: a Claude worker on firstmate's own repository still listed every firstmate project skill, 27 of them supervisor-only, after [2026-11-20-self-repo-worker-skips-supervisor-contract.md](2026-11-20-self-repo-worker-skips-supervisor-contract.md) dropped the supervisor contract for it.
+Decision: the same self-repo branch of `bin/fm-spawn.sh` adds `"skillOverrides"` with `"off"` for every project skill under the worktree's `.agents/skills/` whose `SKILL.md` frontmatter lacks `audience: worker` under `metadata`, merged under a worker kit's own `skillOverrides`, or as that key alone when no kit applies.
+Four skills carry `audience: worker` today: `firstmate-coding-guidelines`, `firstmate-self-repo`, `crewmate-status-protocol`, and `crewmate-delivery-protocol`; a new skill without the field is supervisor-only by default, so the list does not drift.
+A worker that edits one of the hidden skills still reads and edits its file; only the listing goes.
+Live check on Claude Code 2.1.336 (`claude -p` in a scratch repo with two project skills under `.claude/skills/`, asking for the listed names): with `--settings '{"skillOverrides":{"omega-hidden":"off"}}'` it printed `zeta-visible` alone, and without the setting it printed `omega-hidden, zeta-visible`.
+No upstream proposal: the size of this fork's supervisor skill set is what makes the exclusion worth it.
+
+| What | Files or functions | Upstream code touched | Status | Last checked sync |
+| --- | --- | --- | --- | --- |
+| A Claude ship or scout on firstmate's own repository turns off its supervisor-only project skills | `bin/fm-spawn.sh` (`self_repo_skill_overrides`, `__CLAUDESETTINGS__` substitution), `.agents/skills/{firstmate-coding-guidelines,firstmate-self-repo,crewmate-status-protocol,crewmate-delivery-protocol}/SKILL.md` (`audience: worker`), `tests/fm-spawn-dispatch-profile.test.sh` (`test_claude_self_repo_workers_skip_the_supervisor_contract`), `.agents/skills/harness-adapters/references/harness/claude.md` (Firstmate-repository workers) | same files | carried | 649502a4 |

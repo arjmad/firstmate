@@ -2599,7 +2599,20 @@ test_claude_self_repo_workers_skip_the_supervisor_contract() {
       printf '%s\n' "$common/objects" >> "$proj_common/objects/info/alternates" \
         || fail "could not lend this checkout's objects to the fixture project"
     fi
-    out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --scout 2>&1)
+    # One worker-facing and one supervisor-only project skill in the worktree,
+    # ignored so the pooled worktree still reads clean.
+    mkdir -p "$WT_DIR/.agents/skills/worker-guide" "$WT_DIR/.agents/skills/helm-only"
+    printf '.agents/\n' >> "$(git -C "$WT_DIR" rev-parse --path-format=absolute --git-common-dir)/info/exclude"
+    printf -- '---\nname: worker-guide\ndescription: x\nmetadata:\n  internal: true\n  audience: worker\n---\n' \
+      > "$WT_DIR/.agents/skills/worker-guide/SKILL.md"
+    printf -- '---\nname: helm-only\ndescription: x\nmetadata:\n  internal: true\n---\n' \
+      > "$WT_DIR/.agents/skills/helm-only/SKILL.md"
+    # A worker kit's own skillOverrides keep their entries beside them.
+    mkdir -p "$CASE_DIR/fleet/worker-kits"
+    printf '%s\n' '{"allowedMcpServers":[{"serverName":"exa"}],"skillOverrides":{"atlas":"off"}}' \
+      > "$CASE_DIR/fleet/worker-kits/default.json"
+    out=$(FM_WORKER_KITS_DIR="$CASE_DIR/fleet/worker-kits" \
+      run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --scout 2>&1)
     status=$?
     expect_code 0 "$status" "claude $lineage-repo scout spawn should succeed"$'\n'"$out"
     settings=$(claude_settings_json_arg "$(cat "$LAUNCH_LOG")")
@@ -2608,14 +2621,18 @@ test_claude_self_repo_workers_skip_the_supervisor_contract() {
       self)
         printf '%s' "$settings" | jq -e --arg wt "$wt_real" '.claudeMdExcludes == [$wt + "/AGENTS.md", $wt + "/CLAUDE.md"] and .enableArtifact == false' >/dev/null \
           || fail "a firstmate-repo scout did not exclude its worktree's AGENTS.md and CLAUDE.md: $settings"
+        printf '%s' "$settings" | jq -e '.skillOverrides == {"helm-only": "off", "atlas": "off"}' >/dev/null \
+          || fail "a firstmate-repo scout did not turn off exactly its supervisor-only project skills: $settings"
         ;;
       other)
         printf '%s' "$settings" | jq -e 'has("claudeMdExcludes") | not' >/dev/null \
           || fail "a scout on another repository excluded its project guidance: $settings"
+        printf '%s' "$settings" | jq -e '.skillOverrides == {"atlas": "off"}' >/dev/null \
+          || fail "a scout on another repository turned off its project skills: $settings"
         ;;
     esac
   done
-  pass "a claude scout on firstmate's own repository excludes the worktree's AGENTS.md and CLAUDE.md; another repository's keeps them"
+  pass "a claude scout on firstmate's own repository excludes the worktree's AGENTS.md and CLAUDE.md and its supervisor-only skills; another repository's keeps them"
 }
 
 test_claude_denied_mcp_servers_fail_closed() {

@@ -5,6 +5,7 @@ description: >-
 user-invocable: false
 metadata:
   internal: true
+  audience: worker
 ---
 
 # Crewmate delivery protocol

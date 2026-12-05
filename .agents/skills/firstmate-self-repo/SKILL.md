@@ -4,6 +4,7 @@ description: Load before dispatching, promoting, relaunching, or delivering any 
 user-invocable: false
 metadata:
   internal: true
+  audience: worker
 ---
 
 # firstmate-self-repo
