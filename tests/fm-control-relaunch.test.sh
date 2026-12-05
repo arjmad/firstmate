@@ -1547,6 +1547,33 @@ test_content_task_keeps_its_mcp_config_across_relaunch() {
   pass "fm-control relaunch: a content task keeps --mcp-config and content=on, refuses another harness or a denied sign-in tool first, and --no-content recovers it"
 }
 
+# The fleet-rendered worker kit (bin/fm-spawn.sh "Worker kits"): a Claude
+# relaunch re-reads the project's kit into its inline --settings, while a task
+# recorded full_kit=on or content=on keeps its whole kit.
+test_claude_worker_kit_follows_the_relaunch() {
+  local dir out rc id=rl-claude-kit meta kits
+  dir=$(new_case claude-kit "$id")
+  add_ship_task "$dir" "$id" claude
+  meta="$dir/home/state/$id.meta"
+  kits="$dir/fleet/worker-kits"
+  mkdir -p "$kits"
+  printf '%s\n' '{"allowedMcpServers":[{"serverName":"gbrain"}]}' > "$kits/default.json"
+  printf '%s\n' '{"allowedMcpServers":[{"serverName":"exa"}],"skillOverrides":{"atlas":"off"}}' > "$kits/proj.json"
+  out=$(FM_WORKER_KITS_DIR="$kits" run_control "$dir" "$id" relaunch --note "kit"); rc=$?
+  expect_code 0 "$rc" "a Claude relaunch with a worker kit should succeed"$'\n'"$out"
+  assert_contains "$(cat "$dir/fake/literal")" '"allowedMcpServers":[{"serverName":"exa"}],"skillOverrides":{"atlas":"off"}' \
+    "the relaunched Claude worker must carry its project's kit"
+  printf 'full_kit=on\n' >> "$meta"
+  : > "$dir/fake/literal"
+  out=$(FM_WORKER_KITS_DIR="$kits" run_control "$dir" "$id" relaunch --note "full kit"); rc=$?
+  expect_code 0 "$rc" "a Claude relaunch of a full-kit task should succeed"$'\n'"$out"
+  assert_not_contains "$(cat "$dir/fake/literal")" 'allowedMcpServers' "a full-kit replacement must carry no kit"
+  assert_not_contains "$(cat "$dir/fake/literal")" 'skillOverrides' "a full-kit replacement must carry no kit"
+  [ "$(meta_field "$dir" "$id" full_kit)" = on ] \
+    || fail "the relaunch must keep full_kit=on, got '$(meta_field "$dir" "$id" full_kit)'"
+  pass "fm-control relaunch: a Claude replacement re-reads its project's worker kit, and a full_kit=on task keeps its whole kit"
+}
+
 # A task recorded docs=on before the 2026-11-30 --docs retirement: its relaunch
 # loads no docs MCP config, even with the retired opt-in file still at its old
 # path, drops docs=on, and moves to another harness without --no-docs, which is
@@ -3977,6 +4004,7 @@ test_exclude_tools_refusals_happen_before_the_agent_stops
 test_claude_denied_mcp_servers_follow_the_relaunch
 test_claude_advisor_follows_the_relaunch
 test_content_task_keeps_its_mcp_config_across_relaunch
+test_claude_worker_kit_follows_the_relaunch
 test_legacy_docs_task_relaunches_without_an_mcp_config
 test_secondmate_relaunch_refuses_an_advisor
 test_explicit_model_wins_over_the_recorded_one

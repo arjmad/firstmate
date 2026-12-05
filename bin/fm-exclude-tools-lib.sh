@@ -2,11 +2,13 @@
 # fm-exclude-tools-lib.sh - shared parsing and runtime-support checks for the
 # worker launch inputs of this home's ship and scout workers: the lists that
 # keep tools out of them, config/crew-exclude-tools and the fleet-rendered
-# worker-denied MCP server and MCP tool lists, and the content MCP config a
-# --content worker loads. Sourced by bin/fm-spawn.sh and bin/fm-control.sh.
+# worker-denied MCP server and MCP tool lists, the fleet-rendered worker kit
+# that narrows a Claude worker's MCP servers and skills, and the content MCP
+# config a --content worker loads. Sourced by bin/fm-spawn.sh and
+# bin/fm-control.sh.
 #
 # docs/configuration.md "Worker tool exclusions", "Worker-denied MCP
-# servers", "Worker-denied MCP tools", "Content workers"
+# servers", "Worker-denied MCP tools", "Worker kits", "Content workers"
 # own the file formats and operator contracts;
 # bin/fm-spawn.sh's header owns
 # launch-flag mechanics.
@@ -201,6 +203,69 @@ fm_worker_denied_mcp_servers_check() {
   [ -z "$problem" ] \
     || echo "warning: $label $problem, so this Claude worker is denied every MCP server; render the list from the fleet configuration or set FM_WORKER_DENIED_MCP_SERVERS_FILE or FM_WORKER_DENIED_MCP_TOOLS_FILE" >&2
   printf '%s' "$names"
+}
+
+# fm_worker_kit_file <project>: print the path of the worker kit a Claude ship
+# or scout on <project> loads, from the fleet-rendered
+# ~/.config/fleet/claude/worker-kits/ that FM_WORKER_KITS_DIR overrides:
+# <project>.json when that path exists (a dangling link included, so it fails
+# closed), else default.json, even when default.json is absent. Prints nothing
+# when the directory is missing, so that worker keeps today's kit. A project
+# name outside letters, digits, _ and -, the fleet's kit-name form, takes
+# default.json.
+fm_worker_kit_file() {
+  local project=$1 dir=${FM_WORKER_KITS_DIR:-$HOME/.config/fleet/claude/worker-kits}
+  [ -d "$dir" ] || return 0
+  if [[ "$project" =~ ^[A-Za-z0-9_-]+$ ]] && { [ -e "$dir/$project.json" ] || [ -L "$dir/$project.json" ]; }; then
+    printf '%s' "$dir/$project.json"
+  else
+    printf '%s' "$dir/default.json"
+  fi
+}
+
+# fm_worker_kit_check <harness> <raw-launch 0|1> <backend> <project>: for a
+# Claude ship or scout launch (the fm_worker_denied_mcp_servers_check gate),
+# print the worker kit fm_worker_kit_file names as compact JSON holding only
+# its allowedMcpServers and skillOverrides keys, the two keys the launch adds
+# to its inline --settings. Prints nothing when no kit applies. A kit must be
+# one JSON object whose keys are only allowedMcpServers (required: a list of
+# {"serverName": <letters, digits, _ and ->}) and skillOverrides (optional:
+# a skill name of the same characters to "off", "user-invocable-only" or
+# "name-only"); one that is missing, unreadable, or of any other shape prints
+# {"allowedMcpServers":[]} with a warning naming the file, so the worker is
+# denied every MCP server. Refuses any raw command and backend=t3code when a
+# kit applies, as the deny list does, since neither can carry it. The caller
+# skips this for --content and --full-kit launches.
+fm_worker_kit_check() {
+  local harness=$1 raw=$2 backend=$3 project=$4 file kit
+  [ "$raw" = 1 ] || [ "$harness" = claude ] || return 0
+  file=$(fm_worker_kit_file "$project")
+  [ -n "$file" ] || return 0
+  if [ "$raw" = 1 ]; then
+    echo "error: the worker kit $file applies to this Claude worker, but a raw launch command cannot carry it; launch with a harness name instead" >&2
+    return 1
+  fi
+  if [ "$backend" = t3code ]; then
+    echo "error: the worker kit $file applies to this Claude worker, but backend=t3code builds its own claude command and cannot carry it; choose another backend" >&2
+    return 1
+  fi
+  if [ -f "$file" ] && [ -r "$file" ] && kit=$(jq -cs '
+      def name: type == "string" and test("\\A[A-Za-z0-9_-]+\\z");
+      if length == 1 and (.[0] | type == "object") then .[0] else error("not one object") end
+      | if (keys - ["allowedMcpServers", "skillOverrides"]) == []
+          and (.allowedMcpServers | type == "array"
+            and all(.[]; type == "object" and keys == ["serverName"] and (.serverName | name)))
+          and ((has("skillOverrides") | not)
+            or (.skillOverrides | type == "object"
+              and all(to_entries[]; (.key | name)
+                and (.value | IN("off", "user-invocable-only", "name-only")))))
+        then {allowedMcpServers} + (if has("skillOverrides") then {skillOverrides} else {} end)
+        else error("malformed") end' "$file" 2>/dev/null) && [ -n "$kit" ]; then
+    printf '%s' "$kit"
+    return 0
+  fi
+  echo "warning: the worker kit $file is missing, unreadable, or not one object of allowedMcpServers and skillOverrides, so this Claude worker is denied every MCP server; render the kits from the fleet configuration or set FM_WORKER_KITS_DIR" >&2
+  printf '%s' '{"allowedMcpServers":[]}'
 }
 
 # fm_content_mcp_config_file: print the path of the content MCP config a

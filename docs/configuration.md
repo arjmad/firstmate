@@ -2133,6 +2133,34 @@ A file that cannot be inspected, or is present but dangling, unreadable, not a r
 A raw launch command and the T3 Code backend refuse whenever the file names a tool or cannot be read, because neither can carry `--disallowedTools` or the fallback.
 [`bin/fm-exclude-tools-lib.sh`](../bin/fm-exclude-tools-lib.sh) implements the parsing and fallback.
 
+## Worker kits
+
+The fleet configuration renders `~/.config/fleet/claude/worker-kits/`, which holds a Claude settings fragment per project that narrows what a Claude ship or scout loads: `<project>.json` for that project's workers and `default.json` for every other project.
+`FM_WORKER_KITS_DIR` points it at another directory, as the test suite does.
+The project's name is the last component of its directory path, and a name outside letters, digits, `_` and `-` takes `default.json`.
+A kit is one JSON object with only these keys:
+
+```json
+{
+  "allowedMcpServers": [{"serverName": "exa"}, {"serverName": "gbrain"}],
+  "skillOverrides": {"atlas": "off", "media-use": "name-only"}
+}
+```
+
+`allowedMcpServers` is required and lists the MCP servers the worker may load, each name using only letters, digits, `_` and `-`.
+`skillOverrides` is optional and maps a skill name of the same characters to `off`, `user-invocable-only`, or `name-only`; Claude Code merges it with the user settings' own `skillOverrides` one key at a time.
+Each Claude ship and scout spawn and relaunch adds the kit's two keys to its inline `--settings` JSON, beside `deniedMcpServers`, which still applies on top.
+The helm, the captain's own sessions, a secondmate's own agent, and other runtimes never get a kit.
+
+When the directory is missing, no kit applies and the worker keeps its whole kit, as before.
+When the directory exists, the kit fails closed: a `<project>.json` or `default.json` that is missing, dangling, unreadable, or not that shape prints a warning naming the file, and the worker launches with `"allowedMcpServers":[]`, `--strict-mcp-config`, and `--no-chrome`, which deny it every MCP server; a valid kit with an empty `allowedMcpServers` gets the same flags.
+When the worker-denied MCP server list falls back to denying every server, the kit's `allowedMcpServers` is dropped and its `skillOverrides` still applies.
+A raw launch command and the T3 Code backend refuse whenever a kit applies, because neither can carry it.
+
+A `--content` worker skips the kit, because an allowlist would block the content server its `--mcp-config` loads.
+`fm-spawn.sh --full-kit` also skips it, for a worker outside a project's kit that needs another server, such as Google Workspace or Monarch; its task record carries `full_kit=on`, which a relaunch keeps.
+[`bin/fm-exclude-tools-lib.sh`](../bin/fm-exclude-tools-lib.sh) implements the lookup and validation, and the [`fm-spawn.sh`](../bin/fm-spawn.sh) header owns the flag.
+
 ## Content workers
 
 Content MCP servers, such as Higgsfield for images and video, load only for the workers that need them, never for every Claude session.

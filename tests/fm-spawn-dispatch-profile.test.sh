@@ -3185,6 +3185,194 @@ test_claude_content_refuses_launches_that_cannot_load_it() {
   pass "--content refuses another harness, a raw command, a secondmate, a relaunch flag, an unusable config, and any denial of a content server or its sign-in tools"
 }
 
+# The fleet-rendered worker kits (bin/fm-spawn.sh "Worker kits"): a Claude
+# ship or scout adds its project's kit, else default.json, to its inline
+# --settings; a missing directory changes nothing; a malformed kit denies every
+# MCP server; --content and --full-kit skip the kit; and a secondmate, another
+# runtime, and a raw command never carry one.
+write_worker_kit() {  # <name> <json> ; writes $CASE_DIR/fleet/worker-kits/<name>.json
+  mkdir -p "$CASE_DIR/fleet/worker-kits"
+  printf '%s\n' "$2" > "$CASE_DIR/fleet/worker-kits/$1.json"
+}
+
+test_claude_task_workers_load_their_worker_kit() {
+  local kind rec id sm out status settings launch kits
+  local project_kit='{"allowedMcpServers":[{"serverName":"exa"},{"serverName":"gws-kempf"}],"skillOverrides":{"atlas":"off","media-use":"name-only"}}'
+  local default_kit='{"allowedMcpServers":[{"serverName":"gbrain"}],"skillOverrides":{"hyperframes":"user-invocable-only"}}'
+  for kind in ship scout scout-default secondmate codex; do
+    id="claude-kit-$kind-z45"
+    if [ "$kind" = codex ]; then
+      rec=$(make_spawn_case "claude-kit-$kind" codex "$id")
+    else
+      rec=$(make_spawn_case "claude-kit-$kind" claude "$id")
+    fi
+    read_case_record "$rec"
+    kits="$CASE_DIR/fleet/worker-kits"
+    write_worker_kit default "$default_kit"
+    # The fixture project's directory is named "project".
+    [ "$kind" = scout-default ] || write_worker_kit project "$project_kit"
+    write_denied_mcp_file 'homeassistant'
+    case "$kind" in
+      ship | codex) out=$(FM_WORKER_KITS_DIR="$kits" FM_WORKER_DENIED_MCP_SERVERS_FILE="$CASE_DIR/fleet/worker-denied-mcp-servers" \
+        run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" 2>&1) ;;
+      scout | scout-default) out=$(FM_WORKER_KITS_DIR="$kits" FM_WORKER_DENIED_MCP_SERVERS_FILE="$CASE_DIR/fleet/worker-denied-mcp-servers" \
+        run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --scout 2>&1) ;;
+      secondmate)
+        sm="$CASE_DIR/secondmate-home"
+        make_seeded_secondmate_home "$sm" "$id"
+        out=$(FM_WORKER_KITS_DIR="$kits" FM_TEST_CLAUDE_CONFIG_DIR="$CASE_DIR/claude-work" \
+          run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$sm" --secondmate 2>&1)
+        ;;
+    esac
+    status=$?
+    expect_code 0 "$status" "the $kind spawn with worker kits should succeed"$'\n'"$out"
+    assert_not_contains "$out" "worker kit" "a valid kit must not warn on the $kind spawn"
+    launch=$(cat "$LAUNCH_LOG")
+    assert_not_contains "$launch" "--strict-mcp-config" "a non-empty kit must keep the $kind worker's MCP configuration"
+    [ "$kind" != codex ] || { assert_not_contains "$launch" 'allowedMcpServers' "a codex launch must carry no kit"; continue; }
+    settings=$(claude_settings_json_arg "$launch")
+    case "$kind" in
+      ship | scout)
+        printf '%s' "$settings" | jq -e --argjson kit "$project_kit" '.allowedMcpServers == $kit.allowedMcpServers and .skillOverrides == $kit.skillOverrides and .deniedMcpServers == [{"serverName":"homeassistant"}] and .enableArtifact == false' >/dev/null \
+          || fail "the claude $kind settings did not carry the project kit beside the denials: $settings"
+        ;;
+      scout-default)
+        printf '%s' "$settings" | jq -e --argjson kit "$default_kit" '.allowedMcpServers == $kit.allowedMcpServers and .skillOverrides == $kit.skillOverrides' >/dev/null \
+          || fail "a project without its own kit did not fall back to default.json: $settings"
+        ;;
+      secondmate)
+        printf '%s' "$settings" | jq -e 'has("allowedMcpServers") or has("skillOverrides") | not' >/dev/null \
+          || fail "a claude secondmate got a worker kit: $settings"
+        ;;
+    esac
+  done
+  # No kits directory at all: today's settings, with no kit key and no warning.
+  id=claude-kit-nodir-z45
+  rec=$(make_spawn_case claude-kit-nodir claude "$id")
+  read_case_record "$rec"
+  out=$(FM_WORKER_KITS_DIR="$CASE_DIR/fleet/absent" \
+    run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" 2>&1)
+  expect_code 0 "$?" "a claude spawn without a kits directory should succeed"$'\n'"$out"
+  assert_not_contains "$out" "worker kit" "a missing kits directory must not warn"
+  settings=$(claude_settings_json_arg "$(cat "$LAUNCH_LOG")")
+  printf '%s' "$settings" | jq -e 'has("allowedMcpServers") or has("skillOverrides") | not' >/dev/null \
+    || fail "a missing kits directory still added a kit: $settings"
+  pass "claude ships and scouts carry their project's worker kit, else default.json, beside the denials; a secondmate, codex, and a missing kits directory carry none"
+}
+
+test_claude_worker_kit_fails_closed() {
+  local setup rec id out status settings launch kits
+  for setup in malformed bad-skill extra-key no-default dangling deny-all; do
+    id="claude-kit-closed-$setup-z46"
+    rec=$(make_spawn_case "claude-kit-closed-$setup" claude "$id")
+    read_case_record "$rec"
+    kits="$CASE_DIR/fleet/worker-kits"
+    mkdir -p "$kits"
+    case "$setup" in
+      malformed) write_worker_kit project '{"allowedMcpServers":' ;;
+      bad-skill) write_worker_kit project "{\"allowedMcpServers\":[{\"serverName\":\"exa\"}],\"skillOverrides\":{\"it's\":\"off\"}}" ;;
+      extra-key) write_worker_kit project '{"allowedMcpServers":[{"serverName":"exa"}],"permissions":{"allow":["Bash"]}}' ;;
+      no-default) ;;
+      dangling) ln -s "$kits/absent.json" "$kits/project.json" && write_worker_kit default '{"allowedMcpServers":[{"serverName":"exa"}]}' ;;
+      deny-all) write_worker_kit project '{"allowedMcpServers":[{"serverName":"exa"}],"skillOverrides":{"atlas":"off"}}' ;;
+    esac
+    if [ "$setup" = deny-all ]; then
+      out=$(FM_WORKER_KITS_DIR="$kits" FM_WORKER_DENIED_MCP_SERVERS_FILE="$CASE_DIR/fleet/absent" \
+        run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" 2>&1)
+    else
+      out=$(FM_WORKER_KITS_DIR="$kits" run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" 2>&1)
+    fi
+    status=$?
+    expect_code 0 "$status" "a claude spawn with a $setup kit should still launch"$'\n'"$out"
+    launch=$(cat "$LAUNCH_LOG")
+    settings=$(claude_settings_json_arg "$launch")
+    if [ "$setup" = deny-all ]; then
+      # The deny-every-server fallback keeps its empty allowlist; the kit's
+      # skillOverrides still applies.
+      printf '%s' "$settings" | jq -e '.allowedMcpServers == [] and .skillOverrides == {"atlas":"off"}' >/dev/null \
+        || fail "a deny-all fallback let the kit's allowlist reopen servers: $settings"
+      [ "$(printf '%s' "$(fm_test_launch_command "$launch")" | grep -o '"allowedMcpServers"' | wc -l)" = 1 ] \
+        || fail "the deny-all launch carries allowedMcpServers more than once: $settings"
+    else
+      assert_contains "$out" "worker kit $kits/" "the $setup warning must name the kit"
+      assert_contains "$out" "denied every MCP server" "the $setup warning must say every server is denied"
+      printf '%s' "$settings" | jq -e '.allowedMcpServers == [] and (has("skillOverrides") | not)' >/dev/null \
+        || fail "a $setup kit did not deny every MCP server: $settings"
+    fi
+    assert_contains "$launch" " --strict-mcp-config --no-chrome " "a $setup kit must also skip every other MCP configuration"
+  done
+  # A raw command cannot carry a kit, so it refuses whenever one applies.
+  id=claude-kit-refuse-raw-z46
+  rec=$(make_spawn_case claude-kit-refuse-raw claude "$id")
+  read_case_record "$rec"
+  write_worker_kit default '{"allowedMcpServers":[]}'
+  out=$(FM_WORKER_KITS_DIR="$CASE_DIR/fleet/worker-kits" \
+    run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" "claude --dangerously-skip-permissions" 2>&1)
+  status=$?
+  expect_code 1 "$status" "a raw claude spawn with a worker kit must refuse"$'\n'"$out"
+  assert_contains "$out" "a raw launch command cannot carry it" "the raw refusal must say why"
+  [ ! -s "$LAUNCH_LOG" ] || fail "claude launched despite the raw kit refusal"
+  [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "the raw kit refusal still wrote a task record"
+  pass "a malformed, unreadable, or absent worker kit denies every MCP server; a deny-all list keeps its empty allowlist; a raw command refuses"
+}
+
+test_claude_content_and_full_kit_skip_the_worker_kit() {
+  local setup rec id id2 out status settings launch
+  for setup in content full-kit full-kit-scout; do
+    id="claude-kit-skip-$setup-z47"
+    rec=$(make_spawn_case "claude-kit-skip-$setup" claude "$id")
+    read_case_record "$rec"
+    write_worker_kit project '{"allowedMcpServers":[{"serverName":"exa"}],"skillOverrides":{"atlas":"off"}}'
+    case "$setup" in
+      content) out=$(FM_WORKER_KITS_DIR="$CASE_DIR/fleet/worker-kits" \
+        run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --content 2>&1) ;;
+      full-kit) out=$(FM_WORKER_KITS_DIR="$CASE_DIR/fleet/worker-kits" \
+        run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --full-kit 2>&1) ;;
+      full-kit-scout) out=$(FM_WORKER_KITS_DIR="$CASE_DIR/fleet/worker-kits" \
+        run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --scout --full-kit 2>&1) ;;
+    esac
+    status=$?
+    expect_code 0 "$status" "a claude $setup spawn should succeed"$'\n'"$out"
+    launch=$(cat "$LAUNCH_LOG")
+    settings=$(claude_settings_json_arg "$launch")
+    printf '%s' "$settings" | jq -e 'has("allowedMcpServers") or has("skillOverrides") | not' >/dev/null \
+      || fail "a $setup launch carried the worker kit: $settings"
+    assert_not_contains "$launch" "--strict-mcp-config" "a $setup launch must keep its MCP configuration"
+    case "$setup" in
+      content) assert_no_grep full_kit= "$HOME_DIR/state/$id.meta" "a content launch must not record full_kit" ;;
+      *)
+        assert_grep full_kit=on "$HOME_DIR/state/$id.meta" "the $setup record must carry full_kit=on"
+        assert_contains "$out" " full_kit=on" "the $setup spawned line must name the switch"
+        ;;
+    esac
+  done
+  id=claude-kit-skip-batch-a-z47
+  id2=claude-kit-skip-batch-b-z47
+  rec=$(make_spawn_case claude-kit-skip-batch claude "$id" "$id2")
+  read_case_record "$rec"
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id=$PROJ_DIR" "$id2=$PROJ_DIR" --full-kit 2>&1)
+  expect_code 0 "$?" "a batch with --full-kit should launch"$'\n'"$out"
+  assert_grep full_kit=on "$HOME_DIR/state/$id.meta" "a batch --full-kit must reach the first pair"
+  assert_grep full_kit=on "$HOME_DIR/state/$id2.meta" "a batch --full-kit must reach the second pair"
+  for setup in secondmate relaunch; do
+    id="claude-kit-skip-refuse-$setup-z47"
+    rec=$(make_spawn_case "claude-kit-skip-refuse-$setup" claude "$id")
+    read_case_record "$rec"
+    case "$setup" in
+      secondmate)
+        make_seeded_secondmate_home "$CASE_DIR/secondmate-home" "$id"
+        out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$CASE_DIR/secondmate-home" --secondmate --full-kit 2>&1)
+        ;;
+      relaunch) out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" --relaunch --full-kit 2>&1) ;;
+    esac
+    status=$?
+    [ "$status" -ne 0 ] || fail "--full-kit beside $setup must refuse"$'\n'"$out"
+    assert_contains "$out" "--full-kit" "the $setup refusal must name the switch"
+    [ ! -s "$LAUNCH_LOG" ] || fail "claude launched despite the $setup --full-kit refusal"
+  done
+  pass "--content and --full-kit skip the worker kit; --full-kit is recorded, forwarded to a batch, and refused beside a secondmate or --relaunch"
+}
+
 # --docs and --no-docs, retired on 2026-11-30, are accepted no-ops: no launch
 # loads a docs MCP config, even with the retired opt-in file still at its old
 # path, and no record or spawned line carries docs=on.
@@ -4066,6 +4254,9 @@ test_claude_advisor_fills_from_config_when_dispatch_is_not_clear
 test_batch_forwards_an_explicit_default_advisor
 test_claude_content_workers_load_the_content_mcp_config
 test_claude_content_refuses_launches_that_cannot_load_it
+test_claude_task_workers_load_their_worker_kit
+test_claude_worker_kit_fails_closed
+test_claude_content_and_full_kit_skip_the_worker_kit
 test_claude_docs_flags_are_retired_no_ops
 test_claude_long_launch_is_delivered_intact
 test_claude_crewmate_launch_carries_the_attribution_policy

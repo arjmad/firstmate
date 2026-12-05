@@ -167,6 +167,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # case that exercises a list points it at its own file.
 export FM_WORKER_DENIED_MCP_SERVERS_FILE="$ROOT/tests/fixtures/worker-denied-mcp-servers-none"
 export FM_WORKER_DENIED_MCP_TOOLS_FILE="$ROOT/tests/fixtures/worker-denied-mcp-tools-none"
+# Likewise point the worker kits at a directory that does not exist, so a
+# Claude spawn keeps its whole kit whatever the host renders; a case that
+# exercises a kit points it at its own directory.
+export FM_WORKER_KITS_DIR="$ROOT/tests/fixtures/worker-kits-none"
 # Likewise pin a --content worker's MCP config to a fixture whose one server
 # points at a closed local port, so no test reads the host's config or reaches
 # a real content service.
