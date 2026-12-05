@@ -249,12 +249,15 @@ test_collect_ids_stay_spawnable_and_name_a_repo() {
   id=$(printf '%s' "$out" | sed -E 's/^filed: ([^ ]+) .*/\1/')
   case "$id" in noticed-left-by-noticed-supervision-host-suites-ci-flake-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
     *) fail "a nested task id was not stripped to one left-by and a hash: $out" ;; esac
-  [ "${#id}" -le 64 ] || fail "the nested row's id is ${#id} characters"
+  bash -c '. "$1/bin/fm-pr-lib.sh" && fm_task_id_creation_valid "$2"' _ "$ROOT" "$id" \
+    || fail "the nested row's id $id is not a spawnable task id"
   assert_equals "matched: $id (the Noticed line in $nested/notes.md)" "$(noticed "$home" collect "$nested")" \
     "a second collect of the nested task did not find the same row"
   out=$(noticed "$home" collect "$long") || fail "collect refused a long task id: $out"
   id=$(printf '%s' "$out" | sed -E 's/^filed: ([^ ]+) .*/\1/')
   assert_equals 64 "${#id}" "a long task id was not capped at 64 characters: $id"
+  bash -c '. "$1/bin/fm-pr-lib.sh" && fm_task_id_creation_valid "$2"' _ "$ROOT" "$id" \
+    || fail "the long row's id $id is not a spawnable task id"
   # A task working a collected row files beside it, never into it.
   out=$(noticed "$home" collect noticed-left-by-ship-1)
   case "$out" in "filed: noticed-left-by-ship-1-"*) ;; *) fail "a nested short id folded into its parent row: $out" ;; esac
@@ -267,6 +270,15 @@ test_collect_ids_stay_spawnable_and_name_a_repo() {
   ! printf '%s' "$out" | grep -q 'title: \[repo=' || fail "the repo token stayed in the title"
   assert_contains "$(tasks "$home" show idea-left-by-ship-2 --full)" "repo: apps" \
     "a line naming no repo did not take the task's project"
+  # A collected row's similar hint searches every repo: an apps task can notice
+  # a firstmate problem an open firstmate row already names.
+  noticed "$home" file noticed review-gate-flake --title "fm-code-review.sh flakes" --why "x" --from t1 \
+    --repo firstmate --evidence "bin/fm-code-review.sh:40" >/dev/null 2>&1 || fail "could not file the firstmate row"
+  mkdir -p "$home/data/lp-slice"
+  printf 'Noticed: bin/fm-code-review.sh refused a reviewed PR\n' > "$home/data/lp-slice/notes.md"
+  noticed "$home" collect lp-slice --repo apps > /dev/null 2> "$home/collect-hint.err" || fail "the apps collect failed"
+  assert_grep "similar: noticed-review-gate-flake also names bin/fm-code-review.sh" "$home/collect-hint.err" \
+    "a collected row's hint did not search the other repo"
   pass "collect ids stay spawnable, never fold into the row the task worked, and carry a repo"
 }
 

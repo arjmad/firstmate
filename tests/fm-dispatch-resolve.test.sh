@@ -1445,6 +1445,7 @@ assert_equals 'ambiguous null' "$(jq -r '"\(.status) \(.profile)"' "$TASK_RECORD
   "a later non-clear run replaces the clear selection, so the manual intake is not bound to it"
 assert_contains "$(jq -r '.reason' "$TASK_RECORD")" "below" \
   "an ambiguous run keeps the reason it printed in its record"
+[ "$(jq '.candidates | length' "$TASK_RECORD")" -gt 0 ] || fail "an ambiguous run recorded no candidates"
 assert_equals "$(grep -c '^  candidate: ' <<<"$out")" "$(jq '.candidates | length' "$TASK_RECORD")" \
   "an ambiguous run keeps every candidate it printed in its record"
 reset_log

@@ -5,7 +5,7 @@
 # Usage:
 #   fm-noticed.sh file noticed|idea <slug> --title <text> --why <text>
 #                 [--from <task-or-agent>] [--repo <name>] [--evidence <text>]
-#                 [--now] [--call ask-first|ruling|retire|machinery]
+#                 [--now] [--call ask-first|ruling|retire|machinery] [--hint-any-repo]
 #   fm-noticed.sh collect <task-id> [--scout] [--repo <name>]
 #   fm-noticed.sh list [noticed|idea]
 #   fm-noticed.sh unseen
@@ -54,7 +54,9 @@
 #          path or a quoted case also gets a read-only hint on stderr: up to
 #          three `fm-noticed: similar: <id> ... also names <key> (...)` lines
 #          for other rows of the same kind and --repo (of any repo when the
-#          filing names none) whose text names the
+#          filing names none or passes --hint-any-repo, as collect does,
+#          since a task's project is often not the repo its line is about)
+#          whose text names the
 #          same path (a test file by its file name, any other file only with
 #          a directory) or the same quoted case of three or more words (such
 #          as a test's 'a removed request did not stop the owner'), and how to
@@ -620,7 +622,7 @@ take_back() {
 }
 
 cmd_file() {
-  local kind=${1:-} slug=${2:-} title='' why='' from=firstmate repo='' evidence='' now=0 routine=0 old_routine=0 call='' call_given=0 id show state held_now='' record body
+  local kind=${1:-} slug=${2:-} title='' why='' from=firstmate repo='' hint_repo='' hint_any=0 evidence='' now=0 routine=0 old_routine=0 call='' call_given=0 id show state held_now='' record body
   [ $# -ge 2 ] || refuse "file needs noticed|idea and a slug"
   shift 2
   while [ $# -gt 0 ]; do
@@ -631,6 +633,7 @@ cmd_file() {
       --repo) repo=${2-}; shift ;;
       --evidence) evidence=${2-}; shift ;;
       --now) now=1 ;;
+      --hint-any-repo) hint_any=1 ;;
       --call) call=${2-}; call_given=1; shift ;;
       --routine) old_routine=1 ;;
       *) refuse "unknown option $1" ;;
@@ -648,6 +651,7 @@ cmd_file() {
   # A noticed item is routine unless --call names the call it needs from him.
   [ "$kind" = noticed ] && [ -z "$call" ] && routine=1
   valid_slug "$slug" || refuse "slug must be lowercase-kebab (got $slug)"
+  [ "$hint_any" = 1 ] || hint_repo=$repo
   # A row doubled before this guard keeps taking its sightings while open.
   case "$slug" in
     noticed-* | idea-*)
@@ -790,7 +794,7 @@ Routine: firstmate fixes or drops this on its own." >/dev/null \
     ! grep -Eq "^$id$TAB(fixed|dropped)$TAB" "$UNSEEN" 2>/dev/null || drop_unseen "$id"
     [ "$now" = 0 ] || list_noticed "$id" "$title" 1
     printf '%s: %s\n' "$outcome" "$id"
-    similar_hint "$kind" "$id" "$repo" "$title $why $evidence" || true
+    similar_hint "$kind" "$id" "$hint_repo" "$title $why $evidence" || true
     return 0
   fi
   local added
@@ -815,7 +819,7 @@ Routine: firstmate fixes or drops this on its own." >/dev/null \
   grep -Fxq -- "$id" "$FILED" 2>/dev/null || printf '%s\n' "$id" >> "$FILED"
   [ "$kind" = noticed ] && list_noticed "$id" "$title" "$now"
   printf '%s: %s\n' "$outcome" "$id"
-  similar_hint "$kind" "$id" "$repo" "$title $why $evidence" || true
+  similar_hint "$kind" "$id" "$hint_repo" "$title $why $evidence" || true
 }
 
 # A title of at most 120 bytes, cut on a character boundary and marked with
@@ -878,7 +882,7 @@ cmd_collect() {
         kind=$(printf '%s' "$label" | tr '[:upper:]' '[:lower:]')
         rel=${file#"$DATA"/}
         if outcome=$("$SCRIPT_DIR/fm-noticed.sh" file "$kind" "$slug" --title "$(short_title "$line")" --why "$line" \
-          --from "$id" ${repo:+--repo "$repo"} --evidence "data/$rel"); then
+          --from "$id" ${repo:+--repo "$repo"} --hint-any-repo --evidence "data/$rel"); then
           printf '%s (the %s line in %s)\n' "$(printf '%s\n' "$outcome" | head -1)" "$label" "$rel"
         elif [ "$kind" = idea ] && record=$(hold_record "$("$TASKS" show "$kind-$slug" --full 2>/dev/null)") \
           && [ "$record" = unclear ]; then
