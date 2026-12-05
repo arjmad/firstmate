@@ -651,6 +651,46 @@ test_sites_visual_review_refuses_without_captain_approval() {
   pass "fm-pr-merge refuses a sites PR whose Visual review is not none, or has none at all, without --captain-approval-file"
 }
 
+# The refusal brings the captain the call once per head, in the fixed form
+# Launchpad's Merges page lists (audit 5 a4-29).
+test_sites_visual_review_refusal_holds_for_the_captain() {
+  local case_dir rc show head=a429a429a429a429a429a429a429a429a429a429
+  case_dir=$(visual_review_case sites-visual-hold "$head" \
+    $'## Summary\n\nA quote-form fix.\n\n## Visual review\n\nBoard: https://lavish.example/b/851749a06f47fd35.\n\n## Merge Danger\n\n**Door:** two-way\n')
+  file_task_x1 "$case_dir"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/arjmad/sites/pull/160 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "sites-visual-hold: a customer-visible sites PR must refuse without the approval"
+  assert_grep "held for the captain's yes to its Visual review" "$case_dir/stderr" \
+    "sites-visual-hold: the refusal did not say the task is held"
+  captain_hold "$case_dir" open task-x1 >/dev/null 2>&1 \
+    || fail "sites-visual-hold: the task is not held for the captain"
+  show=$(FM_HOME="$case_dir/home" "$ROOT/bin/fm-tasks-axi.sh" show task-x1 --full)
+  assert_contains "$show" \
+    '[arjun-only] Customer-visible PR https://github.com/arjmad/sites/pull/160 needs your yes to its Visual review: https://lavish.example/b/851749a06f47fd35' \
+    "sites-visual-hold: the hold reason is not the fixed form with the board link"
+  assert_grep "visual_hold=https://github.com/arjmad/sites/pull/160 $head" "$case_dir/state/task-x1.meta" \
+    "sites-visual-hold: the merge call was not recorded in the task metadata"
+  # Once he answers and the hold is released, a run without his file holds nothing again.
+  printf 'Hold it for now.\n' > "$case_dir/decision"
+  captain_hold "$case_dir" answer task-x1 --decision-file "$case_dir/decision" --release >/dev/null \
+    || fail "sites-visual-hold: the captain's answer could not be recorded"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/arjmad/sites/pull/160 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "sites-visual-hold: a re-run without the approval must still refuse"
+  if captain_hold "$case_dir" open task-x1 >/dev/null 2>&1; then
+    fail "sites-visual-hold: a second refusal at the same head held the task again"
+  fi
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "sites-visual-hold: the merge ran"
+  pass "fm-pr-merge holds a refused customer-visible sites PR for the captain once per head, in the Merges form"
+}
+
 test_sites_visual_review_merges_with_captain_approval() {
   local case_dir rc head=a415a415a415a415a415a415a415a415a415a416
   case_dir=$(visual_review_case sites-visual-approved "$head" "$VISUAL_BODY")
@@ -1073,6 +1113,7 @@ test_captain_approval_file_failed_post_refuses_the_merge
 test_captain_approval_file_bad_file_refuses_before_the_forge
 test_captain_approval_file_is_refused_while_away
 test_sites_visual_review_refuses_without_captain_approval
+test_sites_visual_review_refusal_holds_for_the_captain
 test_sites_visual_review_merges_with_captain_approval
 test_sites_visual_review_none_merges_as_before
 test_sites_visual_review_waits_while_away

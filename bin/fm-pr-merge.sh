@@ -308,7 +308,14 @@
 # reads it, and a body that could not be read is customer-visible too (audit
 # a4-15). Once its door gate passes, such a PR is refused without
 # --captain-approval-file, under any posture: standing yolo never supplies the
-# flag, and while away it is refused, so the PR waits for the captain. When
+# flag, and while away it is refused, so the PR waits for the captain. The
+# first such refusal at a head records visual_hold=<url> <head> in the task
+# meta and holds the task for the captain through bin/fm-captain-hold.sh as an
+# arjun-only call whose reason is exactly `Customer-visible PR <url> needs
+# your yes to its Visual review: <link>`, <link> being the first http(s) URL
+# in the body's Visual review section, else `the preview in its PR body`;
+# Launchpad's Merges page lists a call by that form, and a later refusal at
+# the same head holds nothing again. When
 # such a PR is also a one-way door, its hold reason says the merge passes
 # --captain-approval-file too, so one captain answer covers both flags.
 #
@@ -2462,7 +2469,55 @@ pr_is_customer_visible_sites() {
   ! { [ "$FM_PR_BODY_READ" = true ] && printf '%s\n' "$FM_PR_BODY" | pr_body_visual_review_none; }
 }
 
+# The first http(s) URL in the PR body's Visual review section (a
+# `Visual review:` line and the lines after it, or a `## Visual review`
+# heading's section, up to the next heading), or nothing.
+pr_body_visual_review_link() {
+  awk '
+    { sub(/\r$/, "") }
+    tolower($0) ~ /^#+[ \t]*visual review[ \t]*$/ { on = 1; next }
+    tolower($0) ~ /visual review[ \t*_]*:/ { on = 1; sub(/.*[Vv]isual [Rr]eview[ \t*_]*:/, "") }
+    on && /^#/ { exit }
+    on && match($0, /https?:\/\/[^ \t)>\]`"]+/) { u = substr($0, RSTART, RLENGTH); sub(/[.,;:!?]+$/, "", u); print u; exit }
+  '
+}
+
+# Whether this task's metadata records the customer-visible hold for this PR
+# at the head being merged (see the header's captain-approval paragraph).
+visual_hold_recorded() {
+  grep -qxF "visual_hold=$URL $FM_PR_MERGE_HEAD" "$META" 2>/dev/null
+}
+
+# Record, or with "retract" remove, this PR head's visual_hold line under the
+# task metadata lock.
+record_visual_hold() {  # [retract]
+  local lock status=0 tmp line="visual_hold=$URL $FM_PR_MERGE_HEAD"
+  lock=$(fm_meta_lock_path "$META") || return 1
+  fm_lock_acquire_wait "$lock" || return 1
+  if [ ! -f "$META" ] || [ -L "$META" ]; then
+    status=1
+  elif [ "${1:-}" = retract ] || ! visual_hold_recorded; then
+    if tmp=$(mktemp "$STATE/.$ID.meta.visual.XXXXXX"); then
+      if [ "${1:-}" = retract ]; then
+        grep -vxF "$line" "$META" > "$tmp" || [ "$?" -eq 1 ] || status=1
+      else
+        fm_pr_meta_rewrite "$META" "" "$line" > "$tmp" || status=1
+      fi
+      if [ "$status" -ne 0 ] \
+        || ! fm_backlog_atomic_transition publish "$tmp" "$META" "task record" "$STATE"; then
+        rm -f "$tmp"
+        status=1
+      fi
+    else
+      status=1
+    fi
+  fi
+  fm_lock_release "$lock" || status=1
+  return "$status"
+}
+
 require_visual_review_approval() {
+  local link reason hold_status=0
   pr_is_customer_visible_sites || return 0
   if [ -n "$CAPTAIN_APPROVAL_FILE" ]; then
     printf 'verified: %s is customer-visible, merging on the captain'"'"'s approval (--captain-approval-file)\n' "$URL" >&2
@@ -2470,6 +2525,32 @@ require_visual_review_approval() {
   fi
   printf "error: refusing to merge %s: its body's Visual review section is not \`none\`, so it changes what a customer sees\n" "$URL" >&2
   echo "error: only the captain's yes to its Visual review preview merges it: write his words to a file when he answers, then re-run with --captain-approval-file <file>" >&2
+  visual_hold_recorded && return 1
+  # Recorded before the hold, under the control lock, so a concurrent run sees
+  # the call as already brought instead of placing a second hold.
+  if ! record_visual_hold; then
+    printf 'error: the customer-visible merge call for task %s could not be recorded in its metadata; nothing was held\n' "$ID" >&2
+    return 1
+  fi
+  link=
+  [ "$FM_PR_BODY_READ" != true ] || link=$(printf '%s\n' "$FM_PR_BODY" | pr_body_visual_review_link)
+  reason="Customer-visible PR $URL needs your yes to its Visual review: ${link:-the preview in its PR body}"
+  if [ -n "$MERGE_CONTROL_LOCK" ]; then
+    fm_lock_release "$MERGE_CONTROL_LOCK" || true
+    MERGE_CONTROL_LOCK=
+  fi
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+    "$SCRIPT_DIR/fm-captain-hold.sh" hold "$ID" --reason "$reason" --kind arjun-only \
+    >/dev/null || hold_status=$?
+  if [ "$hold_status" -ne 0 ]; then
+    if record_visual_hold retract; then
+      printf 'error: task %s could not be held for the captain; bring him this merge call yourself, and re-run once the hold can be placed\n' "$ID" >&2
+    else
+      printf 'actionable: task %s could not be held for the captain, and its visual_hold metadata line for head %s could not be retracted; remove that line so a re-run brings him the call\n' "$ID" "$FM_PR_MERGE_HEAD" >&2
+    fi
+    return 1
+  fi
+  printf 'error: task %s is now held for the captain'"'"'s yes to its Visual review\n' "$ID" >&2
   return 1
 }
 
