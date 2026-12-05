@@ -674,8 +674,16 @@ test_sites_visual_review_refusal_holds_for_the_captain() {
     "sites-visual-hold: the hold reason is not the fixed form with the board link"
   assert_grep "visual_hold=https://github.com/arjmad/sites/pull/160 $head" "$case_dir/state/task-x1.meta" \
     "sites-visual-hold: the merge call was not recorded in the task metadata"
+  # While held, even his file waits for the release.
+  printf 'Merge the quote-form fix.\n' > "$case_dir/decision"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/arjmad/sites/pull/160 \
+    --captain-approval-file "$case_dir/decision" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "sites-visual-hold: a still-held task must not merge"
+  assert_grep 'still held for the captain' "$case_dir/stderr" "sites-visual-hold: the still-held refusal was not reported"
   # Once he answers and the hold is released, a run without his file holds nothing again.
-  printf 'Hold it for now.\n' > "$case_dir/decision"
   captain_hold "$case_dir" answer task-x1 --decision-file "$case_dir/decision" --release >/dev/null \
     || fail "sites-visual-hold: the captain's answer could not be recorded"
   set +e
@@ -688,7 +696,15 @@ test_sites_visual_review_refusal_holds_for_the_captain() {
     fail "sites-visual-hold: a second refusal at the same head held the task again"
   fi
   assert_no_grep 'pr merge' "$case_dir/gh.log" "sites-visual-hold: the merge ran"
-  pass "fm-pr-merge holds a refused customer-visible sites PR for the captain once per head, in the Merges form"
+  # His recorded words then merge it.
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/arjmad/sites/pull/160 \
+    --captain-approval-file "$case_dir/decision" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "sites-visual-hold: the released, approved merge should succeed: $(cat "$case_dir/stderr")"
+  assert_grep 'pr merge' "$case_dir/gh.log" "sites-visual-hold: the approved merge did not run"
+  pass "fm-pr-merge holds a refused customer-visible sites PR for the captain once per head, in the Merges form, and merges on his released answer"
 }
 
 test_sites_visual_review_merges_with_captain_approval() {

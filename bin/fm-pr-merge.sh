@@ -315,7 +315,12 @@
 # your yes to its Visual review: <link>`, <link> being the first http(s) URL
 # in the body's Visual review section, else `the preview in its PR body`;
 # Launchpad's Merges page lists a call by that form, and a later refusal at
-# the same head holds nothing again. When
+# the same head holds nothing again. A branch standing merge places no such
+# hold (main brings that call), and neither does the re-check after a branch
+# update, which runs under the away record's lock. While the hold stands the
+# held-task gate refuses even an approved merge, so his yes is recorded with
+# `bin/fm-captain-hold.sh answer <id> --decision-file <file> --release` and the
+# merge re-run with `--captain-approval-file` naming that same file. When
 # such a PR is also a one-way door, its hold reason says the merge passes
 # --captain-approval-file too, so one captain answer covers both flags.
 #
@@ -2516,7 +2521,7 @@ record_visual_hold() {  # [retract]
   return "$status"
 }
 
-require_visual_review_approval() {
+require_visual_review_approval() {  # [--no-hold]
   local link reason hold_status=0
   pr_is_customer_visible_sites || return 0
   if [ -n "$CAPTAIN_APPROVAL_FILE" ]; then
@@ -2524,7 +2529,9 @@ require_visual_review_approval() {
     return 0
   fi
   printf "error: refusing to merge %s: its body's Visual review section is not \`none\`, so it changes what a customer sees\n" "$URL" >&2
-  echo "error: only the captain's yes to its Visual review preview merges it: write his words to a file when he answers, then re-run with --captain-approval-file <file>" >&2
+  echo "error: only the captain's yes to its Visual review preview merges it: when he answers, record it with bin/fm-captain-hold.sh answer $ID --decision-file <file> --release, then re-run with --captain-approval-file <file>" >&2
+  [ "${1:-}" != --no-hold ] || return 1
+  [ "$FM_PR_BRANCH_STANDING" = false ] || return 1
   visual_hold_recorded && return 1
   # Recorded before the hold, under the control lock, so a concurrent run sees
   # the call as already brought instead of placing a second hold.
@@ -3307,7 +3314,7 @@ case "$PROVIDER" in
           exit 1
         fi
         require_pr_class --read-only || exit 1
-        require_visual_review_approval || exit 1
+        require_visual_review_approval --no-hold || exit 1
       elif [ -n "$EXPECTED_HEAD" ]; then
         echo "error: $URL is behind its base; updating its source branch requires explicit --update-branch consent on this authorized merge request (the update remains if new checks prevent merging)" >&2
         exit 1
