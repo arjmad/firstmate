@@ -3590,7 +3590,7 @@ kiro_hook_path_validate() {  # <state-dir> <id>
 # directory. A name outside letters, digits, _, -, : and . is skipped, so the
 # object needs no shell or JSON escaping. Prints {} when there are none.
 self_repo_skill_overrides() {
-  local dir=$1 f name names=''
+  local dir=$1 f name pairs=''
   for f in "$dir"/*/SKILL.md; do
     [ -f "$f" ] || continue
     name=$(awk '
@@ -3603,9 +3603,9 @@ self_repo_skill_overrides() {
     [ -n "$name" ] || continue
     [ "$name" != - ] || { name=${f%/SKILL.md}; name=${name##*/}; }
     [[ $name =~ ^[A-Za-z0-9_.:-]+$ ]] || continue
-    names+="${names:+,}\"$name\":\"off\""
+    pairs+="${pairs:+,}\"$name\":\"off\""
   done
-  printf '{%s}' "$names"
+  printf '{%s}' "$pairs"
 }
 
 spawn_claude_task_channel_statement() {
