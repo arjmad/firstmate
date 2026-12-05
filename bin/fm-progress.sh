@@ -32,6 +32,15 @@
 #                                   completed); Claude workers launch with
 #                                   CLAUDE_CODE_ENABLE_TODO_TOOLS=1 so the list
 #                                   exists
+#   a secondmate's home summary     the children bin/fm-fleet-view.sh --compact
+#                                   lists for a kind=secondmate report: a mate
+#                                   whose meta has remote_host= is read from the
+#                                   copy bin/fm-fleet-snapshot.sh last cached at
+#                                   state/secondmate-summary-cache/<sha256 of
+#                                   "<id>\n<host>\n<home>\n">.json, and a local
+#                                   mate from <home>/state/home-summary.json;
+#                                   neither is ever fetched or refreshed here,
+#                                   so children are as fresh as summary_age_s
 #
 # Steps: done/total and the in-progress subject come from the worker's Claude
 # task list when it has one; otherwise an optional [step=<n>/<m>] token in the
@@ -62,6 +71,14 @@
 #    "workers":[{"id","kind","harness","repo","phase","phase_at","in_phase_s",
 #                "text","elapsed_s","busy","busy_source",
 #                "steps":null | {"done","total","current","source":"task-list|status-token"}}]}
+# A kind=secondmate row also carries, without changing what workers[] counts:
+#   "children":null | [{"id","repo","phase","status_age_s","pr","host"}]
+#   "children_from":{"source":"remote-ledger-cache|local-ledger","host",
+#                    "generated":<iso>|null,"summary_age_s":<n>|null,
+#                    "omitted":<n>,"readable":<bool>}
+# children is null when the summary is missing, torn, oversized, or for
+# another home. status_age_s is the child's last status age at the summary's
+# generation plus summary_age_s, as fm-fleet-view.sh --compact counts it.
 # --line renders the same projection as short terminal lines.
 #
 # Exit 0 on a successful read, 1 when jq is missing, 2 on a usage error.
@@ -111,13 +128,15 @@ one_field() {  # <value> <out-var>
 # Read every key this projection needs from one meta in a single pass.
 read_meta() {  # <meta-file>
   local line
-  m_kind='' m_harness='' m_project='' m_account='' m_spawn=''
+  m_kind='' m_harness='' m_project='' m_account='' m_spawn='' m_home='' m_host=''
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
       kind=*) m_kind=${line#kind=} ;;
       harness=*) m_harness=${line#harness=} ;;
       project=*) m_project=${line#project=} ;;
       account=*) m_account=${line#account=} ;;
+      home=*) m_home=${line#home=} ;;
+      remote_host=*) m_host=${line#remote_host=} ;;
       spawn_gen=s*) m_spawn=${line#spawn_gen=s}; m_spawn=${m_spawn%%.*} ;;
     esac
   done < "$1" 2>/dev/null
@@ -161,6 +180,37 @@ add_file() {  # <path>
   FILE_ARGS+=("$1" "$text")
 }
 
+# A secondmate's summary, read like add_file but refused past the byte cap
+# bin/fm-fleet-snapshot.sh holds a summary to.
+add_summary() {  # <path>
+  local text=''
+  [ -f "$1" ] && [ ! -L "$1" ] || return 0
+  IFS= read -r -d '' text 2>/dev/null < "$1" || [ -n "$text" ] || return 0
+  [ "${#text}" -le "${FM_SNAPSHOT_SECONDMATE_MAX_BYTES:-262144}" ] || return 0
+  FILE_ARGS+=("$1" "$text")
+}
+
+# Where a secondmate's summary lives, by the key fm-fleet-snapshot.sh caches it
+# under; sets mate_path, mate_source, mate_host.
+mate_summary_of() {  # <id>
+  local key=''
+  mate_path='' mate_source='' mate_host=$m_host
+  case "$m_home" in /*) ;; *) return 0 ;; esac
+  if [ -n "$m_host" ]; then
+    mate_source=remote-ledger-cache
+    if command -v sha256sum >/dev/null 2>&1; then
+      read -r key _ < <(printf '%s\n%s\n%s\n' "$1" "$m_host" "$m_home" | sha256sum)
+    elif command -v shasum >/dev/null 2>&1; then
+      read -r key _ < <(printf '%s\n%s\n%s\n' "$1" "$m_host" "$m_home" | shasum -a 256)
+    fi
+    case "$key" in ''|*[!A-Fa-f0-9]*) return 0 ;; esac
+    mate_path=${FM_SNAPSHOT_CACHE_DIR:-$STATE/secondmate-summary-cache}/$key.json
+  else
+    mate_source=local-ledger mate_host=${HOSTNAME%%.*}
+    mate_path=$m_home/state/home-summary.json
+  fi
+}
+
 # The first stamped status line's epoch, or nothing.
 first_stamp() {  # <status-file>
   local line
@@ -171,6 +221,7 @@ first_stamp() {  # <status-file>
 }
 
 ROWS=''
+MATES=''
 CLAUDE_DIRS=()
 CLAUDE_WORKERS=()
 for meta in "$STATE"/*.meta; do
@@ -210,6 +261,10 @@ for meta in "$STATE"/*.meta; do
       CLAUDE_WORKERS+=("$id"$'\t'"$m_kind: $id")
       ;;
   esac
+  if [ "$m_kind" = secondmate ]; then
+    mate_summary_of "$id"
+    MATES+="$id"$'\t'"$mate_path"$'\t'"$mate_source"$'\t'"$mate_host"$'\t'"$m_home"$'\n'
+  fi
   ROWS+="$id"$'\t'"$m_kind"$'\t'"$m_harness"$'\t'"${m_project##*/}"$'\t'"$phase"$'\t'"$phase_at"$'\t'"$text"$'\t'"$m_spawn"$'\t'"$b_state"$'\t'"$b_source"$'\t'"$step"$'\n'
 done
 IFS=: read -r -a extra_dirs <<< "${FM_PROGRESS_CLAUDE_DIRS:-}"
@@ -280,6 +335,11 @@ fi
 
 FILE_ARGS=()
 [ -z "$HELM_FILE" ] || add_file "$HELM_FILE"
+while IFS=$'\t' read -r _ mpath _; do
+  [ -z "$mpath" ] || add_summary "$mpath"
+done <<EOF
+$MATES
+EOF
 while IFS=$'\t' read -r wid tdir; do
   [ -n "$wid" ] || continue
   for f in "$tdir"/*.json; do
@@ -292,11 +352,14 @@ EOF
 # One jq projects the rows, the helm's session record, and every task file.
 JSON=$(
   jq -c -n --argjson now "$NOW" --arg home "$FM_HOME" --arg rows "$ROWS" \
-    --arg taskdirs "$TASK_DIRS" --arg helm_pid "$HELM_PID" --arg helm_file "$HELM_FILE" '
+    --arg taskdirs "$TASK_DIRS" --arg mates "$MATES" --arg helm_pid "$HELM_PID" --arg helm_file "$HELM_FILE" '
     def num: if . == "" or . == null then null else tonumber end;
     $ARGS.positional as $a
     | [range(0; $a | length; 2) as $i | {f: $a[$i], v: ($a[$i + 1] | try fromjson catch null)}] as $in
-    | ([$in[] | select(.f != $helm_file and (.v | type) == "object")]
+    | ($mates | split("\n") | map(select(. != "") | split("\t")
+       | {key: .[0], value: {path: .[1], source: .[2], host: .[3], home: .[4]}}) | from_entries) as $mate
+    | ([$mate[].path | select(. != "")]) as $mate_paths
+    | ([$in[] | select(.f != $helm_file and (.f as $f | $mate_paths | index($f) | not) and (.v | type) == "object")]
        | group_by(.f | sub("/[^/]*$"; ""))
        | map({key: (.[0].f | sub("/[^/]*$"; "")),
               value: [.[].v | select(.status != "deleted")]})
@@ -333,7 +396,27 @@ JSON=$(
                       ($w.step | split("/") | map(tonumber)) as $s
                       | if $s[1] > 0 then {done: $s[0], total: $s[1], current: "", source: "status-token"}
                         else null end
-                    else null end)}]}' --args "${FILE_ARGS[@]+"${FILE_ARGS[@]}"}"
+                    else null end)}
+         | if $w.kind != "secondmate" then . else
+             ($mate[$w.id] // {path: "", source: "", host: "", home: ""}) as $m
+             | ([$in[] | select($m.path != "" and .f == $m.path) | .v][0]
+                | if type == "object" and ((.schema // "") | tostring | startswith("fm-secondmate-home-summary"))
+                     and .home == $m.home and (.endpoints | type) == "array"
+                  then . else null end) as $sum
+             | ($sum.generated_epoch
+                | if type == "number" then [$now - ., 0] | max else null end) as $sage
+             | . + {children: (if $sum == null then null else
+                                 [$sum.endpoints[] | select(type == "object")
+                                  | {id: (.id // null), repo: (.repo // null), phase: (.state // "unknown"),
+                                     status_age_s: (if (.status_age_seconds | type) == "number"
+                                                    then .status_age_seconds + ($sage // 0) else null end),
+                                     pr: (.pr_url // null), host: (if $m.host == "" then null else $m.host end)}] end),
+                    children_from: {source: (if $m.source == "" then null else $m.source end),
+                                     host: (if $m.host == "" then null else $m.host end),
+                                     generated: ($sum.generated // null), summary_age_s: $sage,
+                                     omitted: ([($sum.omitted // [])[]? | select(.surface == "endpoints") | .count // 0] | add // 0),
+                                     readable: ($sum != null)}}
+           end]}' --args "${FILE_ARGS[@]+"${FILE_ARGS[@]}"}"
 )
 
 if [ "$MODE" = --json ]; then
