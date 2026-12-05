@@ -778,6 +778,21 @@ remote_deliver_outbox() { # <secondmate-id> <outbox-path>
 # same key left there answers nothing. A rerun keeps a record that already
 # names this secondmate; a new forwarding row passes `new` and always gets a
 # fresh one, so an older task's record with the same key never tracks it.
+# A row handed to a secondmate gets its placement line, so state/placement.log
+# counts the split as well as the fallbacks (bin/fm-teardown.sh's header owns
+# the line's fields; this one is placement=secondmate). Written once per row
+# and mate, and a failed append only warns.
+log_handoff_placement() { # <secondmate-id> <key> <kind> <repo>
+  local log="$STATE/placement.log"
+  if [ -f "$log" ] && awk -F '\t' -v id="$2" -v why="handed off to secondmate $1" \
+    '$2 == id && $6 == "secondmate" && $7 == why { found = 1 } END { exit !found }' "$log" 2>/dev/null; then
+    return 0
+  fi
+  printf '%s\t%s\t-\t%s\t%s\tsecondmate\thanded off to secondmate %s\t-\n' \
+    "$(date +%s)" "$2" "${3:--}" "${4:--}" "$1" >>"$log" 2>/dev/null \
+    || echo "warning: could not record $2's handoff in $log" >&2
+}
+
 mark_handed_off() { # <secondmate-id> <new|keep> <keys...>
   local id=$1 mode=$2 key offset=0 marker
   shift 2
@@ -871,6 +886,7 @@ ensure_forwarding_row() { # <secondmate-id> <moved-file> <key>
     return 1
   fi
   rm -rf -- "$stage"
+  log_handoff_placement "$id" "$key" "$kind" "$repo"
   mark_handed_off "$id" new "$key"
 }
 

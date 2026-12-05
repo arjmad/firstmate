@@ -19,8 +19,11 @@
 # override alone), placement reason, and override reason (- when absent), as
 # the fresh spawn recorded them, since a relaunch keeps the recorded placement
 # even on another harness - and skips a line its task id and spawn_gen already
-# hold, so a retried teardown writes it once. `cut -f6 state/placement.log |
-# sort | uniq -c` counts them. A failed append warns and never blocks teardown.
+# hold, so a retried teardown writes it once. bin/fm-backlog-handoff.sh adds
+# one line in the same columns for each row it hands to a secondmate: spawn_gen
+# `-`, the row's kind and repo, placement `secondmate`, and reason `handed off
+# to secondmate <id>`. `cut -f6 state/placement.log | sort | uniq -c` counts
+# them. A failed append warns and never blocks teardown.
 # Once a Claude task's endpoint is closed, including each Claude child of a
 # retired secondmate, its Claude Remote Control entries are archived so they
 # leave the Claude app's session list; bin/fm-claude-rc-archive.sh owns that,
