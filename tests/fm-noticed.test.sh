@@ -234,6 +234,42 @@ matched: idea-left-by-ship-1 (the Idea line in ship-1/notes.md)" "$out" \
   pass "collect files the end-of-task noticed and idea lines once each, and a report's none settles its label"
 }
 
+# Two collected rows once could not be spawned: a task working a collected row
+# left its own Noticed line, and the nested id passed fm-spawn's 64 characters.
+test_collect_ids_stay_spawnable_and_name_a_repo() {
+  local home out id nested long
+  home=$(make_home collect-ids)
+  nested=noticed-left-by-noticed-left-by-noticed-supervision-host-suites-ci-flake
+  long=noticed-skills-mattpocock-refresh-hardcoded-nixos-path
+  for id in "$nested" "$long" noticed-left-by-ship-1; do
+    mkdir -p "$home/data/$id"
+    printf 'Noticed: %s saw a second problem\n' "$id" > "$home/data/$id/notes.md"
+  done
+  out=$(noticed "$home" collect "$nested") || fail "collect refused a nested task id: $out"
+  id=$(printf '%s' "$out" | sed -E 's/^filed: ([^ ]+) .*/\1/')
+  case "$id" in noticed-left-by-noticed-supervision-host-suites-ci-flake-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+    *) fail "a nested task id was not stripped to one left-by and a hash: $out" ;; esac
+  [ "${#id}" -le 64 ] || fail "the nested row's id is ${#id} characters"
+  assert_equals "matched: $id (the Noticed line in $nested/notes.md)" "$(noticed "$home" collect "$nested")" \
+    "a second collect of the nested task did not find the same row"
+  out=$(noticed "$home" collect "$long") || fail "collect refused a long task id: $out"
+  id=$(printf '%s' "$out" | sed -E 's/^filed: ([^ ]+) .*/\1/')
+  assert_equals 64 "${#id}" "a long task id was not capped at 64 characters: $id"
+  # A task working a collected row files beside it, never into it.
+  out=$(noticed "$home" collect noticed-left-by-ship-1)
+  case "$out" in "filed: noticed-left-by-ship-1-"*) ;; *) fail "a nested short id folded into its parent row: $out" ;; esac
+  # The repo a line names wins over the task's project, and the token leaves the line.
+  mkdir -p "$home/data/ship-2"
+  printf 'Noticed: [repo=business] shelf cover reads long\nIdea: tidy the board\n' > "$home/data/ship-2/notes.md"
+  noticed "$home" collect ship-2 --repo apps >/dev/null || fail "collect with --repo failed"
+  out=$(tasks "$home" show noticed-left-by-ship-2 --full)
+  assert_contains "$out" "repo: business" "the repo the Noticed line named was not filed"
+  ! printf '%s' "$out" | grep -q 'title: \[repo=' || fail "the repo token stayed in the title"
+  assert_contains "$(tasks "$home" show idea-left-by-ship-2 --full)" "repo: apps" \
+    "a line naming no repo did not take the task's project"
+  pass "collect ids stay spawnable, never fold into the row the task worked, and carry a repo"
+}
+
 # A line collect cannot file is printed unfiled, with the exit status saying
 # so, so the teardown that called it can warn instead of losing it.
 test_collect_names_a_line_it_could_not_file() {
@@ -958,9 +994,13 @@ test_a_new_row_naming_a_known_path_gets_a_similar_hint() {
   noticed "$home" file noticed readme-word --title "README.md wording" --why "y" --from t3 --repo firstmate \
     --evidence "README.md" > /dev/null 2> "$home/bare.err" || fail "the bare-name filing failed"
   [ ! -s "$home/bare.err" ] || fail "a bare file name was hinted: $(cat "$home/bare.err")"
+  # A filing with no --repo searches rows of every repo.
   out=$(noticed "$home" file noticed sync-norepo --title "fm-fleet-sync.test.sh" --why "y" --from t3 2> "$home/norepo.err") \
     || fail "the no-repo filing failed"
-  [ ! -s "$home/norepo.err" ] || fail "a filing with no --repo was hinted: $(cat "$home/norepo.err")"
+  assert_grep "similar: noticed-sync-timeout also names fm-fleet-sync.test.sh" "$home/norepo.err" \
+    "a filing with no --repo did not meet the firstmate row"
+  assert_grep "similar: noticed-sync-other also names fm-fleet-sync.test.sh" "$home/norepo.err" \
+    "a filing with no --repo did not meet the business row"
   pass "a new row naming a path an open row names gets a read-only similar hint, and nothing merges"
 }
 
@@ -1052,6 +1092,7 @@ test_refusals
 test_a_kind_prefixed_slug_is_refused
 test_a_firstmate_ship_on_the_nova_repo_files_under_its_own_id
 test_collect_reads_the_report_then_notes
+test_collect_ids_stay_spawnable_and_name_a_repo
 test_collect_names_a_line_it_could_not_file
 test_collect_names_an_idea_it_added_but_could_not_hold
 test_an_idea_whose_hold_fails_is_not_left_unheld

@@ -3310,6 +3310,10 @@ test_scout_teardown_files_what_it_noticed() {
     *) fail "scout-noticed: the noticed row does not carry the line: $row" ;;
   esac
   case "$row" in
+    *"repo: project"*) ;;
+    *) fail "scout-noticed: the noticed row does not carry the task's project as its repo: $row" ;;
+  esac
+  case "$row" in
     *"held: yes"*) fail "scout-noticed: the noticed row is held for the captain instead of routine: $row" ;;
   esac
   row=$(FM_HOME="$case_dir" "$ROOT/bin/fm-tasks-axi.sh" show idea-left-by-task-x1 --full 2>&1) \

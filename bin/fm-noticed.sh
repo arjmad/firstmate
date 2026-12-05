@@ -6,7 +6,7 @@
 #   fm-noticed.sh file noticed|idea <slug> --title <text> --why <text>
 #                 [--from <task-or-agent>] [--repo <name>] [--evidence <text>]
 #                 [--now] [--call ask-first|ruling|retire|machinery]
-#   fm-noticed.sh collect <task-id> [--scout]
+#   fm-noticed.sh collect <task-id> [--scout] [--repo <name>]
 #   fm-noticed.sh list [noticed|idea]
 #   fm-noticed.sh unseen
 #   fm-noticed.sh shown <id>...
@@ -53,7 +53,8 @@
 #          A new row (filed, or reopened after archiving) that names a file
 #          path or a quoted case also gets a read-only hint on stderr: up to
 #          three `fm-noticed: similar: <id> ... also names <key> (...)` lines
-#          for other rows of the same kind and --repo whose text names the
+#          for other rows of the same kind and --repo (of any repo when the
+#          filing names none) whose text names the
 #          same path (a test file by its file name, any other file only with
 #          a directory) or the same quoted case of three or more words (such
 #          as a test's 'a removed request did not stop the owner'), and how to
@@ -62,7 +63,7 @@
 #          queued rows of each remote secondmate summary this home cached
 #          (titles only, as of the summary's date; no home caches a mate on
 #          its own host or its main home's queue), and each line says which. Nothing merges, and stdout and the exit
-#          status are unchanged; without --repo there is no hint.
+#          status are unchanged.
 #          In a secondmate home (a .fm-secondmate-home marker) an idea or a
 #          --call item is not filed here: it is appended to the parent channel
 #          through bin/fm-parent-channel-lib.sh as one
@@ -125,7 +126,16 @@
 #          does with slug left-by-<task-id> (lowercased, each run of other
 #          characters one `-`), the line as --why, its first 120 bytes as
 #          --title, --from the task and the file as --evidence, so the row
-#          exists whoever ran the teardown that called it. A report line
+#          exists whoever ran the teardown that called it. A task id that
+#          is itself a collected row's (noticed-left-by-..., however
+#          nested) loses those prefixes, and that slug, or any slug past 56
+#          characters, keeps its first 48 and ends in `-<7-hex hash of the
+#          task id>`, so every id it files fits fm_task_id_creation_valid's 64
+#          and never folds into the row the task was working.
+#          The row's --repo is the one a line names first as `[repo=<name>]`
+#          (that token is dropped from the line), else collect's --repo,
+#          which teardown passes as the task's project; with neither the row
+#          has no repo. A report line
 #          reading `none` settles that label: the notes are not read for it.
 #          One line per label found: `file`'s outcome
 #          line plus ` (the <Label> line in <task-id>/<file>)`, or, when `file`
@@ -453,7 +463,7 @@ date_days_before() {
 # else its `## Archived <date>` heading).
 closed_rows() {  # <kind> <repo> <since>
   local archive
-  "$TASKS" list --state "done" --kind "$1" --repo "$2" --fields body,closed --limit 1000000 2>/dev/null \
+  "$TASKS" list --state "done" --kind "$1" ${2:+--repo "$2"} --fields body,closed --limit 1000000 2>/dev/null \
     | awk -v since="$3" '/^  "?[A-Za-z0-9]/ {
         n = split($0, f, ","); d = f[n]; id = f[1]; sub(/^  /, "", id); gsub(/"/, "", id)
         if (d ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ && d >= since) {
@@ -467,7 +477,7 @@ closed_rows() {  # <kind> <repo> <since>
   [ -n "$archive" ] && [ -f "$archive" ] || return 0
   awk -v kind="$1" -v repo="$2" -v since="$3" '
     function flush() {
-      if (id != "" && d >= since && index(text, "(kind: " kind ")") && index(text, "(repo: " repo ")")) print "  closed " d "|" id "," text
+      if (id != "" && d >= since && index(text, "(kind: " kind ")") && (repo == "" || index(text, "(repo: " repo ")"))) print "  closed " d "|" id "," text
       id = ""
     }
     /^## Archived [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/ { flush(); heading = substr($0, 13, 10); next }
@@ -506,13 +516,14 @@ other_home_rows() {  # <kind> <repo>
       | ((.home // "") | sub("/+$"; "") | split("/") | last // "" | gsub("[ |,]"; "-")) as $home
       | (.generated_epoch | strftime("%Y-%m-%d")) as $date
       | (.queued // [])[]
-      | select(.kind == $kind and .repo == $repo and (.id | type) == "string")
+      | select(.kind == $kind and ($repo == "" or .repo == $repo) and (.id | type) == "string")
       | "  home \($home) \($date)|\(.id),\(.title // "" | gsub("[\n\r]"; " "))"' "$file" 2>/dev/null
   done
 }
 
 # similar_hint <kind> <new-id> <repo> <text>: after a new filing, name on
-# stderr at most three rows of the same kind and repo whose text names one of
+# stderr at most three rows of the same kind and repo (any repo when <repo> is
+# empty) whose text names one of
 # the same paths or named cases (named_keys), so the filer can fold the new row
 # into one by hand. It reads, in this order, this home's open rows, its rows
 # closed in the 7 days before today (closed_rows), and each cached secondmate
@@ -524,12 +535,11 @@ other_home_rows() {  # <kind> <repo>
 # main home caches none for a mate on its own host, so neither is read.
 similar_hint() {
   local kind=$1 id=$2 repo=$3 keys listing hits state since
-  [ -n "$repo" ] || return 0
   keys=$(named_keys "$4") || return 0
   [ -n "$keys" ] || return 0
   listing=
   for state in queued in_flight; do
-    listing="$listing$("$TASKS" list --state "$state" --kind "$kind" --repo "$repo" --fields body --limit 1000000 2>/dev/null)"$'\n' || return 0
+    listing="$listing$("$TASKS" list --state "$state" --kind "$kind" ${repo:+--repo "$repo"} --fields body --limit 1000000 2>/dev/null)"$'\n' || return 0
   done
   since=$(date_days_before "$TODAY" 7) || since=
   # One `<source>|<id> TAB <key>` line per key a row names; a path matches only
@@ -818,11 +828,39 @@ short_title() {  # <text>
   printf '%s...' "$cut"
 }
 
+# collect_slug <task-id>: the left-by slug collect files a task's lines under
+# (the collect paragraph in the header owns the rule).
+collect_slug() {
+  local base nested=0 crc
+  base=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')
+  while [[ $base =~ ^(noticed|idea)-left-by-(.+)$ ]]; do
+    base=${BASH_REMATCH[2]} nested=1
+  done
+  if [ "$nested" = 0 ] && [ "${#base}" -le 48 ]; then
+    printf 'left-by-%s' "$base"
+    return
+  fi
+  read -r crc _ < <(printf '%s' "$1" | cksum)
+  base=${base:0:40}
+  while [ "${base%-}" != "$base" ]; do base=${base%-}; done
+  printf 'left-by-%s-%07x' "$base" "$((crc % 268435456))"
+}
+
 cmd_collect() {
-  local id=${1:-} scout=${2:-} file label line kind slug rel outcome rc=0 files record
-  [ $# -eq 1 ] || { [ $# -eq 2 ] && [ "$scout" = --scout ]; } || refuse "collect takes one task id and an optional --scout"
+  local id=${1:-} scout='' task_repo='' repo file label line kind slug rel outcome rc=0 files record
+  [ $# -ge 1 ] || refuse "collect takes one task id, an optional --scout and an optional --repo <name>"
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --scout) scout=--scout ;;
+      --repo) task_repo=${2-}; shift ;;
+      *) refuse "collect takes one task id, an optional --scout and an optional --repo <name>" ;;
+    esac
+    shift
+  done
   [[ $id =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || refuse "bad task id $id"
-  slug=left-by-$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')
+  [ -z "$task_repo" ] || [[ $task_repo =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || refuse "bad repo $task_repo"
+  slug=$(collect_slug "$id")
   # A scout's brief puts its closing lines in its report, and its notes.md
   # holds what it jotted mid-task, so a scout's notes are never read.
   files=("$DATA/$id/report.md" "$DATA/$id/notes.md")
@@ -832,11 +870,15 @@ cmd_collect() {
       [ -f "$file" ] || continue
       line=$(sed -nE "s/^[[:space:]]*([-*][[:space:]]+)?(\*\*)?$label:(\*\*)?[[:space:]]*//p" "$file" | tail -1)
       [ -n "$line" ] || continue
+      repo=$task_repo
+      if [[ $line =~ ^\[repo=([A-Za-z0-9][A-Za-z0-9._-]*)\][[:space:]]*(.*)$ ]]; then
+        repo=${BASH_REMATCH[1]} line=${BASH_REMATCH[2]}
+      fi
       if ! printf '%s\n' "$line" | grep -qiE '^(none\.?|n/a)?[[:space:]]*$'; then
         kind=$(printf '%s' "$label" | tr '[:upper:]' '[:lower:]')
         rel=${file#"$DATA"/}
         if outcome=$("$SCRIPT_DIR/fm-noticed.sh" file "$kind" "$slug" --title "$(short_title "$line")" --why "$line" \
-          --from "$id" --evidence "data/$rel"); then
+          --from "$id" ${repo:+--repo "$repo"} --evidence "data/$rel"); then
           printf '%s (the %s line in %s)\n' "$(printf '%s\n' "$outcome" | head -1)" "$label" "$rel"
         elif [ "$kind" = idea ] && record=$(hold_record "$("$TASKS" show "$kind-$slug" --full 2>/dev/null)") \
           && [ "$record" = unclear ]; then
