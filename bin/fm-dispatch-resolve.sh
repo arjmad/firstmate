@@ -104,9 +104,13 @@
 #   Task record: for <data>/<id>/brief.md, where <data> is FM_DATA_OVERRIDE,
 #   else $FM_HOME/data, every run first removes
 #   <data>/<id>/dispatch-resolution.json, then every outcome except exit 2 writes
-#   {"task", "status" (clear, ambiguous, escalate, error, or off), "profile"}
-#   there; profile holds harness, model, effort, and advisor on clear and is null
-#   otherwise. fm-spawn.sh reads it as the task's dispatch decision.
+#   {"task", "status" (clear, ambiguous, escalate, error, or off), "profile",
+#   "reason", "candidates"} there; profile holds harness, model, effort, and
+#   advisor on clear and is null otherwise; reason is the reason line printed
+#   below (null when none), and candidates the evaluated candidates the
+#   candidate lines render ([] when none), so an ambiguous or escalated
+#   resolution keeps what the helm decides from. fm-spawn.sh reads it as the
+#   task's dispatch decision.
 #   clear     -> pass the profile line to fm-spawn.sh unless you state a reason to override
 #   ambiguous -> confidence below the floor; decide as today from the probabilities
 #   escalate  -> the rule requires captain approval, no candidate is rankable, or a genuine tie
@@ -172,10 +176,12 @@ OA_TIMEOUT=10
 DEFAULT_WHEN="No listed rule applies to this task."
 
 die() { printf 'error: %s\n' "$1" >&2; exit 2; }
-record_task() {
+record_task() {  # <status> [profile-json] [reason] [candidates-json]
   [ -n "$TASK_RECORD" ] || return 0
   if ! { jq -cn --arg task "$TASK_ID" --arg status "$1" --argjson profile "${2:-null}" \
-      '{task: $task, status: $status, profile: $profile}' > "$TASK_RECORD.tmp.$$" \
+      --arg reason "${3:-}" --argjson candidates "${4:-[]}" \
+      '{task: $task, status: $status, profile: $profile,
+        reason: (if $reason == "" then null else $reason end), candidates: $candidates}' > "$TASK_RECORD.tmp.$$" \
       && mv -f -- "$TASK_RECORD.tmp.$$" "$TASK_RECORD"; } 2>/dev/null; then
     rm -f -- "$TASK_RECORD.tmp.$$"
     echo "dispatch-resolve: could not write $TASK_RECORD" >&2
@@ -184,17 +190,17 @@ record_task() {
 }
 resolver_off() {
   echo "dispatch-resolve: off ($1)" >&2
-  record_task off || true
+  record_task off null "$1" || true
   exit 0
 }
 no_rules() {
-  record_task escalate || true
+  record_task escalate null "no rules to match" || true
   printf 'dispatch-resolve:\n  status: escalate\n  reason: no rules to match\n'
   exit 0
 }
 emit_error() {
   local reason=$1
-  record_task error || true
+  record_task error null "$reason" || true
   echo "dispatch-resolve: error ($reason)" >&2
   printf 'dispatch-resolve:\n  status: error\n  reason: %s\n' "$reason"
   exit 0
@@ -847,6 +853,8 @@ TEXT=$(jq -r '
 STATUS=$(jq -r '.status' <<<"$RESULT") || emit_error "status rendering failed"
 PROFILE=$(jq -c 'if .chosen then .chosen.profile | {harness, model: (.model // null), effort: (.effort // null)} + (if .advisor then {advisor} else {} end) else null end' <<<"$RESULT") \
   || emit_error "profile rendering failed"
-record_task "$STATUS" "$PROFILE" || emit_error "could not record the dispatch resolution"
+REASON=$(jq -r '.reason // "" | tostring | gsub("[\t\r\n]"; " ")' <<<"$RESULT") || emit_error "reason rendering failed"
+CANDIDATES=$(jq -c '.candidates // []' <<<"$RESULT") || emit_error "candidate rendering failed"
+record_task "$STATUS" "$PROFILE" "$REASON" "$CANDIDATES" || emit_error "could not record the dispatch resolution"
 printf '%s\n' "$TEXT"
 exit 0
