@@ -217,6 +217,25 @@ fm_backlog_row_field_of_body() {
   [ "$value" = - ] || printf '%s\n' "$value"
 }
 
+# A row's domain (deep audit 5 a1-79): the first `domain=<domain>` body line,
+# where <domain> is one of fleet-handoff's --domain values (its
+# scripts/fm-handoff.sh owns the list, and its handoff rows already carry the
+# line in their envelope). bin/fm-tasks-axi.sh add --domain writes it as the
+# row's first body line, and bin/fm-spawn.sh reads it to pick a Claude worker's
+# kit. The first line counts, not the last, because the writers put it first
+# and a later one would sit in quoted text.
+fm_backlog_domain_valid() {
+  case "${1:-}" in ecomills|kempf|fleet|sapna) return 0 ;; esac
+  return 1
+}
+
+# fm_backlog_row_domain_of_body <decoded-body>: print the domain the body's
+# first `domain=` line names, or nothing.
+fm_backlog_row_domain_of_body() {
+  printf '%s\n' "${1:-}" \
+    | sed -En 's/^[[:space:]]*domain=(ecomills|kempf|fleet|sapna)[[:space:]]*$/\1/p' | head -1
+}
+
 # fm_backlog_row_covers_of_body <decoded-body>: print each row id the body's
 # `Covers:` lines name, once each and in order; a trailing `.`, `;` or `:` is
 # dropped and ends that line's ids, since prose may follow it ("Covers: a.

@@ -793,17 +793,18 @@ cmd_land() {
   fi
   out=$(FM_HOME=$FM_HOME fm_run_timed "$ACTION_SECS" "$TEARDOWN_BIN" "$id" 2>&1) || rc=$?
   # A row the lane's own row covered and left open (teardown's `covers:` lines,
-  # docs/fork-decisions/2026-11-26-landing-covers.md), and a Noticed or Idea
+  # docs/fork-decisions/2026-11-26-landing-covers.md), a released captain call
+  # it closed (`covered-closed:`, 2026-12-05-released-call-closes-with-its-follow-up.md), and a Noticed or Idea
   # line teardown could not file (`noticed-queue: unfiled:`), ride the outcome,
   # since nobody reads a detached teardown's output.
   case "$rc" in
     0)
       printf 'cleaned up %s: PR %s merged; lane torn down and its working copy returned\n' "$id" "$pr"
-      printf '%s\n' "$out" | grep -E '^(covers|noticed-queue: unfiled): ' || true
+      printf '%s\n' "$out" | grep -E '^(covers|covered-closed|noticed-queue: unfiled): ' || true
       ;;
     4)
       printf 'cleaned up %s: PR %s merged; lane torn down, but its returned pool slot was lost\n' "$id" "$pr"
-      printf '%s\n' "$out" | grep -E '^(warning: treehouse return left pool slot |  |covers: |noticed-queue: unfiled: )' || true
+      printf '%s\n' "$out" | grep -E '^(warning: treehouse return left pool slot |  |covers: |covered-closed: |noticed-queue: unfiled: )' || true
       ;;
     *)
       why=$(printf '%s\n' "$out" | grep -m1 -E 'REFUSED|^error|refus' || printf '%s\n' "$out" | tail -1)

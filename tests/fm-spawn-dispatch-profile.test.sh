@@ -2635,6 +2635,45 @@ test_claude_self_repo_workers_skip_the_supervisor_contract() {
   pass "a claude scout on firstmate's own repository excludes the worktree's AGENTS.md and CLAUDE.md and its supervisor-only skills; another repository's keeps them"
 }
 
+# A business task run from firstmate's own repository loads its domain's kit,
+# beside the supervisor-only skill overrides (deep audit 5 a1-79).
+test_claude_worker_kit_follows_the_rows_domain() {
+  local rec id out status settings common proj_common meta
+  common=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir) && [ -d "$common/objects" ] \
+    || fail "no git common dir for $ROOT"
+  id="claude-domain-kit-z34"
+  rec=$(make_spawn_case "claude-domain-kit" claude "$id")
+  read_case_record "$rec"
+  proj_common=$(git -C "$PROJ_DIR" rev-parse --path-format=absolute --git-common-dir) || proj_common=
+  printf '%s\n' "$common/objects" >> "$proj_common/objects/info/alternates" \
+    || fail "could not lend this checkout's objects to the fixture project"
+  mkdir -p "$WT_DIR/.agents/skills/helm-only"
+  printf '.agents/\n' >> "$(git -C "$WT_DIR" rev-parse --path-format=absolute --git-common-dir)/info/exclude"
+  printf -- '---\nname: helm-only\ndescription: x\nmetadata:\n  internal: true\n---\n' \
+    > "$WT_DIR/.agents/skills/helm-only/SKILL.md"
+  mkdir -p "$CASE_DIR/fleet/worker-kits"
+  printf '%s\n' '{"allowedMcpServers":[{"serverName":"exa"}],"skillOverrides":{"atlas":"off"}}' \
+    > "$CASE_DIR/fleet/worker-kits/default.json"
+  printf '%s\n' '{"allowedMcpServers":[{"serverName":"shopify"}],"skillOverrides":{"listings":"off"}}' \
+    > "$CASE_DIR/fleet/worker-kits/ecomills.json"
+  printf '%s\n' '# Backlog' '' '## In flight' '' '## Queued' '' '## Done' > "$HOME_DIR/data/backlog.md"
+  FM_DATA_OVERRIDE="$HOME_DIR/data" FM_HOME="$HOME_DIR" "$ROOT/bin/fm-tasks-axi.sh" add "$id" "price check" \
+    --kind scout --domain ecomills --body "Check the listing." >/dev/null \
+    || fail "could not add the business-domain row"
+  assert_contains "$(tasks-axi show "$id" --full --file "$HOME_DIR/data/backlog.md")" 'domain=ecomills\nCheck the listing.' \
+    "add --domain did not write the first body line"
+  out=$(FM_WORKER_KITS_DIR="$CASE_DIR/fleet/worker-kits" \
+    run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --scout 2>&1)
+  status=$?
+  expect_code 0 "$status" "the business-domain scout spawn should succeed"$'\n'"$out"
+  settings=$(claude_settings_json_arg "$(cat "$LAUNCH_LOG")")
+  printf '%s' "$settings" | jq -e '.allowedMcpServers == [{"serverName":"shopify"}] and .skillOverrides == {"helm-only": "off", "listings": "off"}' >/dev/null \
+    || fail "a business-domain scout under firstmate did not load its domain's kit beside the supervisor-only overrides: $settings"
+  meta="$HOME_DIR/state/$id.meta"
+  grep -qx 'domain=ecomills' "$meta" || fail "the record does not keep the task's domain for a relaunch"
+  pass "a claude worker loads its row's domain kit before its project's, keeps the supervisor-only overrides, and records the domain"
+}
+
 test_claude_denied_mcp_servers_fail_closed() {
   local rec id out status setup settings list
   for setup in missing dangling directory unreadable malformed dotted; do
@@ -4262,6 +4301,7 @@ test_claude_task_workers_launch_without_artifact_or_connectors
 test_claude_task_workers_launch_with_denied_mcp_servers
 test_claude_denied_mcp_servers_fail_closed
 test_claude_self_repo_workers_skip_the_supervisor_contract
+test_claude_worker_kit_follows_the_rows_domain
 test_claude_task_workers_hide_denied_mcp_tools
 test_claude_denied_mcp_tools_fail_closed
 test_claude_advisor_renders_for_opus_workers

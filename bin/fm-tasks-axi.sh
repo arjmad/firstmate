@@ -69,7 +69,10 @@
 # recorded ones, as it carries the owner. The wrapper-only subcommands
 # `due <id>` and `batch <id>` print the recorded value (`-` when none), and
 # `due <id> YYYY-MM-DD|-` and `batch <id> <tag>|-` record or clear it under the
-# same control lock as `owner`. Rows already in the backlog stay readable as
+# same control lock as `owner`. `add` also takes `--domain
+# ecomills|kempf|fleet|sapna`, written as a `domain=<domain>` first body line
+# (refused when the body already names another), which bin/fm-spawn.sh reads to
+# pick a Claude worker's kit (deep audit 5 a1-79). Rows already in the backlog stay readable as
 # they are.
 #
 # Asks to people outside the fleet (bin/fm-asks.sh owns what they do): the
@@ -277,6 +280,8 @@ DUE=
 DUE_GIVEN=0
 BATCH=
 BATCH_GIVEN=0
+DOMAIN=
+DOMAIN_GIVEN=0
 path_value_next=0
 owner_value_next=0
 row_value_next=
@@ -299,12 +304,15 @@ for arg in "$@"; do
   case "$row_value_next" in
     due) DUE=$arg; row_value_next=; continue ;;
     batch) BATCH=$arg; row_value_next=; continue ;;
+    domain) DOMAIN=$arg; row_value_next=; continue ;;
   esac
   case "$arg" in
-    --due|--due=*|--batch|--batch=*)
+    --due|--due=*|--batch|--batch=*|--domain|--domain=*)
       case "${1:-}" in
         add|create)
           case "$arg" in
+            --domain) DOMAIN_GIVEN=1; row_value_next='domain' ;;
+            --domain=*) DOMAIN_GIVEN=1; DOMAIN=${arg#--domain=} ;;
             --due) DUE_GIVEN=1; row_value_next='due' ;;
             --due=*) DUE_GIVEN=1; DUE=${arg#--due=} ;;
             --batch) BATCH_GIVEN=1; row_value_next='batch' ;;
@@ -378,6 +386,8 @@ fi
 [ "$DUE_GIVEN" = 0 ] || fm_backlog_date_valid "$DUE" || fail "--due must be a YYYY-MM-DD date: $DUE"
 [ "$BATCH_GIVEN" = 0 ] || fm_backlog_batch_valid "$BATCH" \
   || fail "--batch: $FM_BACKLOG_BATCH_RULE: $BATCH"
+[ "$DOMAIN_GIVEN" = 0 ] || fm_backlog_domain_valid "$DOMAIN" \
+  || fail "--domain must be ecomills, kempf, fleet or sapna, not $DOMAIN"
 
 # The value of the last <flag> in ARGS; fails when the flag is absent.
 arg_value() {  # <flag>
@@ -575,6 +585,12 @@ prepare_add_owner() {
     fi
   fi
   body=$GIVEN_BODY
+  if [ "$DOMAIN_GIVEN" = 1 ]; then
+    recorded=$(fm_backlog_row_domain_of_body "$body")
+    [ -z "$recorded" ] || [ "$recorded" = "$DOMAIN" ] \
+      || fail "--domain $DOMAIN disagrees with the body's domain=$recorded line"
+    [ -n "$recorded" ] || body="domain=$DOMAIN${body:+$'\n'$body}"
+  fi
   [ "$BATCH_GIVEN" = 1 ] || refuse_body_batch "$body" ''
   [ "$DUE_GIVEN" = 0 ] || body=$(fm_backlog_row_field_body_with due "$body" "$DUE")
   [ "$BATCH_GIVEN" = 0 ] || body=$(fm_backlog_row_field_body_with batch "$body" "$BATCH")

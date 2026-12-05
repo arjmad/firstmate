@@ -657,8 +657,10 @@
 #   provisioning; a Claude ship or scout without --content or --full-kit then
 #   carries the kit's "allowedMcpServers" and "skillOverrides" keys in its
 #   inline __CLAUDESETTINGS__ JSON, beside "deniedMcpServers", and an empty
-#   kit allowlist also gets --strict-mcp-config --no-chrome. A relaunch
-#   re-reads the kit.
+#   kit allowlist also gets --strict-mcp-config --no-chrome. The task's
+#   domain, its backlog row's `domain=` line, picks <domain>.json before the
+#   project's kit when one exists; the record keeps it as domain=, and a
+#   relaunch re-reads the kit for that recorded domain.
 # Worker account pin (config/claude-account, config/pi-account):
 #   Opt-in. docs/configuration.md's "Worker account pin" section owns unpinned
 #   account selection. A present file pins every supported launch of
@@ -992,6 +994,10 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "$SCRIPT_DIR/fm-config-inherit-lib.sh"
 # shellcheck source=bin/fm-exclude-tools-lib.sh
 . "$SCRIPT_DIR/fm-exclude-tools-lib.sh"
+# shellcheck source=bin/fm-backlog-row-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-backlog-row-lib.sh"
+# shellcheck source=bin/fm-backlog-owner-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-backlog-owner-lib.sh"
 if ! LAUNCH_ENV_ENABLED=$(fm_config_source_present "$CONFIG/launch-env-allowlist"); then
   exit 1
 fi
@@ -2240,6 +2246,7 @@ spawn_abort_cleanup() {
             [ -z "$ADVISOR" ] || echo "advisor=$ADVISOR"
             [ "$CONTENT" = 0 ] || echo "content=on"
             [ "$FULL_KIT" = 0 ] || echo "full_kit=on"
+            [ -z "$TASK_DOMAIN" ] || echo "domain=$TASK_DOMAIN"
             echo "fast=$FAST"
             echo "backend=orca"
             echo "orca_worktree_id=$ORCA_WORKTREE_ID"
@@ -4198,13 +4205,31 @@ CONTENT_MCP_CONFIG=
 # project directory's last path component names the kit; it matches
 # PROJ_ABS's, which is resolved only later.
 WORKER_KIT=
+# The task's domain (header above): a relaunch keeps the recorded one, and a
+# first launch reads the row; a row that cannot be read names none, which keeps
+# the project's kit.
+TASK_DOMAIN=
+spawn_task_domain() {
+  local data row
+  data=$(fm_backlog_data_absolute "$DATA") || return 0
+  row=$(fm_backlog_row_show "$data" "$ID" --full 2>/dev/null) || return 0
+  fm_backlog_row_domain_of_body "$(fm_backlog_owner_shown_body "$row")" || true
+}
+if [ "$KIND" != secondmate ]; then
+  if [ "$RELAUNCH" -eq 1 ]; then
+    TASK_DOMAIN=$(fm_meta_get "$RELAUNCH_META" domain)
+  else
+    TASK_DOMAIN=$(spawn_task_domain)
+  fi
+  fm_backlog_domain_valid "$TASK_DOMAIN" || TASK_DOMAIN=
+fi
 if [ "$KIND" != secondmate ]; then
   EXCLUDE_TOOLS=$(fm_exclude_tools_check "$HARNESS" "$RAW_LAUNCH" "$CONFIG") || exit 1
   DENIED_MCP_SERVERS=$(fm_worker_denied_mcp_servers_check "$HARNESS" "$RAW_LAUNCH" "$BACKEND") || exit 1
   if [ "$CONTENT" = 1 ]; then
     CONTENT_MCP_CONFIG=$(fm_content_mcp_check "$HARNESS" "$RAW_LAUNCH" "$BACKEND" "$EXCLUDE_TOOLS" "$DENIED_MCP_SERVERS") || exit 1
   elif [ "$FULL_KIT" = 0 ]; then
-    WORKER_KIT=$(fm_worker_kit_check "$HARNESS" "$RAW_LAUNCH" "$BACKEND" "$(basename -- "$PROJ")") || exit 1
+    WORKER_KIT=$(fm_worker_kit_check "$HARNESS" "$RAW_LAUNCH" "$BACKEND" "$(basename -- "$PROJ")" "$TASK_DOMAIN") || exit 1
   fi
 fi
 
@@ -8574,6 +8599,8 @@ preserve_relaunch_meta() {
   [ "$CONTENT" = 0 ] || echo "content=on"
   # --full-kit, only when set; bin/fm-spawn.sh --relaunch reads it back.
   [ "$FULL_KIT" = 0 ] || echo "full_kit=on"
+  # The task's domain, only when its row names one; --relaunch reads it back.
+  [ -z "$TASK_DOMAIN" ] || echo "domain=$TASK_DOMAIN"
   echo "fast=$FAST"
   [ -z "$DISPATCH_OVERRIDE" ] || printf 'dispatch_override=%s\n' "$DISPATCH_OVERRIDE"
   if [ -n "$PLACEMENT_FALLBACK_REASON" ]; then

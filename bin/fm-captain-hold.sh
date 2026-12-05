@@ -3502,11 +3502,17 @@ command_carried() {  # <task-id> --by <follow-up-task-id>
   fi
   stamp=${FM_CAPTAIN_HOLD_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
   tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-carried.XXXXXX") || fail "could not stage task $id's body"
-  if ! printf '%s\n\nCarried out by %s on %s.\n' "$body" "$by" "${stamp%%T*}" > "$tmp" \
-    || ! tasks_axi update "$id" --body-file "$tmp" >/dev/null; then
-    rm -f -- "$tmp"
-    fail "could not record on task $id that $by carried it out"
-  fi
+  # A retry after a failed close finds the line already written.
+  case "$body" in
+    *"Carried out by $by on "*) ;;
+    *)
+      if ! printf '%s\n\nCarried out by %s on %s.\n' "$body" "$by" "${stamp%%T*}" > "$tmp" \
+        || ! tasks_axi update "$id" --body-file "$tmp" >/dev/null; then
+        rm -f -- "$tmp"
+        fail "could not record on task $id that $by carried it out"
+      fi
+      ;;
+  esac
   rm -f -- "$tmp"
   close_answered "$id" 0 || fail "could not close released captain call $id"
   printf 'closed: %s\n' "$id"

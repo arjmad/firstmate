@@ -2138,6 +2138,7 @@ A raw launch command and the T3 Code backend refuse whenever the file names a to
 The fleet configuration renders `~/.config/fleet/claude/worker-kits/`, which holds a Claude settings fragment per project that narrows what a Claude ship or scout loads: `<project>.json` for that project's workers and `default.json` for every other project.
 `FM_WORKER_KITS_DIR` points it at another directory, as the test suite does.
 The project's name is the last component of its directory path, and a name outside letters, digits, `_` and `-` takes `default.json`.
+A task whose backlog row names a domain on a `domain=<domain>` body line (`bin/fm-tasks-axi.sh add --domain`, or a fleet-handoff row's envelope) loads `<domain>.json` first when that file exists, so a business task run from a fleet repository gets the business kit; the spawn record keeps the domain for a relaunch.
 A kit is one JSON object with only these keys:
 
 ```json
