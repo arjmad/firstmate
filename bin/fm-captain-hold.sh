@@ -3514,6 +3514,8 @@ command_carried() {  # <task-id> --by <follow-up-task-id>
       ;;
   esac
   rm -f -- "$tmp"
+  # An `Asked:` line the call carries settles with this as its outcome.
+  DECISION_TEXT="Carried out by $by."
   close_answered "$id" 0 || fail "could not close released captain call $id"
   printf 'closed: %s\n' "$id"
 }
