@@ -1,0 +1,11 @@
+2026-12-04: Arjun ruled, in his own Claude Code session, that first-class operators (the helm, a secondmate, Cade, Nova, his own Claude Code sessions, and T3 Code threads) keep the full kit while workers get a clean, task-scoped kit.
+Decision: every Claude ship and scout spawn and relaunch reads the fleet-rendered `~/.config/fleet/claude/worker-kits/<project>.json`, else `default.json`, which `FM_WORKER_KITS_DIR` can override, and adds its `allowedMcpServers` and `skillOverrides` keys to the worker's inline `--settings`, beside `deniedMcpServers`.
+A missing kits directory leaves the worker's kit unchanged, so the fleet and firstmate halves can land in either order.
+A malformed, unreadable, or absent kit inside a present directory warns and falls back to `"allowedMcpServers":[]` with `--strict-mcp-config --no-chrome`, which denies the worker every MCP server, rather than refusing the spawn, matching the worker-denied MCP list's fallback.
+A `--content` worker and a new `--full-kit` switch skip the kit; `--full-kit` is recorded as `full_kit=on`, which a relaunch keeps.
+No upstream proposal: the kits are this fleet's account layout.
+
+| What | Files or functions | Upstream code touched | Status | Last checked sync |
+| --- | --- | --- | --- | --- |
+| A Claude ship or scout adds its project's fleet-rendered worker kit to its inline `--settings`, unless `--content` or `--full-kit` | `bin/fm-exclude-tools-lib.sh` (header, `fm_worker_kit_file`, `fm_worker_kit_check`), `bin/fm-spawn.sh` (header, `--full-kit` parsing and refusals, batch `shared_args`, relaunch restore, kit check, `launch_template` claude comment, inline `claude_settings`, task record, Orca recovery record, `preserve_relaunch_meta`, spawned line), `bin/fm-control.sh` (header, relaunch precheck) | same files | carried | 01ad11c8 |
+| A Claude ship or scout adds its project's fleet-rendered worker kit to its inline `--settings`, unless `--content` or `--full-kit` | `tests/fm-spawn-dispatch-profile.test.sh`, `tests/fm-control-relaunch.test.sh`, `tests/lib.sh`, `tests/herdr-test-safety.sh`, `docs/configuration.md` (Worker kits), `docs/agent-control.md`, `docs/scripts.md`, `.agents/skills/harness-adapters/references/harness/claude.md`, `.agents/skills/harness-adapters/references/common/dispatch.md` | same files | carried | 01ad11c8 |

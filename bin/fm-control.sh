@@ -112,6 +112,8 @@
 #              such as one on another harness, refuses here the same way;
 #              --no-content drops content=on for the replacement and skips
 #              that check, the one way to recover such a task otherwise.
+#              A worker kit refuses the same way, unless the task recorded
+#              content=on or full_kit=on (bin/fm-spawn.sh --full-kit).
 #              --no-docs is accepted and ignored, with a notice, since the
 #              2026-11-30 --docs retirement (bin/fm-spawn.sh header).
 #              Refused on t3code before anything is stopped: a T3 thread
@@ -1222,6 +1224,13 @@ resolve_relaunch_profile() {
       content_hidden=$(fm_exclude_tools_check "$TARGET_HARNESS" 0 "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" 2>/dev/null) || return 1
       content_denied=$(fm_worker_denied_mcp_servers_check "$TARGET_HARNESS" 0 "$BACKEND" 2>/dev/null) || return 1
       fm_content_mcp_check "$TARGET_HARNESS" 0 "$BACKEND" "$content_hidden" "$content_denied" >/dev/null || return 1
+    elif [ "$(fm_meta_get "$META" full_kit)" != on ]; then
+      # The worker kit, which the spawn re-reads; quiet on success like the
+      # deny list, since the spawn prints any fallback warning once.
+      local kit_project
+      kit_project=$(basename -- "$(fm_meta_get "$META" project)")
+      fm_worker_kit_check "$TARGET_HARNESS" 0 "$BACKEND" "$kit_project" >/dev/null 2>&1 \
+        || { fm_worker_kit_check "$TARGET_HARNESS" 0 "$BACKEND" "$kit_project" >/dev/null; return 1; }
     fi
   fi
 }

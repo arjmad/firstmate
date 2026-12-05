@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
-# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--closes <issue>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--advisor <model>] [--fast <on|off>] [--content] [--dispatch-override <reason>] [--placement-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait] [--also <repo>]...
-#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--advisor <model>] [--fast <on|off>] [--content] [--dispatch-override <reason>] [--placement-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
+# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--closes <issue>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--advisor <model>] [--fast <on|off>] [--content] [--full-kit] [--dispatch-override <reason>] [--placement-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait] [--also <repo>]...
+#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--advisor <model>] [--fast <on|off>] [--content] [--full-kit] [--dispatch-override <reason>] [--placement-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--fast <on|off>] [--backend <name>] --secondmate
 #   A fresh ship or scout <project-dir> must resolve, physically, to a clone
 #   directly under this home's projects/ whose git common dir is its own .git;
@@ -175,6 +175,10 @@
 #   would hide a content server or its sign-in tools. --no-content, valid only
 #   beside --relaunch (bin/fm-control.sh relaunch --no-content), drops content=on
 #   so a task that check would refuse can still get a replacement.
+#   --full-kit marks a ship or scout that keeps the whole Claude kit: it skips
+#   the worker kit (Worker kits below), as --content does. The task record
+#   carries full_kit=on and a relaunch reads it back, so --full-kit is refused
+#   beside --relaunch and on a secondmate.
 #   --docs and --no-docs are accepted and ignored, with a notice, since
 #   2026-11-30 (docs/fork-decisions.md): every Claude session's gws-* servers
 #   carry Google Docs, Sheets, and Contacts, so no launch loads a docs MCP
@@ -647,6 +651,14 @@
 #   --strict-mcp-config --no-chrome when the list is missing or invalid,
 #   which denies every MCP server, Claude in Chrome's included, even where
 #   another settings scope allows some.
+# Worker kits:
+#   docs/configuration.md "Worker kits" owns the fleet-rendered kits. Resolve
+#   the kit with bin/fm-exclude-tools-lib.sh's fm_worker_kit_check before
+#   provisioning; a Claude ship or scout without --content or --full-kit then
+#   carries the kit's "allowedMcpServers" and "skillOverrides" keys in its
+#   inline __CLAUDESETTINGS__ JSON, beside "deniedMcpServers", and an empty
+#   kit allowlist also gets --strict-mcp-config --no-chrome. A relaunch
+#   re-reads the kit.
 # Worker account pin (config/claude-account, config/pi-account):
 #   Opt-in. docs/configuration.md's "Worker account pin" section owns unpinned
 #   account selection. A present file pins every supported launch of
@@ -1168,6 +1180,7 @@ ADVISOR=
 ADVISOR_SET=0
 CONTENT=0
 NO_CONTENT=0
+FULL_KIT=0
 DISPATCH_OVERRIDE=
 PLACEMENT_OVERRIDE=
 PLACEMENT_OVERRIDE_SET=0
@@ -1300,6 +1313,7 @@ for a in "$@"; do
   --relaunch) RELAUNCH=1 ;;
   --content) CONTENT=1 ;;
   --no-content) NO_CONTENT=1 ;;
+  --full-kit) FULL_KIT=1 ;;
   --docs | --no-docs) echo "notice: $a is retired and ignored; every Claude session's gws-* servers carry Google Docs, Sheets, and Contacts (2026-11-30)" >&2 ;;
   --herdr-resume-lock-wait) HERDR_RESUME_LOCK_WAIT=1 ;;
   --harness) want_value=harness ;;
@@ -1426,6 +1440,14 @@ if [ "$CONTENT" = 1 ] && [ "$KIND" = secondmate ]; then
 fi
 if [ "$CONTENT" = 1 ] && [ "$RELAUNCH" -eq 1 ]; then
   echo "error: --content is not a relaunch axis; a relaunch keeps the content=on the task's record carries" >&2
+  exit 1
+fi
+if [ "$FULL_KIT" = 1 ] && [ "$KIND" = secondmate ]; then
+  echo 'error: --full-kit is for ship and scout launches; a secondmate never gets a worker kit' >&2
+  exit 1
+fi
+if [ "$FULL_KIT" = 1 ] && [ "$RELAUNCH" -eq 1 ]; then
+  echo "error: --full-kit is not a relaunch axis; a relaunch keeps the full_kit=on the task's record carries" >&2
   exit 1
 fi
 if [ "$NO_CONTENT" = 1 ] && [ "$RELAUNCH" -eq 0 ]; then
@@ -2217,6 +2239,7 @@ spawn_abort_cleanup() {
             echo "effort=${EFFORT:-default}"
             [ -z "$ADVISOR" ] || echo "advisor=$ADVISOR"
             [ "$CONTENT" = 0 ] || echo "content=on"
+            [ "$FULL_KIT" = 0 ] || echo "full_kit=on"
             echo "fast=$FAST"
             echo "backend=orca"
             echo "orca_worktree_id=$ORCA_WORKTREE_ID"
@@ -2734,6 +2757,7 @@ if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in *
   # from the dispatch config.
   [ "$ADVISOR_SET" -eq 0 ] || shared_args+=(--advisor "${ADVISOR:-default}")
   [ "$CONTENT" = 0 ] || shared_args+=(--content)
+  [ "$FULL_KIT" = 0 ] || shared_args+=(--full-kit)
   [ -z "$DISPATCH_OVERRIDE" ] || shared_args+=(--dispatch-override "$DISPATCH_OVERRIDE")
   [ "$PLACEMENT_OVERRIDE_SET" -eq 0 ] || shared_args+=(--placement-override "$PLACEMENT_OVERRIDE")
   [ "$HERMES_PROFILE_SET" -eq 0 ] || shared_args+=(--hermes-profile "$HERMES_PROFILE")
@@ -3240,6 +3264,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
   MODE=$(fm_meta_get "$RELAUNCH_META" mode)
   YOLO=$(fm_meta_get "$RELAUNCH_META" yolo)
   [ "$NO_CONTENT" = 1 ] || [ "$(fm_meta_get "$RELAUNCH_META" content)" != on ] || CONTENT=1
+  [ "$(fm_meta_get "$RELAUNCH_META" full_kit)" != on ] || FULL_KIT=1
   UPSTREAM_CONSENT=$(fm_meta_get "$RELAUNCH_META" upstream_consent)
   CLOSES=$(fm_meta_get "$RELAUNCH_META" closes)
   if [ "$KIND" = ship ]; then
@@ -3602,7 +3627,8 @@ launch_template() {
   # start for that session alone ("MCP server blocked by enterprise policy",
   # 2.1.319), or "allowedMcpServers":[] with --strict-mcp-config --no-chrome,
   # which a merged project allowlist cannot reopen, when that list is missing
-  # or invalid
+  # or invalid, plus the worker kit's allowedMcpServers and skillOverrides
+  # (header "Worker kits")
   # (docs/fork-decisions/2026-11-11-worker-denied-mcp-servers.md,
   # docs/fork-decisions/2026-11-19-worker-denied-mcp-servers-fleet-list.md).
   # Claude Code's --settings flag takes one value, a file path or an inline
@@ -4142,11 +4168,18 @@ DENIED_MCP_SERVERS=
 # --content (header above) refuses here too, after the denials it must not
 # collide with are known.
 CONTENT_MCP_CONFIG=
+# The worker kit (header above) likewise refuses before provisioning when a
+# Claude ship or scout cannot carry it; --content and --full-kit skip it. The
+# project directory's last path component names the kit; it matches
+# PROJ_ABS's, which is resolved only later.
+WORKER_KIT=
 if [ "$KIND" != secondmate ]; then
   EXCLUDE_TOOLS=$(fm_exclude_tools_check "$HARNESS" "$RAW_LAUNCH" "$CONFIG") || exit 1
   DENIED_MCP_SERVERS=$(fm_worker_denied_mcp_servers_check "$HARNESS" "$RAW_LAUNCH" "$BACKEND") || exit 1
   if [ "$CONTENT" = 1 ]; then
     CONTENT_MCP_CONFIG=$(fm_content_mcp_check "$HARNESS" "$RAW_LAUNCH" "$BACKEND" "$EXCLUDE_TOOLS" "$DENIED_MCP_SERVERS") || exit 1
+  elif [ "$FULL_KIT" = 0 ]; then
+    WORKER_KIT=$(fm_worker_kit_check "$HARNESS" "$RAW_LAUNCH" "$BACKEND" "$(basename -- "$PROJ")") || exit 1
   fi
 fi
 
@@ -8481,7 +8514,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 # --docs retirement loses its docs=on at relaunch, and compact_window stays
 # there so a record from the retired crew compaction window loses it too.
 preserve_relaunch_meta() {
-  fm_pr_meta_rewrite "$RELAUNCH_META" "window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort advisor content docs fast opencode_version account account_provider omp_profile compact_window busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential"
+  fm_pr_meta_rewrite "$RELAUNCH_META" "window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort advisor content full_kit docs fast opencode_version account account_provider omp_profile compact_window busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential"
 }
 {
   echo "window=$META_WINDOW"
@@ -8514,6 +8547,8 @@ preserve_relaunch_meta() {
   [ -z "$ADVISOR" ] || echo "advisor=$ADVISOR"
   # --content, only when set; bin/fm-spawn.sh --relaunch reads it back.
   [ "$CONTENT" = 0 ] || echo "content=on"
+  # --full-kit, only when set; bin/fm-spawn.sh --relaunch reads it back.
+  [ "$FULL_KIT" = 0 ] || echo "full_kit=on"
   echo "fast=$FAST"
   [ -z "$DISPATCH_OVERRIDE" ] || printf 'dispatch_override=%s\n' "$DISPATCH_OVERRIDE"
   if [ -n "$PLACEMENT_FALLBACK_REASON" ]; then
@@ -8765,6 +8800,19 @@ case "$LAUNCH" in
         claude_denied_mcp="${claude_denied_mcp:+$claude_denied_mcp,}{\"serverName\":\"$claude_denied_name\"}"
       done
       claude_denied_mcp=",\"deniedMcpServers\":[$claude_denied_mcp]"
+    fi
+    # The worker kit adds its allowedMcpServers and skillOverrides keys, whose
+    # names fm_worker_kit_check validated to letters, digits, _, -, and for a
+    # skill : and ., so they need no shell quoting. A deny-every-server fallback above keeps its
+    # empty allowlist, and an empty kit allowlist, the malformed-kit fallback
+    # included, takes the same --strict-mcp-config --no-chrome a merged project
+    # allowlist cannot reopen.
+    if [ -n "$WORKER_KIT" ]; then
+      [ "$DENIED_MCP_SERVERS" != '*' ] || WORKER_KIT=$(printf '%s' "$WORKER_KIT" | jq -c 'del(.allowedMcpServers)') || exit 1
+      if printf '%s' "$WORKER_KIT" | jq -e '.allowedMcpServers == []' >/dev/null; then
+        claude_strict_mcp=' --strict-mcp-config --no-chrome'
+      fi
+      claude_denied_mcp="$claude_denied_mcp$(printf '%s' "$WORKER_KIT" | jq -j 'to_entries[] | ",\(.key | tojson):\(.value | tojson)"')" || exit 1
     fi
     # A ship or scout on firstmate's own repository leaves the worktree's root
     # AGENTS.md (the supervisor contract) and CLAUDE.md out of Claude's
@@ -9632,6 +9680,7 @@ SPAWN_ACCOUNT=
 [ -z "$OMP_PROFILE_PIN" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT omp_profile=$OMP_PROFILE_PIN"
 [ -z "$ADVISOR" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT advisor=$ADVISOR"
 [ "$CONTENT" = 0 ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT content=on"
+[ "$FULL_KIT" = 0 ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT full_kit=on"
 # Opt-in fleet activity ledger (docs/fleet-ledger.md); off costs one file test.
 [ ! -e "$CONFIG/fleet-ledger" ] || [ "$RELAUNCH" -eq 1 ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" dispatched "$ID" "$KIND" "${PROJ_ABS##*/}" "$HARNESS" "$MODEL" || true
 # Opt-in Herdr project groups (docs/herdr-backend.md "Project groups") tag the

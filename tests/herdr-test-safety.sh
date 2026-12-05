@@ -18,6 +18,10 @@ export FM_GATE_REFUSE_BYPASS=1
 FM_WORKER_DENIED_MCP_SERVERS_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fixtures/worker-denied-mcp-servers-none"
 FM_WORKER_DENIED_MCP_TOOLS_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fixtures/worker-denied-mcp-tools-none"
 export FM_WORKER_DENIED_MCP_SERVERS_FILE FM_WORKER_DENIED_MCP_TOOLS_FILE
+# Likewise point the worker kits at tests/lib.sh's absent directory, so a raw
+# launch is not refused on a host that renders the kits.
+FM_WORKER_KITS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fixtures/worker-kits-none"
+export FM_WORKER_KITS_DIR
 
 HERDR_TEST_SAFETY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=/dev/null
