@@ -63,7 +63,9 @@
 #
 # Only a line that opens with `Covers:` counts, and it holds row ids alone.
 # bin/fm-teardown.sh reads it when it closes the ship's row and prints one
-# `covers:` line per named row still open; it never closes one itself. In a
+# `covers:` line per named row still open; the one row it closes itself is a
+# released captain call the ship carried out (bin/fm-captain-hold.sh carried
+# owns which qualify). In a
 # secondmate home bin/fm-merge-outcome-lib.sh also reads it
 # (fm_backlog_row_covers), so the ship's merged line names the rows it carried
 # and the main home can close the forwarding rows it left for them.

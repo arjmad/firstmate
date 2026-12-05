@@ -4573,9 +4573,13 @@ teardown_covers_read() {
   body=$(fm_backlog_owner_shown_body "$row") || return 1
   TEARDOWN_COVERS=$(fm_backlog_row_covers_of_body "$body" | grep -vxF -- "$ID" || true)
 }
-# One `covers:` line per row read above that is still open; none is closed
-# here, since the ship-landing skill closes it with this task's evidence or
-# rewrites it to the step it still holds. A row already done or gone is silent.
+# One `covers:` line per row read above that is still open, which the
+# ship-landing skill closes with this task's evidence or rewrites to the step
+# it still holds. The one exception is a released captain call this task
+# carried out: bin/fm-captain-hold.sh carried closes it (that command owns
+# which calls qualify) and teardown prints a `covered-closed:` line instead
+# (fork patch, docs/fork-decisions/2026-12-05-released-call-closes-with-its-follow-up.md).
+# A row already done or gone is silent.
 # It runs at the end of the run, and also when the close itself fails, because
 # the work has landed and the close replay at the next session start cannot
 # name them.
@@ -4585,8 +4589,13 @@ teardown_covers_report() {
   while IFS= read -r covered; do
     [ -n "$covered" ] || continue
     if fm_backlog_row_probe "$DATA" "$covered"; then
-      [ "${FM_BACKLOG_ROW_STATE%% *}" = "done" ] \
-        || echo "covers: $covered is still open; $ID carried it, so close it with $ID's evidence or rewrite it to the step it still holds (ship-landing skill)"
+      [ "${FM_BACKLOG_ROW_STATE%% *}" != "done" ] || continue
+      if FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+        "$SCRIPT_DIR/fm-captain-hold.sh" carried "$covered" --by "$ID" >/dev/null 2>&1; then
+        echo "covered-closed: $covered was a released captain call $ID carried out, so it is closed"
+      else
+        echo "covers: $covered is still open; $ID carried it, so close it with $ID's evidence or rewrite it to the step it still holds (ship-landing skill)"
+      fi
     elif [ "$FM_BACKLOG_ROW_RESULT" != not_found ]; then
       echo "covers: $covered could not be read ($FM_BACKLOG_ROW_ERROR); $ID carried it, so check whether it is still open"
     fi

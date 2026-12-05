@@ -41,6 +41,7 @@
 #   fm-captain-hold.sh inventory-open <origin-id>
 #   fm-captain-hold.sh verify <origin-id>
 #   fm-captain-hold.sh open <task-id> [--identity] [--distinguish-absent]
+#   fm-captain-hold.sh carried <task-id> --by <follow-up-task-id>
 #   fm-captain-hold.sh diverged
 #   fm-captain-hold.sh reconcile list
 #   fm-captain-hold.sh reconcile close <task-id> --evidence-file <path>
@@ -142,6 +143,18 @@
 # recorded choices: it re-holds through `hold`, which refuses when the row was
 # answered, released or re-held since it read it.
 # `defer` keeps a call's choices through the re-hold.
+#
+# `carried` closes a released captain call whose work a follow-up task carried
+# out and landed (deep audit 5 a7-52, fork patch
+# docs/fork-decisions/2026-12-05-released-call-closes-with-its-follow-up.md):
+# bin/fm-teardown.sh runs it for each row the landed task's `Covers:` line
+# names. Under the task's control lock it closes the row only when it is still
+# queued, of kind captain, holds nothing, its newest resolution record's mode is
+# `released`, its owner is `fleet`, and it is not the follow-up's own row; it
+# first adds a dated `Carried out by <follow-up-task-id> on <date>.` line, then
+# closes it as an answered call closes. Prints `closed: <task-id>` and exits 0,
+# or `left: <task-id> (<why>)` and exits 1 for a row that does not qualify (a
+# row given back to arjun keeps his step), and exits 2 on an error.
 #
 # `answer` records the captain's exact words and resolves the call in the same
 # act. It requires a non-empty captain decision file of at most 8192 bytes.
@@ -3455,6 +3468,50 @@ command_open() {  # <task-id> [--identity] [--distinguish-absent]
   exit 2
 }
 
+command_carried() {  # <task-id> --by <follow-up-task-id>
+  local id=${1:-} by='' show state kind body mode owner why='' tmp stamp
+  [ "$#" -ge 1 ] || { usage >&2; exit 2; }
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --by) shift; by=${1:-} ;;
+      *) usage >&2; exit 2 ;;
+    esac
+    shift
+  done
+  validate_slug task-id "$id"
+  validate_slug follow-up "$by"
+  acquire_task_control_lock "$id"
+  require_tasks_axi
+  task_show_or_fail "$id" "task $id is absent from this home's configured backlog (data directory $DATA)"
+  state=$(show_field "$show" state)
+  kind=$(show_field_value "$show" kind)
+  body=$(show_field_value "$show" body)
+  mode=$(recorded_resolution_mode "$body" || true)
+  owner=$(fm_backlog_owner_of_body "$body")
+  if [ "$id" = "$by" ]; then why="it is the follow-up's own row"
+  elif [ "$state" != queued ]; then why="it is $state, not queued"
+  elif [ "$kind" != captain ]; then why="it is not a captain call"
+  elif [ "$(show_field_value "$show" held)" = yes ] || [ -n "$(show_field_value "$show" hold_kind)" ]; then why="it is still held"
+  elif [ "$mode" != released ]; then why="its newest resolution is not a release"
+  elif [ "$owner" != fleet ]; then why="its owner is ${owner:-unrecorded}, not fleet"
+  fi
+  if [ -n "$why" ]; then
+    printf 'left: %s (%s)\n' "$id" "$why"
+    return 1
+  fi
+  stamp=${FM_CAPTAIN_HOLD_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
+  tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-carried.XXXXXX") || fail "could not stage task $id's body"
+  if ! printf '%s\n\nCarried out by %s on %s.\n' "$body" "$by" "${stamp%%T*}" > "$tmp" \
+    || ! tasks_axi update "$id" --body-file "$tmp" >/dev/null; then
+    rm -f -- "$tmp"
+    fail "could not record on task $id that $by carried it out"
+  fi
+  rm -f -- "$tmp"
+  close_answered "$id" 0 || fail "could not close released captain call $id"
+  printf 'closed: %s\n' "$id"
+}
+
 case "${1:-}" in
   hold) shift; command_hold "$@" ;;
   choices) shift; command_choices "$@" ;;
@@ -3472,6 +3529,7 @@ case "${1:-}" in
   inventory-open) shift; command_inventory_open "$@" ;;
   verify) shift; command_verify "$@" ;;
   open) shift; command_open "$@" ;;
+  carried) shift; command_carried "$@" ;;
   diverged) shift; command_diverged "$@" ;;
   reconcile) shift; command_reconcile "$@" ;;
   pr-policy) shift; command_pr_policy "$@" ;;

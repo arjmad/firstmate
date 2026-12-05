@@ -1032,6 +1032,48 @@ test_teardown_names_open_rows_its_row_covers() {
   pass "teardown names each open row its closed row covers, and closes none of them"
 }
 
+# A released captain call is the work its follow-up carried out, so landing
+# that follow-up closes it (deep audit 5 a7-52); a call handed back to the
+# captain, or still held, stays open and is named as before.
+test_teardown_closes_a_released_call_its_row_covers() {
+  local case_dir out backlog case_env show
+  case_dir=$(make_case covers-released)
+  backlog="$case_dir/data/backlog.md"
+  write_meta "$case_dir" no-mistakes ship
+  printf '%s\n' 'pr=https://github.com/example/repo/pull/7' >> "$case_dir/state/task-x1.meta"
+  printf '%s\n' '# Backlog' '' '## In flight' '' '## Queued' '' '## Done' > "$backlog"
+  case_env=(env FM_HOME="$case_dir" FM_STATE_OVERRIDE="$case_dir/state" FM_DATA_OVERRIDE="$case_dir/data"
+    FM_CONFIG_OVERRIDE="$case_dir/config" PATH="$case_dir/fakebin:$PATH")
+  printf 'Fleet restores it over SSH.\n' > "$case_dir/answer.txt"
+  for call in call-released call-his call-held; do
+    "${case_env[@]}" "$ROOT/bin/fm-captain-hold.sh" hold "$call" --title "Restore the app" \
+      --reason "restore the app's sign-in" --repo sample >/dev/null \
+      || fail "covers-released: could not hold $call"
+  done
+  for call in call-released call-his; do
+    "${case_env[@]}" "$ROOT/bin/fm-captain-hold.sh" answer "$call" --decision-file "$case_dir/answer.txt" --release >/dev/null \
+      || fail "covers-released: could not release $call"
+  done
+  FM_DATA_OVERRIDE="$case_dir/data" FM_HOME="$case_dir" "$ROOT/bin/fm-tasks-axi.sh" owner call-his arjun >/dev/null \
+    || fail "covers-released: could not hand call-his back to the captain"
+  tasks-axi add task-x1 "teardown fixture task" --kind ship --start --file "$backlog" \
+    --body 'Covers: call-released, call-his, call-held' >/dev/null
+
+  out=$(run_teardown "$case_dir") || fail "covers-released: teardown failed: $out"
+  printf '%s\n' "$out" | grep -qxF "covered-closed: call-released was a released captain call task-x1 carried out, so it is closed" \
+    || fail "covers-released: the released call was not reported closed: $out"
+  show=$(tasks-axi show call-released --full --file "$backlog")
+  assert_contains "$show" "state: done" "covers-released: the released call is still open"
+  assert_contains "$show" "Carried out by task-x1 on " "covers-released: the close does not name the follow-up"
+  for call in call-his call-held; do
+    [ "$(tasks-axi show "$call" --file "$backlog" | sed -n 's/^  state: *//p')" = queued ] \
+      || fail "covers-released: teardown closed $call"
+    printf '%s\n' "$out" | grep -q "^covers: $call is still open" \
+      || fail "covers-released: $call was not named for landing: $out"
+  done
+  pass "teardown closes a released captain call its landed row covers, and names a call he still owns or holds"
+}
+
 # The work has landed even when the close itself fails, and the close replay at
 # the next session start cannot name the covered rows, so the failing run does.
 test_teardown_names_covered_rows_when_its_close_fails() {
@@ -8643,6 +8685,7 @@ test_branch_teardown_keeps_its_own_lane_freed_wake
 test_branch_teardown_without_a_free_lane_stays_silent
 test_branch_teardown_wakes_main_through_a_headroom_constraint
 test_teardown_names_open_rows_its_row_covers
+test_teardown_closes_a_released_call_its_row_covers
 test_teardown_names_covered_rows_when_its_close_fails
 test_teardown_force_names_no_covered_row
 test_teardown_force_close_writes_no_handoff_reply
