@@ -8802,8 +8802,8 @@ case "$LAUNCH" in
       claude_denied_mcp=",\"deniedMcpServers\":[$claude_denied_mcp]"
     fi
     # The worker kit adds its allowedMcpServers and skillOverrides keys, whose
-    # names fm_worker_kit_check validated to letters, digits, _ and -, so they
-    # need no shell quoting. A deny-every-server fallback above keeps its
+    # names fm_worker_kit_check validated to letters, digits, _, -, and for a
+    # skill : and ., so they need no shell quoting. A deny-every-server fallback above keeps its
     # empty allowlist, and an empty kit allowlist, the malformed-kit fallback
     # included, takes the same --strict-mcp-config --no-chrome a merged project
     # allowlist cannot reopen.

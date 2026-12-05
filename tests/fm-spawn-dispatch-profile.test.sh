@@ -3197,7 +3197,7 @@ write_worker_kit() {  # <name> <json> ; writes $CASE_DIR/fleet/worker-kits/<name
 
 test_claude_task_workers_load_their_worker_kit() {
   local kind rec id sm out status settings launch kits
-  local project_kit='{"allowedMcpServers":[{"serverName":"exa"},{"serverName":"gws-kempf"}],"skillOverrides":{"atlas":"off","media-use":"name-only"}}'
+  local project_kit='{"allowedMcpServers":[{"serverName":"exa"},{"serverName":"gws-kempf"}],"skillOverrides":{"atlas":"off","media-use":"name-only","my-plugin:review":"off"}}'
   local default_kit='{"allowedMcpServers":[{"serverName":"gbrain"}],"skillOverrides":{"hyperframes":"user-invocable-only"}}'
   for kind in ship scout scout-default secondmate codex; do
     id="claude-kit-$kind-z45"

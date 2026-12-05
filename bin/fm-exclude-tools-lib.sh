@@ -230,8 +230,8 @@ fm_worker_kit_file() {
 # to its inline --settings. Prints nothing when no kit applies. A kit must be
 # one JSON object whose keys are only allowedMcpServers (required: a list of
 # {"serverName": <letters, digits, _ and ->}) and skillOverrides (optional:
-# a skill name of the same characters to "off", "user-invocable-only" or
-# "name-only"); one that is missing, unreadable, or of any other shape prints
+# a skill name of those characters, : and . to "off", "user-invocable-only"
+# or "name-only"); one that is missing, unreadable, or of any other shape prints
 # {"allowedMcpServers":[]} with a warning naming the file, so the worker is
 # denied every MCP server. Refuses any raw command and backend=t3code when a
 # kit applies, as the deny list does, since neither can carry it. The caller
@@ -250,14 +250,14 @@ fm_worker_kit_check() {
     return 1
   fi
   if [ -f "$file" ] && [ -r "$file" ] && kit=$(jq -cs '
-      def name: type == "string" and test("\\A[A-Za-z0-9_-]+\\z");
+      def name($more): type == "string" and test("\\A[A-Za-z0-9_" + $more + "-]+\\z");
       if length == 1 and (.[0] | type == "object") then .[0] else error("not one object") end
       | if (keys - ["allowedMcpServers", "skillOverrides"]) == []
           and (.allowedMcpServers | type == "array"
-            and all(.[]; type == "object" and keys == ["serverName"] and (.serverName | name)))
+            and all(.[]; type == "object" and keys == ["serverName"] and (.serverName | name(""))))
           and ((has("skillOverrides") | not)
             or (.skillOverrides | type == "object"
-              and all(to_entries[]; (.key | name)
+              and all(to_entries[]; (.key | name(":."))
                 and (.value | IN("off", "user-invocable-only", "name-only")))))
         then {allowedMcpServers} + (if has("skillOverrides") then {skillOverrides} else {} end)
         else error("malformed") end' "$file" 2>/dev/null) && [ -n "$kit" ]; then

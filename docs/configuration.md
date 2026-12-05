@@ -2148,7 +2148,7 @@ A kit is one JSON object with only these keys:
 ```
 
 `allowedMcpServers` is required and lists the MCP servers the worker may load, each name using only letters, digits, `_` and `-`.
-`skillOverrides` is optional and maps a skill name of the same characters to `off`, `user-invocable-only`, or `name-only`; Claude Code merges it with the user settings' own `skillOverrides` one key at a time.
+`skillOverrides` is optional and maps a skill name of the same characters, `:` and `.`, such as `my-plugin:review`, to `off`, `user-invocable-only`, or `name-only`; Claude Code merges it with the user settings' own `skillOverrides` one key at a time.
 Each Claude ship and scout spawn and relaunch adds the kit's two keys to its inline `--settings` JSON, beside `deniedMcpServers`, which still applies on top.
 The helm, the captain's own sessions, a secondmate's own agent, and other runtimes never get a kit.
 
