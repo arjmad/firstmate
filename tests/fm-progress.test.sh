@@ -263,6 +263,14 @@ test_secondmate_children_come_from_its_cached_or_local_summary() {
     "mates: a local mate reads its own home summary"
   assert_equals 'false' "$(jq -r '.workers[] | select(.id == "ship") | has("children")' <<< "$out")" \
     "mates: an ordinary worker carries no children field"
+  # A summary under the byte cap but past one argument's limit still reads,
+  # since only the fields the children use are passed on.
+  jq -c --arg pad "$(head -c 140000 /dev/zero | tr '\0' x)" '.notes = $pad' \
+    "$home/state/secondmate-summary-cache/$key.json" > "$home/big.json" \
+    && mv "$home/big.json" "$home/state/secondmate-summary-cache/$key.json"
+  out=$(run_json "$home") || fail "mates: reader failed on a large summary"
+  assert_equals 'kid-a|kid-b' "$(jq -r '[.workers[] | select(.id == "far") | .children[].id] | join("|")' <<< "$out")" \
+    "mates: a 140 KB summary lost its children"
   # A torn or foreign summary reads as unknown children, never another home's.
   printf '{"schema":' > "$home/state/secondmate-summary-cache/$key.json"
   summary "$mate-local/state/home-summary.json" /elsewhere "$now" '[{"id":"stranger"}]'

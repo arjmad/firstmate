@@ -3493,7 +3493,7 @@ command_carried() {  # <task-id> --by <follow-up-task-id>
   elif [ "$state" != queued ]; then why="it is $state, not queued"
   elif [ "$kind" != captain ]; then why="it is not a captain call"
   elif [ "$(show_field_value "$show" held)" = yes ] || [ -n "$(show_field_value "$show" hold_kind)" ]; then why="it is still held"
-  elif [ "$mode" != released ]; then why="its newest resolution is not a release"
+  elif ! body_has_resolution_record "$body" || [ "$mode" != released ]; then why="its newest resolution is not a release"
   elif [ "$owner" != fleet ]; then why="its owner is ${owner:-unrecorded}, not fleet"
   fi
   if [ -n "$why" ]; then

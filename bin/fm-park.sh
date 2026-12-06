@@ -809,6 +809,7 @@ cmd_land() {
     *)
       why=$(printf '%s\n' "$out" | grep -m1 -E 'REFUSED|^error|refus' || printf '%s\n' "$out" | tail -1)
       printf 'cleanup-refused %s: PR %s merged; automatic cleanup refused: %s\n' "$id" "$pr" "$why"
+      printf '%s\n' "$out" | grep -E '^covered-closed: ' || true
       return 1
       ;;
   esac

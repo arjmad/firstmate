@@ -8564,7 +8564,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 # --docs retirement loses its docs=on at relaunch, and compact_window stays
 # there so a record from the retired crew compaction window loses it too.
 preserve_relaunch_meta() {
-  fm_pr_meta_rewrite "$RELAUNCH_META" "window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort advisor content full_kit docs fast opencode_version account account_provider omp_profile compact_window busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential"
+  fm_pr_meta_rewrite "$RELAUNCH_META" "window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort advisor content full_kit domain docs fast opencode_version account account_provider omp_profile compact_window busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential"
 }
 {
   echo "window=$META_WINDOW"
@@ -8855,7 +8855,7 @@ case "$LAUNCH" in
     fi
     # A ship or scout on firstmate's own repository also turns off the
     # worktree's supervisor-only project skills, every one whose frontmatter
-    # lacks `audience: worker` (self_repo_skill_overrides), merged under the
+    # lacks `audience: worker` (self_repo_skill_overrides), merged over the
     # kit's own skillOverrides or as that key alone when no kit applies
     # (docs/fork-decisions/2026-12-05-self-repo-worker-skips-supervisor-skills.md).
     claude_self_repo=0
@@ -8867,7 +8867,7 @@ case "$LAUNCH" in
     if [ "$claude_self_skills" != '{}' ]; then
       if [ -n "$WORKER_KIT" ]; then
         WORKER_KIT=$(printf '%s' "$WORKER_KIT" | jq -c --argjson self "$claude_self_skills" \
-          '.skillOverrides = ($self + (.skillOverrides // {}))') || exit 1
+          '.skillOverrides = ((.skillOverrides // {}) + $self)') || exit 1
       else
         claude_denied_mcp="$claude_denied_mcp,\"skillOverrides\":$claude_self_skills"
       fi

@@ -180,13 +180,21 @@ add_file() {  # <path>
   FILE_ARGS+=("$1" "$text")
 }
 
-# A secondmate's summary, read like add_file but refused past the byte cap
-# bin/fm-fleet-snapshot.sh holds a summary to.
+# A secondmate's summary, refused past the byte cap bin/fm-fleet-snapshot.sh
+# holds a summary to, and cut to the fields the children read, so it fits one
+# jq argument (Linux caps one at 128 KiB); a projection still past 120000
+# bytes, or a file jq cannot parse, is left out and reads as unreadable.
 add_summary() {  # <path>
-  local text=''
+  local text='' size
   [ -f "$1" ] && [ ! -L "$1" ] || return 0
-  IFS= read -r -d '' text 2>/dev/null < "$1" || [ -n "$text" ] || return 0
-  [ "${#text}" -le "${FM_SNAPSHOT_SECONDMATE_MAX_BYTES:-262144}" ] || return 0
+  size=$(wc -c < "$1" 2>/dev/null) || return 0
+  [ "$size" -le "${FM_SNAPSHOT_SECONDMATE_MAX_BYTES:-262144}" ] || return 0
+  text=$(jq -c '{schema, home, generated, generated_epoch,
+      omitted: [(.omitted // [])[]? | select(type == "object" and .surface == "endpoints") | {surface, count}],
+      endpoints: (if (.endpoints | type) == "array"
+                  then [.endpoints[] | select(type == "object") | {id, state, repo, pr_url, status_age_seconds}]
+                  else .endpoints end)}' "$1" 2>/dev/null) || return 0
+  [ "${#text}" -le 120000 ] || return 0
   FILE_ARGS+=("$1" "$text")
 }
 

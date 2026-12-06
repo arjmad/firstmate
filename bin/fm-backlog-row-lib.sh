@@ -229,11 +229,13 @@ fm_backlog_domain_valid() {
   return 1
 }
 
-# fm_backlog_row_domain_of_body <decoded-body>: print the domain the body's
-# first `domain=` line names, or nothing.
+# fm_backlog_row_domain_of_body <decoded-body>: print the value of the body's
+# first `domain=` line, or nothing; a caller checks it with
+# fm_backlog_domain_valid, so an unknown first value is never passed over for
+# a later one.
 fm_backlog_row_domain_of_body() {
   printf '%s\n' "${1:-}" \
-    | sed -En 's/^[[:space:]]*domain=(ecomills|kempf|fleet|sapna)[[:space:]]*$/\1/p' | head -1
+    | sed -En 's/^[[:space:]]*domain=([^[:space:]]*)[[:space:]]*$/\1/p' | head -1
 }
 
 # fm_backlog_row_covers_of_body <decoded-body>: print each row id the body's
