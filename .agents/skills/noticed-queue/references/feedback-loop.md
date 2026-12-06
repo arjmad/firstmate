@@ -12,9 +12,9 @@ It finds the classes of problem the continuous checks (the daily canary, the two
 
 Inputs, all for the 7 days before the sweep:
 
-- **Merged PRs** of each project `bin/fm-effort-split.sh` reads (`gh pr list --repo <owner>/<repo> --state merged --search "merged:>=<date>"`), read for fixes that patch one instance of a problem seen before.
+- **Merged PRs** of each project `bin/fm-effort-split.sh` reads, over the same week it reads, the last full Monday-to-Sunday UTC week (`gh pr list --repo <owner>/<repo> --state merged --limit 1000 --search "merged:<monday>..<sunday>"`, naming a repository that returns 1,000 as cut short), read for fixes that patch one instance of a problem seen before.
 - **Canary reds**: the `FAIL` and `failing` lines of each day's daily canary log on Heimdall (`~/Library/Logs/daily-canary/canary-<date>.log`), grouped by check.
-- **Rows that came back**: rows with a `Seen again`, `Back` or `First seen` line dated in the week, the waiting first sightings (`bin/fm-noticed.sh sightings`), and the newest audit board's rows with a `prior_id`.
+- **Rows that came back**: rows with a `Seen again` or `Back` line dated in the week, rows filed in the week that carry a `First seen` line (a second sighting) or came back from the Done archive, the waiting first sightings (`bin/fm-noticed.sh sightings`), and the newest audit board's rows with a `prior_id`.
 - **Calls waiting on Arjun**: the queued `captain` rows and `bin/fm-noticed.sh waiting`, read for calls that wait on the same missing rule.
 
 Output: at most 10 items, ranked by what each would stop recurring.

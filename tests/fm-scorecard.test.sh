@@ -32,7 +32,13 @@ make_home() {
   Seen again 2026-12-05 by ship-b: it happened again
 - [ ] noticed-left-by-ship-c - A second sighting (kind: noticed) (since 2026-12-06)
   Noticed 2026-12-06 by ship-d: the same problem
-  First seen 2026-12-02 by ship-c: the problem (data/ship-c/notes.md)
+  First seen 2026-10-02 by ship-c: the problem (data/ship-c/notes.md)
+- [ ] noticed-reopened - A problem back this week (kind: noticed) (since 2026-11-01)
+  Noticed 2026-11-01 by ship-f: a problem
+  Back 2026-12-04, seen by ship-g: it broke again
+- [ ] noticed-unarchived - A problem back from the archive (kind: noticed) (since 2026-12-03)
+  Noticed 2026-12-03 by ship-h: a problem
+  Back after an earlier noticed-unarchived closed; its record is in the Done archive.
 
 ## Done
 EOF
@@ -50,7 +56,7 @@ test_scorecard_reads_backlog_sightings_and_the_newest_board() {
   local home out
   home=$(make_home scorecard)
   out=$(scorecard "$home") || fail "the scorecard failed: $out"
-  assert_equals "scorecard 2026-12-07: backlog 5 queued (cap 250: under), 2 filed in 7 days, 2 older than 30 days, oldest 2026-10-01; calls on Arjun 1 captain rows, oldest 2026-11-04 (1 captain holds, 1 live); came back 2 rows in 7 days, 1 first sightings waiting; last board none" \
+  assert_equals "scorecard 2026-12-07: backlog 7 queued (cap 250: under), 3 filed in 7 days, 3 older than 30 days, oldest 2026-10-01; calls on Arjun 1 captain rows, oldest 2026-11-04 (1 captain holds, 1 live); came back 4 rows in 7 days, 1 first sightings waiting; last board none" \
     "$out" "the scorecard without a board"
   mkdir -p "$home/data/audit-cross-pass-1201" "$home/data/audit-cross-pass-1205"
   printf '%s\n' '{"id":"a1","prior_id":"x1","call":"retire"}' '{"id":"a2","prior_id":null,"call":"machinery"}' \
@@ -85,9 +91,14 @@ test_scorecard_says_over_the_cap_and_fails_on_a_bad_read() {
   mv "$home/backlog.new" "$home/data/backlog.md"
   out=$(scorecard "$home") || fail "the scorecard failed: $out"
   case "$out" in
-    "scorecard 2026-12-07: backlog 255 queued (cap 250: over), 252 filed in 7 days,"*) ;;
+    "scorecard 2026-12-07: backlog 257 queued (cap 250: over), 253 filed in 7 days,"*) ;;
     *) fail "a queue over the cap did not say so: $out" ;;
   esac
+  mv "$home/data/backlog.md" "$home/backlog.kept"
+  out=$(scorecard "$home" 2>&1) || rc=$?
+  expect_code 1 "$rc" "a home with no backlog read as an empty queue: $out"
+  mv "$home/backlog.kept" "$home/data/backlog.md"
+  rc=0
   mkdir -p "$home/data/audit-cross-pass-1206"
   printf 'not json\n' > "$home/data/audit-cross-pass-1206/merged.jsonl"
   out=$(scorecard "$home" 2>&1) || rc=$?
@@ -98,7 +109,7 @@ test_scorecard_says_over_the_cap_and_fails_on_a_bad_read() {
   rc=0
   "$SCORECARD" --bogus >/dev/null 2>&1 || rc=$?
   expect_code 2 "$rc" "an unknown argument was not refused"
-  pass "the scorecard says a queue over the cap is over it, and fails on an unreadable board, a bad date or a bad argument"
+  pass "the scorecard says a queue over the cap is over it, and fails on a missing backlog, an unreadable board, a bad date or a bad argument"
 }
 
 test_scorecard_reads_backlog_sightings_and_the_newest_board

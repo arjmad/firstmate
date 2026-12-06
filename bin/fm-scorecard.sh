@@ -26,7 +26,8 @@
 #   in its `live` bucket.
 # - came back: rows whose body has a `Seen again <date>` or `Back <date>` line
 #   (bin/fm-noticed.sh writes both) dated in the last 7 days, or a
-#   `First seen` line (a second sighting) on a row filed in them; first
+#   `First seen` line (a second sighting) or a `Back after an earlier` line
+#   (a reopen from the Done archive) on a row filed in them; first
 #   sightings waiting: the lines of `bin/fm-noticed.sh sightings`.
 # - last board: the newest data/audit-cross-pass-*/merged.jsonl by
 #   modification time; recurrence counts its rows with a non-empty `prior_id`
@@ -35,8 +36,8 @@
 #   none`.
 #
 # FM_SCORECARD_NOW (YYYY-MM-DD) fixes the date for tests.
-# Exit 0: read. Exit 1: the snapshot, the sightings list or a board could not
-# be read. Exit 2: bad usage. It changes no record: its only writes are the
+# Exit 0: read. Exit 1: the snapshot (or the home's backlog), the sightings
+# list or a board could not be read. Exit 2: bad usage. It changes no record: its only writes are the
 # snapshot's own observational cache refresh.
 set -u
 
@@ -69,17 +70,19 @@ waiting=$(printf '%s' "$sightings" | grep -c . || true)
 backlog=$(printf '%s' "$snapshot" | jq -r --arg today "$TODAY" --argjson cap "$QUEUE_CAP" '
   def day: ($today | strptime("%Y-%m-%d") | mktime);
   def ago($n): (day - $n * 86400 | strftime("%Y-%m-%d"));
-  def recent($line; $prefix):
-    ($line | capture("^" + $prefix + " (?<d>[0-9]{4}-[0-9]{2}-[0-9]{2})")? | .d) as $d
-    | $d != null and $d >= ago(7) and $d <= $today;
-  [.backlog.records[] | select(.structured)] as $rows
+  def recent:
+    ((capture("^(Seen again|Back) (?<d>[0-9]{4}-[0-9]{2}-[0-9]{2})") | .d)? // "") as $d
+    | $d >= ago(7) and $d <= $today;
+  if .backlog.present != true then error("no backlog") else . end
+  | [.backlog.records[] | select(.structured)] as $rows
   | [$rows[] | select(.state == "queued")] as $queued
   | [$queued[] | .since | select(. != null)] as $since
   | [$queued[] | select(.kind == "captain")] as $calls
   | [$rows[] | select(.hold_bucket != null)] as $holds
   | [$rows[] | select(
-      ((.body_lines // []) | any(recent(.; "Seen again") or recent(.; "Back")))
-      or (((.body_lines // []) | any(startswith("First seen "))) and (.since // "") >= ago(7)))] as $back
+      ((.body_lines // []) | any(recent))
+      or (((.body_lines // []) | any(startswith("First seen ") or startswith("Back after an earlier ")))
+          and (.since // "") >= ago(7)))] as $back
   | "backlog \($queued | length) queued (cap \($cap): \(if ($queued | length) < $cap then "under" else "over" end)), "
     + "\([$since[] | select(. >= ago(7))] | length) filed in 7 days, "
     + "\([$since[] | select(. < ago(30))] | length) older than 30 days, "
