@@ -215,23 +215,23 @@ test_collect_reads_the_report_then_notes() {
   printf 'Noticed: jotted early\nIdea: one\nwork notes\nNoticed: Thor printer offline, labels stall\nIdea: two\n' \
     > "$home/data/ship-1/notes.md"
   out=$(noticed "$home" collect ship-1)
-  assert_equals "filed: noticed-left-by-ship-1 (the Noticed line in ship-1/notes.md)
-filed: idea-left-by-ship-1 (the Idea line in ship-1/notes.md)" "$out" "the end-of-task lines were not the ones filed"
-  tasks "$home" show noticed-left-by-ship-1 --full | grep -q 'Thor printer offline, labels stall' \
-    || fail "the filed noticed row does not carry the last noticed line"
+  assert_equals "recorded: noticed-left-by-ship-1 (the Noticed line in ship-1/notes.md)
+filed: idea-left-by-ship-1 (the Idea line in ship-1/notes.md)" "$out" "the end-of-task lines were not the ones collected"
+  noticed "$home" sightings | grep -q 'Thor printer offline, labels stall' \
+    || fail "the recorded sighting does not carry the last noticed line"
   out=$(noticed "$home" collect ship-1)
-  assert_equals "matched: noticed-left-by-ship-1 (the Noticed line in ship-1/notes.md)
+  assert_equals "recorded: noticed-left-by-ship-1 (the Noticed line in ship-1/notes.md)
 matched: idea-left-by-ship-1 (the Idea line in ship-1/notes.md)" "$out" \
     "a second collect of the same task filed a second row"
   # A task id that itself starts noticed- still files under one prefix.
   mkdir -p "$home/data/noticed-Fix_2.x"
   printf 'Noticed: the drain double-prints\n' > "$home/data/noticed-Fix_2.x/notes.md"
   out=$(noticed "$home" collect noticed-Fix_2.x)
-  assert_equals "filed: noticed-left-by-noticed-fix-2-x (the Noticed line in noticed-Fix_2.x/notes.md)" "$out" \
-    "a task id starting noticed- was not filed under its left-by slug"
+  assert_equals "recorded: noticed-left-by-noticed-fix-2-x (the Noticed line in noticed-Fix_2.x/notes.md)" "$out" \
+    "a task id starting noticed- was not recorded under its left-by slug"
   assert_equals "" "$(noticed "$home" collect quiet-1)" "a task with nothing left printed something"
   noticed "$home" collect .. >/dev/null 2>&1 && fail "collect read outside the task's own records"
-  pass "collect files the end-of-task noticed and idea lines once each, and a report's none settles its label"
+  pass "collect records the end-of-task noticed line and files the idea line once each, and a report's none settles its label"
 }
 
 # A line collect cannot file is printed unfiled, with the exit status saying
@@ -241,13 +241,52 @@ test_collect_names_a_line_it_could_not_file() {
   home=$(make_home collect-unfiled)
   mkdir -p "$home/data/ship-1"
   printf 'Noticed: Thor printer offline\n' > "$home/data/ship-1/notes.md"
-  chmod a-w "$home/data/backlog.md" "$home/data"
+  mkdir -p "$home/state/noticed"
+  : > "$home/state/noticed/sightings.tsv"
+  chmod a-w "$home/data/backlog.md" "$home/data" "$home/state/noticed/sightings.tsv"
   out=$(noticed "$home" collect ship-1 2>/dev/null) || rc=$?
-  chmod u+w "$home/data" "$home/data/backlog.md"
+  chmod u+w "$home/data" "$home/data/backlog.md" "$home/state/noticed/sightings.tsv"
   expect_code 1 "$rc" "collect did not report the line it could not file"
   assert_equals "unfiled: Noticed: Thor printer offline (ship-1/notes.md)" "$out" \
     "the line collect could not file was not printed"
   pass "collect prints a line it could not file and exits 1"
+}
+
+# A collected Noticed line is recorded once as a first sighting; filing its
+# slug again (firstmate's match of a second sighting) files the row, which
+# carries the first sighting, and a row that exists takes later collects.
+test_a_noticed_line_is_a_row_on_its_second_sighting() {
+  local home out tab=$'\t'
+  home=$(make_home second-sighting)
+  mkdir -p "$home/data/ship-1" "$home/data/ship-3"
+  printf 'Noticed: Thor printer offline\n' > "$home/data/ship-1/notes.md"
+  out=$(noticed "$home" collect ship-1)
+  assert_equals "recorded: noticed-left-by-ship-1 (the Noticed line in ship-1/notes.md)" "$out" \
+    "a first sighting was not recorded"
+  tasks "$home" show noticed-left-by-ship-1 >/dev/null 2>&1 && fail "a first sighting became a backlog row"
+  noticed "$home" collect ship-1 >/dev/null
+  assert_equals "noticed-left-by-ship-1${tab}2026-10-27${tab}ship-1${tab}data/ship-1/notes.md${tab}Thor printer offline" \
+    "$(noticed "$home" sightings)" "the sightings list is not the one recorded sighting"
+  out=$(noticed "$home" file noticed left-by-ship-1 --title "Thor printer offline" --why "labels stall again" \
+    --from ship-2 --evidence data/ship-2/notes.md)
+  assert_equals "filed: noticed-left-by-ship-1" "$out" "the second sighting did not file the row"
+  out=$(tasks "$home" show noticed-left-by-ship-1 --full)
+  case "$out" in
+    *"First seen 2026-10-27 by ship-1: Thor printer offline (data/ship-1/notes.md)"*) ;;
+    *) fail "the row does not carry its first sighting: $out" ;;
+  esac
+  case "$out" in *"held: yes"*) fail "a second sighting was held for the captain: $out" ;; esac
+  assert_equals "" "$(noticed "$home" sightings)" "the filed sighting was not dropped from the list"
+  out=$(noticed "$home" collect ship-1)
+  assert_equals "matched: noticed-left-by-ship-1 (the Noticed line in ship-1/notes.md)" "$out" \
+    "a collect after the row exists did not match it"
+  printf 'Noticed: the drain double-prints\n' > "$home/data/ship-3/notes.md"
+  noticed "$home" collect ship-3 >/dev/null
+  assert_equals "dropped: noticed-left-by-ship-3
+absent: noticed-left-by-ship-9" "$(noticed "$home" sightings --drop noticed-left-by-ship-3 noticed-left-by-ship-9)" \
+    "sightings --drop did not forget the named sighting"
+  assert_equals "" "$(noticed "$home" sightings)" "a dropped sighting is still listed"
+  pass "a collected noticed line is a first sighting until its slug is filed again, which files the row carrying it"
 }
 
 # An idea collect added but could not hold is named, since an unheld idea is
@@ -1053,6 +1092,7 @@ test_a_kind_prefixed_slug_is_refused
 test_a_firstmate_ship_on_the_nova_repo_files_under_its_own_id
 test_collect_reads_the_report_then_notes
 test_collect_names_a_line_it_could_not_file
+test_a_noticed_line_is_a_row_on_its_second_sighting
 test_collect_names_an_idea_it_added_but_could_not_hold
 test_an_idea_whose_hold_fails_is_not_left_unheld
 test_a_refiled_idea_is_held_only_when_never_held

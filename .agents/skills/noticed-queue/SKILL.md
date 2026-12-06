@@ -1,6 +1,6 @@
 ---
 name: noticed-queue
-description: Load when teardown prints a `noticed-queue:` line, a secondmate's status shows a `needs-decision [key=noticed-queue-...]` line, an inbox note is a fleet-handoff notice, the wake drain prints NOTICED, you notice a problem outside the task at hand, the Monday `[open-items]` note arrives, or you write Atlas's ideas.
+description: Load when teardown prints a `noticed-queue:` line, a secondmate's status shows a `needs-decision [key=noticed-queue-...]` line, an inbox note is a fleet-handoff notice, the wake drain prints NOTICED, you notice a problem outside the task at hand, the Monday `[open-items]` note arrives, a deep audit sweep is about to start, or you write Atlas's ideas.
 user-invocable: false
 metadata:
   internal: true
@@ -20,7 +20,8 @@ One funnel: workers, Cade, Codex and the second mate hand what they notice to fi
 
 Firstmate is the only writer.
 Teardown, which firstmate runs, files two kinds itself, so a row never waits on someone reading its output.
-A task's closing `Noticed:` and `Idea:` lines become routine `noticed-left-by-<task>` and held `idea-left-by-<task>` rows (`bin/fm-noticed.sh collect`), each named in a `noticed-queue: filed:` (or `matched:`, `handed-up:`) line.
+A task's closing `Idea:` line becomes a held `idea-left-by-<task>` row, and its closing `Noticed:` line a routine `noticed-left-by-<task>` row only on its second sighting (`bin/fm-noticed.sh collect`), each named in a `noticed-queue: filed:` (or `recorded:`, `matched:`, `handed-up:`) line.
+On a `recorded:` line, a first sighting with no row yet, match it as [`references/feedback-loop.md`](references/feedback-loop.md#drain-before-discover) says.
 On such a line, check the row as steps 1 and 2 below check an item: when it repeats an open item, file that item's slug with the row's line as evidence and close the row with `bin/fm-noticed.sh close <row> --evidence "same as <id>"`; refile it under its own slug with `--now` or `--call` when it needs one.
 A `noticed-queue: unfiled:` line, which a supervision branch or park outcome carries on, is one teardown could not file: file it by hand, or hold the idea row it names as added but not held.
 The other kind is `noticed-kept-checkout-<task>`, a scratch checkout it kept in `data/<task>/`.
@@ -71,10 +72,12 @@ Do not mention a filed item in your next reply, unless it is a NOW item or bears
 ## Monday: sweep and triage
 
 The jobs launcher's Monday `[open-items]` note dispatches the open-items sweep scout.
-Add eight duties to that scout's brief:
+Add nine duties to that scout's brief:
 
 - **Noticed re-check.** Re-check every open noticed item (`bin/fm-noticed.sh list noticed`) against live state.
   Firstmate closes one fixed elsewhere with `bin/fm-noticed.sh close <id> --evidence <what fixed it>`, fixes a routine one under Acting first, and carries to the triage any item still broken 7 days or more after its `created` date that needs his call, with the recommended fix.
+  Re-check the waiting first sightings (`bin/fm-noticed.sh sightings`) the same way, returning each pair to file and each sighting to drop ([`references/feedback-loop.md`](references/feedback-loop.md#drain-before-discover)).
+- **Health review.** Run the weekly health review and its scorecard line as [`references/feedback-loop.md`](references/feedback-loop.md) says: at most 10 class fixes from the week's merged PRs, canary reds, rows that came back and calls waiting on Arjun, each marked routine or ruling, and one scorecard line from `bin/fm-scorecard.sh` plus the two numbers it names, against the 2026-12-05 baseline there.
 - **Mate queues.** The main home owns the triage of every secondmate's routine noticed rows, which the mate files locally and no other sweep reads (Arjun, 2026-12-01, audit item a7-45).
   Read each mate's queued noticed rows from the `secondmate_current` records of `bin/fm-fleet-snapshot.sh --json` (a local mate's own summary, a remote mate's live or cached copy; a summary carries up to 100 queued rows since cap-49), and re-check them as the noticed re-check does, against both homes' rows.
   Return one list per mate of `fold <id> into <id>` (the same problem, in either home), `close <id> --evidence <what fixed it>`, and `hand <id>` (it needs his call, so the main home files it with `--call` under the same slug and the mate closes its row with `--evidence "handed to the main home as <id>"`).
@@ -93,13 +96,15 @@ Add eight duties to that scout's brief:
 - **Effort split.** Run this home's `bin/fm-effort-split.sh` by its absolute path (Arjun, 2026-11-27, `docs/fork-decisions/2026-11-27-effort-class-split.md`) and return the one line it prints, last week's shipped work by `Class:` line against the target; when it fails, return `effort split unavailable: <reason>` instead.
 
 The weekly `triage-weekly` backlog row is where the result reaches him.
-Open it with a "Handled for you" list: one line per `fixed` or `dropped` row of `bin/fm-noticed.sh unseen`, naming the item, what changed or why it was dropped, and the PR URL of a fix, followed by the sweep's usage and effort split lines.
-Then bring only the items from `unseen` and the sweep that need his call, each with a recommendation and a one-tap answer and each passing idea in one line, and park everything else.
+Open it with the health review's scorecard line, then a "Handled for you" list: one line per `fixed` or `dropped` row of `bin/fm-noticed.sh unseen`, naming the item, what changed or why it was dropped, and the PR URL of a fix, followed by the sweep's usage and effort split lines.
+Then bring only the items from `unseen` and the sweep that need his call, the health review's rulings among them, each with a recommendation and a one-tap answer and each passing idea in one line, and park everything else.
 Then add a "Waiting 2+ weeks" section (Arjun, 2026-11-11, rule 3): one line per call `bin/fm-noticed.sh waiting` prints, a call held 14 days with no date, each with Keep, Drop or a date.
 No call is re-asked or closed by itself: Keep leaves it in its group, Drop closes it through `bin/fm-captain-hold.sh answer`, and a date defers it through `defer`, each only on his answer.
 Then mark every unseen item the triage covered, brought or parked, with `bin/fm-noticed.sh shown <id>...`, and every waiting call it listed with `bin/fm-noticed.sh waiting --shown <id>...`, so each shows there once.
 
 The Atlas board itself still builds only when he asks.
+
+Before a deep audit sweep starts, check drain before discover in [`references/feedback-loop.md`](references/feedback-loop.md#drain-before-discover): the last sweep's rows closed and the scorecard under its cap.
 
 ## The idea bar
 
