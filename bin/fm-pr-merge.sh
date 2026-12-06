@@ -2474,18 +2474,24 @@ pr_is_customer_visible_sites() {
   ! { [ "$FM_PR_BODY_READ" = true ] && printf '%s\n' "$FM_PR_BODY" | pr_body_visual_review_none; }
 }
 
-# The first http(s) URL in the PR body's Visual review section (a line
-# opening with `Visual review:` after Markdown marks only, any case, and the
-# lines after it, or a `## Visual review`
+# The first http(s) URL in the PR body's Visual review section (a line whose
+# field opens as pr_body_visual_review_none's does, and the lines after it, or
+# a `## Visual review`
 # heading's section, up to the next heading), or nothing.
 pr_body_visual_review_link() {
-  awk '
-    { sub(/\r$/, "") }
-    tolower($0) ~ /^#+[ \t]*visual review[ \t]*$/ { on = 1; next }
-    !on && tolower($0) ~ /^[ \t>*_#-]*visual review[ \t*_]*:/ { on = 1; $0 = substr($0, index(tolower($0), "visual review") + 13); sub(/^[ \t*_]*:/, "") }
-    on && /^#/ { exit }
-    on && match($0, /https?:\/\/[^ \t)>\]`"]+/) { u = substr($0, RSTART, RLENGTH); sub(/[.,;:!?]+$/, "", u); print u; exit }
-  '
+  # shellcheck disable=SC2016 # the backticks are jq regex text, not expansions
+  jq -Rsr '
+    "^[^\\p{L}\\p{M}\\p{N}\\p{Pc}]*visual review[ \\t*_]*:" as $field
+    | [split("\n")[] | sub("\r$"; "")] as $lines
+    | (first(range(0; $lines | length) as $i
+        | select($lines[$i] | test($field; "i") or test("^#+[ \\t]*visual review[ \\t]*$"; "i")) | $i) // null) as $at
+    | if $at == null then empty else
+        ($lines[$at + 1:] | (map(test("^#")) | index(true)) as $end
+          | if $end == null then . else .[:$end] end) as $after
+        | first(([$lines[$at] | sub($field; ""; "i")] + $after)[]
+            | match("https?://[^ \\t)>\\]`\"]+") | .string | sub("[.,;:!?]+$"; "")) // empty
+      end
+  ' 2>/dev/null || true
 }
 
 # Whether this task's metadata records the customer-visible hold for this PR

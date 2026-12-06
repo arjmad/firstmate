@@ -707,6 +707,27 @@ test_sites_visual_review_refusal_holds_for_the_captain() {
   pass "fm-pr-merge holds a refused customer-visible sites PR for the captain once per head, in the Merges form, and merges on his released answer"
 }
 
+# The hold's board link is read from the field the none check reads, so any
+# field that check takes for a Visual review also gives its link, and prose
+# that only mentions a visual review gives none.
+test_sites_visual_review_link_reads_the_none_field() {
+  local body want got
+  eval "$(sed -n '/^pr_body_visual_review_link() {/,/^}/p' "$ROOT/bin/fm-pr-merge.sh")"
+  while IFS='|' read -r body want; do
+    body=$(printf '%b' "$body")
+    got=$(printf '%s\n' "$body" | pr_body_visual_review_link)
+    [ "$got" = "$want" ] || fail "visual-link: got '$got', want '$want' for: $body"
+  done <<'CASES'
+**Visual review:** https://a.example/b.|https://a.example/b
+\xe2\x9c\x85 Visual review: https://e.example/f|https://e.example/f
+> Visual Review: see below\nhttps://g.example/h\n## Next\nhttps://no.example|https://g.example/h
+## Visual review\n\nBoard (https://c.example/d).\n## Merge Danger\nhttps://no.example|https://c.example/d
+## Visual review\n## Merge Danger\nhttps://no.example|
+The visual review: https://no.example|
+CASES
+  pass "the Visual review link comes only from the field the none check reads"
+}
+
 test_sites_visual_review_merges_with_captain_approval() {
   local case_dir rc head=a415a415a415a415a415a415a415a415a415a416
   case_dir=$(visual_review_case sites-visual-approved "$head" "$VISUAL_BODY")
@@ -1130,6 +1151,7 @@ test_captain_approval_file_bad_file_refuses_before_the_forge
 test_captain_approval_file_is_refused_while_away
 test_sites_visual_review_refuses_without_captain_approval
 test_sites_visual_review_refusal_holds_for_the_captain
+test_sites_visual_review_link_reads_the_none_field
 test_sites_visual_review_merges_with_captain_approval
 test_sites_visual_review_none_merges_as_before
 test_sites_visual_review_waits_while_away

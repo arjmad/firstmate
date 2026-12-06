@@ -3488,12 +3488,14 @@ command_carried() {  # <task-id> --by <follow-up-task-id>
   kind=$(show_field_value "$show" kind)
   body=$(show_field_value "$show" body)
   # The newest record is the first one in the body (write_resolution_record
-  # puts a new one on top), and its mode is the first after its leader line,
-  # so loose text above it is never read as its mode.
-  mode=''
-  case "$body" in
-    *"Resolution recorded by "*) mode=$(recorded_resolution_mode "Resolution recorded by ${body#*"Resolution recorded by "}" || true) ;;
-  esac
+  # puts a new one on top). Its mode is read only from its own header, the
+  # lines between a whole leader line and the first blank line, so prose that
+  # quotes a leader or a mode is never read as one.
+  mode=$(printf '%s\n' "$body" | awk '
+    !on && /^Resolution recorded by fm-(captain|decision)-hold\.$/ { on = 1; next }
+    on && /^[[:space:]]*$/ { exit }
+    on && sub(/^Resolution mode: /, "") { print; exit }
+  ')
   owner=$(fm_backlog_owner_of_body "$body")
   if [ "$id" = "$by" ]; then why="it is the follow-up's own row"
   elif [ "$state" != queued ]; then why="it is $state, not queued"

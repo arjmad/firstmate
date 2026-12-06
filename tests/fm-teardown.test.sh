@@ -1045,19 +1045,30 @@ test_teardown_closes_a_released_call_its_row_covers() {
   case_env=(env FM_HOME="$case_dir" FM_STATE_OVERRIDE="$case_dir/state" FM_DATA_OVERRIDE="$case_dir/data"
     FM_CONFIG_OVERRIDE="$case_dir/config" PATH="$case_dir/fakebin:$PATH")
   printf 'Fleet restores it over SSH.\n' > "$case_dir/answer.txt"
-  for call in call-released call-his call-held; do
+  for call in call-released call-his call-held call-quoted; do
     "${case_env[@]}" "$ROOT/bin/fm-captain-hold.sh" hold "$call" --title "Restore the app" \
       --reason "restore the app's sign-in" --repo sample >/dev/null \
       || fail "covers-released: could not hold $call"
   done
-  for call in call-released call-his; do
+  for call in call-released call-his call-quoted; do
     "${case_env[@]}" "$ROOT/bin/fm-captain-hold.sh" answer "$call" --decision-file "$case_dir/answer.txt" --release >/dev/null \
       || fail "covers-released: could not release $call"
   done
   FM_DATA_OVERRIDE="$case_dir/data" FM_HOME="$case_dir" "$ROOT/bin/fm-tasks-axi.sh" owner call-his arjun >/dev/null \
     || fail "covers-released: could not hand call-his back to the captain"
+  # call-quoted's newest record is a repair, and only prose above it quotes a
+  # released record inline, so it is not read as released.
+  printf '%s\n' 'Note: the old Resolution recorded by fm-captain-hold.' 'Resolution mode: released' '' \
+    'Resolution recorded by fm-captain-hold.' 'Decision digest: 0000' 'Resolution mode: repaired' \
+    'Resolved at: 2026-12-05T00:00:00Z' '' 'Captain decision:' 'Fleet restores it over SSH.' '' 'Owner: fleet' \
+    > "$case_dir/quoted.body"
+  tasks-axi update call-quoted --body-file "$case_dir/quoted.body" --file "$backlog" >/dev/null \
+    || fail "covers-released: could not rewrite call-quoted's body"
+  assert_contains "$(tasks-axi show call-quoted --full --file "$backlog")" \
+    'Note: the old Resolution recorded by fm-captain-hold.\nResolution mode: released\n\nResolution recorded by fm-captain-hold.\nDecision digest: 0000\nResolution mode: repaired' \
+    "covers-released: call-quoted's body was not rewritten"
   tasks-axi add task-x1 "teardown fixture task" --kind ship --start --file "$backlog" \
-    --body 'Covers: call-released, call-his, call-held' >/dev/null
+    --body 'Covers: call-released, call-his, call-held, call-quoted' >/dev/null
 
   out=$(run_teardown "$case_dir") || fail "covers-released: teardown failed: $out"
   printf '%s\n' "$out" | grep -qxF "covered-closed: call-released was a released captain call task-x1 carried out, so it is closed" \
@@ -1065,7 +1076,7 @@ test_teardown_closes_a_released_call_its_row_covers() {
   show=$(tasks-axi show call-released --full --file "$backlog")
   assert_contains "$show" "state: done" "covers-released: the released call is still open"
   assert_contains "$show" "Carried out by task-x1 on " "covers-released: the close does not name the follow-up"
-  for call in call-his call-held; do
+  for call in call-his call-held call-quoted; do
     [ "$(tasks-axi show "$call" --file "$backlog" | sed -n 's/^  state: *//p')" = queued ] \
       || fail "covers-released: teardown closed $call"
     printf '%s\n' "$out" | grep -q "^covers: $call is still open" \
