@@ -589,7 +589,9 @@ prepare_add_owner() {
     recorded=$(fm_backlog_row_domain_of_body "$body")
     [ -z "$recorded" ] || [ "$recorded" = "$DOMAIN" ] \
       || fail "--domain $DOMAIN disagrees with the body's domain=$recorded line"
-    [ -n "$recorded" ] || body="domain=$DOMAIN${body:+$'\n'$body}"
+    # The flag's domain is the first body line; a matching line elsewhere goes.
+    [ -z "$recorded" ] || body=$(printf '%s\n' "$body" | awk '!done && /^[[:space:]]*domain=/ { done = 1; next } { print }')
+    body="domain=$DOMAIN${body:+$'\n'$body}"
   fi
   [ "$BATCH_GIVEN" = 1 ] || refuse_body_batch "$body" ''
   [ "$DUE_GIVEN" = 0 ] || body=$(fm_backlog_row_field_body_with due "$body" "$DUE")

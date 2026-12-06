@@ -2475,13 +2475,14 @@ pr_is_customer_visible_sites() {
 }
 
 # The first http(s) URL in the PR body's Visual review section (a line
-# opening with `Visual review:` and the lines after it, or a `## Visual review`
+# opening with `Visual review:` after Markdown marks only, any case, and the
+# lines after it, or a `## Visual review`
 # heading's section, up to the next heading), or nothing.
 pr_body_visual_review_link() {
   awk '
     { sub(/\r$/, "") }
     tolower($0) ~ /^#+[ \t]*visual review[ \t]*$/ { on = 1; next }
-    tolower($0) ~ /^[^a-z0-9_]*visual review[ \t*_]*:/ { on = 1; sub(/^[^A-Za-z0-9_]*[Vv]isual [Rr]eview[ \t*_]*:/, "") }
+    !on && tolower($0) ~ /^[ \t>*_#-]*visual review[ \t*_]*:/ { on = 1; $0 = substr($0, index(tolower($0), "visual review") + 13); sub(/^[ \t*_]*:/, "") }
     on && /^#/ { exit }
     on && match($0, /https?:\/\/[^ \t)>\]`"]+/) { u = substr($0, RSTART, RLENGTH); sub(/[.,;:!?]+$/, "", u); print u; exit }
   '

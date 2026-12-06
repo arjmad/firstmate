@@ -235,7 +235,7 @@ fm_backlog_domain_valid() {
 # a later one.
 fm_backlog_row_domain_of_body() {
   printf '%s\n' "${1:-}" \
-    | sed -En 's/^[[:space:]]*domain=([^[:space:]]*)[[:space:]]*$/\1/p' | head -1
+    | sed -En 's/^[[:space:]]*domain=(.*[^[:space:]])?[[:space:]]*$/\1/p' | head -1
 }
 
 # fm_backlog_row_covers_of_body <decoded-body>: print each row id the body's
