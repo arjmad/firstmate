@@ -308,6 +308,29 @@ validate_backlog_file() {
   fi
 }
 
+# Print the operator holding a key's row through a claim (bin/fm-tasks-axi.sh
+# claim: an external hold whose reason is `claimed by <operator>`), or fail.
+# A claimed row is that operator's work, so a handoff refuses it.
+backlog_key_claimed() {
+  local file=$1 key=$2
+  [ -f "$file" ] || return 1
+  awk -v key="$key" '
+    /^- \[ \] / {
+      rest = $0
+      sub(/^- \[ \] +/, "", rest)
+      id = rest
+      sub(/[ \t].*/, "", id)
+      if (id != key) next
+      if ($0 !~ /\(hold-kind: external\)/) exit 1
+      if (!match($0, /\(hold: claimed by [^()]*\)/)) exit 1
+      print substr($0, RSTART + 18, RLENGTH - 19)
+      found = 1
+      exit 0
+    }
+    END { if (!found) exit 1 }
+  ' "$file"
+}
+
 # Classify a single key by the section it lives under (## In flight /
 # ## Queued / ## Done), or return non-zero if no `- [ ] <key>` / `- [x] <key>`
 # header exists in the file. This reads only section headings and item header
@@ -1061,6 +1084,11 @@ remote_handoff() { # <secondmate-id> <keys...>
     return 0
   fi
   for key in "${to_move[@]+"${to_move[@]}"}"; do
+    if fwd=$(backlog_key_claimed "$MAIN_BACKLOG" "$key"); then
+      printf 'error: refusing to hand off %s: it is claimed by %s, whose work it is until it is released\n' "$key" "$fwd" >&2
+      echo "       nothing new was staged." >&2
+      return 1
+    fi
     while IFS= read -r line; do
       printf 'error: refusing to hand off %s: non-2-space continuation line: %s\n' "$key" "$line" >&2
       return 1
@@ -1287,6 +1315,10 @@ fi
 
 FAILED=0
 for key in "${TO_MOVE[@]}"; do
+  if claimer=$(backlog_key_claimed "$MAIN_BACKLOG" "$key"); then
+    printf 'error: refusing to hand off %s: it is claimed by %s, whose work it is until it is released\n' "$key" "$claimer" >&2
+    FAILED=1
+  fi
   while IFS= read -r line; do
     printf 'error: refusing to hand off %s: non-2-space continuation line: %s\n' \
       "$key" "$line" >&2

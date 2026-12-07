@@ -328,7 +328,7 @@ test_proof1_spawn_then_claim() {
 
 # The race window: the spawn read the row as ready before the claim's write,
 # and reaches the task record lock while the claim holds it. The claim lands;
-# the spawn's dispatch commit re-reads the row, refuses it and rolls back.
+# the spawn reads the row again under that lock and stops before any launch.
 test_proof1_claim_inside_spawn_window() {
   local case_dir home pause out rc=0 claim_pid spawn_pid claim_out
   case_dir=$(make_home p1-window race3)
@@ -354,11 +354,12 @@ test_proof1_claim_inside_spawn_window() {
   out=$(cat "$case_dir/spawn.out")
   [ "$rc" -ne 0 ] || fail "the spawn dispatched a row claimed inside its window: $out"
   assert_not_contains "$out" "refusing before creating" "the spawn must pass its preflight, so the window is the one tested"
-  assert_contains "$out" "not dispatchable in state queued yes no" "the spawn's dispatch commit must refuse the claimed row"
+  assert_contains "$out" "became queued yes no while this spawn waited for its task record lock" "the spawn must read the row again under the lock and refuse the claimed row"
+  [ ! -s "$case_dir/fakebin/.spawn-window" ] || fail "the refused spawn launched a worker: $(cat "$case_dir/fakebin/.spawn-window")"
   [ ! -e "$home/state/race3.meta" ] || fail "the refused spawn left a task record"
   assert_equals "queued" "$(field "$case_dir" race3 state)" "the claimed row must stay queued"
   assert_equals "claimed by claude:s1" "$(field "$case_dir" race3 hold_reason)" "the claim must stand"
-  pass "proof 1c: a claim inside the spawn's window wins and the spawn rolls back: one owner"
+  pass "proof 1c: a claim inside the spawn's window wins and the spawn stops before any launch: one owner"
 }
 
 # --- proof 2: a stale claim cannot act ----------------------------------------
@@ -382,6 +383,15 @@ test_proof2_stale_generation_refused() {
   for verb in "done" unhold; do
     out=$(fta "$case_dir" "$verb" s1 2>&1) && fail "$verb without the generation acted on a claimed row: $out"
   done
+  # A flag before the id, or tasks-axi's `task` prefix, cannot slip past the checks.
+  out=$(fta "$case_dir" "done" --json s1 --claim "$old" --pr https://github.com/o/r/pull/9 2>&1) \
+    && fail "done with a flag before the id skipped the claim checks: $out"
+  out=$(fta "$case_dir" task "done" s1 --pr https://github.com/o/r/pull/9 2>&1) \
+    && fail "task done skipped the claim checks: $out"
+  assert_contains "$out" "is claimed by t3:new" "task done must meet the claim check"
+  out=$(run_captain "$case_dir" hold s1 --reason 'which way?' --kind reversible 2>&1) \
+    && fail "a captain hold replaced a live claim: $out"
+  assert_contains "$out" "claimed by t3:new" "the captain hold must name the claim it refuses to end"
   out=$(fta "$case_dir" hold s1 --kind future --until 2099-01-01 --reason x 2>&1) && fail "hold replaced a live claim: $out"
   out=$(fta "$case_dir" start s1 2>&1) && fail "start moved a claimed row in flight: $out"
   out=$(fta "$case_dir" update s1 --body $'new body\n\nClaimed-by: t3:old 2026-01-01T00:00:00Z '"$old" 2>&1) \

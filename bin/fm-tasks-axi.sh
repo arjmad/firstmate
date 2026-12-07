@@ -28,7 +28,9 @@
 # close-handed-off closes it). A script that owns one of those closes says so
 # with FM_TASKS_AXI_CALLER=fm-captain-hold, fm-inbox or fm-noticed (the
 # noticed queue settles its own calls); it guards against a mistaken close,
-# not a hostile caller.
+# not a hostile caller. These writes take the task id right after the command
+# (`task <command>` works as the bare command), and a row that cannot be read
+# to check it is not written.
 #
 # Claims: an operator takes a queued row with `claim <id> --by <operator>`,
 # where <operator> is `cade`, `t3:<thread id>` or `claude:<session id>`.
@@ -320,6 +322,11 @@ case "${1:-}" in
     exit 0
     ;;
 esac
+# tasks-axi also takes `task <command>`; drop that prefix so every guard below
+# sees the command itself.
+if [ "${1:-}" = task ] && [ "$#" -gt 1 ]; then
+  shift
+fi
 
 CALLER_DIR=$(pwd)
 
@@ -553,11 +560,18 @@ stage_body() {  # <body>
 # SHOWN_BODY; fails when the row cannot be read.
 SHOWN_ROW=
 SHOWN_BODY=
+# SHOWN_NOT_FOUND tells a row tasks-axi reports missing from a read that failed.
+SHOWN_NOT_FOUND=0
 shown_body() {  # <id>
-  local data
+  local data status=0
+  SHOWN_NOT_FOUND=0
   data=$(fm_backlog_data_absolute "$DATA") || return 1
-  SHOWN_ROW=$(fm_backlog_row_show "$data" "$1" --full 2>/dev/null) || return 1
-  printf '%s\n' "$SHOWN_ROW" | grep -q '^code: NOT_FOUND$' && return 1
+  SHOWN_ROW=$(fm_backlog_row_show "$data" "$1" --full 2>/dev/null) || status=$?
+  if printf '%s\n' "$SHOWN_ROW" | grep -q '^code: NOT_FOUND$'; then
+    SHOWN_NOT_FOUND=1
+    return 1
+  fi
+  [ "$status" -eq 0 ] || return 1
   SHOWN_BODY=$(fm_backlog_owner_shown_body "$SHOWN_ROW") || return 1
 }
 
@@ -983,11 +997,18 @@ guard_shared_write() {  # <verb>
   for arg in ${ARGS[@]+"${ARGS[@]}"}; do
     case "$arg" in -h|--help) return 0 ;; esac
   done
-  case "$id" in ''|-*) return 0 ;; esac
+  case "$id" in
+    '') return 0 ;;
+    -*) fail "put the task id right after $verb (as in: $verb <id> [flags]), so the row it writes is the row it checks" ;;
+  esac
   task_lock "$id"
-  # A row tasks-axi cannot show is its own refusal (or, for a close, a row
-  # retention archived), so it passes.
-  shown_body "$id" || return 0
+  # A row tasks-axi reports missing is its own refusal (or, for a close, a
+  # row retention archived), so it passes; a row it could not read is not
+  # checked, so nothing is written.
+  if ! shown_body "$id"; then
+    [ "$SHOWN_NOT_FOUND" = 1 ] && return 0
+    fail "could not read $id to check it before $verb, so nothing was written; try again"
+  fi
   if claim=$(shown_claim); then
     refuse_claim_mismatch "$verb" "$id" "$claim"
   elif [ "$CLAIM_GIVEN" = 1 ]; then
@@ -1735,7 +1756,9 @@ else
 fi
 
 guard_row_shape
-guard_superseded_quote
+# A plain hold checks the quote it cites under the row's control lock below,
+# so a captain answer landing between the check and the write is seen.
+[ "${1:-}" = hold ] || guard_superseded_quote
 
 cd "$FM_BACKLOG_AXI_ROOT" || fail "cannot enter the backlog root $FM_BACKLOG_AXI_ROOT"
 case "${1:-}" in
@@ -1817,6 +1840,7 @@ fi
 case "${1:-}" in
   hold|unhold|start)
     guard_shared_write "$1"
+    guard_superseded_quote
     status=0
     axi_write ${ARGS[@]+"${ARGS[@]}"} || status=$?
     task_unlock
@@ -1825,6 +1849,12 @@ case "${1:-}" in
   done|close)
     guard_shared_write "$1"
     read_close_asked
+    # A claim's close skips retention, so a busy lock in that later pass
+    # cannot fail a close that already landed and strand its hold; the next
+    # close prunes.
+    if [ -n "$CLAIM_CLOSE" ]; then
+      case " ${ARGS[*]} " in *" --no-prune "*) ;; *) ARGS+=(--no-prune) ;; esac
+    fi
     # Captured, so a refusal of a row retention already archived reads as done.
     status=0
     closed=$(axi_write ${ARGS[@]+"${ARGS[@]}"}) || status=$?

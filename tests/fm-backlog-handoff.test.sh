@@ -425,6 +425,29 @@ EOF
   pass "a removed outcome closes the row as failed and answers the note once"
 }
 
+# A row an operator beside the helm claimed (bin/fm-tasks-axi.sh claim) is
+# that operator's work, so a handoff refuses it and moves nothing.
+test_handoff_refuses_a_claimed_row() {
+  local home="$TMP_ROOT/claimed-main" sub="$TMP_ROOT/claimed-sub" out
+  setup_homes "$home" "$sub"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$sub/data/backlog.md"
+  cat > "$home/data/backlog.md" <<'EOF'
+## In flight
+
+## Queued
+- [ ] taken-item - an operator has it (repo: alpha) (kind: ship) (hold-kind: external) (hold: claimed by t3:th-1)
+  Claimed-by: t3:th-1 2026-12-07T10:00:00Z c1796637600.0a1b2c3d
+
+## Done
+EOF
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design taken-item 2>&1) \
+    && fail "a handoff moved a claimed row: $out"
+  assert_contains "$out" "refusing to hand off taken-item: it is claimed by t3:th-1" "the handoff must name the claim"
+  grep -q 'taken-item' "$home/data/backlog.md" || fail "the refused handoff moved the claimed row"
+  ! grep -q 'taken-item' "$sub/data/backlog.md" || fail "the claimed row reached the secondmate"
+  pass "a handoff refuses a row an operator claimed"
+}
+
 # A requester that follows the forwarding row (Jade reads its request line)
 # reads the failure and the mate's reason from the row itself, since every
 # close reads as done in the header, and a body update keeps it.
@@ -1902,5 +1925,6 @@ test_registry_home_with_pre_home_parentheses
 test_registry_home_missing_field_fails_cleanly
 test_handoff_warns_when_a_moved_item_still_owes_a_public_reply
 test_handoff_is_silent_about_public_commitments_without_the_relay
+test_handoff_refuses_a_claimed_row
 
 echo "ALL TESTS PASSED"
