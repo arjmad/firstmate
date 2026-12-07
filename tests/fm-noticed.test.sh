@@ -270,6 +270,12 @@ test_collect_ids_stay_spawnable_and_name_a_repo() {
   ! printf '%s' "$out" | grep -q 'title: \[repo=' || fail "the repo token stayed in the title"
   assert_contains "$(tasks "$home" show idea-left-by-ship-2 --full)" "repo: apps" \
     "a line naming no repo did not take the task's project"
+  # A project a row's repo cannot name still files its lines, with no repo.
+  mkdir -p "$home/data/ship-3"
+  printf 'Noticed: the site build is slow\n' > "$home/data/ship-3/notes.md"
+  noticed "$home" collect ship-3 --repo .github >/dev/null || fail "collect refused a dot-named project"
+  out=$(tasks "$home" show noticed-left-by-ship-3 --full) || fail "a dot-named project's line was not filed"
+  ! printf '%s' "$out" | grep -q '^  repo: \.github' || fail "the dot-named project was filed as the repo: $out"
   # A collected row's similar hint searches every repo: an apps task can notice
   # a firstmate problem an open firstmate row already names.
   noticed "$home" file noticed review-gate-flake --title "fm-code-review.sh flakes" --why "x" --from t1 \

@@ -109,7 +109,7 @@ It also hides each tool pattern the fleet-rendered worker-denied MCP tool list n
 
 A Claude ship or scout whose project shares firstmate's lineage (`fm_role_self_repo` in `bin/fm-role-lib.sh`) also carries `"claudeMdExcludes"` naming its worktree's root `AGENTS.md` and `CLAUDE.md` by real path, so it does not load the supervisor contract its role contract tells it to set aside.
 Both are named because excluding `CLAUDE.md` alone keeps its `@AGENTS.md` import on Claude Code 2.1.328; [the fork decision](../../../../../docs/fork-decisions/2026-11-20-self-repo-worker-skips-supervisor-contract.md) records the live check.
-It also carries `"skillOverrides"` turning off every project skill whose frontmatter lacks `audience: worker`, merged under a worker kit's own; [that fork decision](../../../../../docs/fork-decisions/2026-12-05-self-repo-worker-skips-supervisor-skills.md) records the live check.
+It also carries `"skillOverrides"` turning off every project skill whose frontmatter lacks `audience: worker`, merged over a worker kit's own (a self-repo `"off"` wins for the same skill); [that fork decision](../../../../../docs/fork-decisions/2026-12-05-self-repo-worker-skips-supervisor-skills.md) records the live check.
 
 ## Task list
 

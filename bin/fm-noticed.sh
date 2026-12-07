@@ -137,7 +137,8 @@
 #          and never folds into the row the task was working.
 #          The row's --repo is the one a line names first as `[repo=<name>]`
 #          (that token is dropped from the line), else collect's --repo,
-#          which teardown passes as the task's project; with neither the row
+#          which teardown passes as the task's project (one that does not
+#          open with a letter or digit counts as none); with neither the row
 #          has no repo. A report line
 #          reading `none` settles that label: the notes are not read for it.
 #          One line per label found: `file`'s outcome
@@ -864,7 +865,8 @@ cmd_collect() {
     shift
   done
   [[ $id =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || refuse "bad task id $id"
-  [ -z "$task_repo" ] || [[ $task_repo =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || refuse "bad repo $task_repo"
+  # A project name the row's repo field cannot carry files the lines with none.
+  [[ $task_repo =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || task_repo=
   slug=$(collect_slug "$id")
   # A scout's brief puts its closing lines in its report, and its notes.md
   # holds what it jotted mid-task, so a scout's notes are never read.
