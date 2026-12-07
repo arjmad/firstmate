@@ -640,8 +640,9 @@ test_a_routine_item_is_never_held_for_him() {
     || fail "a held item back as routine could not be reopened: $out"
   assert_equals "reopened: noticed-held-once (lifted its earlier captain hold)" "$out" \
     "a held item back as routine does not say its old hold was lifted"
-  assert_contains "$(tasks "$home" show noticed-held-once --full)" "Its earlier captain hold was lifted; it is routine now." \
-    "the body does not record the lifted hold"
+  tasks "$home" show noticed-held-once --full \
+    | grep -Eq 'Its earlier captain hold, set [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z, was lifted; it is routine now\.' \
+    || fail "the body does not record the lifted hold and its hold-set stamp"
   assert_not_contains "$(tasks "$home" show noticed-held-once --full)" "held: yes" "a routine recurrence kept its old captain hold"
   assert_equals fleet "$(tasks "$home" owner noticed-held-once)" "a routine recurrence is not the fleet's"
   # A dated hold whose date has passed reads unheld but still carries its kind.
@@ -714,6 +715,8 @@ test_a_call_refile_holds_only_a_row_never_held() {
   noticed "$home" close noticed-lifted --evidence "settled" >/dev/null
   noticed "$home" file noticed lifted --title "Lifted call" --why "back" --from t2 >/dev/null \
     || fail "could not reopen the lifted fixture as routine"
+  noticed "$home" file noticed lifted --title "Lifted call" --why "Its earlier captain hold came up again" --from t3 >/dev/null \
+    || fail "could not add evidence to the lifted fixture"
   out=$(noticed "$home" file noticed lifted --title "Lifted call" --why "needs him again" --from t3 --call ruling) \
     || fail "a --call refile after a lifted hold failed: $out"
   assert_equals "matched: noticed-lifted" "$out" "a --call refile after a lifted hold was not matched"
@@ -740,6 +743,40 @@ test_a_call_refile_holds_only_a_row_never_held() {
   noticed "$home" file noticed lifted-bare --title "Lifted bare" --why "again" --from t4 --call ruling >/dev/null 2>&1 || rc=$?
   expect_code 1 "$rc" "a row held after its lift and unheld bare was matched quietly"
   assert_contains "$(tasks "$home" show noticed-lifted-bare)" "held: no" "a row unheld bare after its lift was held again"
+  # Held by hand after the lift and then unheld bare: the lift cleared an
+  # older hold, not this one, so it is unclear and refused.
+  noticed "$home" file noticed lifted-hand --title "Lifted hand" --why "first" --from t1 --call retire >/dev/null \
+    || fail "could not file the lifted-hand fixture"
+  noticed "$home" close noticed-lifted-hand --evidence "settled" >/dev/null
+  noticed "$home" file noticed lifted-hand --title "Lifted hand" --why "back" --from t2 >/dev/null \
+    || fail "could not reopen the lifted-hand fixture as routine"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CAPTAIN_HOLD_NOW=2099-01-01T00:00:00Z \
+    "$ROOT/bin/fm-captain-hold.sh" hold noticed-lifted-hand --reason "by hand" >/dev/null \
+    || fail "could not hold the lifted-hand fixture by hand"
+  owner_tasks "$home" unhold noticed-lifted-hand >/dev/null || fail "could not unhold the lifted-hand fixture"
+  rc=0
+  err=$(noticed "$home" file noticed lifted-hand --title "Lifted hand" --why "again" --from t3 --call ruling 2>&1 >/dev/null) || rc=$?
+  expect_code 1 "$rc" "a row held by hand after its lift and unheld bare was matched quietly"
+  assert_contains "$err" "noticed-lifted-hand is open and unheld, and its record cannot tell a failed hold from a release" \
+    "the refusal after a hand hold does not say why"
+  show=$(tasks "$home" show noticed-lifted-hand --full)
+  assert_contains "$show" "held: no" "a row held by hand after its lift and unheld bare was held again"
+  assert_not_contains "$show" "(call: ruling)" "a row held by hand after its lift was re-held with the refile's call"
+  # A lift note that names no stamp, as older rows carry, cannot say which
+  # hold it lifted, so a hold-set stamp on the row is unclear and refused.
+  noticed "$home" file noticed lifted-old --title "Lifted old" --why "first" --from t1 --call retire >/dev/null \
+    || fail "could not file the lifted-old fixture"
+  noticed "$home" close noticed-lifted-old --evidence "settled" >/dev/null
+  noticed "$home" file noticed lifted-old --title "Lifted old" --why "back" --from t2 >/dev/null \
+    || fail "could not reopen the lifted-old fixture as routine"
+  tasks "$home" show noticed-lifted-old --full | sed -n 's/^  body: //p' \
+    | perl -MJSON::PP -0777 -ne 'my $b = JSON::PP->new->allow_nonref->decode($_); $b =~ s/Its earlier captain hold, set [^,]+, was/Its earlier captain hold was/ or die "no lift note\n"; print $b' \
+    > "$home/old-body.txt" || fail "could not write the lifted-old fixture's older note"
+  tasks "$home" update noticed-lifted-old --body-file "$home/old-body.txt" >/dev/null || fail "could not age the lifted-old fixture"
+  rc=0
+  noticed "$home" file noticed lifted-old --title "Lifted old" --why "again" --from t3 --call ruling >/dev/null 2>&1 || rc=$?
+  expect_code 1 "$rc" "a row whose lift note names no stamp was matched quietly"
+  assert_contains "$(tasks "$home" show noticed-lifted-old)" "held: no" "a row whose lift note names no stamp was held again"
   pass "a --call refile holds an open row only when no hold or answer of his ever landed on it"
 }
 

@@ -110,9 +110,12 @@
 #          or whose deferral date passed stays as he left it (each says so
 #          on stderr), and one held once with no recorded answer exits 1
 #          unheld. The record is the row's whole body: a hold a routine
-#          reopen lifted, with no hold noted after it, counts as none, so
-#          --call holds that row again (as it does one held and unheld by
-#          hand since that reopen), and an answer of his from before the row
+#          reopen lifted counts as none, so --call holds that row again,
+#          while a hold set since that reopen (its lift note names the
+#          `Captain hold set:` stamp it lifted, and a new hold through
+#          bin/fm-captain-hold.sh rewrites the stamp) and then lifted with
+#          no answer is unclear, as is a lift
+#          note that names no stamp; an answer of his from before the row
 #          closed still stands.
 #          --from names who saw it (a
 #          task id or an agent); one naming nova or sapna is refused, because
@@ -232,8 +235,12 @@ TODAY=${FM_NOTICED_NOW:-$(date -u +%Y-%m-%d)}
 TASKS="$SCRIPT_DIR/fm-tasks-axi.sh"
 HOLD="$SCRIPT_DIR/fm-captain-hold.sh"
 TAB=$'\t'
-# The note a routine reopen leaves when it lifts the hold the row closed with.
-LIFTED='Its earlier captain hold was lifted; it is routine now.'
+# The note a routine reopen leaves when it lifts the hold the row closed with:
+# `Its earlier captain hold, set <stamp>, was lifted; it is routine now.`, where
+# <stamp> is the row's `Captain hold set:` stamp at the lift (without one, the
+# `, set <stamp>,` part is left out). See lift_cleared.
+LIFTED_HEAD='Its earlier captain hold'
+LIFTED_TAIL='was lifted; it is routine now.'
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-parent-channel-lib.sh
@@ -664,6 +671,28 @@ hold_record() {
   fi
 }
 
+# hold_stamp <body>: the `Captain hold set:` stamp on a row body's first line,
+# where bin/fm-captain-hold.sh writes it; every new hold replaces it.
+hold_stamp() {
+  printf '%s\n' "$1" | sed -n '1s/^Captain hold set: //p'
+}
+
+# lift_cleared <body>: true when the row's last lift note names the hold-set
+# stamp the row carries now and no hold is noted after it, so the only hold
+# the row records is one a routine reopen lifted. A hold bin/fm-captain-hold.sh
+# set since then rewrote the stamp; a note with no stamp proves nothing. A
+# hold made without that script leaves no stamp, so, as on a row never
+# stamped, nothing records it.
+lift_cleared() {
+  local stamp
+  stamp=$(hold_stamp "$1")
+  [ -n "$stamp" ] || return 1
+  case "$1" in *" $LIFTED_TAIL"*) ;; *) return 1 ;; esac
+  case "${1%" $LIFTED_TAIL"*}" in *"$LIFTED_HEAD, set $stamp,") ;; *) return 1 ;; esac
+  case "${1##*" $LIFTED_TAIL"}" in *"Held for the captain"*) return 1 ;; esac
+  return 0
+}
+
 # take_back <id>: after a hold failed on a row this filing's own add created,
 # remove the row while it is still queued with no hold record on it, so an
 # unheld row is never left to dispatch. A row that stays is recorded as filed,
@@ -682,7 +711,7 @@ take_back() {
 }
 
 cmd_file() {
-  local kind=${1:-} slug=${2:-} title='' why='' from=firstmate repo='' hint_repo='' hint_any=0 evidence='' now=0 routine=0 old_routine=0 call='' call_given=0 id show state held_now='' record body
+  local kind=${1:-} slug=${2:-} title='' why='' from=firstmate repo='' hint_repo='' hint_any=0 evidence='' now=0 routine=0 old_routine=0 call='' call_given=0 id show state held_now='' record
   [ $# -ge 2 ] || refuse "file needs noticed|idea and a slug"
   shift 2
   while [ $# -gt 0 ]; do
@@ -741,16 +770,13 @@ cmd_file() {
       # --call holds an open row only when its record shows no hold or answer
       # ever landed: one he released, or whose deferral date passed, stays as
       # he left it. A hold this script lifted on a routine reopen, with no
-      # hold noted after it, is no hold of his.
+      # hold set since, is no hold of his.
       record=
       if [ -n "$call" ]; then
         show=$("$TASKS" show "$id" --full) || { echo "fm-noticed: could not read $id back" >&2; exit 1; }
         record=$(hold_record "$show")
-        body=$(shown_field "$show" body)
-        if [ "$record" = unclear ]; then
-          case "$body" in *"$LIFTED"*)
-            case "${body##*"$LIFTED"}" in *"Held for the captain"*) ;; *) record=never ;; esac ;;
-          esac
+        if [ "$record" = unclear ] && lift_cleared "$(shown_field "$show" body)"; then
+          record=never
         fi
       fi
       if [ "$record" = unclear ]; then
@@ -802,14 +828,17 @@ cmd_file() {
       # A reopen restores the hold it closed with, even one whose date has
       # passed; a routine recurrence is the fleet's, so lift it first, and say
       # so, because the caller cannot see that the closed row was a call.
-      local lifted=''
-      case "$(shown_field "$("$TASKS" show "$id" 2>/dev/null)" hold_kind)" in '' | - | null) ;; *)
+      local lifted='' note=''
+      show=$("$TASKS" show "$id" --full 2>/dev/null) || show=
+      case "$(shown_field "$show" hold_kind)" in '' | - | null) ;; *)
         FM_TASKS_AXI_CALLER=fm-noticed "$TASKS" unhold "$id" >/dev/null || { echo "fm-noticed: $id is reopened but still held; unhold it before anything else" >&2; exit 1; }
+        note=$(hold_stamp "$(shown_field "$show" body)")
+        note=" $LIFTED_HEAD${note:+, set $note,} $LIFTED_TAIL"
         lifted=' (lifted its earlier captain hold)' ;;
       esac
       "$TASKS" owner "$id" fleet >/dev/null \
         || { echo "fm-noticed: $id is reopened but its owner could not be set to the fleet" >&2; exit 1; }
-      append_body "$id" "Back $TODAY, seen by $from: ${evidence:-$why}${lifted:+ $LIFTED}" \
+      append_body "$id" "Back $TODAY, seen by $from: ${evidence:-$why}$note" \
         || { echo "fm-noticed: $id is reopened but its new evidence was not attached" >&2; exit 1; }
       # Broken again: its fix or drop no longer stands.
       ! grep -Eq "^$id$TAB(fixed|dropped)$TAB" "$UNSEEN" 2>/dev/null || drop_unseen "$id"
