@@ -12,6 +12,7 @@
 #   fm-noticed.sh shown <id>...
 #   fm-noticed.sh close <id> --evidence <text> [--fixed --pr <url> | --dropped]
 #   fm-noticed.sh waiting [--shown <id>...]
+#   fm-noticed.sh sightings [--drop <id>...]
 #
 # .agents/skills/noticed-queue/SKILL.md owns the policy: who files, when, how
 # to match a duplicate, and what the Monday sweep and triage do. This script
@@ -135,6 +136,16 @@
 #          answer, which waits for the captain.
 #          Prints nothing when the task left neither. Exit 1 when a line was
 #          left unfiled, else 0.
+#          A Noticed line is a row only on its second sighting (the
+#          noticed-queue skill's feedback-loop reference owns the rule): when
+#          its id has no row and was never filed, collect records it in the
+#          sightings list instead and prints `recorded: <id>` plus the same
+#          suffix; a repeat collect of the task records nothing more. A row
+#          comes from `file` with that slug, which carries the recorded line
+#          into the row as a `First seen <date> by <task>: <line>` body line
+#          and drops the sighting, or from a repeat collect once a row exists.
+#          A sighting that cannot be written is printed `unfiled:`. An Idea
+#          line is filed at once, as before.
 # list     The open items of one kind, or both, held or not, with the date
 #          each was filed (tasks-axi's list; the sweep reads age from
 #          `created`).
@@ -170,10 +181,17 @@
 #          triage has shown yet, one `<id><TAB><days held><TAB><title>` line
 #          each, for the triage's "Waiting 2+ weeks" section. --shown marks
 #          ids shown, so each call shows there once; prints `shown: <id>`.
+# sightings  Print each recorded first sighting no row took yet, one
+#          `<id><TAB><date><TAB><task><TAB><evidence><TAB><line>` line each,
+#          for firstmate's match at teardown and the Monday re-check. --drop
+#          forgets each named sighting (its problem folded into another row,
+#          fixed, or judged not an item); prints `dropped: <id>`, or
+#          `absent: <id>` for one not recorded.
 #
 # State: state/noticed/unseen.tsv (the unseen list), state/noticed/filed (every id ever filed, so
 # an item Done retention archived out of the backlog is still known), and
-# state/noticed/waiting-shown (the calls a triage showed as waiting), written
+# state/noticed/waiting-shown (the calls a triage showed as waiting), and
+# state/noticed/sightings.tsv (first sightings waiting for a second), written
 # under state/noticed/lock (bin/fm-wake-lib.sh's lock, with its stale-owner
 # recovery).
 # FM_NOTICED_NOW (YYYY-MM-DD) fixes the date for tests.
@@ -191,6 +209,7 @@ UNSEEN="$DIR/unseen.tsv"
 FILED="$DIR/filed"
 WAITING_SHOWN="$DIR/waiting-shown"
 LOCK="$DIR/lock"
+SIGHTINGS="$DIR/sightings.tsv"
 TODAY=${FM_NOTICED_NOW:-$(date -u +%Y-%m-%d)}
 TASKS="$SCRIPT_DIR/fm-tasks-axi.sh"
 HOLD="$SCRIPT_DIR/fm-captain-hold.sh"
@@ -290,6 +309,41 @@ list_noticed() {  # <id> <title> <now 0|1>; call under lock_state
     ! grep -Eq "^$1$TAB(fixed|dropped)$TAB" "$UNSEEN" 2>/dev/null || drop_unseen "$1"
     add_unseen "$1" noticed "$2"
   fi
+}
+
+# sighting_line <id>: the recorded first sighting of <id>, if any.
+sighting_line() {
+  [ -f "$SIGHTINGS" ] || return 0
+  awk -F "$TAB" -v id="$1" '$1 == id { print; exit }' "$SIGHTINGS"
+}
+
+drop_sighting() {  # <id>; call under lock_state
+  local tmp
+  [ -n "$(sighting_line "$1")" ] || return 0
+  tmp=$(mktemp "$SIGHTINGS.XXXXXX") || exit 1
+  awk -F "$TAB" -v id="$1" '$1 != id' "$SIGHTINGS" > "$tmp"
+  mv "$tmp" "$SIGHTINGS"
+}
+
+# first_sighting <id> <task> <evidence> <line>: record a collected Noticed
+# line whose id has no row and was never filed, once, and print
+# `recorded: <id>`. Status 1 leaves the line to `file`; status 2 is a record
+# that could not be written, a lock not taken included, so a busy lock never
+# files the row early. It runs in a subshell, so its lock is released before
+# collect calls `file`.
+first_sighting() {
+  (
+    mkdir -p "$DIR" || exit 2
+    fm_lock_acquire_wait_max "$LOCK" 30 || { echo "fm-noticed: $LOCK was not freed within 30s" >&2; exit 2; }
+    trap 'fm_lock_release "$LOCK"' EXIT
+    if "$TASKS" show "$1" >/dev/null 2>&1 || grep -Fxq -- "$1" "$FILED" 2>/dev/null; then
+      exit 1
+    fi
+    if [ -z "$(sighting_line "$1")" ]; then
+      printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$TODAY" "$2" "$3" "${4//$TAB/ }" >> "$SIGHTINGS" || exit 2
+    fi
+    printf 'recorded: %s\n' "$1"
+  )
 }
 
 # Read, extend and write back a row's full body under the per-task control
@@ -757,7 +811,7 @@ cmd_file() {
     printf 'reopened: %s\n' "$id"
     return 0
   fi
-  local body outcome=filed
+  local body outcome=filed first
   if grep -Fxq -- "$id" "$FILED" 2>/dev/null; then
     # Filed before, and archived out of the backlog since it closed.
     if [ "$kind" = idea ]; then
@@ -772,11 +826,16 @@ Why it may matter: $why"
 Back after an earlier $id closed; its record is in the Done archive."
   [ -z "$evidence" ] || body="$body
 Evidence: $evidence"
+  # A second sighting: the row carries the first one, recorded by collect.
+  first=$(sighting_line "$id")
+  [ -z "$first" ] || body="$body
+$(printf '%s\n' "$first" | awk -F "$TAB" '{ print "First seen " $2 " by " $3 ": " $5 " (" $4 ")" }')"
   if [ "$routine" = 1 ]; then
     "$TASKS" add "$id" "$title" --kind "$kind" --owner fleet ${repo:+--repo "$repo"} --body "$body
 Routine: firstmate fixes or drops this on its own." >/dev/null \
       || { echo "fm-noticed: could not add $id" >&2; exit 1; }
     grep -Fxq -- "$id" "$FILED" 2>/dev/null || printf '%s\n' "$id" >> "$FILED"
+    drop_sighting "$id"
     ! grep -Eq "^$id$TAB(fixed|dropped)$TAB" "$UNSEEN" 2>/dev/null || drop_unseen "$id"
     [ "$now" = 0 ] || list_noticed "$id" "$title" 1
     printf '%s: %s\n' "$outcome" "$id"
@@ -803,6 +862,7 @@ Routine: firstmate fixes or drops this on its own." >/dev/null \
     exit 1
   fi
   grep -Fxq -- "$id" "$FILED" 2>/dev/null || printf '%s\n' "$id" >> "$FILED"
+  drop_sighting "$id"
   [ "$kind" = noticed ] && list_noticed "$id" "$title" "$now"
   printf '%s: %s\n' "$outcome" "$id"
   similar_hint "$kind" "$id" "$repo" "$title $why $evidence" || true
@@ -835,6 +895,14 @@ cmd_collect() {
       if ! printf '%s\n' "$line" | grep -qiE '^(none\.?|n/a)?[[:space:]]*$'; then
         kind=$(printf '%s' "$label" | tr '[:upper:]' '[:lower:]')
         rel=${file#"$DATA"/}
+        if [ "$kind" = noticed ]; then
+          local sighted=0
+          outcome=$(first_sighting "$kind-$slug" "$id" "data/$rel" "$line") || sighted=$?
+          case "$sighted" in
+            0) printf '%s (the %s line in %s)\n' "$outcome" "$label" "$rel"; break ;;
+            2) printf 'unfiled: %s: %s (%s)\n' "$label" "$line" "$rel"; rc=1; break ;;
+          esac
+        fi
         if outcome=$("$SCRIPT_DIR/fm-noticed.sh" file "$kind" "$slug" --title "$(short_title "$line")" --why "$line" \
           --from "$id" --evidence "data/$rel"); then
           printf '%s (the %s line in %s)\n' "$(printf '%s\n' "$outcome" | head -1)" "$label" "$rel"
@@ -1002,6 +1070,29 @@ cmd_close() {
   printf 'closed: %s\n' "$id"
 }
 
+cmd_sightings() {
+  local id
+  if [ "${1:-}" = --drop ]; then
+    shift
+    [ $# -ge 1 ] || refuse "sightings --drop needs at least one id"
+    for id in "$@"; do
+      [[ $id =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || refuse "bad task id $id"
+    done
+    lock_state
+    for id in "$@"; do
+      if [ -n "$(sighting_line "$id")" ]; then
+        drop_sighting "$id"
+        printf 'dropped: %s\n' "$id"
+      else
+        printf 'absent: %s\n' "$id"
+      fi
+    done
+    return 0
+  fi
+  [ $# -eq 0 ] || refuse "sightings takes no arguments, or --drop <id>..."
+  [ ! -f "$SIGHTINGS" ] || cat "$SIGHTINGS"
+}
+
 cmd_waiting() {
   local id snapshot rows days title
   if [ "${1:-}" = --shown ]; then
@@ -1033,6 +1124,7 @@ cmd_waiting() {
 case "${1:-}" in
   file) shift; cmd_file "$@" ;;
   waiting) shift; cmd_waiting "$@" ;;
+  sightings) shift; cmd_sightings "$@" ;;
   close) shift; cmd_close "$@" ;;
   collect) shift; cmd_collect "$@" ;;
   list) shift; cmd_list "$@" ;;

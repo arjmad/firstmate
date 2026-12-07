@@ -5338,7 +5338,7 @@ if [ "$KIND" != secondmate ] && [ -d "$STATE" ]; then
     "$SCRIPT_DIR/fm-noticed.sh" collect "$ID" ${TEARDOWN_NOTICED_SCOUT:+"$TEARDOWN_NOTICED_SCOUT"}) || TEARDOWN_NOTICED_RC=$?
   [ -z "$TEARDOWN_NOTICED" ] || printf '%s\n' "$TEARDOWN_NOTICED" | sed 's/^/noticed-queue: /'
   [ "$TEARDOWN_NOTICED_RC" = 0 ] \
-    || echo "warning: teardown $ID could not file every Noticed or Idea line the task left (each unfiled line is above, bin/fm-noticed.sh's reason before it); file it by hand" >&2
+    || echo "warning: teardown $ID could not file every Noticed or Idea line the task left (each unfiled line is above, bin/fm-noticed.sh's reason before it); settle each as the noticed-queue skill's Filing says" >&2
 fi
 [ "$BACKLOG_CLOSED" != 1 ] || teardown_covers_report
 # A scratch checkout the prune above kept holds work teardown could not prove
