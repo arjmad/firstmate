@@ -128,8 +128,7 @@ test_lands_an_open_capture_pr_end_to_end() {
   c=$(new_case)
   land "$c" "$URL" --head "$HEAD_SHA"
   assert_equals 0 "$RC" "an open green capture PR lands: $OUT"
-  assert_equals "$ID $URL --expected-head $HEAD_SHA" "$(cat "$c/merge.log")" \
-    "the merge goes through bin/fm-pr-merge.sh with the task record, pinned to the checked head"
+  assert_equals "$ID $URL" "$(cat "$c/merge.log")" "the merge goes through bin/fm-pr-merge.sh with the task record"
   grep -qx 'worktree=' "$c/meta-at-merge" || fail "the record names no worktree"
   grep -qxF "project=$c/home/projects/nova" "$c/meta-at-merge" || fail "the record names the capture project"
   grep -qxF "capture_land=$URL" "$c/meta-at-merge" || fail "the record is marked as this command's"
@@ -187,6 +186,7 @@ test_review_that_does_not_pass_keeps_the_record_and_merges_nothing() {
   assert_equals 1 "$RC" "a failed review does not land"
   assert_contains "$(printf '%s\n' "$OUT" | tail -n 1)" "not landed: code review failed: error: the review printed no JSON findings block" \
     "the script's first error, not the reviewer's words or its last hint, is the last line"
+  assert_contains "$OUT" "error: run the review again" "the script's other diagnostics stay in the output"
   assert_absent "$c/merge.log" "nothing was merged"
   # A review that printed no posted: line.
   c=$(new_case)

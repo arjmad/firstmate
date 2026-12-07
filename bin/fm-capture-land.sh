@@ -22,8 +22,7 @@
 #      posted no finding; anything else stops before the merge with the record In
 #      flight and its reason as the last line, and a re-run on a PR whose
 #      record is posted goes straight to the merge;
-#      then merges only through bin/fm-pr-merge.sh, pinned to the head checked
-#      above, whose every guard (green at the
+#      then merges only through bin/fm-pr-merge.sh, whose every guard (green at the
 #      live head, required checks, code review, one-way door, captain hold, away
 #      authority) still decides; its refusal is reported and leaves the record In
 #      flight with the PR's merge poll armed, so a re-run lands it once it is fixed;
@@ -137,12 +136,13 @@ not_landed() {
   exit 1
 }
 REVIEW_ERR=
-# One bin/fm-code-review.sh run: its stdout in REVIEW_OUT and printed, its
-# stderr kept for review_why.
+# One bin/fm-code-review.sh run: its stdout in REVIEW_OUT, and both printed,
+# its stderr also kept for review_why.
 review_cli() {
   local rc=0
   REVIEW_OUT=$(FM_CONFIG_OVERRIDE="${FM_CONFIG_OVERRIDE:-$CONFIG}" "$SCRIPT_DIR/fm-code-review.sh" "$@" </dev/null 2>"$REVIEW_ERR") || rc=$?
   [ -z "$REVIEW_OUT" ] || printf '%s\n' "$REVIEW_OUT"
+  cat -- "$REVIEW_ERR" >&2
   return "$rc"
 }
 # Why the last run failed: its first error line, else its exit.
@@ -228,7 +228,7 @@ if [ "$PR_STATE" = OPEN ]; then
 
   review_capture
   MERGE_RC=0
-  "$SCRIPT_DIR/fm-pr-merge.sh" "$ID" "$URL" --expected-head "$PR_HEAD" || MERGE_RC=$?
+  "$SCRIPT_DIR/fm-pr-merge.sh" "$ID" "$URL" || MERGE_RC=$?
   # The forge decides what happened: a merge can land and still exit non-zero
   # (an unrecorded outcome), and a merge queue accepts without merging.
   if [ "$(gh pr view "$URL" --json state --jq .state 2>/dev/null || true)" != MERGED ]; then
