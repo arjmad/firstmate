@@ -3512,6 +3512,11 @@ EOF
   printf -- '---\nname: afterfront\n---\nmetadata:\n  fleet-kit: worker\n' > "$farm/afterfront/SKILL.md"
   printf -- 'metadata:\n  fleet-kit: worker\n' > "$farm/nofront/SKILL.md"
   printf -- '---\r\nmetadata:\r\n  fleet-kit: worker\r\n---\r\n' > "$farm/crlf/SKILL.md"
+  # A SKILL.md without a final newline must not swallow the next file's first
+  # line, so the skill after it keeps its tag.
+  mkdir -p "$farm/aa-unterminated" "$farm/ab-next"
+  printf -- '---\nmetadata:\n  fleet-kit: worker\n---' > "$farm/aa-unterminated/SKILL.md"
+  printf -- '---\nmetadata:\n  fleet-kit: lean\n---\n' > "$farm/ab-next/SKILL.md"
   printf -- '---\nmetadata:\n  fleet-kit: content\n---\n' > "$farm/.hidden/SKILL.md"
   printf -- '---\nmetadata:\n  fleet-kit: content\n---\n' > "$farm/bad.name/SKILL.md"
   out=$(FLEET_MANIFEST="$ROOT/tests/fixtures/fleet-manifest-kits.json" FM_WORKER_SKILLS_DIR="$farm" worker_kit_for project)

@@ -236,32 +236,40 @@ fm_worker_kit_file() {
 # indented fleet-kit line under a top-level metadata: line counts. Prints {}
 # for a missing or empty farm; non-zero when a SKILL.md cannot be read.
 fm_worker_kit_farm_tags() {
-  local farm=$1 entry name names=''
-  local -a files=()
-  for entry in "$farm"/*; do
-    name=${entry##*/}
-    [[ "$name" =~ ^[A-Za-z0-9_-]+$ ]] && [ -f "$entry/SKILL.md" ] || continue
-    names="$names$name"$'\n'
-    files+=("$entry/SKILL.md")
-  done
-  [ "${#files[@]}" -gt 0 ] || { printf '{}'; return 0; }
-  jq -cnR --arg names "$names" '
-    def strip: sub("\\A\\s+"; "") | sub("\\s+\\z"; "");
-    def kitline: "\\A[ \\t]+fleet-kit:[ \\t]*[\"'"'"']?(?<k>[^\"'"'"'\\s#]*)[\"'"'"']?[ \\t]*(?:#.*)?\\z";
-    (reduce inputs as $raw ({};
-      (input_filename | split("/") | .[-2]) as $n
-      | ($raw | rtrimstr("\r")) as $l
-      | if .[$n].done then . else
-          .[$n] |= ((. // {first: true, meta: false}) as $s
-            | if $s.first then
-                if ($l | strip) == "---" then $s + {first: false} else $s + {done: true} end
-              elif ($l | strip) == "---" then $s + {done: true}
-              elif $l != "" and ($l | test("\\A\\s") | not) then $s + {meta: (($l | sub("\\s+\\z"; "")) == "metadata:")}
-              elif $s.meta and ($l | test(kitline)) then
-                $s + {done: true, tag: ($l | capture(kitline).k | if . == "" then null else . end)}
-              else $s end)
-        end)) as $read
-    | reduce ($names | split("\n")[] | select(. != "")) as $n ({}; .[$n] = $read[$n].tag)' "${files[@]}"
+  local farm=$1 out
+  # One stream for one jq run: each SKILL.md follows a line holding the record
+  # separator and its skill name, and ends with a newline of its own, so an
+  # unterminated last line never joins the next file's first line.
+  out=$(
+    for entry in "$farm"/*; do
+      name=${entry##*/}
+      [[ "$name" =~ ^[A-Za-z0-9_-]+$ ]] && [ -f "$entry/SKILL.md" ] || continue
+      printf '\036%s\n' "$name"
+      cat -- "$entry/SKILL.md" || exit 1
+      printf '\n'
+    done | jq -cnR '
+      def strip: sub("\\A\\s+"; "") | sub("\\s+\\z"; "");
+      def kitline: "\\A[ \\t]+fleet-kit:[ \\t]*[\"'"'"']?(?<k>[^\"'"'"'\\s#]*)[\"'"'"']?[ \\t]*(?:#.*)?\\z";
+      (reduce inputs as $raw ({cur: null, read: {}};
+        if $raw | startswith("\u001e") then .cur = $raw[1:] | .read[.cur] = {first: true, meta: false}
+        else .cur as $n
+          | ($raw | rtrimstr("\r")) as $l
+          | if .read[$n].done then . else
+              .read[$n] |= (. as $s
+                | if $s.first then
+                    if ($l | strip) == "---" then $s + {first: false} else $s + {done: true} end
+                  elif ($l | strip) == "---" then $s + {done: true}
+                  elif $l != "" and ($l | test("\\A\\s") | not) then $s + {meta: (($l | sub("\\s+\\z"; "")) == "metadata:")}
+                  elif $s.meta and ($l | test(kitline)) then
+                    $s + {done: true, tag: ($l | capture(kitline).k | if . == "" then null else . end)}
+                  else $s end)
+            end
+        end)).read
+      | map_values(.tag)'
+    status=("${PIPESTATUS[@]}")
+    [ "${status[0]}" = 0 ] && [ "${status[1]}" = 0 ]
+  ) || return 1
+  printf '%s' "$out"
 }
 
 # fm_worker_kit_from_manifest <manifest> <project> <tags> [<domain>]: print the
