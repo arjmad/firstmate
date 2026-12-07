@@ -76,6 +76,8 @@ case "\$1 \$2" in
     esac ;;
   "api repos/arjmad/nova") echo main ;;
   "api repos/arjmad/nova/compare/"*) cat '$c/behind' ;;
+  "api --paginate") echo 555 ;;
+  "api -X") echo "\$*" >> '$c/delete.log'; echo unreviewed > '$c/review-state' ;;
   *) exit 1 ;;
 esac
 STUB
@@ -124,7 +126,8 @@ test_lands_an_open_capture_pr_end_to_end() {
   c=$(new_case)
   land "$c" "$URL" --head "$HEAD_SHA"
   assert_equals 0 "$RC" "an open green capture PR lands: $OUT"
-  assert_equals "$ID $URL" "$(cat "$c/merge.log")" "the merge goes through bin/fm-pr-merge.sh with the task record"
+  assert_equals "$ID $URL --expected-head $HEAD_SHA" "$(cat "$c/merge.log")" \
+    "the merge goes through bin/fm-pr-merge.sh with the task record, pinned to the checked head"
   grep -qx 'worktree=' "$c/meta-at-merge" || fail "the record names no worktree"
   grep -qxF "project=$c/home/projects/nova" "$c/meta-at-merge" || fail "the record names the capture project"
   grep -qxF "capture_land=$URL" "$c/meta-at-merge" || fail "the record is marked as this command's"
@@ -138,13 +141,12 @@ test_lands_an_open_capture_pr_end_to_end() {
 test_unreviewed_capture_is_reviewed_and_recorded_before_merge() {
   local c
   c=$(new_case)
-  echo claude-test-model > "$c/home/config/code-review-model"
   land "$c" "$URL" --head "$HEAD_SHA"
   assert_equals 0 "$RC" "an unreviewed capture PR with a clean review lands: $OUT"
   assert_equals "status review record merge" "$(tr '\n' ' ' < "$c/order.log" | sed 's/ $//')" \
     "the review runs and is recorded before the merge"
-  assert_equals "review $URL --model claude-test-model" "$(sed -n 2p "$c/review.log")" \
-    "the review runs on the home's pinned review model"
+  assert_equals "review $URL" "$(sed -n 2p "$c/review.log")" \
+    "the review runs on the review script's own pinned model"
   assert_contains "$(sed -n 3p "$c/review.log")" "record $URL --note " "the record names the unattended review"
   assert_contains "$OUT" "landed: $URL" "the outcome is reported"
   pass "an unreviewed capture PR gets its code review and record, then merges"
@@ -167,8 +169,8 @@ test_review_that_does_not_pass_keeps_the_record_and_merges_nothing() {
   echo "posted: 2 inline, 0 file and 0 general comments for 2 findings on $URL" > "$c/review-out"
   land "$c" "$URL"
   assert_equals 1 "$RC" "a review with findings does not land"
-  assert_contains "$(printf '%s\n' "$OUT" | tail -n 1)" "the code review posted 2 finding(s) on $URL" \
-    "the last line, which autoland's wake carries, names the findings"
+  assert_contains "$(printf '%s\n' "$OUT" | tail -n 1)" "not landed: code review posted 2 finding(s) on $URL" \
+    "the last line, which autoland's wake carries, names the findings first, inside its 160 characters"
   assert_equals "status review" "$(tr '\n' ' ' < "$c/order.log" | sed 's/ $//')" "nothing is recorded or merged"
   assert_present "$c/home/state/$ID.meta" "the record stays for the re-run"
   assert_equals "## In flight" "$(backlog_section_of "$c" "$ID")" "the backlog item stays in flight"
@@ -178,7 +180,8 @@ test_review_that_does_not_pass_keeps_the_record_and_merges_nothing() {
   echo "error: the headless /code-review exited 1" > "$c/review-out"
   land "$c" "$URL"
   assert_equals 1 "$RC" "a failed review does not land"
-  assert_contains "$(printf '%s\n' "$OUT" | tail -n 1)" "the code review of $URL did not finish" "the failure is the last line"
+  assert_contains "$(printf '%s\n' "$OUT" | tail -n 1)" "not landed: code review failed: error: the headless /code-review exited 1" \
+    "the review's own error is the last line"
   assert_absent "$c/merge.log" "nothing was merged"
   # A review that printed no posted: line.
   c=$(new_case)
@@ -191,7 +194,7 @@ test_review_that_does_not_pass_keeps_the_record_and_merges_nothing() {
   : > "$c/review-moves-head"
   land "$c" "$URL" --head "$HEAD_SHA"
   assert_equals 1 "$RC" "a head that moved during the review does not land"
-  assert_contains "$(printf '%s\n' "$OUT" | tail -n 1)" "moved from $HEAD_SHA to $OTHER_SHA during its code review" \
+  assert_contains "$(printf '%s\n' "$OUT" | tail -n 1)" "its head moved from $HEAD_SHA to $OTHER_SHA during its code review" \
     "the moved head is the last line"
   assert_equals "status review" "$(tr '\n' ' ' < "$c/order.log" | sed 's/ $//')" "a moved head is never recorded"
   # A record that covers a diff the review did not see.
@@ -199,7 +202,13 @@ test_review_that_does_not_pass_keeps_the_record_and_merges_nothing() {
   echo 4444444444444444444444444444444444444444 > "$c/record-diff"
   land "$c" "$URL"
   assert_equals 1 "$RC" "a record for another diff does not land"
-  assert_contains "$OUT" "not diff $DIFF_ID the review saw" "the refusal names both diffs"
+  assert_contains "$(printf '%s\n' "$OUT" | tail -n 1)" \
+    "its record covered diff 4444444444444444444444444444444444444444, not $DIFF_ID the review saw, so it was deleted" \
+    "the refusal names both diffs"
+  assert_equals "api -X DELETE repos/arjmad/nova/issues/comments/555" "$(cat "$c/delete.log")" "the mismatched record is deleted"
+  assert_equals "publish $URL" "$(tail -n 1 "$c/review.log")" "the head's review status is published again"
+  land "$c" "$URL"
+  assert_equals 1 "$RC" "a re-run never trusts the deleted record"
   assert_absent "$c/merge.log" "nothing was merged"
   # An unreadable review state.
   c=$(new_case)

@@ -125,13 +125,14 @@
 # to those forges.
 #
 # Usage:
-#   fm-code-review.sh review <pr-url> --model <model>
+#   fm-code-review.sh review <pr-url> [--model <model>]
 #       Runs `claude -p --settings '{"disableAllHooks":true}' --model <model>
 #       "/code-review medium <pr-url> <focus>"` (with the base branch's
 #       REVIEW.md rules after the focus when it keeps one) in a throwaway clone
 #       detached at the base branch, never in the caller's checkout, with no
-#       hooks run,
-#       printing its output, then posts each finding of its
+#       hooks run, <model> defaulting to the home's pinned review model
+#       (config/code-review-model, read as the gate self-edit mode is, else
+#       claude-opus-5-5), printing its output, then posts each finding of its
 #       JSON findings block and prints one `posted:` line. A diff GitHub
 #       refuses for its size replaces the URL with that diff's range in the
 #       clone.
@@ -1300,7 +1301,7 @@ case "$cmd" in
     printf 'medium --comment %s %s\n' "$FM_PR_URL" "$tail"
     ;;
   review)
-    [ "$#" -ge 1 ] || { echo "error: usage: fm-code-review.sh review <pr-url> --model <model>" >&2; exit 2; }
+    [ "$#" -ge 1 ] || { echo "error: usage: fm-code-review.sh review <pr-url> [--model <model>]" >&2; exit 2; }
     code_review_parse_url "$1" || exit 2
     shift
     model=
@@ -1314,7 +1315,10 @@ case "$cmd" in
         *) echo "error: unknown review argument: $1" >&2; exit 2 ;;
       esac
     done
-    [ -n "$model" ] || { echo "error: review needs --model <model>, the home's pinned review model" >&2; exit 2; }
+    # The home's pinned model, which bin/fm-dod-lib.sh owns.
+    [ -n "$model" ] || model=$(CONFIG=${FM_CONFIG_OVERRIDE:-${FM_HOME:-$SCRIPT_DIR/..}/config} \
+      bash -c '. "$1/fm-dod-lib.sh" && fm_dod_code_review_model' _ "$SCRIPT_DIR" 2>/dev/null) \
+      || model=claude-opus-5-5
     rc=0
     code_review_run "$model" || rc=$?
     exit "$rc"
