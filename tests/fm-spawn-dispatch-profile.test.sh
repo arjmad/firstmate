@@ -2662,6 +2662,12 @@ test_claude_worker_kit_follows_the_rows_domain() {
     || fail "could not add the business-domain row"
   assert_contains "$(tasks-axi show "$id" --full --file "$HOME_DIR/data/backlog.md")" 'domain=ecomills\nCheck the listing.' \
     "add --domain did not write the first body line"
+  # A later body rewrite that names no domain keeps the recorded one first.
+  FM_DATA_OVERRIDE="$HOME_DIR/data" FM_HOME="$HOME_DIR" "$ROOT/bin/fm-tasks-axi.sh" update "$id" \
+    --body "Check the listing and its price." >/dev/null \
+    || fail "could not rewrite the business-domain row's body"
+  assert_contains "$(tasks-axi show "$id" --full --file "$HOME_DIR/data/backlog.md")" 'domain=ecomills\nCheck the listing and its price.' \
+    "update --body dropped the row's domain= line"
   out=$(FM_WORKER_KITS_DIR="$CASE_DIR/fleet/worker-kits" \
     run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --scout 2>&1)
   status=$?

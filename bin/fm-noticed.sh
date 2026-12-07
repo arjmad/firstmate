@@ -131,7 +131,8 @@
 #          exists whoever ran the teardown that called it. A task id that
 #          is itself a collected row's (noticed-left-by-..., however
 #          nested) loses those prefixes, and that slug, or any slug past 56
-#          characters, keeps its first 48 and ends in `-<7-hex hash of the
+#          characters, keeps its first 48 (`left-by-` and 40 of the task id)
+#          and ends in `-<7-hex hash of the
 #          task id>`, so every id it files fits fm_task_id_creation_valid's 64
 #          and never folds into the row the task was working.
 #          The row's --repo is the one a line names first as `[repo=<name>]`

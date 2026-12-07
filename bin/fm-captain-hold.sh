@@ -520,7 +520,7 @@ trap captain_hold_cleanup EXIT
 
 fail() {
   printf 'fm-captain-hold: %s\n' "$*" >&2
-  exit 1
+  exit "${FAIL_STATUS:-1}"
 }
 
 validate_slug() {  # <label> <value>
@@ -3470,6 +3470,8 @@ command_open() {  # <task-id> [--identity] [--distinguish-absent]
 
 command_carried() {  # <task-id> --by <follow-up-task-id>
   local id=${1:-} by='' show state kind body mode owner why='' tmp stamp
+  # An error exits 2, so a caller tells it from a row that does not qualify.
+  FAIL_STATUS=2
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -3510,11 +3512,12 @@ command_carried() {  # <task-id> --by <follow-up-task-id>
   fi
   stamp=${FM_CAPTAIN_HOLD_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
   tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-carried.XXXXXX") || fail "could not stage task $id's body"
-  # A retry after a failed close finds the line already written.
+  # A retry after a failed close finds the line already written. The owner
+  # line stays the body's last line.
   case "$body" in
     *"Carried out by $by on "*) ;;
     *)
-      if ! printf '%s\n\nCarried out by %s on %s.\n' "$body" "$by" "${stamp%%T*}" > "$tmp" \
+      if ! fm_backlog_owner_body_with "$(printf '%s\n\nCarried out by %s on %s.' "$body" "$by" "${stamp%%T*}")" "$owner" > "$tmp" \
         || ! tasks_axi update "$id" --body-file "$tmp" >/dev/null; then
         rm -f -- "$tmp"
         fail "could not record on task $id that $by carried it out"

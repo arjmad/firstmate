@@ -2536,7 +2536,7 @@ require_visual_review_approval() {  # [--no-hold]
     return 0
   fi
   printf "error: refusing to merge %s: its body's Visual review section is not \`none\`, so it changes what a customer sees\n" "$URL" >&2
-  echo "error: only the captain's yes to its Visual review preview merges it: when he answers, record it with bin/fm-captain-hold.sh answer $ID --decision-file <file> --release, then re-run with --captain-approval-file <file>" >&2
+  echo "error: only the captain's yes to its Visual review preview merges it: write his words to a file when he answers, then re-run with --captain-approval-file <file>" >&2
   [ "${1:-}" != --no-hold ] || return 1
   [ "$FM_PR_BRANCH_STANDING" = false ] || return 1
   visual_hold_recorded && return 1
@@ -2564,7 +2564,7 @@ require_visual_review_approval() {  # [--no-hold]
     fi
     return 1
   fi
-  printf 'error: task %s is now held for the captain'"'"'s yes to its Visual review\n' "$ID" >&2
+  printf 'error: task %s is now held for the captain'"'"'s yes to its Visual review; when he answers, record it with bin/fm-captain-hold.sh answer %s --decision-file <file> --release, then re-run with --captain-approval-file <file>\n' "$ID" "$ID" >&2
   return 1
 }
 

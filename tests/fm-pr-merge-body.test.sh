@@ -636,6 +636,10 @@ test_sites_visual_review_refuses_without_captain_approval() {
       "sites-visual-$n: the refusal did not name the Visual review section"
     assert_grep '--captain-approval-file <file>' "$case_dir/stderr" \
       "sites-visual-$n: the refusal did not name the flag that merges it"
+    # Nothing is held here, so the refusal never points at `answer`, which
+    # needs a hold.
+    assert_no_grep 'fm-captain-hold.sh answer' "$case_dir/stderr" \
+      "sites-visual-$n: the refusal named answer though nothing was held"
     assert_no_grep 'pr merge' "$case_dir/gh.log" "sites-visual-$n: the merge ran"
     assert_no_grep 'pr comment' "$case_dir/gh.log" "sites-visual-$n: a comment posted"
   done
@@ -666,6 +670,8 @@ test_sites_visual_review_refusal_holds_for_the_captain() {
   expect_code 1 "$rc" "sites-visual-hold: a customer-visible sites PR must refuse without the approval"
   assert_grep "held for the captain's yes to its Visual review" "$case_dir/stderr" \
     "sites-visual-hold: the refusal did not say the task is held"
+  assert_grep 'fm-captain-hold.sh answer task-x1 --decision-file <file> --release' "$case_dir/stderr" \
+    "sites-visual-hold: the placed hold did not say how to record his answer"
   captain_hold "$case_dir" open task-x1 >/dev/null 2>&1 \
     || fail "sites-visual-hold: the task is not held for the captain"
   show=$(FM_HOME="$case_dir/home" "$ROOT/bin/fm-tasks-axi.sh" show task-x1 --full)

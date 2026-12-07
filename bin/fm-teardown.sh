@@ -4584,18 +4584,22 @@ teardown_covers_read() {
 # the work has landed and the close replay at the next session start cannot
 # name them.
 teardown_covers_report() {
-  local covered carried_out
+  local covered carried_out carried_status
   [ -n "$TEARDOWN_COVERS" ] || return 0
   while IFS= read -r covered; do
     [ -n "$covered" ] || continue
     if fm_backlog_row_probe "$DATA" "$covered"; then
       [ "${FM_BACKLOG_ROW_STATE%% *}" != "done" ] || continue
-      if carried_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
-        "$SCRIPT_DIR/fm-captain-hold.sh" carried "$covered" --by "$ID" 2>&1); then
+      carried_status=0
+      carried_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+        "$SCRIPT_DIR/fm-captain-hold.sh" carried "$covered" --by "$ID" 2>&1) || carried_status=$?
+      if [ "$carried_status" = 0 ]; then
         echo "covered-closed: $covered was a released captain call $ID carried out, so it is closed"
         # What settling its ask printed, such as a list line to strike.
         printf '%s\n' "$carried_out" | grep -vxF -e "closed: $covered" -e '' \
           | sed "s/^/covered-closed: $covered: /" || true
+      elif [ "$carried_status" = 2 ]; then
+        echo "covers: $covered is still open: closing it as a released call failed ($(printf '%s' "$carried_out" | tr '\n' ' ')); $ID carried it, so check it and close it by hand (ship-landing skill)"
       else
         echo "covers: $covered is still open; $ID carried it, so close it with $ID's evidence or rewrite it to the step it still holds (ship-landing skill)"
       fi

@@ -1076,6 +1076,8 @@ test_teardown_closes_a_released_call_its_row_covers() {
   show=$(tasks-axi show call-released --full --file "$backlog")
   assert_contains "$show" "state: done" "covers-released: the released call is still open"
   assert_contains "$show" "Carried out by task-x1 on " "covers-released: the close does not name the follow-up"
+  [[ $show =~ Carried\ out\ by\ task-x1\ on\ [0-9-]+\.\\n\\nOwner:\ fleet\" ]] \
+    || fail "covers-released: the owner line is not the body's last line after the close: $show"
   for call in call-his call-held call-quoted; do
     [ "$(tasks-axi show "$call" --file "$backlog" | sed -n 's/^  state: *//p')" = queued ] \
       || fail "covers-released: teardown closed $call"

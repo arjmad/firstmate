@@ -72,7 +72,8 @@
 # same control lock as `owner`. `add` also takes `--domain
 # ecomills|kempf|fleet|sapna`, written as a `domain=<domain>` first body line
 # (refused when the body already names another), which bin/fm-spawn.sh reads to
-# pick a Claude worker's kit (deep audit 5 a1-79). Rows already in the backlog stay readable as
+# pick a Claude worker's kit (deep audit 5 a1-79); `update` carries it into a new
+# body that names none, as the first line. Rows already in the backlog stay readable as
 # they are.
 #
 # Asks to people outside the fleet (bin/fm-asks.sh owns what they do): the
@@ -599,8 +600,8 @@ prepare_add_owner() {
   stage_body "$(fm_backlog_owner_body_with "$body" "$OWNER")"
 }
 
-# update with a new body: keep the recorded owner, due date and batch tag when
-# the new body names none.
+# update with a new body: keep the recorded owner, due date, batch tag and
+# domain when the new body names none.
 prepare_update_owner() {
   local id=${ARGS[1]:-} named recorded='' body field value carried=0
   given_body || return 0
@@ -620,6 +621,14 @@ prepare_update_owner() {
     body=$(fm_backlog_row_field_body_with "$field" "$body" "$value")
     carried=1
   done
+  # The recorded domain= line stays the first body line, as add writes it.
+  if [ -z "$(fm_backlog_row_domain_of_body "$body")" ]; then
+    value=$(fm_backlog_row_domain_of_body "$SHOWN_BODY")
+    if [ -n "$value" ]; then
+      body="domain=$value"$'\n'"$body"
+      carried=1
+    fi
+  fi
   if [ -z "$recorded" ] && [ "$carried" = 1 ]; then
     recorded=$(fm_backlog_owner_of_body "$body")
   fi
