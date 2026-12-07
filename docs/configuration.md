@@ -136,7 +136,7 @@ In every other home, everything else under `data/` follows one retention rule on
 - Live-checkout post-update and capture records under `state/live-checkouts/`, and the scheduled sync's log, pending `fleet-sync-stuck` lines, and surfaced set (`bin/fm-fleet-sync.sh`).
 - Per-gate overdue markers under `state/backlog-overdue/` (the gate date, the time the re-fire week starts - the first scan after the wake was handled - and a `queued` flag while the wake waits), pending `backlog-overdue-woke` lines, and the `.last-backlog-overdue` cadence marker of the watcher's overdue backlog scan (`bin/fm-backlog-overdue.sh`).
 - The log of captain-waived code reviews, `state/code-review-waivers.log`, and of red checks waived by name, `state/allow-red-waivers.log` (`bin/fm-pr-merge.sh`).
-- The log of where torn-down tasks ran by the placement rule, `state/placement.log` (`bin/fm-teardown.sh`).
+- The log of where torn-down tasks ran by the placement rule and which rows went to a secondmate, `state/placement.log` (`bin/fm-teardown.sh`, `bin/fm-backlog-handoff.sh`).
 
 Two `state/` record kinds have a retention rule, and neither deletes text:
 
@@ -1773,7 +1773,7 @@ The rule never sends Pi work: a ship or scout launched on `pi` or `pi-signed` st
 The spill skips Pi work the same way when its `to` secondmate is remote.
 Projects the `first` line does not name never meet the rule, so their spawns need no `--placement-override`.
 `--placement-override <reason>` skips the probe and prints the home's live worker count against `workers`, with a `placement-warning:` line when the spawn goes past it; it warns only and refuses nothing.
-At teardown, a task whose record carries a placement or an override keeps it as one line in `state/placement.log`, so fallbacks and overrides can be counted after the record is gone; [`bin/fm-teardown.sh`](../bin/fm-teardown.sh)'s header owns the line's fields.
+At teardown, a task whose record carries a placement or an override keeps it as one line in `state/placement.log`, and `bin/fm-backlog-handoff.sh` adds a `secondmate` line for each row it hands to a secondmate, so the split, fallbacks and overrides can be counted after the record is gone; [`bin/fm-teardown.sh`](../bin/fm-teardown.sh)'s header owns the line's fields.
 A brief scaffolded with `bin/fm-brief.sh --live <reason>`, for a live business op or one that needs state only this home reaches, places its task here with no probe and no override, and the task record says `placement=live`.
 A file may hold a spill, a first rule, or both.
 `bin/fm-intake-spill.sh` measures the home against the file and prints the verdict that [the intake rule](task-lifecycle.md#intake-and-authority) applies; its header owns the format, the counting, and why a malformed file exits 2 instead of reading as absent.
@@ -2138,6 +2138,7 @@ A raw launch command and the T3 Code backend refuse whenever the file names a to
 The fleet configuration renders `~/.config/fleet/claude/worker-kits/`, which holds a Claude settings fragment per project that narrows what a Claude ship or scout loads: `<project>.json` for that project's workers and `default.json` for every other project.
 `FM_WORKER_KITS_DIR` points it at another directory, as the test suite does.
 The project's name is the last component of its directory path, and a name outside letters, digits, `_` and `-` takes `default.json`.
+A task whose backlog row names a domain on a `domain=<domain>` body line (`bin/fm-tasks-axi.sh add --domain`, or a fleet-handoff row's envelope) loads `<domain>.json` first when that file exists, so a business task run from a fleet repository gets the business kit; the spawn record keeps the domain for a relaunch.
 A kit is one JSON object with only these keys:
 
 ```json
@@ -2150,6 +2151,7 @@ A kit is one JSON object with only these keys:
 `allowedMcpServers` is required and lists the MCP servers the worker may load, each name using only letters, digits, `_` and `-`.
 `skillOverrides` is optional and maps a skill name of the same characters, `:` and `.`, such as `my-plugin:review`, to `off`, `user-invocable-only`, or `name-only`; Claude Code merges it with the user settings' own `skillOverrides` one key at a time.
 Each Claude ship and scout spawn and relaunch adds the kit's two keys to its inline `--settings` JSON, beside `deniedMcpServers`, which still applies on top.
+A worker on firstmate's own repository also gets `"off"` entries for its supervisor-only project skills merged into `skillOverrides`, with or without a kit ([fork decision](fork-decisions/2026-12-05-self-repo-worker-skips-supervisor-skills.md)).
 The helm, the captain's own sessions, a secondmate's own agent, and other runtimes never get a kit.
 
 When the directory is missing, no kit applies and the worker keeps its whole kit, as before.
@@ -2813,6 +2815,7 @@ Firstmate passes its profile line unless it states a reason to override, such as
 For a brief at `data/<id>/brief.md`, or `<FM_DATA_OVERRIDE>/<id>/brief.md` when that override is set, each run first removes that task's `dispatch-resolution.json`, so a decision never outlives a later run.
 Every outcome that exits 0, including off, then writes one JSON object there: `task` (the `<id>`), `status` (`clear`, `ambiguous`, `escalate`, `error`, or `off`), and `profile`.
 On `clear`, `profile` holds `harness`, `model`, and `effort`, each `null` when the chosen profile leaves it unset; otherwise `profile` is `null`.
+It also keeps `reason`, the printed reason line or `null`, and `candidates`, the evaluated candidates the printed candidate lines render, so an ambiguous or escalated run keeps what the helm decides from.
 A usage or configuration error (exit 2) writes no record.
 `fm-spawn.sh` reads this record as the task's decision, as "Per-launch overrides and inherited defaults" describes.
 

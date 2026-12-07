@@ -636,6 +636,10 @@ test_sites_visual_review_refuses_without_captain_approval() {
       "sites-visual-$n: the refusal did not name the Visual review section"
     assert_grep '--captain-approval-file <file>' "$case_dir/stderr" \
       "sites-visual-$n: the refusal did not name the flag that merges it"
+    # Nothing is held here, so the refusal never points at `answer`, which
+    # needs a hold.
+    assert_no_grep 'fm-captain-hold.sh answer' "$case_dir/stderr" \
+      "sites-visual-$n: the refusal named answer though nothing was held"
     assert_no_grep 'pr merge' "$case_dir/gh.log" "sites-visual-$n: the merge ran"
     assert_no_grep 'pr comment' "$case_dir/gh.log" "sites-visual-$n: a comment posted"
   done
@@ -649,6 +653,87 @@ test_sites_visual_review_refuses_without_captain_approval() {
   expect_code 1 "$rc" "sites-visual-case: a mixed-case sites URL must still refuse: $(cat "$case_dir/stderr")"
   assert_no_grep 'pr merge' "$case_dir/gh.log" "sites-visual-case: the merge ran"
   pass "fm-pr-merge refuses a sites PR whose Visual review is not none, or has none at all, without --captain-approval-file"
+}
+
+# The refusal brings the captain the call once per head, in the fixed form
+# Launchpad's Merges page lists (audit 5 a4-29).
+test_sites_visual_review_refusal_holds_for_the_captain() {
+  local case_dir rc show head=a429a429a429a429a429a429a429a429a429a429
+  case_dir=$(visual_review_case sites-visual-hold "$head" \
+    $'## Summary\n\nA quote-form fix.\n\n## Visual review\n\nBoard: https://lavish.example/b/851749a06f47fd35.\n\n## Merge Danger\n\n**Door:** two-way\n')
+  file_task_x1 "$case_dir"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/arjmad/sites/pull/160 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "sites-visual-hold: a customer-visible sites PR must refuse without the approval"
+  assert_grep "held for the captain's yes to its Visual review" "$case_dir/stderr" \
+    "sites-visual-hold: the refusal did not say the task is held"
+  assert_grep 'fm-captain-hold.sh answer task-x1 --decision-file <file> --release' "$case_dir/stderr" \
+    "sites-visual-hold: the placed hold did not say how to record his answer"
+  captain_hold "$case_dir" open task-x1 >/dev/null 2>&1 \
+    || fail "sites-visual-hold: the task is not held for the captain"
+  show=$(FM_HOME="$case_dir/home" "$ROOT/bin/fm-tasks-axi.sh" show task-x1 --full)
+  assert_contains "$show" \
+    '[arjun-only] Customer-visible PR https://github.com/arjmad/sites/pull/160 needs your yes to its Visual review: https://lavish.example/b/851749a06f47fd35' \
+    "sites-visual-hold: the hold reason is not the fixed form with the board link"
+  assert_grep "visual_hold=https://github.com/arjmad/sites/pull/160 $head" "$case_dir/state/task-x1.meta" \
+    "sites-visual-hold: the merge call was not recorded in the task metadata"
+  # While held, even his file waits for the release.
+  printf 'Merge the quote-form fix.\n' > "$case_dir/decision"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/arjmad/sites/pull/160 \
+    --captain-approval-file "$case_dir/decision" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "sites-visual-hold: a still-held task must not merge"
+  assert_grep 'still held for the captain' "$case_dir/stderr" "sites-visual-hold: the still-held refusal was not reported"
+  # Once he answers and the hold is released, a run without his file holds nothing again.
+  captain_hold "$case_dir" answer task-x1 --decision-file "$case_dir/decision" --release >/dev/null \
+    || fail "sites-visual-hold: the captain's answer could not be recorded"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/arjmad/sites/pull/160 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "sites-visual-hold: a re-run without the approval must still refuse"
+  if captain_hold "$case_dir" open task-x1 >/dev/null 2>&1; then
+    fail "sites-visual-hold: a second refusal at the same head held the task again"
+  fi
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "sites-visual-hold: the merge ran"
+  # His recorded words then merge it.
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/arjmad/sites/pull/160 \
+    --captain-approval-file "$case_dir/decision" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "sites-visual-hold: the released, approved merge should succeed: $(cat "$case_dir/stderr")"
+  assert_grep 'pr merge' "$case_dir/gh.log" "sites-visual-hold: the approved merge did not run"
+  pass "fm-pr-merge holds a refused customer-visible sites PR for the captain once per head, in the Merges form, and merges on his released answer"
+}
+
+# The hold's board link is read from the field the none check reads, so any
+# field that check takes for a Visual review also gives its link, and prose
+# that only mentions a visual review gives none.
+test_sites_visual_review_link_reads_the_none_field() {
+  local body want got
+  eval "$(sed -n '/^pr_body_visual_review_link() {/,/^}/p' "$ROOT/bin/fm-pr-merge.sh")"
+  while IFS='|' read -r body want; do
+    body=$(printf '%b' "$body")
+    got=$(printf '%s\n' "$body" | pr_body_visual_review_link)
+    [ "$got" = "$want" ] || fail "visual-link: got '$got', want '$want' for: $body"
+  done <<'CASES'
+**Visual review:** https://a.example/b.|https://a.example/b
+\xe2\x9c\x85 Visual review: https://e.example/f|https://e.example/f
+> Visual Review: see below\nhttps://g.example/h\n## Next\nhttps://no.example|https://g.example/h
+## Visual review\n\nBoard (https://c.example/d).\n## Merge Danger\nhttps://no.example|https://c.example/d
+## Visual review\n## Merge Danger\nhttps://no.example|
+The visual review: https://no.example|
+**Visual review:** hero and footer shots attached\n**Blast Radius:** see https://no.example/runs/123|
+Visual review: see below\n\nhttps://no.example|
+CASES
+  pass "the Visual review link comes only from the field the none check reads"
 }
 
 test_sites_visual_review_merges_with_captain_approval() {
@@ -1073,6 +1158,8 @@ test_captain_approval_file_failed_post_refuses_the_merge
 test_captain_approval_file_bad_file_refuses_before_the_forge
 test_captain_approval_file_is_refused_while_away
 test_sites_visual_review_refuses_without_captain_approval
+test_sites_visual_review_refusal_holds_for_the_captain
+test_sites_visual_review_link_reads_the_none_field
 test_sites_visual_review_merges_with_captain_approval
 test_sites_visual_review_none_merges_as_before
 test_sites_visual_review_waits_while_away

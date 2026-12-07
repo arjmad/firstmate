@@ -63,7 +63,9 @@
 #
 # Only a line that opens with `Covers:` counts, and it holds row ids alone.
 # bin/fm-teardown.sh reads it when it closes the ship's row and prints one
-# `covers:` line per named row still open; it never closes one itself. In a
+# `covers:` line per named row still open; the one row it closes itself is a
+# released captain call the ship carried out (bin/fm-captain-hold.sh carried
+# owns which qualify). In a
 # secondmate home bin/fm-merge-outcome-lib.sh also reads it
 # (fm_backlog_row_covers), so the ship's merged line names the rows it carried
 # and the main home can close the forwarding rows it left for them.
@@ -213,6 +215,27 @@ fm_backlog_row_field_of_body() {
   pattern=$(fm_backlog_row_field_pattern "$1") || return 1
   value=$(printf '%s\n' "${2:-}" | sed -En "s/$pattern/\\1/p" | tail -1)
   [ "$value" = - ] || printf '%s\n' "$value"
+}
+
+# A row's domain (deep audit 5 a1-79): the first `domain=<domain>` body line,
+# where <domain> is one of fleet-handoff's --domain values (its
+# scripts/fm-handoff.sh owns the list, and its handoff rows already carry the
+# line in their envelope). bin/fm-tasks-axi.sh add --domain writes it as the
+# row's first body line, and bin/fm-spawn.sh reads it to pick a Claude worker's
+# kit. The first line counts, not the last, because the writers put it first
+# and a later one would sit in quoted text.
+fm_backlog_domain_valid() {
+  case "${1:-}" in ecomills|kempf|fleet|sapna) return 0 ;; esac
+  return 1
+}
+
+# fm_backlog_row_domain_of_body <decoded-body>: print the value of the body's
+# first `domain=` line, or nothing; a caller checks it with
+# fm_backlog_domain_valid, so an unknown first value is never passed over for
+# a later one.
+fm_backlog_row_domain_of_body() {
+  printf '%s\n' "${1:-}" \
+    | sed -En 's/^[[:space:]]*domain=(.*[^[:space:]])?[[:space:]]*$/\1/p' | head -1
 }
 
 # fm_backlog_row_covers_of_body <decoded-body>: print each row id the body's

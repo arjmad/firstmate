@@ -1443,10 +1443,16 @@ write_response "$RESPONSE" rule_4 0.41
 TYPESAFE_API_KEY=$KEY run code out err "$TASK_BRIEF" --project pager
 assert_equals 'ambiguous null' "$(jq -r '"\(.status) \(.profile)"' "$TASK_RECORD")" \
   "a later non-clear run replaces the clear selection, so the manual intake is not bound to it"
+assert_contains "$(jq -r '.reason' "$TASK_RECORD")" "below" \
+  "an ambiguous run keeps the reason it printed in its record"
+[ "$(jq '.candidates | length' "$TASK_RECORD")" -gt 0 ] || fail "an ambiguous run recorded no candidates"
+assert_equals "$(grep -c '^  candidate: ' <<<"$out")" "$(jq '.candidates | length' "$TASK_RECORD")" \
+  "an ambiguous run keeps every candidate it printed in its record"
 reset_log
 run code out err "$TASK_BRIEF" --project pager
 assert_contains "$err" 'dispatch-resolve: off (' "the keyless run is off"
 assert_equals 'off null' "$(jq -r '"\(.status) \(.profile)"' "$TASK_RECORD")" "an off run records off so fm-spawn accepts the manual intake"
+assert_contains "$(jq -r '.reason' "$TASK_RECORD")" "TYPESAFE" "an off run records why it is off"
 mv "$RULES" "$RULES.keep"
 printf '{"broken":\n' > "$RULES"
 TYPESAFE_API_KEY=$KEY run code out err "$TASK_BRIEF" --project pager

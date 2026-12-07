@@ -19,8 +19,11 @@
 # override alone), placement reason, and override reason (- when absent), as
 # the fresh spawn recorded them, since a relaunch keeps the recorded placement
 # even on another harness - and skips a line its task id and spawn_gen already
-# hold, so a retried teardown writes it once. `cut -f6 state/placement.log |
-# sort | uniq -c` counts them. A failed append warns and never blocks teardown.
+# hold, so a retried teardown writes it once. bin/fm-backlog-handoff.sh adds
+# one line in the same columns for each row it hands to a secondmate: spawn_gen
+# `-`, the row's kind and repo, placement `secondmate`, and reason `handed off
+# to secondmate <id>`. `cut -f6 state/placement.log | sort | uniq -c` counts
+# them. A failed append warns and never blocks teardown.
 # Once a Claude task's endpoint is closed, including each Claude child of a
 # retired secondmate, its Claude Remote Control entries are archived so they
 # leave the Claude app's session list; bin/fm-claude-rc-archive.sh owns that,
@@ -4570,20 +4573,42 @@ teardown_covers_read() {
   body=$(fm_backlog_owner_shown_body "$row") || return 1
   TEARDOWN_COVERS=$(fm_backlog_row_covers_of_body "$body" | grep -vxF -- "$ID" || true)
 }
-# One `covers:` line per row read above that is still open; none is closed
-# here, since the ship-landing skill closes it with this task's evidence or
-# rewrites it to the step it still holds. A row already done or gone is silent.
+# One `covers:` line per row read above that is still open, which the
+# ship-landing skill closes with this task's evidence or rewrites to the step
+# it still holds. The one exception is a released captain call this task
+# carried out, when this run proved the task's own PR merged
+# (DELIVERY_PR_MERGED_URL): bin/fm-captain-hold.sh carried closes it (that
+# command owns which calls qualify) and teardown prints a `covered-closed:`
+# line instead (fork patch,
+# docs/fork-decisions/2026-12-05-released-call-closes-with-its-follow-up.md).
+# A row already done or gone is silent.
 # It runs at the end of the run, and also when the close itself fails, because
 # the work has landed and the close replay at the next session start cannot
 # name them.
 teardown_covers_report() {
-  local covered
+  local covered carried_out carried_status
   [ -n "$TEARDOWN_COVERS" ] || return 0
   while IFS= read -r covered; do
     [ -n "$covered" ] || continue
     if fm_backlog_row_probe "$DATA" "$covered"; then
-      [ "${FM_BACKLOG_ROW_STATE%% *}" = "done" ] \
-        || echo "covers: $covered is still open; $ID carried it, so close it with $ID's evidence or rewrite it to the step it still holds (ship-landing skill)"
+      [ "${FM_BACKLOG_ROW_STATE%% *}" != "done" ] || continue
+      # A task that landed nothing carried nothing out.
+      carried_status=1
+      [ -z "$DELIVERY_PR_MERGED_URL" ] || {
+        carried_status=0
+        carried_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+          "$SCRIPT_DIR/fm-captain-hold.sh" carried "$covered" --by "$ID" 2>&1) || carried_status=$?
+      }
+      if [ "$carried_status" = 0 ]; then
+        echo "covered-closed: $covered was a released captain call $ID carried out, so it is closed"
+        # What settling its ask printed, such as a list line to strike.
+        printf '%s\n' "$carried_out" | grep -vxF -e "closed: $covered" -e '' \
+          | sed "s/^/covered-closed: $covered: /" || true
+      elif [ "$carried_status" != 1 ]; then
+        echo "covers: $covered is still open: closing it as a released call failed ($(printf '%s' "$carried_out" | tr '\n' ' ')); $ID carried it, so check it and close it by hand (ship-landing skill)"
+      else
+        echo "covers: $covered is still open; $ID carried it, so close it with $ID's evidence or rewrite it to the step it still holds (ship-landing skill)"
+      fi
     elif [ "$FM_BACKLOG_ROW_RESULT" != not_found ]; then
       echo "covers: $covered could not be read ($FM_BACKLOG_ROW_ERROR); $ID carried it, so check whether it is still open"
     fi
@@ -5335,7 +5360,8 @@ if [ "$KIND" != secondmate ] && [ -d "$STATE" ]; then
   TEARDOWN_NOTICED_SCOUT=
   [ "$KIND" != scout ] || TEARDOWN_NOTICED_SCOUT=--scout
   TEARDOWN_NOTICED=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
-    "$SCRIPT_DIR/fm-noticed.sh" collect "$ID" ${TEARDOWN_NOTICED_SCOUT:+"$TEARDOWN_NOTICED_SCOUT"}) || TEARDOWN_NOTICED_RC=$?
+    "$SCRIPT_DIR/fm-noticed.sh" collect "$ID" ${TEARDOWN_NOTICED_SCOUT:+"$TEARDOWN_NOTICED_SCOUT"} \
+    ${PROJ:+--repo "${PROJ##*/}"}) || TEARDOWN_NOTICED_RC=$?
   [ -z "$TEARDOWN_NOTICED" ] || printf '%s\n' "$TEARDOWN_NOTICED" | sed 's/^/noticed-queue: /'
   [ "$TEARDOWN_NOTICED_RC" = 0 ] \
     || echo "warning: teardown $ID could not file every Noticed or Idea line the task left (each unfiled line is above, bin/fm-noticed.sh's reason before it); settle each as the noticed-queue skill's Filing says" >&2

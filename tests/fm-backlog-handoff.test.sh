@@ -177,6 +177,10 @@ EOF
   assert_grep 'Spec detail for the mate.' "$sub/data/backlog.md" "the work did not reach the secondmate"
   [ "$(head -n 1 "$home/state/inbox/.handed-off/jade-item" 2>/dev/null)" = design ] \
     || fail "the handoff did not record where the row went"
+  assert_equals 'jade-item|-|ship|business|secondmate|handed off to secondmate design|-' \
+    "$(cut -f2- "$home/state/placement.log" | tr '\t' '|')" "the handoff did not log its placement=secondmate line"
+  FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design jade-item >/dev/null 2>&1 || true
+  assert_equals 1 "$(grep -c . "$home/state/placement.log")" "a repeated handoff logged its placement twice"
 
   printf 'working [at=1794600000]: started jade-item\n' >> "$home/state/design.status"
   before=$(cat "$home/data/backlog.md")

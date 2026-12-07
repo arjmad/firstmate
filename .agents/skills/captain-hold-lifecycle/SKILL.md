@@ -44,6 +44,7 @@ The script's help owns policy registration, supported events, and retry mechanic
 
 When recording a captain answer, preserve what he actually said: `bin/fm-captain-hold.sh answer` writes his exact words into the task and closes a question-shaped call, while `--release` frees a captain-gated work item to proceed.
 A merge approval uses that existing release path because approval permits the merge to proceed; cleanup closes the work only after it lands and records what shipped.
+When a released call's work runs as a task under another id, that task's row carries `Covers: <call id>`, so its landing closes the call (Arjun, 2026-12-05, deep audit 5 a7-52).
 Closing a held row at merge approval instead records completion before landing, so the backlog claims completion before the work actually ships.
 When the answer changes what a task must build, follow the mid-task ask rule in [the task lifecycle](../../../docs/task-lifecycle.md#dispatch-and-supervision-handoff) to preserve the captain's words in the brief and steer the worker.
 Record every captain answer on its origin row through `answer` - including answers from a grilling session or a decision sweep, holding that row first when it is not already held, with `--release` when the row is work that should continue - and file the decision to its owner the same turn; never start a separate decisions or answers file, because no lookup reads it.

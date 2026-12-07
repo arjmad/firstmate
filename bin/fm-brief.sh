@@ -917,7 +917,7 @@ else
 fi
 NOTICED_SECTION="# Noticed and ideas
 When you notice something broken outside your task, or an idea that could make the ecosystem better, jot it in \`$DATA/$ID/notes.md\` and keep working: do not fix it, file it, or report it mid-task.
-When the task ends - done, failed, or stopped - leave at most one \`Noticed: {what is broken and why it may matter}\` line and one \`Idea: {the idea and why it may matter}\` line in $NOTICED_WHERE; firstmate collects them at teardown.
+When the task ends - done, failed, or stopped - leave at most one \`Noticed: {what is broken and why it may matter}\` line (start it with \`[repo=<name>]\` when the problem lives in another repository than this task's) and one \`Idea: {the idea and why it may matter}\` line in $NOTICED_WHERE; firstmate collects them at teardown.
 Leave both out when nothing stood out, which is the normal case."
 
 ALSO_SECTION=

@@ -1032,6 +1032,91 @@ test_teardown_names_open_rows_its_row_covers() {
   pass "teardown names each open row its closed row covers, and closes none of them"
 }
 
+# A released captain call is the work its follow-up carried out, so landing
+# that follow-up closes it (deep audit 5 a7-52); a call handed back to the
+# captain, or still held, stays open and is named as before.
+test_teardown_closes_a_released_call_its_row_covers() {
+  local case_dir out backlog case_env show
+  case_dir=$(make_case covers-released)
+  backlog="$case_dir/data/backlog.md"
+  write_meta "$case_dir" direct-PR ship
+  wt_commit_file "$case_dir" feature.txt hello "add feature"
+  push_task_branch_to_origin "$case_dir"
+  append_pr_meta_for_current_head "$case_dir"
+  add_gh_pr_merged_for_head "$case_dir" "$(git -C "$case_dir/wt" rev-parse HEAD)"
+  printf '%s\n' '# Backlog' '' '## In flight' '' '## Queued' '' '## Done' > "$backlog"
+  case_env=(env FM_HOME="$case_dir" FM_STATE_OVERRIDE="$case_dir/state" FM_DATA_OVERRIDE="$case_dir/data"
+    FM_CONFIG_OVERRIDE="$case_dir/config" PATH="$case_dir/fakebin:$PATH")
+  printf 'Fleet restores it over SSH.\n' > "$case_dir/answer.txt"
+  for call in call-released call-his call-held call-quoted; do
+    "${case_env[@]}" "$ROOT/bin/fm-captain-hold.sh" hold "$call" --title "Restore the app" \
+      --reason "restore the app's sign-in" --repo sample >/dev/null \
+      || fail "covers-released: could not hold $call"
+  done
+  for call in call-released call-his call-quoted; do
+    "${case_env[@]}" "$ROOT/bin/fm-captain-hold.sh" answer "$call" --decision-file "$case_dir/answer.txt" --release >/dev/null \
+      || fail "covers-released: could not release $call"
+  done
+  FM_DATA_OVERRIDE="$case_dir/data" FM_HOME="$case_dir" "$ROOT/bin/fm-tasks-axi.sh" owner call-his arjun >/dev/null \
+    || fail "covers-released: could not hand call-his back to the captain"
+  # call-quoted's newest record is a repair, and only prose above it quotes a
+  # released record, inline and as a fenced example, so it is not read as
+  # released.
+  printf '%s\n' 'Note: the old Resolution recorded by fm-captain-hold.' 'Resolution mode: released' '' \
+    'Example:' '```' 'Resolution recorded by fm-captain-hold.' 'Resolution mode: released' '```' '' \
+    'Resolution recorded by fm-captain-hold.' 'Decision digest: 0000' 'Resolution mode: repaired' \
+    'Resolved at: 2026-12-05T00:00:00Z' '' 'Captain decision:' 'Fleet restores it over SSH.' '' 'Owner: fleet' \
+    > "$case_dir/quoted.body"
+  tasks-axi update call-quoted --body-file "$case_dir/quoted.body" --file "$backlog" >/dev/null \
+    || fail "covers-released: could not rewrite call-quoted's body"
+  assert_contains "$(tasks-axi show call-quoted --full --file "$backlog")" \
+    '```\n\nResolution recorded by fm-captain-hold.\nDecision digest: 0000\nResolution mode: repaired' \
+    "covers-released: call-quoted's body was not rewritten"
+  tasks-axi add task-x1 "teardown fixture task" --kind ship --start --file "$backlog" \
+    --body 'Covers: call-released, call-his, call-held, call-quoted' >/dev/null
+
+  out=$(run_teardown "$case_dir") || fail "covers-released: teardown failed: $out"
+  printf '%s\n' "$out" | grep -qxF "covered-closed: call-released was a released captain call task-x1 carried out, so it is closed" \
+    || fail "covers-released: the released call was not reported closed: $out"
+  show=$(tasks-axi show call-released --full --file "$backlog")
+  assert_contains "$show" "state: done" "covers-released: the released call is still open"
+  assert_contains "$show" "Carried out by task-x1 on " "covers-released: the close does not name the follow-up"
+  [[ $show =~ Carried\ out\ by\ task-x1\ on\ [0-9-]+\.\\n\\nOwner:\ fleet\" ]] \
+    || fail "covers-released: the owner line is not the body's last line after the close: $show"
+  for call in call-his call-held call-quoted; do
+    [ "$(tasks-axi show "$call" --file "$backlog" | sed -n 's/^  state: *//p')" = queued ] \
+      || fail "covers-released: teardown closed $call"
+    printf '%s\n' "$out" | grep -q "^covers: $call is still open" \
+      || fail "covers-released: $call was not named for landing: $out"
+  done
+  pass "teardown closes a released captain call its landed row covers, and names a call he still owns or holds"
+}
+
+# A covering task with no merged PR landed nothing, so the call stays open.
+test_teardown_keeps_a_released_call_when_nothing_merged() {
+  local case_dir out backlog case_env
+  case_dir=$(make_case covers-released-unlanded)
+  backlog="$case_dir/data/backlog.md"
+  write_meta "$case_dir" no-mistakes ship
+  printf '%s\n' '# Backlog' '' '## In flight' '' '## Queued' '' '## Done' > "$backlog"
+  case_env=(env FM_HOME="$case_dir" FM_STATE_OVERRIDE="$case_dir/state" FM_DATA_OVERRIDE="$case_dir/data"
+    FM_CONFIG_OVERRIDE="$case_dir/config" PATH="$case_dir/fakebin:$PATH")
+  printf 'Fleet restores it over SSH.\n' > "$case_dir/answer.txt"
+  "${case_env[@]}" "$ROOT/bin/fm-captain-hold.sh" hold call-released --title "Restore the app" \
+    --reason "restore the app's sign-in" --repo sample >/dev/null || fail "covers-unlanded: could not hold the call"
+  "${case_env[@]}" "$ROOT/bin/fm-captain-hold.sh" answer call-released --decision-file "$case_dir/answer.txt" --release >/dev/null \
+    || fail "covers-unlanded: could not release the call"
+  tasks-axi add task-x1 "teardown fixture task" --kind ship --start --file "$backlog" \
+    --body 'Covers: call-released' >/dev/null
+
+  out=$(run_teardown "$case_dir") || fail "covers-unlanded: teardown failed: $out"
+  [ "$(tasks-axi show call-released --file "$backlog" | sed -n 's/^  state: *//p')" = queued ] \
+    || fail "covers-unlanded: teardown closed a call though nothing merged"
+  printf '%s\n' "$out" | grep -q "^covers: call-released is still open" \
+    || fail "covers-unlanded: the call was not named for landing: $out"
+  pass "teardown keeps a released call open when the covering task merged nothing"
+}
+
 # The work has landed even when the close itself fails, and the close replay at
 # the next session start cannot name the covered rows, so the failing run does.
 test_teardown_names_covered_rows_when_its_close_fails() {
@@ -3309,8 +3394,12 @@ test_scout_teardown_files_what_it_noticed() {
   row=$(FM_HOME="$case_dir" FM_STATE_OVERRIDE="$case_dir/state" FM_DATA_OVERRIDE="$case_dir/data" \
     "$ROOT/bin/fm-noticed.sh" sightings 2>&1)
   case "$row" in
-    "noticed-left-by-task-x1"*"the packet canary is red twice") ;;
-    *) fail "scout-noticed: the noticed line was not recorded as a first sighting: $row" ;;
+    "noticed-left-by-task-x1"*"the packet canary is red twice"$'\t'"project") ;;
+    *) fail "scout-noticed: the noticed line was not recorded as a first sighting with the task's project as its repo: $row" ;;
+  esac
+  case "$(FM_HOME="$case_dir" "$ROOT/bin/fm-tasks-axi.sh" show idea-left-by-task-x1 --full 2>&1)" in
+    *"repo: project"*) ;;
+    *) fail "scout-noticed: the idea row does not carry the task's project as its repo" ;;
   esac
   row=$(FM_HOME="$case_dir" "$ROOT/bin/fm-tasks-axi.sh" show idea-left-by-task-x1 --full 2>&1) \
     || fail "scout-noticed: the idea line is not a backlog row: $row"
@@ -3346,7 +3435,7 @@ test_scout_teardown_names_a_line_it_could_not_file() {
   run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
   chmod u+w "$case_dir/data"
   expect_code 0 "$rc" "scout-noticed-unfiled: teardown failed: $(cat "$case_dir/stderr")"
-  assert_grep "noticed-queue: unfiled: Noticed: the packet canary is red twice (task-x1/report.md)" \
+  assert_grep "noticed-queue: unfiled: Noticed: [repo=project] the packet canary is red twice (task-x1/report.md)" \
     "$case_dir/stdout" "scout-noticed-unfiled: the line teardown could not file left its output: $(cat "$case_dir/stdout" "$case_dir/stderr")"
   assert_grep "could not file" "$case_dir/stderr" "scout-noticed-unfiled: teardown did not warn"
   pass "scout teardown keeps a line it could not file in its output and warns"
@@ -8642,6 +8731,8 @@ test_branch_teardown_keeps_its_own_lane_freed_wake
 test_branch_teardown_without_a_free_lane_stays_silent
 test_branch_teardown_wakes_main_through_a_headroom_constraint
 test_teardown_names_open_rows_its_row_covers
+test_teardown_closes_a_released_call_its_row_covers
+test_teardown_keeps_a_released_call_when_nothing_merged
 test_teardown_names_covered_rows_when_its_close_fails
 test_teardown_force_names_no_covered_row
 test_teardown_force_close_writes_no_handoff_reply

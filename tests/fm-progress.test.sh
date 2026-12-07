@@ -223,6 +223,67 @@ test_elapsed_survives_a_relaunch() {
   pass "elapsed time counts from the first stamped status line when a relaunch reset spawn_gen"
 }
 
+summary() {  # <file> <home> <generated-epoch> [endpoints-json]
+  mkdir -p "$(dirname "$1")"
+  printf '{"schema":"fm-secondmate-home-summary.v1","home":"%s","generated":"g","generated_epoch":%s,"endpoints":%s,"omitted":[{"surface":"endpoints","count":2}]}\n' \
+    "$2" "$3" "${4:-[]}" > "$1"
+}
+
+cache_key() {  # <id> <host> <home>
+  printf '%s\n%s\n%s\n' "$1" "$2" "$3" | sha256sum | awk '{print $1}'
+}
+
+test_secondmate_children_come_from_its_cached_or_local_summary() {
+  local home mate now out key kids
+  command -v sha256sum >/dev/null 2>&1 || { pass "skip: sha256sum not found"; return 0; }
+  home=$(new_home mates)
+  mate=$TMP_ROOT/mates-mate-home
+  now=$(date +%s)
+  kids='[{"id":"kid-a","repo":"apps","state":"working","pr_url":null,"status_age_seconds":30},
+         {"id":"kid-b","repo":"sites","state":"ready","pr_url":"https://example.test/pr/1","status_age_seconds":5}]'
+  fm_write_meta "$home/state/far.meta" kind=secondmate harness=claude "home=$mate" remote_host=fafnir
+  fm_write_meta "$home/state/near.meta" kind=secondmate harness=claude "home=$mate-local"
+  fm_write_meta "$home/state/ship.meta" kind=ship harness=codex
+  key=$(cache_key far fafnir "$mate")
+  summary "$home/state/secondmate-summary-cache/$key.json" "$mate" "$((now - 100))" "$kids"
+  # A cached copy of another route's summary is never read for this mate.
+  summary "$home/state/secondmate-summary-cache/$(cache_key far other "$mate").json" "$mate" "$now" '[{"id":"wrong"}]'
+  summary "$mate-local/state/home-summary.json" "$mate-local" "$now" '[{"id":"kid-c","repo":"skills","state":"paused"}]'
+  out=$(run_json "$home") || fail "mates: reader failed"
+  assert_equals 3 "$(jq '.workers | length' <<< "$out")" "mates: children do not add workers"
+  assert_equals 'kid-a|apps|working|null|fafnir|kid-b|sites|ready|https://example.test/pr/1|fafnir' \
+    "$(jq -r '[.workers[] | select(.id == "far") | .children[] | "\(.id)|\(.repo)|\(.phase)|\(.pr)|\(.host)"] | join("|")' <<< "$out")" \
+    "mates: remote children from the cache key the snapshot writes"
+  assert_equals 'ok|remote-ledger-cache|2|true' \
+    "$(jq -r '.workers[] | select(.id == "far")
+      | "\(if .children[0].status_age_s >= 130 and .children[0].status_age_s < 190 then "ok" else .children[0].status_age_s end)|\(.children_from.source)|\(.children_from.omitted)|\(.children_from.readable)"' <<< "$out")" \
+    "mates: a child's status age adds the summary's age"
+  assert_equals 'kid-c|paused|local-ledger' \
+    "$(jq -r '.workers[] | select(.id == "near") | "\(.children[0].id)|\(.children[0].phase)|\(.children_from.source)"' <<< "$out")" \
+    "mates: a local mate reads its own home summary"
+  assert_equals 'false' "$(jq -r '.workers[] | select(.id == "ship") | has("children")' <<< "$out")" \
+    "mates: an ordinary worker carries no children field"
+  # A summary under the byte cap but past one argument's limit still reads,
+  # since only the fields the children use are passed on.
+  if ! jq -c '.notes = ("x" * 140000)' "$home/state/secondmate-summary-cache/$key.json" > "$home/big.json" \
+    || ! mv "$home/big.json" "$home/state/secondmate-summary-cache/$key.json"; then
+    fail "mates: could not write the large summary"
+  fi
+  [ "$(wc -c < "$home/state/secondmate-summary-cache/$key.json")" -gt 140000 ] \
+    || fail "mates: the large summary is not large"
+  out=$(run_json "$home") || fail "mates: reader failed on a large summary"
+  assert_equals 'kid-a|kid-b' "$(jq -r '[.workers[] | select(.id == "far") | .children[].id] | join("|")' <<< "$out")" \
+    "mates: a 140 KB summary lost its children"
+  # A torn or foreign summary reads as unknown children, never another home's.
+  printf '{"schema":' > "$home/state/secondmate-summary-cache/$key.json"
+  summary "$mate-local/state/home-summary.json" /elsewhere "$now" '[{"id":"stranger"}]'
+  out=$(run_json "$home")
+  assert_equals 'null|false|null|false' \
+    "$(jq -r '[.workers[] | select(.kind == "secondmate") | "\(.children)|\(.children_from.readable)"] | join("|")' <<< "$out")" \
+    "mates: a torn cache copy and a summary for another home give null children"
+  pass "a secondmate's children come from its cached or local home summary"
+}
+
 test_usage() {
   local rc
   "$PROGRESS" --bogus >/dev/null 2>&1 && rc=0 || rc=$?
@@ -240,4 +301,5 @@ test_helm_state_comes_from_the_lock_holder_session
 test_half_written_files_drop_only_themselves
 test_unpinned_and_ordinary_workers_are_found_in_candidate_roots
 test_elapsed_survives_a_relaunch
+test_secondmate_children_come_from_its_cached_or_local_summary
 test_usage

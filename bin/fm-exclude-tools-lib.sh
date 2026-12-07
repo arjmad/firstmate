@@ -205,25 +205,30 @@ fm_worker_denied_mcp_servers_check() {
   printf '%s' "$names"
 }
 
-# fm_worker_kit_file <project>: print the path of the worker kit a Claude ship
-# or scout on <project> loads, from the fleet-rendered
+# fm_worker_kit_file <project> [<domain>]: print the path of the worker kit a
+# Claude ship or scout on <project> loads, from the fleet-rendered
 # ~/.config/fleet/claude/worker-kits/ that FM_WORKER_KITS_DIR overrides:
+# <domain>.json when the task names a domain (its row's `domain=` line,
+# bin/fm-backlog-row-lib.sh) and that path exists, so a business task run from
+# a fleet repository loads the business kit (deep audit 5 a1-79); else
 # <project>.json when that path exists (a dangling link included, so it fails
 # closed), else default.json, even when default.json is absent. Prints nothing
 # when the directory is missing, so that worker keeps today's kit. A project
 # name outside letters, digits, _ and -, the fleet's kit-name form, takes
 # default.json.
 fm_worker_kit_file() {
-  local project=$1 dir=${FM_WORKER_KITS_DIR:-$HOME/.config/fleet/claude/worker-kits}
+  local project=$1 domain=${2:-} dir=${FM_WORKER_KITS_DIR:-$HOME/.config/fleet/claude/worker-kits}
   [ -d "$dir" ] || return 0
-  if [[ "$project" =~ ^[A-Za-z0-9_-]+$ ]] && { [ -e "$dir/$project.json" ] || [ -L "$dir/$project.json" ]; }; then
+  if [[ "$domain" =~ ^[A-Za-z0-9_-]+$ ]] && { [ -e "$dir/$domain.json" ] || [ -L "$dir/$domain.json" ]; }; then
+    printf '%s' "$dir/$domain.json"
+  elif [[ "$project" =~ ^[A-Za-z0-9_-]+$ ]] && { [ -e "$dir/$project.json" ] || [ -L "$dir/$project.json" ]; }; then
     printf '%s' "$dir/$project.json"
   else
     printf '%s' "$dir/default.json"
   fi
 }
 
-# fm_worker_kit_check <harness> <raw-launch 0|1> <backend> <project>: for a
+# fm_worker_kit_check <harness> <raw-launch 0|1> <backend> <project> [<domain>]: for a
 # Claude ship or scout launch (the fm_worker_denied_mcp_servers_check gate),
 # print the worker kit fm_worker_kit_file names as compact JSON holding only
 # its allowedMcpServers and skillOverrides keys, the two keys the launch adds
@@ -237,9 +242,9 @@ fm_worker_kit_file() {
 # kit applies, as the deny list does, since neither can carry it. The caller
 # skips this for --content and --full-kit launches.
 fm_worker_kit_check() {
-  local harness=$1 raw=$2 backend=$3 project=$4 file kit
+  local harness=$1 raw=$2 backend=$3 project=$4 domain=${5:-} file kit
   [ "$raw" = 1 ] || [ "$harness" = claude ] || return 0
-  file=$(fm_worker_kit_file "$project")
+  file=$(fm_worker_kit_file "$project" "$domain")
   [ -n "$file" ] || return 0
   if [ "$raw" = 1 ]; then
     echo "error: the worker kit $file applies to this Claude worker, but a raw launch command cannot carry it; launch with a harness name instead" >&2

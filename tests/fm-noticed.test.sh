@@ -234,6 +234,65 @@ matched: idea-left-by-ship-1 (the Idea line in ship-1/notes.md)" "$out" \
   pass "collect records the end-of-task noticed line and files the idea line once each, and a report's none settles its label"
 }
 
+# Two collected rows once could not be spawned: a task working a collected row
+# left its own Noticed line, and the nested id passed fm-spawn's 64 characters.
+test_collect_ids_stay_spawnable_and_name_a_repo() {
+  local home out id nested long tab=$'\t'
+  home=$(make_home collect-ids)
+  nested=noticed-left-by-noticed-left-by-noticed-supervision-host-suites-ci-flake
+  long=noticed-skills-mattpocock-refresh-hardcoded-nixos-path
+  for id in "$nested" "$long" noticed-left-by-ship-1; do
+    mkdir -p "$home/data/$id"
+    printf 'Noticed: %s saw a second problem\n' "$id" > "$home/data/$id/notes.md"
+  done
+  out=$(noticed "$home" collect "$nested") || fail "collect refused a nested task id: $out"
+  id=$(printf '%s' "$out" | sed -E 's/^recorded: ([^ ]+) .*/\1/')
+  case "$id" in noticed-left-by-noticed-supervision-host-suites-ci-flake-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+    *) fail "a nested task id was not stripped to one left-by and a hash: $out" ;; esac
+  bash -c '. "$1/bin/fm-pr-lib.sh" && fm_task_id_creation_valid "$2"' _ "$ROOT" "$id" \
+    || fail "the nested row's id $id is not a spawnable task id"
+  assert_equals "recorded: $id (the Noticed line in $nested/notes.md)" "$(noticed "$home" collect "$nested")" \
+    "a second collect of the nested task did not find the same sighting"
+  out=$(noticed "$home" collect "$long") || fail "collect refused a long task id: $out"
+  id=$(printf '%s' "$out" | sed -E 's/^recorded: ([^ ]+) .*/\1/')
+  assert_equals 64 "${#id}" "a long task id was not capped at 64 characters: $id"
+  bash -c '. "$1/bin/fm-pr-lib.sh" && fm_task_id_creation_valid "$2"' _ "$ROOT" "$id" \
+    || fail "the long row's id $id is not a spawnable task id"
+  # A task working a collected row files beside it, never into it.
+  out=$(noticed "$home" collect noticed-left-by-ship-1)
+  case "$out" in "recorded: noticed-left-by-ship-1-"*) ;; *) fail "a nested short id folded into its parent row: $out" ;; esac
+  # The repo a line names wins over the task's project, and the token leaves the line.
+  mkdir -p "$home/data/ship-2"
+  printf 'Noticed: [repo=business] shelf cover reads long\nIdea: tidy the board\n' > "$home/data/ship-2/notes.md"
+  noticed "$home" collect ship-2 --repo apps >/dev/null || fail "collect with --repo failed"
+  noticed "$home" sightings | grep -qxF "noticed-left-by-ship-2${tab}2026-10-27${tab}ship-2${tab}data/ship-2/notes.md${tab}shelf cover reads long${tab}business" \
+    || fail "the Noticed line's sighting does not carry the repo it named, without the token: $(noticed "$home" sightings)"
+  assert_contains "$(tasks "$home" show idea-left-by-ship-2 --full)" "repo: apps" \
+    "a line naming no repo did not take the task's project"
+  # A project a row's repo cannot name still files its lines, with no repo.
+  mkdir -p "$home/data/ship-3"
+  printf 'Noticed: the site build is slow\n' > "$home/data/ship-3/notes.md"
+  noticed "$home" collect ship-3 --repo .github >/dev/null || fail "collect refused a dot-named project"
+  noticed "$home" sightings | grep -qxF "noticed-left-by-ship-3${tab}2026-10-27${tab}ship-3${tab}data/ship-3/notes.md${tab}the site build is slow${tab}" \
+    || fail "the dot-named project's line was not recorded with no repo: $(noticed "$home" sightings)"
+  # A line naming a repo the field cannot carry has none, and the token goes.
+  mkdir -p "$home/data/ship-4"
+  printf 'Noticed: [repo=.github] the badge is stale\n' > "$home/data/ship-4/notes.md"
+  noticed "$home" collect ship-4 --repo apps >/dev/null || fail "collect refused a line naming a dot repo"
+  noticed "$home" sightings | grep -qxF "noticed-left-by-ship-4${tab}2026-10-27${tab}ship-4${tab}data/ship-4/notes.md${tab}the badge is stale${tab}" \
+    || fail "a line naming an unusable repo was not recorded with none and without the token: $(noticed "$home" sightings)"
+  # A collected row's similar hint searches every repo: an apps task can file
+  # an idea an open firstmate row already names.
+  noticed "$home" file idea review-gate-retry --title "retry fm-code-review.sh" --why "x" --from t1 \
+    --repo firstmate --evidence "bin/fm-code-review.sh:40" >/dev/null 2>&1 || fail "could not file the firstmate row"
+  mkdir -p "$home/data/lp-slice"
+  printf 'Idea: make bin/fm-code-review.sh retry once\n' > "$home/data/lp-slice/notes.md"
+  noticed "$home" collect lp-slice --repo apps > /dev/null 2> "$home/collect-hint.err" || fail "the apps collect failed"
+  assert_grep "similar: idea-review-gate-retry also names bin/fm-code-review.sh" "$home/collect-hint.err" \
+    "a collected row's hint did not search the other repo"
+  pass "collect ids stay spawnable, never fold into the row the task worked, and carry a repo"
+}
+
 # A line collect cannot file is printed unfiled, with the exit status saying
 # so, so the teardown that called it can warn instead of losing it.
 test_collect_names_a_line_it_could_not_file() {
@@ -244,11 +303,11 @@ test_collect_names_a_line_it_could_not_file() {
   mkdir -p "$home/state/noticed"
   : > "$home/state/noticed/sightings.tsv"
   chmod a-w "$home/data/backlog.md" "$home/data" "$home/state/noticed/sightings.tsv"
-  out=$(noticed "$home" collect ship-1 2>/dev/null) || rc=$?
+  out=$(noticed "$home" collect ship-1 --repo apps 2>/dev/null) || rc=$?
   chmod u+w "$home/data" "$home/data/backlog.md" "$home/state/noticed/sightings.tsv"
   expect_code 1 "$rc" "collect did not report the line it could not file"
-  assert_equals "unfiled: Noticed: Thor printer offline (ship-1/notes.md)" "$out" \
-    "the line collect could not file was not printed"
+  assert_equals "unfiled: Noticed: [repo=apps] Thor printer offline (ship-1/notes.md)" "$out" \
+    "the line collect could not file was not printed with its repo"
   pass "collect prints a line it could not file and exits 1"
 }
 
@@ -260,12 +319,12 @@ test_a_noticed_line_is_a_row_on_its_second_sighting() {
   home=$(make_home second-sighting)
   mkdir -p "$home/data/ship-1" "$home/data/ship-3"
   printf 'Noticed: Thor printer offline\n' > "$home/data/ship-1/notes.md"
-  out=$(noticed "$home" collect ship-1)
+  out=$(noticed "$home" collect ship-1 --repo apps)
   assert_equals "recorded: noticed-left-by-ship-1 (the Noticed line in ship-1/notes.md)" "$out" \
     "a first sighting was not recorded"
   tasks "$home" show noticed-left-by-ship-1 >/dev/null 2>&1 && fail "a first sighting became a backlog row"
-  noticed "$home" collect ship-1 >/dev/null
-  assert_equals "noticed-left-by-ship-1${tab}2026-10-27${tab}ship-1${tab}data/ship-1/notes.md${tab}Thor printer offline" \
+  noticed "$home" collect ship-1 --repo apps >/dev/null
+  assert_equals "noticed-left-by-ship-1${tab}2026-10-27${tab}ship-1${tab}data/ship-1/notes.md${tab}Thor printer offline${tab}apps" \
     "$(noticed "$home" sightings)" "the sightings list is not the one recorded sighting"
   out=$(noticed "$home" file noticed left-by-ship-1 --title "Thor printer offline" --why "labels stall again" \
     --from ship-2 --evidence data/ship-2/notes.md)
@@ -276,6 +335,7 @@ test_a_noticed_line_is_a_row_on_its_second_sighting() {
     *) fail "the row does not carry its first sighting: $out" ;;
   esac
   case "$out" in *"held: yes"*) fail "a second sighting was held for the captain: $out" ;; esac
+  assert_contains "$out" "repo: apps" "the second sighting did not take the repo its first one recorded"
   assert_equals "" "$(noticed "$home" sightings)" "the filed sighting was not dropped from the list"
   out=$(noticed "$home" collect ship-1)
   assert_equals "matched: noticed-left-by-ship-1 (the Noticed line in ship-1/notes.md)" "$out" \
@@ -997,9 +1057,13 @@ test_a_new_row_naming_a_known_path_gets_a_similar_hint() {
   noticed "$home" file noticed readme-word --title "README.md wording" --why "y" --from t3 --repo firstmate \
     --evidence "README.md" > /dev/null 2> "$home/bare.err" || fail "the bare-name filing failed"
   [ ! -s "$home/bare.err" ] || fail "a bare file name was hinted: $(cat "$home/bare.err")"
+  # A filing with no --repo searches rows of every repo.
   out=$(noticed "$home" file noticed sync-norepo --title "fm-fleet-sync.test.sh" --why "y" --from t3 2> "$home/norepo.err") \
     || fail "the no-repo filing failed"
-  [ ! -s "$home/norepo.err" ] || fail "a filing with no --repo was hinted: $(cat "$home/norepo.err")"
+  assert_grep "similar: noticed-sync-timeout also names fm-fleet-sync.test.sh" "$home/norepo.err" \
+    "a filing with no --repo did not meet the firstmate row"
+  assert_grep "similar: noticed-sync-other also names fm-fleet-sync.test.sh" "$home/norepo.err" \
+    "a filing with no --repo did not meet the business row"
   pass "a new row naming a path an open row names gets a read-only similar hint, and nothing merges"
 }
 
@@ -1091,6 +1155,7 @@ test_refusals
 test_a_kind_prefixed_slug_is_refused
 test_a_firstmate_ship_on_the_nova_repo_files_under_its_own_id
 test_collect_reads_the_report_then_notes
+test_collect_ids_stay_spawnable_and_name_a_repo
 test_collect_names_a_line_it_could_not_file
 test_a_noticed_line_is_a_row_on_its_second_sighting
 test_collect_names_an_idea_it_added_but_could_not_hold

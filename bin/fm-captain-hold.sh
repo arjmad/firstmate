@@ -41,6 +41,7 @@
 #   fm-captain-hold.sh inventory-open <origin-id>
 #   fm-captain-hold.sh verify <origin-id>
 #   fm-captain-hold.sh open <task-id> [--identity] [--distinguish-absent]
+#   fm-captain-hold.sh carried <task-id> --by <follow-up-task-id>
 #   fm-captain-hold.sh diverged
 #   fm-captain-hold.sh reconcile list
 #   fm-captain-hold.sh reconcile close <task-id> --evidence-file <path>
@@ -142,6 +143,18 @@
 # recorded choices: it re-holds through `hold`, which refuses when the row was
 # answered, released or re-held since it read it.
 # `defer` keeps a call's choices through the re-hold.
+#
+# `carried` closes a released captain call whose work a follow-up task carried
+# out and landed (deep audit 5 a7-52, fork patch
+# docs/fork-decisions/2026-12-05-released-call-closes-with-its-follow-up.md):
+# bin/fm-teardown.sh runs it for each row the landed task's `Covers:` line
+# names. Under the task's control lock it closes the row only when it is still
+# queued, of kind captain, holds nothing, its newest resolution record's mode is
+# `released`, its owner is `fleet`, and it is not the follow-up's own row; it
+# first adds a dated `Carried out by <follow-up-task-id> on <date>.` line, then
+# closes it as an answered call closes. Prints `closed: <task-id>` and exits 0,
+# or `left: <task-id> (<why>)` and exits 1 for a row that does not qualify (a
+# row given back to arjun keeps his step), and exits 2 on an error.
 #
 # `answer` records the captain's exact words and resolves the call in the same
 # act. It requires a non-empty captain decision file of at most 8192 bytes.
@@ -505,9 +518,11 @@ captain_hold_cleanup() {
 }
 trap captain_hold_cleanup EXIT
 
+# fail's exit status; only `carried` raises it to 2.
+FAIL_STATUS=1
 fail() {
   printf 'fm-captain-hold: %s\n' "$*" >&2
-  exit 1
+  exit "$FAIL_STATUS"
 }
 
 validate_slug() {  # <label> <value>
@@ -3455,6 +3470,72 @@ command_open() {  # <task-id> [--identity] [--distinguish-absent]
   exit 2
 }
 
+command_carried() {  # <task-id> --by <follow-up-task-id>
+  local id=${1:-} by='' show state kind body mode owner why='' tmp stamp
+  # An error exits 2, so a caller tells it from a row that does not qualify.
+  FAIL_STATUS=2
+  [ "$#" -ge 1 ] || { usage >&2; exit 2; }
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --by) shift; by=${1:-} ;;
+      *) usage >&2; exit 2 ;;
+    esac
+    shift
+  done
+  validate_slug task-id "$id"
+  validate_slug follow-up "$by"
+  acquire_task_control_lock "$id"
+  require_tasks_axi
+  task_show_or_fail "$id" "task $id is absent from this home's configured backlog (data directory $DATA)"
+  state=$(show_field "$show" state)
+  kind=$(show_field_value "$show" kind)
+  body=$(show_field_value "$show" body)
+  # The newest record is the first one in the body (write_resolution_record
+  # puts a new one on top). Its mode is read only from the first complete
+  # record, as resolution_block writes one: a whole leader line, a header with
+  # its digest and mode up to a blank line, then its label line, so prose that
+  # quotes a leader or a mode is never read as one.
+  mode=$(printf '%s\n' "$body" | awk '
+    at == 2 { if (digest && mode != "" && /^(Captain decision|Reconciliation evidence|Default release):$/) { print mode; exit } at = 0 }
+    at == 1 && /^[[:space:]]*$/ { at = 2; next }
+    /^Resolution recorded by fm-(captain|decision)-hold\.$/ { at = 1; digest = 0; mode = ""; next }
+    at == 1 && /^Decision digest: / { digest = 1; next }
+    at == 1 && /^Resolution mode: / { mode = substr($0, 18); next }
+  ')
+  owner=$(fm_backlog_owner_of_body "$body")
+  if [ "$id" = "$by" ]; then why="it is the follow-up's own row"
+  elif [ "$state" != queued ]; then why="it is $state, not queued"
+  elif [ "$kind" != captain ]; then why="it is not a captain call"
+  elif [ "$(show_field_value "$show" held)" = yes ] || [ -n "$(show_field_value "$show" hold_kind)" ]; then why="it is still held"
+  elif ! body_has_resolution_record "$body" || [ "$mode" != released ]; then why="its newest resolution is not a release"
+  elif [ "$owner" != fleet ]; then why="its owner is ${owner:-unrecorded}, not fleet"
+  fi
+  if [ -n "$why" ]; then
+    printf 'left: %s (%s)\n' "$id" "$why"
+    return 1
+  fi
+  stamp=${FM_CAPTAIN_HOLD_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
+  tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-carried.XXXXXX") || fail "could not stage task $id's body"
+  # A retry after a failed close finds the line already written. The owner
+  # line stays the body's last line.
+  case "$body" in
+    *"Carried out by $by on "*) ;;
+    *)
+      if ! fm_backlog_owner_body_with "$(printf '%s\n\nCarried out by %s on %s.' "$body" "$by" "${stamp%%T*}")" "$owner" > "$tmp" \
+        || ! tasks_axi update "$id" --body-file "$tmp" >/dev/null; then
+        rm -f -- "$tmp"
+        fail "could not record on task $id that $by carried it out"
+      fi
+      ;;
+  esac
+  rm -f -- "$tmp"
+  # An `Asked:` line the call carries settles with this as its outcome.
+  DECISION_TEXT="Carried out by $by."
+  close_answered "$id" 0 || fail "could not close released captain call $id"
+  printf 'closed: %s\n' "$id"
+}
+
 case "${1:-}" in
   hold) shift; command_hold "$@" ;;
   choices) shift; command_choices "$@" ;;
@@ -3472,6 +3553,7 @@ case "${1:-}" in
   inventory-open) shift; command_inventory_open "$@" ;;
   verify) shift; command_verify "$@" ;;
   open) shift; command_open "$@" ;;
+  carried) shift; command_carried "$@" ;;
   diverged) shift; command_diverged "$@" ;;
   reconcile) shift; command_reconcile "$@" ;;
   pr-policy) shift; command_pr_policy "$@" ;;
