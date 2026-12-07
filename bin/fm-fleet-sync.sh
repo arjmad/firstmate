@@ -1834,6 +1834,9 @@ sync_live_checkouts() {
     fi
     cmd=$rest
     sync_live_checkout "$project" "$path" "$lock" "$capture" "$cmd" "$wait_secs" "$running" "$capture_start" "$post_update"
+    # A TERM deferred by this checkout's fast-forward ends the run once its
+    # post-update ran, as after a project (see run_fast_forward).
+    [ "$FF_TERM_PENDING" -eq 0 ] || exit 143
   done < "$LIVE_CHECKOUTS_FILE"
 }
 
