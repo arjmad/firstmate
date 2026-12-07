@@ -1075,7 +1075,10 @@ test_status_exempts_only_a_same_repository_inf_branch() {
   printf 'false\tinf/x\n' > "$dir/head-ref"
   : > "$dir/head-ref-fail"
   run_case "$dir" status "$URL"
-  expect_code 1 "$RC" "inf-unreadable: a head branch that cannot be read must not exempt"
+  expect_code 2 "$RC" "inf-unreadable: a head branch that cannot be read must read as unreadable"
+  run_case "$dir" publish "$URL"
+  expect_code 2 "$RC" "inf-unreadable: publish must post nothing when the head branch cannot be read"
+  [ ! -s "$dir/statuses.log" ] || fail "inf-unreadable: a status was posted for an unreadable head branch"
   pass "fm-code-review status exempts only a same-repository inf/ head branch"
 }
 
@@ -1147,8 +1150,8 @@ test_publish_posts_the_review_status_at_the_head() {
   dir=$(make_case publish-refused bin/tool.sh)
   : > "$dir/statuses-fail"
   run_case "$dir" record "$URL"
-  expect_code 1 "$RC" "publish-refused-record: a record whose status does not post should exit 1"
-  assert_contains "$ERR" 'could not post the review status' "publish-refused-record: error did not say why"
+  expect_code 0 "$RC" "publish-refused-record: a record whose status does not post still stands"
+  assert_contains "$ERR" 'the record stands, but the review status was not posted' "publish-refused-record: no warning"
   [ "$(jq length "$dir/comments.json")" -eq 1 ] || fail "publish-refused-record: the record itself should stand"
   run_case "$dir" publish "$URL"
   expect_code 2 "$RC" "publish-refused: a status GitHub refuses should exit 2"

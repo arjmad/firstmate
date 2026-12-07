@@ -490,6 +490,14 @@ case "${1:-} ${2:-}" in
         for arg in "$@"; do
           case "$arg" in repos/*|state=*|context=*) line="${line:+$line }$arg" ;; esac
         done
+        # A case's github-statuses-fail-once names one head whose first post
+        # GitHub refuses.
+        if [ -f "$fixtures/github-statuses-fail-once" ] \
+          && [ "${line%% *}" = "repos/example/repo/statuses/$(cat "$fixtures/github-statuses-fail-once")" ]; then
+          rm -f "$fixtures/github-statuses-fail-once"
+          echo 'gh: Server Error (HTTP 502)' >&2
+          exit 1
+        fi
         printf '%s\n' "$line" >> "$fixtures/github-statuses.log"
         state=${line#* state=}
         state=${state%% *}

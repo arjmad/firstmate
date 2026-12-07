@@ -543,6 +543,15 @@ if ! fm_pr_task_id_valid "$ID" || ! fm_pr_url_parse "$RAW_URL"; then
   exit 2
 fi
 URL=$FM_PR_URL
+# What a refusal tells the caller to re-run and whom to steer: a direct merge
+# names its URL-first form and the pull request's author, never the placeholder
+# task id.
+MERGE_RETRY_TARGET="$ID $URL"
+MERGE_BRANCH_OWNER="task $ID's worker"
+if [ "$DIRECT" = true ]; then
+  MERGE_RETRY_TARGET=$URL
+  MERGE_BRANCH_OWNER="the pull request's author"
+fi
 PROVIDER=$FM_PR_PROVIDER
 PR_HOST=$FM_PR_HOST
 PR_PATH=$FM_PR_PATH
@@ -1162,7 +1171,8 @@ MERGE_EXPECTED_SPAWN_GEN=
 # direct session, whose key no task id can take.
 MERGE_CONTROL_LOCK_PATH="$STATE/.control-$ID.lock"
 if [ "$DIRECT" = true ]; then
-  MERGE_CONTROL_LOCK_PATH="$STATE/.control-direct-$(printf '%s' "$PR_HOST/$PR_PATH/$PR_NUMBER" | tr -c 'A-Za-z0-9._-' '_').lock"
+  # Lower case, as the ownership scan reads it, so two spellings share a lock.
+  MERGE_CONTROL_LOCK_PATH="$STATE/.control-direct-$(printf '%s' "$PR_HOST/$PR_PATH/$PR_NUMBER" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9._-' '_').lock"
 else
   if [ ! -f "$META" ] || [ -L "$META" ]; then
     echo "error: task metadata is unavailable" >&2
@@ -1935,12 +1945,12 @@ github_update_branch_from_base() {
     printf '%s\n' "$out" | sed 's/^/error: > /' >&2
     case "$out" in
       *[Cc]onflict*)
-        printf 'error: its branch conflicts with %s: steer task %s'"'"'s worker to merge %s into its branch, resolve the conflict, and push\n' \
-          "$FM_PR_GITHUB_BASE" "$ID" "$FM_PR_GITHUB_BASE" >&2
+        printf 'error: its branch conflicts with %s: steer %s to merge %s into its branch, resolve the conflict, and push\n' \
+          "$FM_PR_GITHUB_BASE" "$MERGE_BRANCH_OWNER" "$FM_PR_GITHUB_BASE" >&2
         ;;
       *)
-        printf 'error: when the branch conflicts with %s, steer task %s'"'"'s worker to merge %s into it, resolve the conflict, and push; when its head moved, re-run\n' \
-          "$FM_PR_GITHUB_BASE" "$ID" "$FM_PR_GITHUB_BASE" >&2
+        printf 'error: when the branch conflicts with %s, steer %s to merge %s into it, resolve the conflict, and push; when its head moved, re-run\n' \
+          "$FM_PR_GITHUB_BASE" "$MERGE_BRANCH_OWNER" "$FM_PR_GITHUB_BASE" >&2
         ;;
     esac
     return 1
@@ -1955,8 +1965,9 @@ github_update_branch_from_base() {
     # report there; the record still covers it while its diff is unchanged.
     if [ "$published" = false ] && json=$(gh pr view "$URL" --json headRefOid 2>/dev/null) \
       && [ "$(printf '%s' "$json" | jq -r '.headRefOid // ""' 2>/dev/null)" != "$old_head" ]; then
-      published=true
       github_publish_review_status
+      # A failed publish is tried again on the next poll.
+      [ "$REVIEW_PUBLISH_STATUS" -gt 1 ] || published=true
       ! review_update_needs_review || return 1
     fi
     if json=$(gh pr view "$URL" --json headRefOid,statusCheckRollup 2>/dev/null) && [ -n "$json" ]; then
@@ -3282,8 +3293,8 @@ github_report_queue_rules() {
         printf 'error: this run refuses even though the request for %s was accepted with the exact flags base branch %s requires (--auto --%s): the pull request has still not entered the merge queue, so no landed or queued outcome is proven; re-check the pull request'"'"'s merge queue state before retrying\n' \
           "$URL" "$FM_PR_GITHUB_BASE" "$queue_method" >&2
       else
-        printf 'error: base branch %s requires the merge queue; retry with: %s %s %s --attended-override -- --auto --%s\n' \
-          "$FM_PR_GITHUB_BASE" "$0" "$ID" "$URL" "$queue_method" >&2
+        printf 'error: base branch %s requires the merge queue; retry with: %s %s --attended-override -- --auto --%s\n' \
+          "$FM_PR_GITHUB_BASE" "$0" "$MERGE_RETRY_TARGET" "$queue_method" >&2
       fi
       ;;
     conflicting)

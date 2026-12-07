@@ -600,6 +600,27 @@ test_behind_pr_whose_update_changes_the_reviewed_diff_needs_a_fresh_review() {
   run_behind_case "$case_dir"
   expect_code 0 "$RC" "behind-review-carried: an update that leaves the diff alone keeps its review: $(cat "$case_dir/stderr")"
   assert_logged_gh_merge "$case_dir" 95 example/repo --squash
+
+  # Where the base requires the review status, a publish GitHub refuses at the
+  # new head is tried again on the next poll rather than waited out.
+  case_dir=$(make_case behind-review-publish-retry)
+  mkdir -p "$case_dir/wt"
+  add_behind_case "$case_dir" "$head" "$updated"
+  write_github_required "$case_dir" classic:ci classic:review
+  write_github_pr_files "$case_dir" bin/tool.sh
+  id=$(github_pr_diff_id "$case_dir")
+  {
+    printf '['
+    github_pr_comment OWNER "<!-- fm-code-review v1 diff=$id head=$head -->"
+    printf ']\n'
+  } > "$case_dir/github-pr-comments.json"
+  printf '%s\n' "$updated" > "$case_dir/github-statuses-fail-once"
+  FM_PR_GITHUB_UPDATE_TIMEOUT=20 run_behind_case "$case_dir"
+  expect_code 0 "$RC" "behind-review-publish-retry: a refused publish must be retried: $(cat "$case_dir/stderr")"
+  [ ! -e "$case_dir/github-statuses-fail-once" ] || fail "behind-review-publish-retry: the refused post never happened"
+  assert_grep "repos/example/repo/statuses/$updated state=success context=review" "$case_dir/github-statuses.log" \
+    "behind-review-publish-retry: the review status was not posted at the new head"
+  assert_logged_gh_merge "$case_dir" 95 example/repo --squash
   pass "fm-pr-merge keeps a behind PR's review only while the update leaves its reviewed diff unchanged"
 }
 

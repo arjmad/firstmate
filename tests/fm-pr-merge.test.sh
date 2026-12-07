@@ -1062,6 +1062,21 @@ test_github_failed_merge_with_queue_flags_never_claims_acceptance() {
     "github-failed-merge-queue-flags: the failed merge command lost its concrete retry guidance"
   assert_grep 'task-x1 https://github.com/example/repo/pull/74 --attended-override -- --auto --merge' "$case_dir/stderr" \
     "github-failed-merge-queue-flags: the retry guidance named no queue flags"
+
+  # A direct merge's retry names its own URL-first form, never the placeholder task.
+  case_dir=$(make_case github-failed-merge-queue-flags-direct)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks_merge_fails "$case_dir"
+  write_github_outcome "$case_dir" OPEN false false main
+  printf 'merge_method=MERGE\n' > "$case_dir/github-rules"
+  set +e
+  run_pr_merge "$case_dir" https://github.com/example/repo/pull/75 --attended-override -- --auto --merge \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-failed-merge-queue-flags-direct: the forge failure must still fail the wrapper"
+  assert_grep "retry with: $ROOT/bin/fm-pr-merge.sh https://github.com/example/repo/pull/75 --attended-override -- --auto --merge" "$case_dir/stderr" \
+    "github-failed-merge-queue-flags-direct: the retry did not name the URL-first form: $(cat "$case_dir/stderr")"
   assert_no_grep 'verified: ' "$case_dir/stdout" \
     "github-failed-merge-queue-flags: a failed merge command was reported as verified"
   pass "fm-pr-merge claims no acceptance for a failed merge command carrying queue flags"

@@ -8,7 +8,9 @@
 # An Infinitary pull request, one whose head branch in the same repository
 # starts with inf/, is exempt whatever it changes (Arjun, 2026-12-02: its work
 # gets neither fleet review; docs/fork-decisions/2026-12-06-one-merge-path.md).
-# A head branch that cannot be read, or one from a fork, is not exempt.
+# A head branch from a fork is not exempt, and one that cannot be read leaves
+# the state unreadable, so publish posts nothing over an exempt status. The
+# exemption covers the gate self-edit statement below too.
 #
 # Every other pull request is code-changing and carries a review first,
 # whatever it changes: no risk tier and no path exempts one (Arjun, 2026-11-10,
@@ -378,13 +380,14 @@ code_review_has_table() {
 }
 
 # Whether the pull request is Infinitary's (see the header): returns 0 when its
-# head branch is in the same repository and starts with inf/, and 1 otherwise,
-# including when that cannot be read, which leaves it to the ordinary rules.
+# head branch is in the same repository and starts with inf/, 1 otherwise, and
+# 2 when the read fails, so a failed read never turns an exempt status into
+# pending.
 code_review_infinitary() {
   local out
   out=$(gh pr view "$FM_PR_NUMBER" --repo "$FM_PR_OWNER/$FM_PR_REPO" \
     --json headRefName,isCrossRepository --jq '[.isCrossRepository, .headRefName] | @tsv' 2>/dev/null) \
-    || return 1
+    || return 2
   case $out in
     *$'\n'*) return 1 ;;
     false$'\t'inf/?*) return 0 ;;
@@ -1088,17 +1091,26 @@ CODE_REVIEW_HAS_TABLE=
 # Sets CODE_REVIEW_LINE to the status line and returns 0 exempt or reviewed, 1
 # unreviewed, 2 unreadable; sets CODE_REVIEW_DIFF_ID for a code-changing PR.
 code_review_status() {
-  local ids changes gate=0 gate_why
+  local ids changes gate=0 gate_why inf
   CODE_REVIEW_DIFF_ID=
   CODE_REVIEW_LINE=
   CODE_REVIEW_FILES_READ=0
   CODE_REVIEW_GATE_FILES=
   CODE_REVIEW_GATE_STATED=0
   CODE_REVIEW_GATE_NOTE=
-  if code_review_infinitary; then
-    CODE_REVIEW_LINE="exempt: $FM_PR_URL is an Infinitary pull request (a same-repository inf/ head branch), which gets no fleet review"
-    return 0
-  fi
+  inf=0
+  code_review_infinitary || inf=$?
+  case $inf in
+    0)
+      CODE_REVIEW_LINE="exempt: $FM_PR_URL is an Infinitary pull request (a same-repository inf/ head branch), which gets no fleet review"
+      return 0
+      ;;
+    1) ;;
+    *)
+      echo "error: could not read the head branch of $FM_PR_URL, which decides whether it is Infinitary's" >&2
+      return 2
+      ;;
+  esac
   # Every other pull request is reviewed, whatever it changes; the table only
   # decides which paths a carry counts, so only a carry reads it.
   changes="is not an Infinitary pull request, so it is reviewed whatever it changes,"
@@ -1160,7 +1172,7 @@ code_review_record() {  # <note> <carry 0|1> <gate statement>
           echo "warning: $FM_PR_URL edits its own gate files ($CODE_REVIEW_GATE_FILES); run record again with --gate <what the gate change loosens or tightens, or nothing loosened>" >&2
         fi
         code_review_print_status
-        code_review_post_status "$head0" 0 || return 1
+        code_review_post_status "$head0" 0 || code_review_post_warning
         return 0
       fi
       ;;
@@ -1226,7 +1238,14 @@ Gate change: $gate"
     return 1
   fi
   code_review_print_status
-  code_review_post_status "$head" 0 || return 1
+  code_review_post_status "$head" 0 || code_review_post_warning
+}
+
+# A record stands even when its status does not post, such as on a base
+# repository the token cannot write statuses to; fm-pr-merge.sh publishes again
+# before it reads the checks.
+code_review_post_warning() {
+  echo "warning: the record stands, but the review status was not posted; fm-pr-merge.sh publishes it again before it merges" >&2
 }
 
 # Posts the `review` commit status (see the header's publish usage) for the
