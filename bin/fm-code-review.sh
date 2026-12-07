@@ -5,15 +5,15 @@
 # GitHub merge its status calls unreviewed, and bin/fm-dod-lib.sh tells a ship
 # worker to run the review before its ready report.
 #
-# When the repository's main branch keeps a risk-tiers.toml at its root
-# (docs/fork-decisions.md 2026-10-19), that tier table alone decides, through
-# the fleet's classifier `risk-tier --root <clone> --head <pull request head>`
-# (the fleet's docs/risk-tiers.md owns its rules): a tinker pull request is
-# exempt, and any other tier is code-changing. The classifier is
-# $FM_RISK_TIER, by default ${FLEET_NIX:-$HOME/nix}/bin/risk-tier, run on a
-# throwaway blob-less clone of main and the pull request's head; a missing
-# classifier, a clone or fetch that fails, or a classifier that refuses the
-# table leaves the review state unreadable, so the merge refuses.
+# An Infinitary pull request, one whose head branch in the same repository
+# starts with inf/, is exempt whatever it changes (Arjun, 2026-12-02: its work
+# gets neither fleet review; docs/fork-decisions/2026-12-06-one-merge-path.md).
+# A head branch that cannot be read, or one from a fork, is not exempt.
+#
+# When the repository's main branch keeps a risk-tiers.toml at its root, every
+# other pull request is code-changing: no tier exempts one (Arjun, 2026-11-10,
+# "Keep both on everything", which replaced the 2026-10-19 tinker exemption),
+# and only a repository without a table keeps the path exemption below.
 #
 # Without a table, a changed path is exempt when it lies under docs/records/,
 # docs/receipts/, data/, or seed/, or names a Markdown file (*.md), and a pull
@@ -171,6 +171,18 @@
 #       `gate-observe: ...` line. Exits 0 for exempt or reviewed, 1 for
 #       unreviewed, and 2 when the pull request cannot be read or the URL is
 #       not a GitHub pull request.
+#   fm-code-review.sh publish <pr-url>
+#       Posts the `review` commit status at the pull request's head, which a
+#       base branch's protection can require: `success` when status reads
+#       exempt or reviewed, its description starting with that word, and
+#       `pending` when it reads unreviewed, so an earlier `success` at the same
+#       head cannot outlive a diff that changed under it. The head is read
+#       before and after the status, and a head that moved posts nothing.
+#       Prints the status lines, and `published: review <state> at <head>` on
+#       stderr.
+#       Exits as status does, except that a moved head or a status GitHub
+#       refuses exits 2. Safe to run again at any time; `record` runs it after
+#       every record it posts or finds.
 #   fm-code-review.sh record <pr-url> [--carry] [--note <text>] [--gate <statement>]
 #       Posts the record for the PR's current diff, unless the PR is exempt
 #       or already reviewed at that diff, with <text> on its own line after
@@ -180,8 +192,9 @@
 #       2026-10-26 sol-loop); a note of more than one line or holding `<!--`
 #       is refused, so it cannot pose as a marker, and a note for a diff that
 #       needs no new record is not posted and draws a warning. Then it prints
-#       the status line. Exits as status does, except that a record that
-#       cannot be posted or read back exits 1. With --carry it posts only a
+#       the status line and publishes the `review` status as `publish` does.
+#       Exits as status does, except that a record that cannot be posted or
+#       read back, or a `review` status that does not post, exits 1. With --carry it posts only a
 #       carried record, and refuses with exit 1 when the follow-up since the
 #       last full record is not one a carry covers. --gate adds the gate
 #       statement, which posts a record even at a diff already reviewed
@@ -192,7 +205,14 @@
 #       enforce mode, and warned about in observe mode.
 set -eu
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# A symlink to this script, such as one on PATH, resolves to the home it
+# lives in, so its libraries and config are that home's.
+fm_self=${BASH_SOURCE[0]}
+while [ -L "$fm_self" ]; do
+  fm_link=$(readlink "$fm_self")
+  case $fm_link in /*) fm_self=$fm_link ;; *) fm_self=$(dirname "$fm_self")/$fm_link ;; esac
+done
+SCRIPT_DIR="$(cd "$(dirname "$fm_self")" && pwd)"
 # shellcheck source=bin/fm-pr-lib.sh
 . "$SCRIPT_DIR/fm-pr-lib.sh"
 
@@ -377,86 +397,19 @@ code_review_has_table() {
   return 2
 }
 
-# The first python3, or python3.14 down to python3.11, in PATH order that can
-# import tomllib, printed as a path. Every PATH entry is tried, not only the
-# first python3, because a host can put an older python3 (3.9, no tomllib)
-# ahead of a newer one under the same name; empty and relative entries are
-# skipped. Returns 1 when none can.
-code_review_tomllib_python() {
-  local entry name candidate
-  local -a entries
-  IFS=: read -r -a entries <<< "$PATH"
-  for entry in "${entries[@]}"; do
-    case "$entry" in /*) ;; *) continue ;; esac
-    for name in python3 python3.14 python3.13 python3.12 python3.11; do
-      candidate="$entry/$name"
-      [ -f "$candidate" ] && [ -x "$candidate" ] || continue
-      if "$candidate" -c 'import tomllib' > /dev/null 2>&1; then
-        printf '%s\n' "$candidate"
-        return 0
-      fi
-    done
-  done
-  return 1
-}
-
-CODE_REVIEW_TIER=
-# Sets CODE_REVIEW_TIER to the classifier's `<tier>: <why>` line for the pull
-# request's head as the API reports it, read once per run. Runs the classifier
-# on a throwaway blob-less clone holding origin/main, that head, and main's
-# table in its tree, fetched with gh's credentials and never a prompt; a pull
-# request ref that does not yet name that head is refused rather than read.
-# The fleet's classifier is a `#!/usr/bin/env python3` script that needs
-# tomllib (Python 3.11+), so it runs with a private directory ahead of PATH
-# whose only entry is `python3`, linked to code_review_tomllib_python's pick;
-# with no such interpreter it runs as is, and a failure then says so.
-code_review_tier() {
-  local classifier=${FM_RISK_TIER:-${FLEET_NIX:-$HOME/nix}/bin/risk-tier} dir head fetched status=0 python shim=
-  [ -z "$CODE_REVIEW_TIER" ] || return 0
-  if [ ! -x "$classifier" ]; then
-    echo "error: $FM_PR_OWNER/$FM_PR_REPO keeps a risk-tiers.toml, but its classifier $classifier is not an executable file" >&2
-    return 2
-  fi
-  if ! head=$(code_review_head) || ! fm_pr_head_valid "$head"; then
-    echo "error: could not read the head commit of $FM_PR_URL" >&2
-    return 2
-  fi
-  dir=$(mktemp -d "${TMPDIR:-/tmp}/fm-code-review.XXXXXX") || return 2
-  if git init -q "$dir" \
-    && git -C "$dir" remote add origin "https://$FM_PR_HOST/$FM_PR_OWNER/$FM_PR_REPO.git" \
-    && git -C "$dir" config remote.origin.promisor true \
-    && git -C "$dir" config remote.origin.partialclonefilter blob:none \
-    && GIT_TERMINAL_PROMPT=0 git -C "$dir" -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
-      fetch -q --filter=blob:none origin \
-      +refs/heads/main:refs/remotes/origin/main \
-      "+refs/pull/$FM_PR_NUMBER/head:refs/fm-code-review/head" \
-    && git -C "$dir" show origin/main:risk-tiers.toml > "$dir/risk-tiers.toml" \
-    && fetched=$(git -C "$dir" rev-parse --verify refs/fm-code-review/head); then
-    if [ "$fetched" = "$head" ]; then
-      if ! python=$(code_review_tomllib_python); then
-        CODE_REVIEW_TIER=$("$classifier" --root "$dir" --head "$head") || status=2
-        [ "$status" = 0 ] || echo "error: no python3 or python3.11+ on PATH can import tomllib, which the risk-tier classifier needs (Python 3.11+)" >&2
-      elif shim="$dir/.git/fm-code-review-python" && mkdir "$shim" && ln -s "$python" "$shim/python3"; then
-        CODE_REVIEW_TIER=$(PATH="$shim:$PATH" "$classifier" --root "$dir" --head "$head") || status=2
-      else
-        echo "error: could not link $python as the risk-tier classifier's python3 under $dir" >&2
-        status=2
-      fi
-    else
-      echo "error: the pull request ref of $FM_PR_URL names $fetched, not its head $head yet; read it again" >&2
-      status=2
-    fi
-  else
-    echo "error: could not fetch main and the head of $FM_PR_URL to classify its tier" >&2
-    status=2
-  fi
-  rm -rf "$dir"
-  case "$status:$CODE_REVIEW_TIER" in
-    0:tinker:*|0:shared:*|0:business:*) return 0 ;;
-    0:*) echo "error: $classifier printed no tier for $FM_PR_URL: $CODE_REVIEW_TIER" >&2 ;;
+# Whether the pull request is Infinitary's (see the header): returns 0 when its
+# head branch is in the same repository and starts with inf/, and 1 otherwise,
+# including when that cannot be read, which leaves it to the ordinary rules.
+code_review_infinitary() {
+  local out
+  out=$(gh pr view "$FM_PR_NUMBER" --repo "$FM_PR_OWNER/$FM_PR_REPO" \
+    --json headRefName,isCrossRepository --jq '[.isCrossRepository, .headRefName] | @tsv' 2>/dev/null) \
+    || return 1
+  case $out in
+    *$'\n'*) return 1 ;;
+    false$'\t'inf/?*) return 0 ;;
   esac
-  CODE_REVIEW_TIER=
-  return 2
+  return 1
 }
 
 # The merge-gate focus, one rule per line; `args` joins it into one line,
@@ -1154,14 +1107,16 @@ code_review_status() {
   CODE_REVIEW_GATE_FILES=
   CODE_REVIEW_GATE_STATED=0
   CODE_REVIEW_GATE_NOTE=
+  if code_review_infinitary; then
+    CODE_REVIEW_LINE="exempt: $FM_PR_URL is an Infinitary pull request (a same-repository inf/ head branch), which gets no fleet review"
+    return 0
+  fi
   code_review_has_table || status=$?
   CODE_REVIEW_HAS_TABLE=$status
   case "$status" in
     0)
-      code_review_tier || return 2
       verdict=code-changing
-      case "$CODE_REVIEW_TIER" in tinker:*) verdict=exempt ;; esac
-      changes="is ${CODE_REVIEW_TIER%%:*} under its risk-tiers.toml (${CODE_REVIEW_TIER#*: })"
+      changes="is under its repository's risk-tiers.toml, where every pull request is reviewed,"
       ;;
     1)
       if ! files=$(code_review_files); then
@@ -1191,11 +1146,7 @@ code_review_status() {
   fi
   gate_why="edits its own gate files ($CODE_REVIEW_GATE_FILES) and carries no code review record for it stating what the gate change loosens or tightens; add the statement with fm-code-review.sh record $FM_PR_URL --gate <statement>"
   if [ "$verdict" = exempt ]; then
-    if [ "$status" -eq 0 ]; then
-      CODE_REVIEW_LINE="exempt: $FM_PR_URL is tinker under its risk-tiers.toml: ${CODE_REVIEW_TIER#*: }"
-    else
-      CODE_REVIEW_LINE="exempt: every changed path of $FM_PR_URL is a record, receipt, data, seed, or Markdown file"
-    fi
+    CODE_REVIEW_LINE="exempt: every changed path of $FM_PR_URL is a record, receipt, data, seed, or Markdown file"
     return 0
   fi
   if [ -z "$CODE_REVIEW_DIFF_ID" ] && ! CODE_REVIEW_DIFF_ID=$(code_review_diff_id); then
@@ -1226,8 +1177,10 @@ code_review_record() {  # <note> <carry 0|1> <gate statement>
   local note=$1 carry=$2 gate=$3 status=0 head head0='' body marker ids stmt
   local line="Code review: Claude Code \`/code-review\` (medium) ran on this diff; each finding is posted inline and was fixed or answered in its thread."
   # A carry binds the diff it fingerprints, the head it measures, and the head
-  # it records to one push: the head is read before and after both.
-  if [ "$carry" = 1 ] && { ! head0=$(code_review_head) || ! fm_pr_head_valid "$head0"; }; then
+  # it records to one push: the head is read before and after both. The
+  # `review` status a record needing nothing new publishes is bound the same
+  # way.
+  if ! head0=$(code_review_head) || ! fm_pr_head_valid "$head0"; then
     echo "error: could not read the head commit of $FM_PR_URL" >&2
     return 1
   fi
@@ -1246,6 +1199,7 @@ code_review_record() {  # <note> <carry 0|1> <gate statement>
           echo "warning: $FM_PR_URL edits its own gate files ($CODE_REVIEW_GATE_FILES); run record again with --gate <what the gate change loosens or tightens, or nothing loosened>" >&2
         fi
         code_review_print_status
+        code_review_post_status "$head0" 0 || return 1
         return 0
       fi
       ;;
@@ -1311,6 +1265,36 @@ Gate change: $gate"
     return 1
   fi
   code_review_print_status
+  code_review_post_status "$head" 0 || return 1
+}
+
+# Posts the `review` commit status (see the header's publish usage) for the
+# verdict code_review_status just set and returned as <rc>, at <head>, the head
+# read before that status; a head that moved since posts nothing. Returns 0
+# once posted and 2 otherwise.
+code_review_post_status() {  # <head> <rc>
+  local head=$1 rc=$2 now state desc
+  case $rc in
+    0) state=success ;;
+    1) state=pending ;;
+    *) return 2 ;;
+  esac
+  if ! now=$(code_review_head) || [ "$now" != "$head" ]; then
+    echo "error: the head of $FM_PR_URL moved from $head while its review state was read, so no review status was posted; run fm-code-review.sh publish $FM_PR_URL again" >&2
+    return 2
+  fi
+  case $CODE_REVIEW_LINE in
+    "exempt: $FM_PR_URL is an Infinitary "*) desc="exempt: an Infinitary inf/ pull request gets no fleet review" ;;
+    exempt:*) desc="exempt: only records, receipts, data, seed, or Markdown changed" ;;
+    reviewed:*) desc="reviewed: a code review record covers diff ${CODE_REVIEW_DIFF_ID:0:12}" ;;
+    *) desc="unreviewed: run fm-code-review.sh review, then record" ;;
+  esac
+  if ! gh api -X POST "repos/$FM_PR_OWNER/$FM_PR_REPO/statuses/$head" \
+    -f "state=$state" -f context=review -f "description=$desc" > /dev/null; then
+    echo "error: could not post the review status at $head of $FM_PR_URL; run fm-code-review.sh publish $FM_PR_URL again" >&2
+    return 2
+  fi
+  printf 'published: review %s at %s\n' "$state" "$head" >&2
 }
 
 cmd=${1-}
@@ -1357,6 +1341,20 @@ case "$cmd" in
     code_review_print_status
     exit "$rc"
     ;;
+  publish)
+    [ "$#" -eq 1 ] || { echo "error: usage: fm-code-review.sh publish <pr-url>" >&2; exit 2; }
+    code_review_parse_url "$1" || exit 2
+    if ! head=$(code_review_head) || ! fm_pr_head_valid "$head"; then
+      echo "error: could not read the head commit of $FM_PR_URL" >&2
+      exit 2
+    fi
+    rc=0
+    code_review_status || rc=$?
+    code_review_print_status
+    [ "$rc" -le 1 ] || exit "$rc"
+    code_review_post_status "$head" "$rc" || exit 2
+    exit "$rc"
+    ;;
   record)
     [ "$#" -ge 1 ] || { echo "error: usage: fm-code-review.sh record <pr-url> [--carry] [--note <text>] [--gate <statement>]" >&2; exit 2; }
     code_review_parse_url "$1" || exit 2
@@ -1399,7 +1397,7 @@ case "$cmd" in
     ;;
   -h|--help) usage ;;
   *)
-    echo "error: usage: fm-code-review.sh review|args|classify|status|record (see --help)" >&2
+    echo "error: usage: fm-code-review.sh review|args|classify|status|publish|record (see --help)" >&2
     exit 2
     ;;
 esac
