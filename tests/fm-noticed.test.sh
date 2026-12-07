@@ -275,6 +275,12 @@ test_collect_ids_stay_spawnable_and_name_a_repo() {
   noticed "$home" collect ship-3 --repo .github >/dev/null || fail "collect refused a dot-named project"
   noticed "$home" sightings | grep -qxF "noticed-left-by-ship-3${tab}2026-10-27${tab}ship-3${tab}data/ship-3/notes.md${tab}the site build is slow${tab}" \
     || fail "the dot-named project's line was not recorded with no repo: $(noticed "$home" sightings)"
+  # A line naming a repo the field cannot carry has none, and the token goes.
+  mkdir -p "$home/data/ship-4"
+  printf 'Noticed: [repo=.github] the badge is stale\n' > "$home/data/ship-4/notes.md"
+  noticed "$home" collect ship-4 --repo apps >/dev/null || fail "collect refused a line naming a dot repo"
+  noticed "$home" sightings | grep -qxF "noticed-left-by-ship-4${tab}2026-10-27${tab}ship-4${tab}data/ship-4/notes.md${tab}the badge is stale${tab}" \
+    || fail "a line naming an unusable repo was not recorded with none and without the token: $(noticed "$home" sightings)"
   # A collected row's similar hint searches every repo: an apps task can file
   # an idea an open firstmate row already names.
   noticed "$home" file idea review-gate-retry --title "retry fm-code-review.sh" --why "x" --from t1 \
@@ -297,11 +303,11 @@ test_collect_names_a_line_it_could_not_file() {
   mkdir -p "$home/state/noticed"
   : > "$home/state/noticed/sightings.tsv"
   chmod a-w "$home/data/backlog.md" "$home/data" "$home/state/noticed/sightings.tsv"
-  out=$(noticed "$home" collect ship-1 2>/dev/null) || rc=$?
+  out=$(noticed "$home" collect ship-1 --repo apps 2>/dev/null) || rc=$?
   chmod u+w "$home/data" "$home/data/backlog.md" "$home/state/noticed/sightings.tsv"
   expect_code 1 "$rc" "collect did not report the line it could not file"
-  assert_equals "unfiled: Noticed: Thor printer offline (ship-1/notes.md)" "$out" \
-    "the line collect could not file was not printed"
+  assert_equals "unfiled: Noticed: [repo=apps] Thor printer offline (ship-1/notes.md)" "$out" \
+    "the line collect could not file was not printed with its repo"
   pass "collect prints a line it could not file and exits 1"
 }
 

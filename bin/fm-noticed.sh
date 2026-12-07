@@ -137,7 +137,8 @@
 #          task id>`, so every id it files fits fm_task_id_creation_valid's 64
 #          and never folds into the row the task was working.
 #          The row's --repo is the one a line names first as `[repo=<name>]`
-#          (that token is dropped from the line), else collect's --repo,
+#          (that token is dropped from the line, and a name the repo field
+#          cannot carry counts as none), else collect's --repo,
 #          which teardown passes as the task's project (one that does not
 #          open with a letter or digit counts as none); with neither the row
 #          has no repo. A report line
@@ -145,7 +146,8 @@
 #          One line per label found: `file`'s outcome
 #          line plus ` (the <Label> line in <task-id>/<file>)`, or, when `file`
 #          failed (its reason on stderr), `unfiled: <Label>: <line>
-#          (<task-id>/<file>)`, which names an idea row `file` added but could
+#          (<task-id>/<file>)`, the line opening with `[repo=<name>]` when it
+#          has a repo, which names an idea row `file` added but could
 #          neither hold nor remove again, or one held once with no recorded
 #          answer, which waits for the captain.
 #          Prints nothing when the task left neither. Exit 1 when a line was
@@ -709,8 +711,6 @@ cmd_file() {
   # A noticed item is routine unless --call names the call it needs from him.
   [ "$kind" = noticed ] && [ -z "$call" ] && routine=1
   valid_slug "$slug" || refuse "slug must be lowercase-kebab (got $slug)"
-  # With no --repo, a second sighting takes the repo its first one recorded.
-  [ -n "$repo" ] || repo=$(sighting_line "$kind-$slug" | awk -F "$TAB" '{ print $6 }')
   [ "$hint_any" = 1 ] || hint_repo=$repo
   # A row doubled before this guard keeps taking its sightings while open.
   case "$slug" in
@@ -848,6 +848,9 @@ Back after an earlier $id closed; its record is in the Done archive."
 Evidence: $evidence"
   # A second sighting: the row carries the first one, recorded by collect.
   first=$(sighting_line "$id")
+  # With no --repo it takes the repo collect recorded, read under the same
+  # lock; its similar hint still searches every repo, as a collected row's does.
+  [ -n "$repo" ] || [ -z "$first" ] || repo=$(printf '%s\n' "$first" | awk -F "$TAB" '{ print $6 }')
   [ -z "$first" ] || body="$body
 $(printf '%s\n' "$first" | awk -F "$TAB" '{ print "First seen " $2 " by " $3 ": " $5 " (" $4 ")" }')"
   if [ "$routine" = 1 ]; then
@@ -917,7 +920,7 @@ collect_slug() {
 }
 
 cmd_collect() {
-  local id=${1:-} scout='' task_repo='' repo file label line kind slug rel outcome rc=0 files record
+  local id=${1:-} scout='' task_repo='' repo file label line shown kind slug rel outcome rc=0 files record
   [ $# -ge 1 ] || refuse "collect takes one task id, an optional --scout and an optional --repo <name>"
   shift
   while [ $# -gt 0 ]; do
@@ -942,9 +945,13 @@ cmd_collect() {
       line=$(sed -nE "s/^[[:space:]]*([-*][[:space:]]+)?(\*\*)?$label:(\*\*)?[[:space:]]*//p" "$file" | tail -1)
       [ -n "$line" ] || continue
       repo=$task_repo
-      if [[ $line =~ ^\[repo=([A-Za-z0-9][A-Za-z0-9._-]*)\][[:space:]]*(.*)$ ]]; then
+      # The token leaves the line; a name the repo field cannot carry is none.
+      if [[ $line =~ ^\[repo=([^]]*)\][[:space:]]*(.*)$ ]]; then
         repo=${BASH_REMATCH[1]} line=${BASH_REMATCH[2]}
+        [[ $repo =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || repo=
       fi
+      # An unfiled line keeps its repo, so a hand filing can pass it on.
+      shown=${repo:+[repo=$repo] }$line
       if ! printf '%s\n' "$line" | grep -qiE '^(none\.?|n/a)?[[:space:]]*$'; then
         kind=$(printf '%s' "$label" | tr '[:upper:]' '[:lower:]')
         rel=${file#"$DATA"/}
@@ -953,7 +960,7 @@ cmd_collect() {
           outcome=$(first_sighting "$kind-$slug" "$id" "data/$rel" "$line" "$repo") || sighted=$?
           case "$sighted" in
             0) printf '%s (the %s line in %s)\n' "$outcome" "$label" "$rel"; break ;;
-            2) printf 'unfiled: %s: %s (%s)\n' "$label" "$line" "$rel"; rc=1; break ;;
+            2) printf 'unfiled: %s: %s (%s)\n' "$label" "$shown" "$rel"; rc=1; break ;;
           esac
         fi
         if outcome=$("$SCRIPT_DIR/fm-noticed.sh" file "$kind" "$slug" --title "$(short_title "$line")" --why "$line" \
@@ -964,16 +971,16 @@ cmd_collect() {
           # Held once and unheld with no recorded answer: filing it again
           # fails the same way, so it waits for his word.
           printf 'unfiled: %s: %s (%s; %s is open and unheld, held once with no recorded answer: ask the captain before holding it)\n' \
-            "$label" "$line" "$rel" "$kind-$slug"
+            "$label" "$shown" "$rel" "$kind-$slug"
           rc=1
         elif [ "$kind" = idea ] && [ "$record" = never ]; then
           # Added, its hold failed, and file could not take it back: an
           # unheld idea is dispatchable work.
           printf 'unfiled: %s: %s (%s; %s was added but not held: hold it with bin/fm-captain-hold.sh before anything dispatches)\n' \
-            "$label" "$line" "$rel" "$kind-$slug"
+            "$label" "$shown" "$rel" "$kind-$slug"
           rc=1
         else
-          printf 'unfiled: %s: %s (%s)\n' "$label" "$line" "$rel"
+          printf 'unfiled: %s: %s (%s)\n' "$label" "$shown" "$rel"
           rc=1
         fi
       fi

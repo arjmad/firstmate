@@ -3407,7 +3407,7 @@ test_scout_teardown_names_a_line_it_could_not_file() {
   run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
   chmod u+w "$case_dir/data"
   expect_code 0 "$rc" "scout-noticed-unfiled: teardown failed: $(cat "$case_dir/stderr")"
-  assert_grep "noticed-queue: unfiled: Noticed: the packet canary is red twice (task-x1/report.md)" \
+  assert_grep "noticed-queue: unfiled: Noticed: [repo=project] the packet canary is red twice (task-x1/report.md)" \
     "$case_dir/stdout" "scout-noticed-unfiled: the line teardown could not file left its output: $(cat "$case_dir/stdout" "$case_dir/stderr")"
   assert_grep "could not file" "$case_dir/stderr" "scout-noticed-unfiled: teardown did not warn"
   pass "scout teardown keeps a line it could not file in its output and warns"
