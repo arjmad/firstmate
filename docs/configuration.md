@@ -4244,6 +4244,7 @@ The bound applies only when all of these hold, and the triage log names whicheve
 - the pane shows no blocking background-work dialog.
 
 Any new status append starts a record over, and a turn the worker runs afterwards, seen busy or recorded by the harness's own busy-state events, gets its own alarm.
+The watcher's always-on stale bounds run first: a lane with an open decision or blocker, or a done lane whose task record holds the `pr=` that `bin/fm-pr-check.sh` wrote, re-alarms once per `FM_PAUSE_RESURFACE_SECS` recheck cadence rather than once per record.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
 ## Heartbeat progress sweep (config/progress-sweep)
