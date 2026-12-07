@@ -639,10 +639,18 @@ task_lock_secs() {
 }
 
 task_lock() {  # <id>
-  local secs
+  local secs holder
   secs=$(task_lock_secs)
   # shellcheck source=bin/fm-wake-lib.sh disable=SC1091
   . "$SCRIPT_DIR/fm-wake-lib.sh"
+  # A caller that already holds this row's lock (bin/fm-noticed.sh's body
+  # append, bin/fm-captain-hold.sh) runs this command inside its own critical
+  # section, so the write goes ahead under that lock rather than waiting on it.
+  holder=$(cat "$STATE/.control-$1.lock/pid" 2>/dev/null || true)
+  case "$holder" in
+    ''|*[!0-9]*) ;;
+    *) if [ "$holder" != "$$" ] && fm_pid_alive "$holder" && fm_pid_descends_from "$$" "$holder"; then return 0; fi ;;
+  esac
   fm_lock_acquire_wait_max "$STATE/.control-$1.lock" "$secs" \
     || fail "the control lock for $1 was not freed within ${secs}s (a hold, answer, spawn, or merge on it is still running); retry once it finishes"
   TASK_LOCK="$STATE/.control-$1.lock"

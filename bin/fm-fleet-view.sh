@@ -121,7 +121,8 @@ if [ "$MODE" = compact ]; then
       (if (($calls | length) + ($mate_calls | length)) > 0 then "captain calls (id | title | question):" else empty end),
       ($calls[] | "  \(.id) | \(dash(.title) | short(70)) | \(dash(.hold_reason) | short(120))"),
       ($mate_calls[] | "  \(.owner)/\(.id) | \(dash(.summary) | short(70)) | \(dash(.reason) | short(120))"),
-      "counts for this home: \($queued) queued (\($unheld) unheld \($unheld_days)d+, \($claimed) claimed, \($reconcile) claim(s) to reconcile), \($deferred) captain hold(s) blocked, dated or aged, \($worker_decisions) open worker decision(s), \($done) done, \((.scout_reports // []) | length) scout report(s)",
+      "counts for this home: \($queued) queued (\($unheld) unheld \($unheld_days)d+), \($deferred) captain hold(s) blocked, dated or aged, \($worker_decisions) open worker decision(s), \($done) done, \((.scout_reports // []) | length) scout report(s)",
+      (if ($claimed + $reconcile) > 0 then "claims on this home: \($claimed) row(s) claimed by an operator outside the helm, \($reconcile) claim(s) to reconcile (full view: Claimed)" else empty end),
       "more: bin/fm-fleet-view.sh (full view), bin/fm-bearings-snapshot.sh (captain questions in full)"
   '
   exit $?

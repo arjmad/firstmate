@@ -319,7 +319,9 @@ test_wrapper_holds_captain_owned_captain_rows() {
   wrapper_from_code "$dir" add rk-help "Help read" --kind captain --owner arjun --help >/dev/null 2>&1 \
     || fail "a help read of add failed"
   assert_not_contains "$(cat "$dir/home/data/backlog.md")" "rk-help" "a help read filed or held a row"
-  wrapper_from_code "$dir" "done" rk-printer >/dev/null || fail "could not close rk-printer"
+  # rk-printer is held for the captain, so only a script that owns his calls
+  # closes it through the wrapper.
+  FM_TASKS_AXI_CALLER=fm-captain-hold wrapper_from_code "$dir" "done" rk-printer >/dev/null || fail "could not close rk-printer"
   wrapper_from_code "$dir" add rk-printer "Repeated: printer toner" --kind captain --owner arjun >/dev/null \
     || fail "re-adding a closed row failed"
   assert_contains "$(wrapper_from_code "$dir" show rk-printer)" "state: done" "a closed row was reopened"

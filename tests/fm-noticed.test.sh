@@ -45,6 +45,13 @@ tasks() {  # <home> <tasks-axi args...>
   FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" "$ROOT/bin/fm-tasks-axi.sh" "$@"
 }
 
+# A fixture's close or lift of a row that may be held for the captain, made
+# the way the script that owns his calls makes it; the wrapper refuses one
+# from any other caller.
+owner_tasks() {  # <home> <tasks-axi args...>
+  FM_TASKS_AXI_CALLER=fm-captain-hold tasks "$@"
+}
+
 run_drain() {  # <home>
   local home=$1
   PATH="$home/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
@@ -93,20 +100,20 @@ test_closed_items_come_back_or_stay_answered() {
   home=$(make_home closed)
   noticed "$home" file noticed printer-down --title "Printer offline" --why "labels stall" --from t1 --call ruling >/dev/null
   noticed "$home" shown noticed-printer-down >/dev/null
-  tasks "$home" "done" noticed-printer-down >/dev/null || fail "could not close the fixture"
+  owner_tasks "$home" "done" noticed-printer-down >/dev/null || fail "could not close the fixture"
   out=$(noticed "$home" file noticed printer-down --title "Printer offline again" --why "labels stall" --from t2 --call ruling)
   assert_equals "reopened: noticed-printer-down" "$out" "a recurring problem was not reopened"
   assert_contains "$(tasks "$home" show noticed-printer-down)" "held: yes" "the reopened item is not held"
   assert_contains "$(noticed "$home" unseen)" "noticed-printer-down" "the reopened item is not shown again"
 
   noticed "$home" file idea bundle-slow --title "Bundle slow movers" --why "frees cash" --from t1 >/dev/null
-  tasks "$home" "done" idea-bundle-slow >/dev/null || fail "could not close the idea fixture"
+  owner_tasks "$home" "done" idea-bundle-slow >/dev/null || fail "could not close the idea fixture"
   out=$(noticed "$home" file idea bundle-slow --title "Bundle slow movers" --why "frees cash" --from t3)
   assert_equals "skipped: idea-bundle-slow (answered earlier)" "$out" "an answered idea was asked again"
 
   # Done retention archives closed rows out of the backlog; both rules hold after it.
   noticed "$home" file noticed printer-down --title "Printer offline" --why "labels stall" --from t4 >/dev/null
-  tasks "$home" "done" noticed-printer-down >/dev/null || fail "could not close the fixture again"
+  owner_tasks "$home" "done" noticed-printer-down >/dev/null || fail "could not close the fixture again"
   printf '%s\n' 'backend = "markdown"' '[markdown]' 'path = "data/backlog.md"' \
     'archive = "data/done-archive.md"' 'done_keep = 0' > "$home/.tasks.toml"
   tasks "$home" prune >/dev/null || fail "could not archive the closed fixtures"
@@ -429,7 +436,7 @@ test_a_refiled_idea_is_held_only_when_never_held() {
   assert_contains "$show" "[reversible]" "the refiled idea is not a reversible call"
   assert_contains "$show" "Seen again 2026-10-27 by t2: fewer API calls" "the refile's evidence was not attached"
   # The repair records the filing, so the idea is never re-asked once answered and archived.
-  tasks "$home" "done" idea-fee-cache >/dev/null || fail "could not close the repaired fixture"
+  owner_tasks "$home" "done" idea-fee-cache >/dev/null || fail "could not close the repaired fixture"
   printf '%s\n' 'backend = "markdown"' '[markdown]' 'path = "data/backlog.md"' \
     'archive = "data/done-archive.md"' 'done_keep = 0' > "$home/.tasks.toml"
   tasks "$home" prune >/dev/null || fail "could not archive the repaired fixture"
@@ -497,7 +504,7 @@ test_a_refiled_idea_is_held_only_when_never_held() {
   # failed hold from a release, so the filing fails loudly and holds nothing.
   noticed "$home" file idea bare --title "Bare idea" --why "first" --from t1 >/dev/null \
     || fail "could not file the bare-unhold fixture"
-  tasks "$home" unhold idea-bare >/dev/null || fail "could not unhold the fixture"
+  owner_tasks "$home" unhold idea-bare >/dev/null || fail "could not unhold the fixture"
   err=$(noticed "$home" file idea bare --title "Bare idea" --why "again" --from t2 2>&1 >/dev/null) || rc=$?
   expect_code 1 "$rc" "an unheld idea with a hold record and no answer was matched quietly"
   assert_contains "$err" "idea-bare" "the refusal does not name the row"
@@ -584,7 +591,7 @@ test_a_routine_item_is_never_held_for_him() {
   assert_equals "matched: noticed-lint-drift" "$out" "a routine item filed again was not matched"
   assert_not_contains "$(tasks "$home" show noticed-lint-drift --full)" "held: yes" "a routine item filed again was held"
   # A ship's teardown may close the row before firstmate records the fix.
-  tasks "$home" "done" noticed-lint-drift >/dev/null || fail "could not close the routine row"
+  owner_tasks "$home" "done" noticed-lint-drift >/dev/null || fail "could not close the routine row"
   out=$(noticed "$home" close noticed-lint-drift --evidence "pinned the lint config" --fixed \
     --pr https://github.com/o/r/pull/3) || fail "close --fixed refused a row already closed: $out"
   assert_equals "noticed-lint-drift	fixed	Lint config drifted - pinned the lint config (https://github.com/o/r/pull/3)" \
@@ -692,7 +699,7 @@ test_a_call_refile_holds_only_a_row_never_held() {
   # failed hold from a release, so the filing fails loudly and holds nothing.
   noticed "$home" file noticed bare --title "Bare call" --why "first" --from t1 --call retire >/dev/null \
     || fail "could not file the bare-unhold fixture"
-  tasks "$home" unhold noticed-bare >/dev/null || fail "could not unhold the fixture"
+  owner_tasks "$home" unhold noticed-bare >/dev/null || fail "could not unhold the fixture"
   err=$(noticed "$home" file noticed bare --title "Bare call" --why "again" --from t2 --call retire --now 2>&1 >/dev/null) || rc=$?
   expect_code 1 "$rc" "an unheld --call item with a hold record and no answer was matched quietly"
   assert_contains "$err" "noticed-bare" "the refusal does not name the row"
@@ -728,7 +735,7 @@ test_a_call_refile_holds_only_a_row_never_held() {
   noticed "$home" file noticed lifted-bare --title "Lifted bare" --why "back" --from t2 >/dev/null
   noticed "$home" file noticed lifted-bare --title "Lifted bare" --why "held" --from t3 --call ruling >/dev/null \
     || fail "could not hold the lifted-bare fixture"
-  tasks "$home" unhold noticed-lifted-bare >/dev/null || fail "could not unhold the lifted-bare fixture"
+  owner_tasks "$home" unhold noticed-lifted-bare >/dev/null || fail "could not unhold the lifted-bare fixture"
   rc=0
   noticed "$home" file noticed lifted-bare --title "Lifted bare" --why "again" --from t4 --call ruling >/dev/null 2>&1 || rc=$?
   expect_code 1 "$rc" "a row held after its lift and unheld bare was matched quietly"
@@ -819,7 +826,7 @@ test_now_marks_an_item_urgent() {
   assert_equals 2 "$(noticed "$home" unseen | wc -l | tr -d ' ')" "making an item urgent listed it twice"
 
   noticed "$home" shown noticed-canary-red >/dev/null
-  tasks "$home" "done" noticed-canary-red >/dev/null || fail "could not close the fixture"
+  owner_tasks "$home" "done" noticed-canary-red >/dev/null || fail "could not close the fixture"
   out=$(noticed "$home" file noticed canary-red --title "Canary red" --why "again" --from t3 --now)
   assert_equals "reopened: noticed-canary-red" "$out" "an urgent recurrence was not reopened"
   assert_contains "$(noticed "$home" unseen)" "noticed-canary-red	now	Canary red" \
@@ -850,8 +857,8 @@ test_unseen_drops_closed_rows_and_keeps_titles_whole() {
   noticed "$home" file noticed open-one --title "Still open" --why "w" --from t1 --call ruling >/dev/null
   noticed "$home" file noticed shut-elsewhere --title "Shut by a teardown" --why "w" --from t1 --call ruling >/dev/null
   noticed "$home" file noticed urgent-shut --title "Urgent and shut" --why "w" --from t1 --now >/dev/null
-  tasks "$home" "done" noticed-shut-elsewhere >/dev/null || fail "could not close a row outside fm-noticed.sh"
-  tasks "$home" "done" noticed-urgent-shut >/dev/null || fail "could not close the urgent row"
+  owner_tasks "$home" "done" noticed-shut-elsewhere >/dev/null || fail "could not close a row outside fm-noticed.sh"
+  owner_tasks "$home" "done" noticed-urgent-shut >/dev/null || fail "could not close the urgent row"
   # Rows an older close split over two lines after tasks-axi's 80-character
   # cut, an entry whose row was archived, and a split half whose entry is gone.
   cut="Word word word word word word word word word word word word word word word word "
