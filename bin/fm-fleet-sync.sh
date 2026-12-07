@@ -1719,7 +1719,7 @@ write_live_record() {
 
 # sync_live_checkout <project> <path> <lock> <capture> <command> <lock-wait-secs> <pid-file> <capture-start> <post-update-mode>
 sync_live_checkout() {
-  local project=$1 path=$2 lock=$3 capture=$4 cmd=$5 wait_secs=$6 self before moved
+  local project=$1 path=$2 lock=$3 capture=$4 cmd=$5 wait_secs=$6 self before moved key
   CAPTURE_START=${8:-sync}
   POST_UPDATE_MODE=${9:-inline}
   PROJ=$(expand_home "$path")
@@ -1767,6 +1767,14 @@ sync_live_checkout() {
     moved=no
   else
     moved=yes
+  fi
+  if [ "$FF_TERM_PENDING" -ne 0 ]; then
+    # A TERM deferred by the fast-forward ends the run before the post-update.
+    # A first sighting that moved leaves a record no commit matches, so the
+    # next sync still runs it (run_post_update's own rule).
+    key=$(live_record_key) || exit 143
+    [ -f "$LIVE_RECORDS/$key" ] || [ "$moved" = no ] || write_live_record "$LIVE_RECORDS/$key" pending
+    exit 143
   fi
   run_post_update "$cmd" "$moved"
 }
@@ -1834,8 +1842,9 @@ sync_live_checkouts() {
     fi
     cmd=$rest
     sync_live_checkout "$project" "$path" "$lock" "$capture" "$cmd" "$wait_secs" "$running" "$capture_start" "$post_update"
-    # A TERM deferred by this checkout's fast-forward ends the run once its
-    # post-update ran, as after a project (see run_fast_forward).
+    # A TERM deferred by this checkout's fast-forward ends the run before the
+    # next one, as after a project (see run_fast_forward); a checkout with a
+    # post-update command already exited before running it.
     [ "$FF_TERM_PENDING" -eq 0 ] || exit 143
   done < "$LIVE_CHECKOUTS_FILE"
 }
