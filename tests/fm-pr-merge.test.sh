@@ -208,7 +208,13 @@ test_direct_session_leaves_task_prs_and_captain_calls_alone() {
   assert_grep 'hand the merge call to firstmate with fleet-handoff' "$case_dir/stderr" "direct-one-way: no route to the captain"
   assert_no_grep 'pr merge' "$case_dir/gh.log" "direct-one-way: gh pr merge ran"
   cmp -s "$case_dir/task-meta-before" "$case_dir/state/task-x1.meta" || fail "direct-one-way: a task was held"
+  assert_grep "re-run with --one-way-approved --expected-head $head" "$case_dir/stderr" "direct-one-way: the refusal did not name the head to pin"
+  # His word binds to a head: without the pin it merges nothing.
   run_direct_merge "$case_dir" https://github.com/example/repo/pull/50 --one-way-approved
+  expect_code 1 "$RC" "direct-one-way-unpinned: --one-way-approved without --expected-head must be refused"
+  assert_grep "needs --expected-head naming the head the captain approved" "$case_dir/stderr" "direct-one-way-unpinned: the refusal did not say why"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "direct-one-way-unpinned: gh pr merge ran"
+  run_direct_merge "$case_dir" https://github.com/example/repo/pull/50 --one-way-approved --expected-head "$head"
   expect_code 0 "$RC" "direct-one-way-approved: the captain's word should merge it: $(cat "$case_dir/stderr")"
   assert_grep $'\tdirect\thttps://github.com/example/repo/pull/50\t' "$case_dir/state/one-way-door-merges.log" \
     "direct-one-way-approved: the one-way merge was not logged"

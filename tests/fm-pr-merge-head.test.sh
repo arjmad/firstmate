@@ -565,6 +565,28 @@ test_behind_pr_whose_update_changes_the_reviewed_diff_needs_a_fresh_review() {
     "behind-review-stale: the refusal did not say the update needs a fresh review"
   assert_no_grep 'pr merge' "$case_dir/gh.log" "behind-review-stale: a merge ran without a review of the updated diff"
 
+  # Where the base requires the review status, the run stops at the new head
+  # with the review commands rather than waiting on a status only they make green.
+  case_dir=$(make_case behind-review-required)
+  mkdir -p "$case_dir/wt"
+  add_behind_case "$case_dir" "$head" "$updated"
+  write_github_required "$case_dir" classic:ci classic:review
+  write_github_pr_files "$case_dir" bin/tool.sh
+  id=$(github_pr_diff_id "$case_dir")
+  {
+    printf '['
+    github_pr_comment OWNER "<!-- fm-code-review v1 diff=$id head=$head -->"
+    printf ']\n'
+  } > "$case_dir/github-pr-comments.json"
+  sed 's/^+echo new$/+echo newer/' "$case_dir/github-pr-diff" > "$case_dir/github-pr-diff-after-update"
+  run_behind_case "$case_dir"
+  expect_code 1 "$RC" "behind-review-required: a diff the update changed must not merge"
+  assert_grep "required review status cannot pass at the new head without a fresh review: unreviewed: diff" "$case_dir/stderr" \
+    "behind-review-required: the run did not stop on the unreviewed new head: $(cat "$case_dir/stderr")"
+  assert_grep "fm-code-review.sh review https://github.com/example/repo/pull/95 --model" "$case_dir/stderr" \
+    "behind-review-required: the refusal did not name the review command"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "behind-review-required: a merge ran without a review of the updated diff"
+
   case_dir=$(make_case behind-review-carried)
   mkdir -p "$case_dir/wt"
   add_behind_case "$case_dir" "$head" "$updated"

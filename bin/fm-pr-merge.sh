@@ -36,8 +36,9 @@
 # Class line, applies no home patch, reports no outcome to supervision, and
 # syncs no live checkout. A one-way door or a customer-visible sites pull
 # request is refused with the route to the captain instead of a hold, and the
-# captain's explicit word, passed as --one-way-approved or
-# --captain-approval-file, still merges it. A home's bin/fm-pr-merge.sh may be
+# captain's explicit word, passed as --one-way-approved with --expected-head
+# pinning the head he approved, or as --captain-approval-file, still merges it.
+# A home's bin/fm-pr-merge.sh may be
 # linked onto PATH: the script resolves the link, so it runs as the home it
 # lives in.
 #
@@ -1953,6 +1954,7 @@ github_update_branch_from_base() {
       && [ "$(printf '%s' "$json" | jq -r '.headRefOid // ""' 2>/dev/null)" != "$old_head" ]; then
       published=true
       github_publish_review_status
+      ! review_update_needs_review || return 1
     fi
     if json=$(gh pr view "$URL" --json headRefOid,statusCheckRollup 2>/dev/null) && [ -n "$json" ]; then
       verdict=$(printf '%s' "$json" | jq -r --arg old "$old_head" --argjson expected "$expected" '
@@ -2009,6 +2011,10 @@ github_update_behind_branch() {
     if [ -z "$new_head" ] && [ "$FM_PR_GITHUB_LIVE_HEAD" != "$old_head" ]; then
       new_head=$FM_PR_GITHUB_LIVE_HEAD
       github_publish_review_status
+      if review_update_needs_review; then
+        rm -f "$attempt_error"
+        return 1
+      fi
       if [ "$DIRECT" = false ] && { ! record_pr_metadata || ! grep -qxF "pr_head=$new_head" "$META"; }; then
         echo "error: could not record the updated GitHub head $new_head" >&2
         rm -f "$attempt_error"
@@ -2475,6 +2481,12 @@ require_door_authority() {
   # A direct session has no task to hold, so the captain's word reaches the
   # merge only as the caller's flag (see the header's direct-sessions paragraph).
   if [ "$DIRECT" = true ]; then
+    # With no hold to bind his word to a head, the caller pins it instead, so a
+    # push after he answered is a new merge call.
+    if [ "$ONE_WAY_APPROVED" = true ] && [ -z "$EXPECTED_HEAD" ]; then
+      printf 'error: refusing to merge %s: from a direct session --one-way-approved needs --expected-head naming the head the captain approved; when his word covers head %s, re-run with --one-way-approved --expected-head %s\n' "$URL" "$FM_PR_MERGE_HEAD" "$FM_PR_MERGE_HEAD" >&2
+      return 1
+    fi
     if [ "$ONE_WAY_APPROVED" = true ]; then
       printf 'verified: %s is a one-way door, merging on the captain'"'"'s explicit word (--one-way-approved)\n' "$URL" >&2
       FM_PR_ONE_WAY_BLAST=$blast
@@ -2487,7 +2499,7 @@ require_door_authority() {
     else
       printf '  - %s, so it is read as a one-way door\n' "$why" >&2
     fi
-    printf 'error: only the captain'"'"'s explicit word merges it (blast radius: %s): when he gave it in this session, re-run with --one-way-approved; otherwise hand the merge call to firstmate with fleet-handoff, which holds it for him\n' "$blast" >&2
+    printf 'error: only the captain'"'"'s explicit word merges it (blast radius: %s): when he gave it in this session for head %s, re-run with --one-way-approved --expected-head %s; otherwise hand the merge call to firstmate with fleet-handoff, which holds it for him\n' "$blast" "$FM_PR_MERGE_HEAD" "$FM_PR_MERGE_HEAD" >&2
     return 1
   fi
   if [ "$ONE_WAY_APPROVED" = true ]; then
@@ -2887,6 +2899,18 @@ github_publish_review_status() {
   else
     printf 'note: the review status of %s was not published: %s\n' "$URL" "$(printf '%s\n' "$out" | tail -n 1)" >&2
   fi
+}
+
+# After a branch update, a required review status this run's publish read as
+# unreviewed turns green only after a fresh review, so waiting on it is a dead
+# end: stop and name the review commands instead.
+review_update_needs_review() {
+  case $REVIEW_PUBLISH_LINE in unreviewed:*) ;; *) return 1 ;; esac
+  printf '%s' "$FM_PR_GITHUB_REQUIRED" | jq -e --arg waived "${ALLOW_MISSING[0]:-}" \
+    '[.[].context] - [$waived] | index("review") != null' >/dev/null 2>&1 || return 1
+  printf 'error: not merged: %s was updated from %s, and its required review status cannot pass at the new head without a fresh review: %s\n' \
+    "$URL" "$FM_PR_GITHUB_BASE" "$REVIEW_PUBLISH_LINE" >&2
+  print_code_review_commands
 }
 
 # The pre-merge landed-work check (see the header) at the verified head.
