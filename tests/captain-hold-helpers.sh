@@ -157,13 +157,18 @@ case "${1:-} ${2:-}" in
   "api --paginate")
     case " $* " in
       *merge_queue*) ;;
-      # The changed files bin/fm-code-review.sh reads, already through its
-      # --jq filter: one record, so the code review gate passes as exempt.
-      *"/pulls/"*"/files "*) printf '%s\n' 'F docs/records/sample.json' ;;
+      # The changed files and review records bin/fm-code-review.sh reads,
+      # already through their --jq filters: an owner's record for the head,
+      # which keys the empty fixture diff, so the code review gate passes.
+      *"/pulls/"*"/files "*) printf '%s\n' 'F bin/sample.sh' ;;
+      *"/issues/"*"/comments "*)
+        printf '<!-- fm-code-review v1 diff=%s head=%s -->\n' \
+          1111111111111111111111111111111111111111 1111111111111111111111111111111111111111
+        ;;
       *) printf '%s\n' '[]' ;;
     esac
     ;;
-  # Main keeps no risk-tiers.toml, so the path exemption decides.
+  # Main keeps no risk-tiers.toml.
   "api repos/"*"/contents/risk-tiers.toml?ref=main") echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
   # The landed-work reads (bin/fm-pr-revert-lib.sh), already through their
   # --jq filters: nothing landed since the pull request opened.

@@ -88,6 +88,7 @@ make_direct_case() {  # <name> <head>
   add_gh_mocks "$case_dir" "$2"
   write_github_required "$case_dir" classic:ci classic:review
   write_github_pr_files "$case_dir" bin/tool.sh
+  clear_github_pr_review "$case_dir"
   cp "$case_dir/state/task-x1.meta" "$case_dir/task-meta-before"
   printf '%s\n' "$case_dir"
 }

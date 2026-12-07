@@ -994,7 +994,7 @@ test_pr_based_dod_carries_the_code_review_step() {
     # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
     cli=$(sed -n 's/^Run `\([^ ]*\) status <pr-url>`.*/\1/p' "$out")
     [ -n "$cli" ] || fail "$mode: DoD does not carry the code review step"
-    "$cli" classify bin/x.sh | grep -qx code-changing || fail "$mode: the DoD's review script does not run: $cli"
+    "$cli" --help | grep -q 'fm-code-review.sh status <pr-url>' || fail "$mode: the DoD's review script does not run: $cli"
     # The full steps live in the delivery protocol the block names by path.
     # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
     proto=$(sed -n 's/^Read `\([^`]*\)` "Code review" before this step.*/\1/p' "$out")

@@ -145,13 +145,19 @@ assert_logged_gh_merge() {
 
 # The pull request's changed files, diff, and comments that
 # bin/fm-code-review.sh reads. By default the base branch keeps no
-# risk-tiers.toml and the one changed file is a record, so the code review
-# gate passes as exempt and every other case is untouched.
+# risk-tiers.toml and an owner's record covers the fixture diff, so the code
+# review gate passes as reviewed and every other case is untouched; a case
+# that needs an unreviewed pull request writes its own comments.
 # Args: case_dir path...
 write_github_pr_files() {
   local case_dir=$1
   shift
   printf '%s\n' "$@" | jq -R . | jq -sc 'map({filename: .})' > "$case_dir/github-pr-files.json"
+}
+
+# No review record: the pull request's comments are empty.
+clear_github_pr_review() {  # <case_dir>
+  printf '%s\n' '[]' > "$1/github-pr-comments.json"
 }
 
 # One PR comment as GitHub's issue-comments API reports it. Args: author_association body
@@ -167,8 +173,7 @@ github_pr_diff_id() {
 add_gh_mocks() {
   local case_dir=$1 head=$2
   write_github_live_json "$case_dir" "$head"
-  write_github_pr_files "$case_dir" docs/records/2026-10-17.json
-  printf '%s\n' '[]' > "$case_dir/github-pr-comments.json"
+  write_github_pr_files "$case_dir" bin/tool.sh
   cat > "$case_dir/github-pr-diff" <<'DIFF'
 diff --git a/bin/tool.sh b/bin/tool.sh
 index 1111111..2222222 100755
@@ -179,6 +184,8 @@ index 1111111..2222222 100755
 -echo old
 +echo new
 DIFF
+  printf '[%s]\n' "$(github_pr_comment OWNER "<!-- fm-code-review v1 diff=$(github_pr_diff_id "$case_dir") head=$head -->")" \
+    > "$case_dir/github-pr-comments.json"
   cat > "$case_dir/fakebin/gh-axi" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FM_TEST_GH_AXI_LOG"
@@ -542,6 +549,7 @@ case "${1:-} ${2:-}" in
         exit $?
         ;;
       *" repos/"*"/issues/"*"/comments "*)
+        [ ! -f "$fixtures/github-pr-comments-fail" ] || exit 1
         gh_jq "$fixtures/github-pr-comments.json" "$@"
         exit $?
         ;;
