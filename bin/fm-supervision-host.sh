@@ -813,7 +813,10 @@ midturn_sweep() {  # <publish|handback>
   ARM_OUT=''
   retire_successor
   if [ "$1" = handback ]; then
-    [ -z "$SUCCESSOR_GENERATION" ] || fm_recovery_marker_handback "$STATE/.watcher-down" >/dev/null 2>&1
+    # Unconditional, as in the ordinary hand-back below: an earlier engine
+    # turn's acknowledgement may have retired the downtime even when no
+    # successor generation was recorded.
+    fm_recovery_marker_handback "$STATE/.watcher-down" >/dev/null 2>&1
   else
     fm_recovery_marker_publish "$STATE/.watcher-down" downtime >/dev/null 2>&1
   fi || {
