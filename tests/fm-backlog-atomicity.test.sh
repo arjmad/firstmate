@@ -448,7 +448,10 @@ test_fm_tasks_axi_gnu_timeout_forces_termination_of_a_sigterm_ignoring_child() {
   pass "fm_tasks_axi's GNU timeout kills a child that ignores SIGTERM after one further bound"
 }
 
-change_row_on_second_show() {  # <case-dir> <done|rm>
+# A ship spawn shows its row first to read its domain (bin/fm-spawn.sh, deep
+# audit 5 a1-79), then in the preflight, so its third show is the first one
+# after the preflight.
+change_row_after_preflight() {  # <case-dir> <done|rm>
   local case_dir=$1 action=$2 real
   real=$(command -v tasks-axi)
   cat > "$case_dir/fakebin/tasks-axi" <<SH
@@ -458,7 +461,7 @@ if [ "\${1:-}" = show ]; then
   [ ! -f "$case_dir/show-count" ] || count=\$(cat "$case_dir/show-count")
   count=\$((count + 1))
   printf '%s\n' "\$count" > "$case_dir/show-count"
-  if [ "\$count" -eq 2 ]; then
+  if [ "\$count" -eq 3 ]; then
     "$real" "$action" "\$2" --file "\$4" >/dev/null || exit 1
   fi
 fi
@@ -1553,7 +1556,7 @@ test_dispatch_does_not_resurrect_a_row_closed_after_preflight() {
   id=atomic-dispatch-closed-race-b5
   case_dir=$(make_home dispatch-closed-race "$id")
   add_item "$case_dir" "$id"
-  change_row_on_second_show "$case_dir" "done"
+  change_row_after_preflight "$case_dir" "done"
 
   out=$(run_ship_spawn "$case_dir" "$id") || rc=$?
   [ "$rc" -ne 0 ] || fail "spawn succeeded after its backlog row was closed"
@@ -1570,7 +1573,7 @@ test_dispatch_fails_when_its_row_vanishes_after_preflight() {
   id=atomic-dispatch-removed-race-b6
   case_dir=$(make_home dispatch-removed-race "$id")
   add_item "$case_dir" "$id"
-  change_row_on_second_show "$case_dir" rm
+  change_row_after_preflight "$case_dir" rm
 
   out=$(run_ship_spawn "$case_dir" "$id") || rc=$?
   [ "$rc" -ne 0 ] || fail "spawn succeeded after its backlog row vanished"

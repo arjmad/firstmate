@@ -265,9 +265,10 @@ test_secondmate_children_come_from_its_cached_or_local_summary() {
     "mates: an ordinary worker carries no children field"
   # A summary under the byte cap but past one argument's limit still reads,
   # since only the fields the children use are passed on.
-  jq -c '.notes = ("x" * 140000)' "$home/state/secondmate-summary-cache/$key.json" > "$home/big.json" \
-    && mv "$home/big.json" "$home/state/secondmate-summary-cache/$key.json" \
-    || fail "mates: could not write the large summary"
+  if ! jq -c '.notes = ("x" * 140000)' "$home/state/secondmate-summary-cache/$key.json" > "$home/big.json" \
+    || ! mv "$home/big.json" "$home/state/secondmate-summary-cache/$key.json"; then
+    fail "mates: could not write the large summary"
+  fi
   [ "$(wc -c < "$home/state/secondmate-summary-cache/$key.json")" -gt 140000 ] \
     || fail "mates: the large summary is not large"
   out=$(run_json "$home") || fail "mates: reader failed on a large summary"
