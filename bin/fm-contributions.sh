@@ -699,8 +699,10 @@ observe() { # canonical GitHub URL -> normalized JSON
 }
 
 WAKES_DEFERRED=0
-publish_pending() { # task canonical-url record-file
-  local task=$1 url=$2 record=$3 token key count emitted status type source age author reason lock_rc remaining
+publish_pending() { # task canonical-url record-file [ordinary]
+  # "ordinary" leaves unanswered reminders unannounced for the observation that
+  # revalidates them (a replay before any forge read passes it).
+  local task=$1 url=$2 record=$3 only=${4-} token key count emitted status type source age author reason lock_rc remaining
   [ "$WAKES_DEFERRED" -eq 0 ] || return 0
   count=$(jq '.pending | length' "$record")
   [ "$count" -gt 0 ] || return 0
@@ -737,7 +739,8 @@ publish_pending() { # task canonical-url record-file
     mv "$TMP/notified.json" "$record"
     write_record "$task" "$record"
     [ "$emitted" -eq 0 ] || printf 'contribution-wake: %s\n' "$reason"
-  done < <(jq -r '. as $r | .pending[] | select(.token as $t | ($r.notified // [] | index($t)) == null)
+  done < <(jq -r --arg only "$only" '. as $r | .pending[] | select(.token as $t | ($r.notified // [] | index($t)) == null)
+    | select($only != "ordinary" or .type != "unanswered")
     | [.token, .type, (.source // "-"), (.age // "-"), (.author // "-")] | @tsv' "$record")
 }
 
@@ -818,7 +821,7 @@ replay_unnotified() { # announce saved signals whose wake a crash left unqueued,
     [ "$owed" != closed ] || "$SCRIPT_DIR/fm-captain-hold.sh" open "$task" 2>/dev/null || continue
     jq --arg task "$task" --arg url "$url" '.[] | select(.task == $task) | .records[] | select(.url == $url)' \
       "$TMP/saved.json" > "$TMP/replay.json"
-    publish_pending "$task" "$url" "$TMP/replay.json"
+    publish_pending "$task" "$url" "$TMP/replay.json" ordinary
     replayed=1
   done < <(jq -r '.[] | .task as $task | .records[] | . as $r
     | [$r.pending[] | select(.type != "unanswered" and (.token as $t | ($r.notified // [] | index($t)) == null)) | .type] as $owed
