@@ -2475,8 +2475,8 @@ pr_is_customer_visible_sites() {
 }
 
 # The first http(s) URL in the PR body's Visual review section (a line whose
-# field opens as pr_body_visual_review_none's does, and the lines after it, or
-# a `## Visual review`
+# field opens as pr_body_visual_review_none's does, and the lines that continue
+# it up to a blank line, a heading or the next field, or a `## Visual review`
 # heading's section, up to the next heading), or nothing.
 pr_body_visual_review_link() {
   # shellcheck disable=SC2016 # the backticks are jq regex text, not expansions
@@ -2486,7 +2486,11 @@ pr_body_visual_review_link() {
     | (first(range(0; $lines | length) as $i
         | select($lines[$i] | test($field; "i") or test("^#+[ \\t]*visual review[ \\t]*$"; "i")) | $i) // null) as $at
     | if $at == null then empty else
-        ($lines[$at + 1:] | (map(test("^#")) | index(true)) as $end
+        # A heading section runs to the next heading; a field runs only over
+        # the lines that continue it, up to a blank line, a heading or the
+        # next field.
+        (if ($lines[$at] | test($field; "i")) then "^(#|[ \\t]*$|[^\\p{L}\\p{M}\\p{N}\\p{Pc}]*\\p{L}[^:]{0,40}:([ \\t*_]|$))" else "^#" end) as $stop
+        | ($lines[$at + 1:] | (map(test($stop)) | index(true)) as $end
           | if $end == null then . else .[:$end] end) as $after
         | first(([$lines[$at] | sub($field; ""; "i")] + $after)[]
             | match("https?://[^ \\t)>\\]`\"]+") | .string | sub("[.,;:!?]+$"; "")) // empty

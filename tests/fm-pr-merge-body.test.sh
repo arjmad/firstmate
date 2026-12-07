@@ -730,6 +730,8 @@ test_sites_visual_review_link_reads_the_none_field() {
 ## Visual review\n\nBoard (https://c.example/d).\n## Merge Danger\nhttps://no.example|https://c.example/d
 ## Visual review\n## Merge Danger\nhttps://no.example|
 The visual review: https://no.example|
+**Visual review:** hero and footer shots attached\n**Blast Radius:** see https://no.example/runs/123|
+Visual review: see below\n\nhttps://no.example|
 CASES
   pass "the Visual review link comes only from the field the none check reads"
 }

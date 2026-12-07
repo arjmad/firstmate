@@ -4576,9 +4576,11 @@ teardown_covers_read() {
 # One `covers:` line per row read above that is still open, which the
 # ship-landing skill closes with this task's evidence or rewrites to the step
 # it still holds. The one exception is a released captain call this task
-# carried out: bin/fm-captain-hold.sh carried closes it (that command owns
-# which calls qualify) and teardown prints a `covered-closed:` line instead
-# (fork patch, docs/fork-decisions/2026-12-05-released-call-closes-with-its-follow-up.md).
+# carried out, when this run proved the task's own PR merged
+# (DELIVERY_PR_MERGED_URL): bin/fm-captain-hold.sh carried closes it (that
+# command owns which calls qualify) and teardown prints a `covered-closed:`
+# line instead (fork patch,
+# docs/fork-decisions/2026-12-05-released-call-closes-with-its-follow-up.md).
 # A row already done or gone is silent.
 # It runs at the end of the run, and also when the close itself fails, because
 # the work has landed and the close replay at the next session start cannot
@@ -4590,9 +4592,13 @@ teardown_covers_report() {
     [ -n "$covered" ] || continue
     if fm_backlog_row_probe "$DATA" "$covered"; then
       [ "${FM_BACKLOG_ROW_STATE%% *}" != "done" ] || continue
-      carried_status=0
-      carried_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
-        "$SCRIPT_DIR/fm-captain-hold.sh" carried "$covered" --by "$ID" 2>&1) || carried_status=$?
+      # A task that landed nothing carried nothing out.
+      carried_status=1
+      [ -z "$DELIVERY_PR_MERGED_URL" ] || {
+        carried_status=0
+        carried_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+          "$SCRIPT_DIR/fm-captain-hold.sh" carried "$covered" --by "$ID" 2>&1) || carried_status=$?
+      }
       if [ "$carried_status" = 0 ]; then
         echo "covered-closed: $covered was a released captain call $ID carried out, so it is closed"
         # What settling its ask printed, such as a list line to strike.

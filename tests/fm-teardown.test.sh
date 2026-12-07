@@ -1039,8 +1039,11 @@ test_teardown_closes_a_released_call_its_row_covers() {
   local case_dir out backlog case_env show
   case_dir=$(make_case covers-released)
   backlog="$case_dir/data/backlog.md"
-  write_meta "$case_dir" no-mistakes ship
-  printf '%s\n' 'pr=https://github.com/example/repo/pull/7' >> "$case_dir/state/task-x1.meta"
+  write_meta "$case_dir" direct-PR ship
+  wt_commit_file "$case_dir" feature.txt hello "add feature"
+  push_task_branch_to_origin "$case_dir"
+  append_pr_meta_for_current_head "$case_dir"
+  add_gh_pr_merged_for_head "$case_dir" "$(git -C "$case_dir/wt" rev-parse HEAD)"
   printf '%s\n' '# Backlog' '' '## In flight' '' '## Queued' '' '## Done' > "$backlog"
   case_env=(env FM_HOME="$case_dir" FM_STATE_OVERRIDE="$case_dir/state" FM_DATA_OVERRIDE="$case_dir/data"
     FM_CONFIG_OVERRIDE="$case_dir/config" PATH="$case_dir/fakebin:$PATH")
@@ -1087,6 +1090,31 @@ test_teardown_closes_a_released_call_its_row_covers() {
       || fail "covers-released: $call was not named for landing: $out"
   done
   pass "teardown closes a released captain call its landed row covers, and names a call he still owns or holds"
+}
+
+# A covering task with no merged PR landed nothing, so the call stays open.
+test_teardown_keeps_a_released_call_when_nothing_merged() {
+  local case_dir out backlog case_env
+  case_dir=$(make_case covers-released-unlanded)
+  backlog="$case_dir/data/backlog.md"
+  write_meta "$case_dir" no-mistakes ship
+  printf '%s\n' '# Backlog' '' '## In flight' '' '## Queued' '' '## Done' > "$backlog"
+  case_env=(env FM_HOME="$case_dir" FM_STATE_OVERRIDE="$case_dir/state" FM_DATA_OVERRIDE="$case_dir/data"
+    FM_CONFIG_OVERRIDE="$case_dir/config" PATH="$case_dir/fakebin:$PATH")
+  printf 'Fleet restores it over SSH.\n' > "$case_dir/answer.txt"
+  "${case_env[@]}" "$ROOT/bin/fm-captain-hold.sh" hold call-released --title "Restore the app" \
+    --reason "restore the app's sign-in" --repo sample >/dev/null || fail "covers-unlanded: could not hold the call"
+  "${case_env[@]}" "$ROOT/bin/fm-captain-hold.sh" answer call-released --decision-file "$case_dir/answer.txt" --release >/dev/null \
+    || fail "covers-unlanded: could not release the call"
+  tasks-axi add task-x1 "teardown fixture task" --kind ship --start --file "$backlog" \
+    --body 'Covers: call-released' >/dev/null
+
+  out=$(run_teardown "$case_dir") || fail "covers-unlanded: teardown failed: $out"
+  [ "$(tasks-axi show call-released --file "$backlog" | sed -n 's/^  state: *//p')" = queued ] \
+    || fail "covers-unlanded: teardown closed a call though nothing merged"
+  printf '%s\n' "$out" | grep -q "^covers: call-released is still open" \
+    || fail "covers-unlanded: the call was not named for landing: $out"
+  pass "teardown keeps a released call open when the covering task merged nothing"
 }
 
 # The work has landed even when the close itself fails, and the close replay at
@@ -8704,6 +8732,7 @@ test_branch_teardown_without_a_free_lane_stays_silent
 test_branch_teardown_wakes_main_through_a_headroom_constraint
 test_teardown_names_open_rows_its_row_covers
 test_teardown_closes_a_released_call_its_row_covers
+test_teardown_keeps_a_released_call_when_nothing_merged
 test_teardown_names_covered_rows_when_its_close_fails
 test_teardown_force_names_no_covered_row
 test_teardown_force_close_writes_no_handoff_reply
