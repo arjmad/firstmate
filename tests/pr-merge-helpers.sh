@@ -225,11 +225,22 @@ revert_api() {
   endpoint=${endpoint%%\?*}
   if [ ! -d "$repo" ]; then
     case "$endpoint" in
-      */pulls/*) printf '{"created_at":"2026-01-01T00:00:00Z","merge_commit_sha":"9999999999999999999999999999999999999999"}\n' ;;
+      # A case's pr-merged file makes the pull request read as merged here,
+      # its merge-commit file names the commit it merged as, and its
+      # landed-head file the head it merged at (else the live head).
+      */pulls/*)
+        if [ -f "$fixtures/pr-merged" ]; then
+          printf '{"created_at":"2026-01-01T00:00:00Z","state":"closed","merged":true,"merge_commit_sha":"%s","head":{"sha":"%s"},"base":{"ref":"main"}}\n' \
+            "$(cat "$fixtures/merge-commit" 2>/dev/null || printf '9999999999999999999999999999999999999999')" \
+            "$(cat "$fixtures/landed-head" 2>/dev/null || cat "$fixtures/github-head" 2>/dev/null)"
+        else
+          printf '{"created_at":"2026-01-01T00:00:00Z","merge_commit_sha":"9999999999999999999999999999999999999999"}\n'
+        fi
+        ;;
       */compare/*) printf '{"status":"ahead","merge_base_commit":{"sha":"8888888888888888888888888888888888888888"},"base_commit":{"sha":"8888888888888888888888888888888888888888"},"total_commits":0,"commits":[],"files":[]}\n' ;;
       */commits) printf '[]\n' ;;
       */git/trees/*) printf '{"truncated":false,"tree":[]}\n' ;;
-      *) printf '{"files":[]}\n' ;;
+      *) printf '{"files":[],"parents":[{"sha":"8888888888888888888888888888888888888888"}]}\n' ;;
     esac
     return 0
   fi

@@ -34,13 +34,48 @@
 # naming the task form, because that task's holds and outcome are its own.
 # With no task, the run records no task metadata, checks no task's captain
 # hold, reads no brief's Class line, applies no home patch, reports no outcome
-# to supervision, and syncs no live checkout. A one-way door or a
+# to supervision, and syncs no live checkout; on GitHub its last lines say how
+# the change goes live instead (the direct-landing paragraph below). A one-way door or a
 # customer-visible sites pull request is refused with the route to the captain
 # instead of a hold, and the captain's explicit word, passed as
 # --one-way-approved with --expected-head pinning the head he approved, or as
 # --captain-approval-file, still merges it. A home's bin/fm-pr-merge.sh may be
 # linked onto PATH: the script resolves the link, so it runs as the home it
 # lives in.
+#
+# Direct landing (fork patch, docs/fork-decisions/2026-12-07-direct-merge-lands.md),
+# the GitHub direct form only; a GitLab or Forgejo direct run is as above.
+# This script activates nothing: bin/fm-fleet-sync.sh owns that, as its
+# scheduled form and as fm-fleet-sync.sh <project>, so a direct run only says
+# what landed and how it goes live.
+# Already merged: a pull request GitHub reads as merged is not refused as not
+# open. The run submits nothing, prints "merged: <url> head <sha> merge
+# <commit>", checks the landed work again (a read), notes that the one-way door
+# log is written only by the run that submitted the merge, prints the live
+# lines below, and exits 0. With --expected-head naming another head it refuses
+# with exit 1, naming both. A closed, unmerged pull request and a URL a task
+# records are refused as before.
+# Read-back: after gh pr merge returns, with any exit status, what GitHub reads
+# back decides the report. Merged prints the merged: line and the live lines
+# and exits 0; after a failed command it is this run's merge only when the head
+# that landed is the head this run verified, else it refuses with exit 1,
+# naming both. In the merge queue, or a caller's accepted --auto with nothing
+# landed, prints "queued: <url> ..., not merged yet; re-run this command to
+# confirm once it lands: <command>" and exits 0, and never prints merged.
+# Neither keeps the existing failure and the command's status. A read-back that
+# fails says the outcome is unknown, names the command that reads it again, and
+# exits nonzero. Each command named is this form with --expected-head pinning
+# the verified head.
+# Live lines: after the merged: line, one line for each directory under this
+# home's projects/ that is the root of its own work tree and whose origin, as
+# git remote get-url resolves it (url.<base>.insteadOf applied), is the pull
+# request's host and path in lower case:
+#   live: next scheduled sync (within <N>s) or now: <home>/bin/fm-fleet-sync.sh <project>
+# where N is fm-fleet-sync.sh --scheduled-interval; when that is 0 the line
+# says the scheduled sync is off and only the command applies. With no such
+# project the line is "live: no project in this home is cloned from <repo>;
+# nothing here activates it". The lines are information: nothing is run,
+# fetched, or waited for.
 #
 # Merge method on GitHub defaults to --squash when the caller passes none of
 # --squash, --merge, --rebase, or --method after the optional -- separator.
@@ -3380,6 +3415,146 @@ forgejo_confirm_merged() {
   [ "$merged" = true ]
 }
 
+# --- GitHub direct form: what landed, and how it goes live (see the header's
+# direct-landing paragraph) ---
+
+# What GitHub says of the pull request now; fails when it cannot be read.
+DIRECT_PR_MERGED=
+DIRECT_PR_HEAD=
+DIRECT_PR_COMMIT=
+DIRECT_PR_CREATED=
+DIRECT_PR_BASE=
+direct_read_pr() {
+  local fields state
+  fields=$(gh api "repos/$PR_OWNER/$PR_REPO/pulls/$PR_NUMBER" \
+    --jq '[(.state // ""), (.merged | tostring), (.head.sha // ""), (.merge_commit_sha // ""), (.created_at // ""), (.base.ref // "")] | join("|")' \
+    2>/dev/null) || return 1
+  IFS='|' read -r state DIRECT_PR_MERGED DIRECT_PR_HEAD DIRECT_PR_COMMIT DIRECT_PR_CREATED DIRECT_PR_BASE <<EOF
+$fields
+EOF
+  [ -n "$state" ] && fm_pr_head_valid "$DIRECT_PR_HEAD"
+}
+
+# host/path of a clone URL, lower case: https, ssh:// and scp forms.
+direct_origin_repo() {
+  local u=$1
+  u=${u%/}
+  u=${u%.git}
+  case "$u" in
+    *://*) u=${u#*://} ;;
+    *:*) u=${u%%:*}/${u#*:} ;;
+  esac
+  u=${u#*@}
+  case "$u" in *:[0-9]*/*) u=${u%%:*}/${u#*/} ;; esac
+  printf '%s\n' "$u" | tr '[:upper:]' '[:lower:]'
+}
+
+# How the merged change goes live in this home, as information only: nothing
+# is run, fetched, or waited for. One line per project under projects/ that is
+# the root of its own work tree (git discovery walks up, so a plain directory
+# would answer for the repository that encloses it) and whose origin, as git
+# resolves it with url.<base>.insteadOf applied, is the pull request's
+# repository.
+direct_print_live() {
+  local projects="${FM_PROJECTS_OVERRIDE:-$FM_HOME/projects}" want dir top origin interval found=false
+  want=$(printf '%s/%s' "$PR_HOST" "$PR_PATH" | tr '[:upper:]' '[:lower:]')
+  interval=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-fleet-sync.sh" --scheduled-interval 2>/dev/null </dev/null) || interval=
+  for dir in "$projects"/*; do
+    [ -d "$dir" ] || continue
+    top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || continue
+    [ -n "$top" ] && [ "$top" -ef "$dir" ] || continue
+    origin=$(git -C "$dir" remote get-url origin 2>/dev/null) || continue
+    [ "$(direct_origin_repo "$origin")" = "$want" ] || continue
+    found=true
+    case "$interval" in
+      ''|*[!0-9]*)
+        printf 'live: now: %s/fm-fleet-sync.sh %s (the scheduled sync'"'"'s interval could not be read)\n' "$SCRIPT_DIR" "${dir##*/}"
+        ;;
+      0)
+        printf 'live: the scheduled sync is off, so only this command applies: %s/fm-fleet-sync.sh %s\n' "$SCRIPT_DIR" "${dir##*/}"
+        ;;
+      *)
+        printf 'live: next scheduled sync (within %ss) or now: %s/fm-fleet-sync.sh %s\n' "$interval" "$SCRIPT_DIR" "${dir##*/}"
+        ;;
+    esac
+  done
+  [ "$found" = true ] \
+    || printf 'live: no project in this home is cloned from %s; nothing here activates it\n' "$want"
+}
+
+# The last lines of a GitHub direct run whose pull request the forge reads as
+# merged. Args: head merge-commit
+direct_print_merged() {
+  printf 'merged: %s head %s merge %s\n' "$URL" "${1:-unknown}" "${2:-unknown}"
+  direct_print_live
+}
+
+# The command that reads this pull request's outcome again, pinned to the head
+# this run verified so it can never credit a merge of another head.
+direct_rerun_command() {
+  printf '%s %s' "$0" "$URL"
+  ! fm_pr_head_valid "${FM_PR_MERGE_HEAD:-}" || printf ' --expected-head %s' "$FM_PR_MERGE_HEAD"
+}
+
+# Accepted by the forge and not merged: never printed as merged.
+direct_print_queued() {  # <what the forge holds>
+  printf 'queued: %s %s, not merged yet; re-run this command to confirm once it lands: %s\n' \
+    "$URL" "$1" "$(direct_rerun_command)"
+}
+
+# The forge could not be read back after the merge command.
+direct_print_unknown() {
+  printf 'error: the outcome of merging %s is unknown, because the forge could not be read back; read it again with: %s\n' \
+    "$URL" "$(direct_rerun_command)" >&2
+}
+
+# After a failed merge command whose read-back says merged: the merge is this
+# run's only when the head that landed is the head it verified.
+direct_finish_read_back_merged() {
+  if ! direct_read_pr; then
+    direct_print_unknown
+    return 1
+  fi
+  if [ "$DIRECT_PR_HEAD" != "$FM_PR_MERGE_HEAD" ]; then
+    printf 'error: %s merged at head %s, not at head %s, the one this run verified; that merge did not pass this run'"'"'s gates\n' \
+      "$URL" "$DIRECT_PR_HEAD" "$FM_PR_MERGE_HEAD" >&2
+    return 1
+  fi
+  direct_print_merged "$DIRECT_PR_HEAD" "$DIRECT_PR_COMMIT"
+}
+
+# A GitHub pull request that is already merged is not refused as not open: the
+# run says what landed and how it goes live, and exits 0. It checks the landed
+# work again, which only reads, and leaves the one-way door log to the run that
+# submitted the merge.
+direct_already_merged() {
+  local parent
+  [ "$DIRECT" = true ] && [ "$PROVIDER" = github ] || return 0
+  direct_read_pr || return 0
+  [ "$DIRECT_PR_MERGED" = true ] || return 0
+  if [ -n "$EXPECTED_HEAD" ] && [ "$EXPECTED_HEAD" != "$DIRECT_PR_HEAD" ]; then
+    printf 'error: %s is already merged at head %s, not at the --expected-head %s\n' \
+      "$URL" "$DIRECT_PR_HEAD" "$EXPECTED_HEAD" >&2
+    exit 1
+  fi
+  fm_lock_release "$MERGE_CONTROL_LOCK" || true
+  MERGE_CONTROL_LOCK=
+  fm_pr_head_valid "$DIRECT_PR_COMMIT" || DIRECT_PR_COMMIT=
+  printf 'merged: %s head %s merge %s\n' "$URL" "$DIRECT_PR_HEAD" "${DIRECT_PR_COMMIT:-unknown}"
+  echo "note: $URL was already merged when this run read it, so this run submitted nothing; the one-way door log is written only by the run that submitted the merge" >&2
+  if [ -n "$DIRECT_PR_COMMIT" ]; then
+    parent=$(gh api "repos/$PR_OWNER/$PR_REPO/commits/$DIRECT_PR_COMMIT" --jq '.parents[0].sha // ""' 2>/dev/null) || parent=
+    fm_pr_head_valid "$parent" || parent=
+    FM_PR_REVERT_BASE_TIP=$parent
+    FM_PR_REVERT_SINCE=$DIRECT_PR_CREATED
+    REVERT_BASE_BRANCH=$DIRECT_PR_BASE
+    github_report_merged_reverts
+  fi
+  direct_print_live
+  exit 0
+}
+direct_already_merged
+
 # Record before either forge call. This arms the merge poll without claiming a
 # landed outcome, so even a provider read failure after a real merge cannot
 # leave teardown without the PR identity it needs to verify the result.
@@ -3582,12 +3757,24 @@ case "$PROVIDER" in
           printf 'actionable: the merge command for %s failed, but the pull request reads back as state=%s, merged=%s, isInMergeQueue=%s\n' \
             "$URL" "$FM_PR_GITHUB_STATE" "$FM_PR_GITHUB_MERGED" "$FM_PR_GITHUB_QUEUED" >&2
           [ "$FM_PR_GITHUB_MERGED" != true ] || github_report_merged_reverts
+          # A direct run reports what the forge reads back, not the CLI's exit.
+          if [ "$DIRECT" = true ]; then
+            if [ "$FM_PR_GITHUB_MERGED" = true ]; then
+              direct_finish_read_back_merged || exit 1
+            else
+              direct_print_queued 'is in the merge queue'
+            fi
+            exit 0
+          fi
         fi
+      elif [ "$DIRECT" = true ]; then
+        direct_print_unknown
       fi
       exit "$merge_status"
     fi
     if ! github_read_outcome; then
       github_report_forge_output "$merge_output"
+      [ "$DIRECT" = false ] || direct_print_unknown
       exit 1
     fi
     if [ "$FM_PR_GITHUB_MERGED" = true ]; then
@@ -3598,6 +3785,11 @@ case "$PROVIDER" in
     elif [ "$FM_PR_GITHUB_QUEUED" = true ]; then
       printf 'verified: %s is queued (state=%s, merged=%s, isInMergeQueue=%s)\n' \
         "$URL" "$FM_PR_GITHUB_STATE" "$FM_PR_GITHUB_MERGED" "$FM_PR_GITHUB_QUEUED"
+      [ "$DIRECT" = false ] || direct_print_queued 'is in the merge queue'
+      exit 0
+    elif [ "$DIRECT" = true ] && [ "$FM_PR_GITHUB_AUTO_REQUESTED" = true ] && github_state_is_open; then
+      # The caller's --auto was accepted and nothing has landed: armed, not merged.
+      direct_print_queued 'has auto-merge armed'
       exit 0
     else
       github_report_forge_output "$merge_output"
@@ -3701,7 +3893,16 @@ esac
 # refused or failed merge above, and a queued forge merge exits without an
 # outcome while its existing poll remains armed.
 outcome_rc=0
-if [ "$DIRECT" = true ]; then
+if [ "$DIRECT" = true ] && [ "$PROVIDER" = github ]; then
+  # No firstmate task records it, so no outcome is reported to supervision and
+  # nothing is synced: the lines say what landed and how it goes live.
+  direct_commit=${FM_PR_REVERT_MERGED:-}
+  if ! fm_pr_head_valid "$direct_commit"; then
+    direct_commit=
+    ! direct_read_pr || direct_commit=$DIRECT_PR_COMMIT
+  fi
+  direct_print_merged "$FM_PR_MERGE_HEAD" "$direct_commit"
+elif [ "$DIRECT" = true ]; then
   printf 'merged: %s from a direct session; no firstmate task records it, so no outcome is reported to supervision and no live checkout is synced\n' "$URL"
 elif [ -n "$COMPANION_REPO" ]; then
   printf 'merged: companion %s PR %s for task %s; the task lands with its own PR\n' "$COMPANION_REPO" "$URL" "$ID"

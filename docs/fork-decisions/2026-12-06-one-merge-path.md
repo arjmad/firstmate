@@ -7,6 +7,7 @@ The same ruling ends the records, receipts, data, seed, and Markdown path exempt
 A merge that finds no review record names the exact `review` and `record` commands, with this home's script path and pinned model, instead of a placeholder.
 Why: a guard that only firstmate's workers pass protects nothing a direct session merges, and the merge-guard hook fires only in a primary home.
 The fleet's half, branch protection requiring `review` and the harness guidance line, lands after this.
+[2026-12-07-direct-merge-lands.md](2026-12-07-direct-merge-lands.md) adds what a GitHub direct run reports for a merged or queued pull request and how the change goes live.
 No upstream proposal: the merge gates are this fork's own patches.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
