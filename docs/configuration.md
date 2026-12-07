@@ -638,6 +638,12 @@ While it is present, [`bin/fm-tasks-axi.sh`](../bin/fm-tasks-axi.sh) `hold`, inc
 A hold that re-cites an older ruling would otherwise quietly undo the captain's newer word.
 With the file absent nothing is checked; the script header owns the quote form and the records it reads.
 
+### Rows only the helm may take (config/claim-helm-only)
+
+The optional local, gitignored `config/claim-helm-only` lists backlog row id globs, one per line (`#` comments), that an operator beside the helm may not claim, such as this home's scheduled sweeps, audit helm steps, fleet update rounds and self-update rows.
+[`bin/fm-tasks-axi.sh`](../bin/fm-tasks-axi.sh) `claim` refuses a row whose id matches one, beside the rows it always keeps for the helm; a row can also carry a `Helm-only:` body line instead.
+With the file absent only those built-in refusals apply; the script header owns the full list.
+
 ### Using a separate operational home
 
 The tracked `.tasks.toml` paths resolve against the directory tasks-axi runs in, not `FM_HOME`, so a bare `tasks-axi` run from the code root addresses the code root's `data/` whenever the home lives elsewhere.

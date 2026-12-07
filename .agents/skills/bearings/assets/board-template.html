@@ -1195,12 +1195,13 @@ __FM_BEARINGS_BOARD_DATA__
     var allBody = section(qBody, "queued-all", "Show all " + queuedTotal, null, false, true);
     [
       { w: "date", h: "Waits on a date" },
+      { w: "claimed", h: "Taken by another operator" },
       { w: "outside", h: "Waits on someone outside" },
       { w: "work", h: "Waits on other work" },
       { w: null, h: "Not started" }
     ].forEach(function (grp) {
       var rows = rest.filter(function (t) {
-        return grp.w ? t.wait === grp.w : ["date", "outside", "work"].indexOf(t.wait) < 0;
+        return grp.w ? t.wait === grp.w : ["date", "claimed", "outside", "work"].indexOf(t.wait) < 0;
       });
       if (!rows.length) return;
       var h = el("h4", "bb-h4", grp.h + " ");

@@ -451,6 +451,9 @@ test_fm_tasks_axi_gnu_timeout_forces_termination_of_a_sigterm_ignoring_child() {
 # A ship spawn shows its row first to read its domain (bin/fm-spawn.sh, deep
 # audit 5 a1-79), then in the preflight, so its third show is the first one
 # after the preflight.
+# The fourth show is the dispatch commit's own read: after the preflight and
+# the re-read a fresh spawn makes once it holds the task record lock
+# (tests/fm-tasks-axi-claim.test.sh proof 1c covers a change before that one).
 change_row_after_preflight() {  # <case-dir> <done|rm>
   local case_dir=$1 action=$2 real
   real=$(command -v tasks-axi)
@@ -461,7 +464,7 @@ if [ "\${1:-}" = show ]; then
   [ ! -f "$case_dir/show-count" ] || count=\$(cat "$case_dir/show-count")
   count=\$((count + 1))
   printf '%s\n' "\$count" > "$case_dir/show-count"
-  if [ "\$count" -eq 3 ]; then
+  if [ "\$count" -eq 4 ]; then
     "$real" "$action" "\$2" --file "\$4" >/dev/null || exit 1
   fi
 fi

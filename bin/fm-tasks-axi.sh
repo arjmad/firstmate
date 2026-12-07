@@ -10,7 +10,60 @@
 #        fm-tasks-axi.sh list --asked [sapna|sunita] [--json]
 #        fm-tasks-axi.sh archive-path
 #        fm-tasks-axi.sh apply <file> [--check]
+#        fm-tasks-axi.sh claim <id> --by <operator> [--json]
+#        fm-tasks-axi.sh release <id> --claim <generation> [--json]
+#        fm-tasks-axi.sh done <id> --claim <generation> (--pr <url> | --report <path>) [...]
 #        fm-tasks-axi.sh --help
+#
+# Shared writes (fork patch,
+# docs/fork-decisions/2026-12-07-backlog-claim-and-safe-writes.md): operators
+# beside the helm (Cade, a T3 Code thread, a Claude session) write this
+# backlog too, so `done`, `close`, `hold`, `unhold`, `start`, `rm`, `delete` and an
+# `update` with a new body take the row's control lock (the one `owner` takes,
+# bounded the same way) for their read and write, and every write here retries
+# while tasks-axi reports its own backlog lock busy (bin/fm-tasks-axi-lib.sh
+# fm_tasks_axi_retry_locked owns the bound). `done`, `close` and `unhold`
+# refuse a row held for the captain (his call closes or lifts only through
+# bin/fm-captain-hold.sh) and a secondmate forwarding row (bin/fm-inbox.sh
+# close-handed-off closes it). A script that owns one of those closes says so
+# with FM_TASKS_AXI_CALLER=fm-captain-hold, fm-inbox or fm-noticed (the
+# noticed queue settles its own calls); it guards against a mistaken close,
+# not a hostile caller. These writes take the task id right after the command
+# (`task <command>` works as the bare command), and a row that cannot be read
+# to check it is not written.
+#
+# Claims: an operator takes a queued row with `claim <id> --by <operator>`,
+# where <operator> is `cade`, `t3:<thread id>` or `claude:<session id>`.
+# bin/fm-backlog-row-lib.sh owns the record a claim writes (a `Claimed-by:
+# <operator> <utc> <generation>` body line and an undated external hold whose
+# reason is `claimed by <operator>`) and when a claim is live. The row stays
+# queued and held, so the helm's ready list and bin/fm-spawn.sh pass it by. A
+# claim runs under the row's control lock and then the task record lock
+# bin/fm-spawn.sh holds until its dispatch commit re-reads the row, so a claim
+# and a spawn of one row leave exactly one owner. It prints `ok: claimed <id>
+# by <operator> at <utc> generation <generation>` (with --json, an object whose
+# `claim` holds by, at and generation); a repeat by the same operator prints
+# `ok: <id> already claimed ...` with the live generation. It refuses a row
+# that is not queued, held, blocked, already claimed by another operator, or
+# one only the helm may take: one with a task record (state/<id>.meta) or a
+# pending close, one held for the captain (even past its date), a forwarding
+# row, one whose owner is arjun, one whose kind is not ship, scout or task (a
+# noticed row closes through bin/fm-noticed.sh, which keeps the queue's books),
+# a `noticed-kept-checkout-*` row, one carrying a `Helm-only:` body
+# line (the marker a filer of a scheduled sweep, an audit helm step, a fleet
+# update round or a self-update row writes), or one whose id matches a glob
+# in this home's optional config/claim-helm-only (one per line, `#` comments).
+# `release <id> --claim <generation>` lifts the claim's hold and drops its
+# line; an operator's close is `done <id> --claim <generation>` with `--pr` or
+# `--report`, which closes the row with that link, then lifts the hold and
+# turns the Claimed-by line into `Closed-by: <operator> <utc> <generation>`,
+# the record of who closed it (no teardown will), which no reopen reads as a
+# claim. On a claimed row, `done`, `close`, `rm` and `delete` need that
+# generation, and `hold`, `unhold` and `start` are refused, so a session whose
+# claim ended cannot act on a newer one. `hold` refuses a reason that opens with `claimed by `,
+# and an `update` body may not write a Claimed-by line of its own; one that
+# names none carries the recorded line. A claim never lapses by date: the fleet
+# snapshot flags an old one for reconciliation.
 #
 # Every routine firstmate backlog read or mutation goes through this command
 # rather than a bare `tasks-axi`; `fm-tasks-axi.sh <command> --help` prints
@@ -270,6 +323,12 @@ case "${1:-}" in
     exit 0
     ;;
 esac
+# tasks-axi also takes `task <command>`; drop that prefix so every guard below
+# sees the command itself.
+if [ "${1:-}" = task ] && [ "$#" -gt 1 ]; then
+  shift
+  [ "${1:-}" != task ] || fail "name the command once: task <command> or <command>, not task task"
+fi
 
 CALLER_DIR=$(pwd)
 
@@ -293,6 +352,9 @@ BATCH=
 BATCH_GIVEN=0
 DOMAIN=
 DOMAIN_GIVEN=0
+CLAIM_BY=
+CLAIM_GEN=
+CLAIM_GIVEN=0
 path_value_next=0
 owner_value_next=0
 row_value_next=
@@ -321,6 +383,24 @@ for arg in "$@"; do
     due) DUE=$arg; row_value_next=; continue ;;
     batch) BATCH=$arg; row_value_next=; continue ;;
     domain) DOMAIN=$arg; row_value_next=; continue ;;
+    by) CLAIM_BY=$arg; row_value_next=; continue ;;
+    claim) CLAIM_GEN=$arg; row_value_next=; continue ;;
+  esac
+  case "$arg" in
+    --by|--by=*|--claim|--claim=*)
+      # claim and release, and the writes that can end a claim, take these;
+      # any other command gets them as given.
+      case "${1:-}:$arg" in
+        claim:--by) row_value_next='by' ;;
+        claim:--by=*) CLAIM_BY=${arg#--by=} ;;
+        release:--claim|done:--claim|close:--claim|hold:--claim|unhold:--claim|rm:--claim|delete:--claim)
+          CLAIM_GIVEN=1; row_value_next='claim' ;;
+        release:--claim=*|done:--claim=*|close:--claim=*|hold:--claim=*|unhold:--claim=*|rm:--claim=*|delete:--claim=*)
+          CLAIM_GIVEN=1; CLAIM_GEN=${arg#--claim=} ;;
+        *) ARGS+=("$arg") ;;
+      esac
+      continue
+      ;;
   esac
   case "$arg" in
     --due|--due=*|--batch|--batch=*|--domain|--domain=*)
@@ -417,6 +497,10 @@ fi
   || fail "--batch: $FM_BACKLOG_BATCH_RULE: $BATCH"
 [ "$DOMAIN_GIVEN" = 0 ] || fm_backlog_domain_valid "$DOMAIN" \
   || fail "--domain must be ecomills, kempf, fleet or sapna, not $DOMAIN"
+[ "$CLAIM_GIVEN" = 0 ] || fm_backlog_claim_generation_valid "$CLAIM_GEN" \
+  || fail "--claim takes the generation claim printed, c<epoch>.<8 hex digits>, not $CLAIM_GEN"
+[ -z "$CLAIM_BY" ] || fm_backlog_claim_operator_valid "$CLAIM_BY" \
+  || fail "--by names the operator: cade, t3:<thread id> or claude:<session id>, not $CLAIM_BY"
 
 # The value of the last <flag> in ARGS; fails when the flag is absent.
 arg_value() {  # <flag>
@@ -478,11 +562,18 @@ stage_body() {  # <body>
 # SHOWN_BODY; fails when the row cannot be read.
 SHOWN_ROW=
 SHOWN_BODY=
+# SHOWN_NOT_FOUND tells a row tasks-axi reports missing from a read that failed.
+SHOWN_NOT_FOUND=0
 shown_body() {  # <id>
-  local data
+  local data status=0
+  SHOWN_NOT_FOUND=0
   data=$(fm_backlog_data_absolute "$DATA") || return 1
-  SHOWN_ROW=$(fm_backlog_row_show "$data" "$1" --full 2>/dev/null) || return 1
-  printf '%s\n' "$SHOWN_ROW" | grep -q '^code: NOT_FOUND$' && return 1
+  SHOWN_ROW=$(fm_backlog_row_show "$data" "$1" --full 2>/dev/null) || status=$?
+  if printf '%s\n' "$SHOWN_ROW" | grep -q '^code: NOT_FOUND$'; then
+    SHOWN_NOT_FOUND=1
+    return 1
+  fi
+  [ "$status" -eq 0 ] || return 1
   SHOWN_BODY=$(fm_backlog_owner_shown_body "$SHOWN_ROW") || return 1
 }
 
@@ -510,6 +601,11 @@ guard_row_shape() {
       fm_backlog_hold_kind_valid "$kind" \
         || fail "a hold needs --kind captain (the captain's answer or hands), external (someone else must act), future (nothing until a date) or parked (someday)"
       until=$(arg_value --until) || until=
+      case "$(arg_value --reason)" in
+        "$FM_BACKLOG_CLAIM_REASON_PREFIX"*)
+          fail "a hold reason that opens with '$FM_BACKLOG_CLAIM_REASON_PREFIX' reads as a claim; claim a row with: claim <id> --by <operator>"
+          ;;
+      esac
       if [ -n "$until" ]; then
         fm_backlog_date_valid "$until" || fail "--until must be a YYYY-MM-DD date: $until"
         return 0
@@ -551,15 +647,51 @@ guard_row_shape() {
 # Hold bin/fm-captain-hold.sh's per-task control lock for the rest of this
 # command, bounded, so an owner rewrite never replays a body that a
 # concurrent hold or answer has just changed.
-task_lock() {  # <id>
+TASK_LOCK=
+META_LOCK=
+task_lock_secs() {
   local secs=${FM_TASKS_AXI_OWNER_LOCK_SECS:-30}
   case "$secs" in ''|*[!0-9]*) secs=30 ;; esac
+  printf '%s' "$secs"
+}
+
+task_lock() {  # <id>
+  local secs holder
+  secs=$(task_lock_secs)
   # shellcheck source=bin/fm-wake-lib.sh disable=SC1091
   . "$SCRIPT_DIR/fm-wake-lib.sh"
-  TASK_LOCK="$STATE/.control-$1.lock"
-  fm_lock_acquire_wait_max "$TASK_LOCK" "$secs" \
+  # A caller that already holds this row's lock (bin/fm-noticed.sh's body
+  # append, bin/fm-captain-hold.sh) runs this command inside its own critical
+  # section, so the write goes ahead under that lock rather than waiting on it.
+  holder=$(cat "$STATE/.control-$1.lock/pid" 2>/dev/null || true)
+  case "$holder" in
+    ''|*[!0-9]*) ;;
+    *) if [ "$holder" != "$$" ] && fm_pid_alive "$holder" && fm_pid_descends_from "$$" "$holder"; then return 0; fi ;;
+  esac
+  fm_lock_acquire_wait_max "$STATE/.control-$1.lock" "$secs" \
     || fail "the control lock for $1 was not freed within ${secs}s (a hold, answer, spawn, or merge on it is still running); retry once it finishes"
-  trap 'fm_lock_release "$TASK_LOCK"' EXIT
+  TASK_LOCK="$STATE/.control-$1.lock"
+  trap task_unlock EXIT
+}
+
+# The per-task record lock bin/fm-spawn.sh holds from before it publishes a
+# task record until its dispatch commit has re-read the row, taken after the
+# control lock, so a claim and a spawn of one row serialize.
+meta_lock() {  # <id>
+  local secs path
+  secs=$(task_lock_secs)
+  path=$(fm_meta_lock_path "$STATE/$1.meta") || fail "cannot name the task record lock for $1"
+  fm_lock_acquire_wait_max "$path" "$secs" \
+    || fail "the task record lock for $1 was not freed within ${secs}s (a spawn, steer or teardown of it is running); it is not free to claim"
+  META_LOCK=$path
+}
+
+# Free the locks this command took, newest first; safe to repeat.
+task_unlock() {
+  [ -z "$META_LOCK" ] || fm_lock_release "$META_LOCK"
+  META_LOCK=
+  [ -z "$TASK_LOCK" ] || fm_lock_release "$TASK_LOCK"
+  TASK_LOCK=
 }
 
 # add/create of a captain-owned kind=captain row: hold it for him unless the
@@ -638,11 +770,17 @@ prepare_update_owner() {
   case "$id" in
     ''|-*) fail "name the row id right after update, so its owner, due date and batch tag can be checked and carried into the new body" ;;
   esac
+  # Under the row's control lock, so the fields carried below are the row's
+  # current ones and no locked write lands between the read and this write.
+  task_lock "$id"
   shown_body "$id" || fail "cannot read $id to check and carry its owner, due date and batch tag into the new body"
   [ "$named" != fleet ] || ! shown_captain_hold || refuse_fleet_on_captain_hold "$id"
   refuse_body_batch "$body" "$(fm_backlog_row_field_of_body batch "$SHOWN_BODY")"
+  value=$(fm_backlog_row_field_of_body claimed-by "$body")
+  [ -z "$value" ] || [ "$value" = "$(fm_backlog_row_field_of_body claimed-by "$SHOWN_BODY")" ] \
+    || fail "a new body may not write a Claimed-by line; claim and release own it"
   [ -n "$named" ] || recorded=$(fm_backlog_owner_of_body "$SHOWN_BODY")
-  for field in due batch asked handoff-failed; do
+  for field in due batch asked handoff-failed claimed-by; do
     [ -z "$(fm_backlog_row_field_of_body "$field" "$body")" ] || continue
     value=$(fm_backlog_row_field_of_body "$field" "$SHOWN_BODY")
     [ -n "$value" ] || continue
@@ -690,7 +828,7 @@ command_owner() {
   fi
   ARGS=(update "$id")
   stage_body "$(fm_backlog_owner_body_with "$SHOWN_BODY" "$want")"
-  if ! tasks-axi "${ARGS[@]}" >/dev/null; then
+  if ! axi_write "${ARGS[@]}" >/dev/null; then
     rm -f -- "$OWNER_BODY_FILE"
     fail "could not record owner $want on $id"
   fi
@@ -732,7 +870,7 @@ command_row_field() {  # <due|batch|asked|handoff-failed>
   [ -z "$owner" ] || body=$(fm_backlog_owner_body_with "$body" "$owner")
   ARGS=(update "$id")
   stage_body "$body"
-  if ! tasks-axi "${ARGS[@]}" >/dev/null; then
+  if ! axi_write "${ARGS[@]}" >/dev/null; then
     rm -f -- "$OWNER_BODY_FILE"
     fail "could not record $field ${want:--} on $id"
   fi
@@ -795,6 +933,249 @@ settle_close_ask() {  # <verb>
     "$SCRIPT_DIR/fm-asks.sh" settle "$CLOSE_ID" "$how" "${flags[@]}" >&2 \
     || printf 'fm-tasks-axi: %s %s landed, but its ask was not settled; see the line above\n' "$1" "$CLOSE_ID" >&2
   return 0
+}
+
+# Shared writes and claims (see the header). One field of the row last read by
+# shown_body, its hold reason decoded, with quotes and tasks-axi's `-` dropped.
+shown_value() {  # <field>
+  local value
+  value=$(printf '%s\n' "$SHOWN_ROW" | fm_hold_reason_decode_stream 2>/dev/null \
+    | sed -n "s/^  $1: //p" | head -1)
+  case "$value" in '"'*) value=$(printf '%s' "$value" | jq -r . 2>/dev/null) || value= ;; esac
+  [ "$value" != - ] || value=
+  printf '%s' "$value"
+}
+
+# The live claim of the row last read by shown_body, as
+# `<operator> <utc> <generation>`; fails when it holds none.
+shown_claim() {
+  fm_backlog_claim_live "$(shown_value state)" "$(shown_value hold_kind)" \
+    "$(shown_value hold_reason)" "$SHOWN_BODY"
+}
+
+# Whether the row last read by shown_body is a secondmate forwarding row
+# (bin/fm-backlog-row-lib.sh owns the record; a markdown backlog only).
+shown_forwarding_row() {  # <id>
+  [ -n "$FM_BACKLOG_AXI_FILE" ] && fm_backlog_forwarding_row "$FM_BACKLOG_AXI_FILE" "$1" >/dev/null
+}
+
+# Whether this write comes from a script that owns closing or lifting a
+# captain-held or forwarding row (see the header).
+sanctioned_caller() {
+  case "${FM_TASKS_AXI_CALLER:-}" in
+    fm-captain-hold|fm-inbox|fm-noticed) return 0 ;;
+  esac
+  return 1
+}
+
+# Refuse <verb> on a claimed row unless it names the claim's generation; a
+# claim's own close also needs its PR or report link (see the header).
+CLAIM_CLOSE=
+refuse_claim_mismatch() {  # <verb> <id> <live claim>
+  local verb=$1 id=$2 claim=$3 operator at generation
+  read -r operator at generation <<<"$claim"
+  case "$verb" in
+    unhold) fail "$id is claimed by $operator; its claim ends with: release $id --claim <generation>" ;;
+    hold) fail "$id is claimed by $operator; release the claim (release $id --claim <generation>) before holding it" ;;
+    start) fail "$id is claimed by $operator; it is that operator's work, not the helm's to start" ;;
+  esac
+  [ "$CLAIM_GIVEN" = 1 ] \
+    || fail "$id is claimed by $operator since $at; $verb it with --claim <generation> from that claim, or leave it to that operator"
+  [ "$CLAIM_GEN" = "$generation" ] \
+    || fail "$id is claimed by $operator under generation $generation since $at; --claim $CLAIM_GEN names an earlier claim, so this session no longer holds it"
+  case "$verb" in
+    done|close)
+      arg_value --pr >/dev/null || arg_value --report >/dev/null \
+        || fail "a claim closes with its result: pass --pr <url> or --report <path>, since no teardown will record it"
+      CLAIM_CLOSE=$id
+      ;;
+  esac
+}
+
+# GUARD_READ is 1 once guard_shared_write has read the row under its lock.
+GUARD_READ=0
+# done, close, hold, unhold, start, rm and delete: take the row's control lock, then
+# refuse what the header lists. A help read and a missing id pass to tasks-axi.
+guard_shared_write() {  # <verb>
+  local verb=$1 id=${ARGS[1]:-} arg claim
+  for arg in ${ARGS[@]+"${ARGS[@]}"}; do
+    case "$arg" in -h|--help) return 0 ;; esac
+  done
+  case "$id" in
+    '') return 0 ;;
+    -*) fail "put the task id right after $verb (as in: $verb <id> [flags]), so the row it writes is the row it checks" ;;
+  esac
+  task_lock "$id"
+  # A row tasks-axi reports missing is its own refusal (or, for a close, a
+  # row retention archived), so it passes; a row it could not read is not
+  # checked, so nothing is written.
+  if ! shown_body "$id"; then
+    [ "$SHOWN_NOT_FOUND" = 1 ] && return 0
+    fail "could not read $id to check it before $verb, so nothing was written; try again"
+  fi
+  GUARD_READ=1
+  if claim=$(shown_claim); then
+    refuse_claim_mismatch "$verb" "$id" "$claim"
+  elif [ "$CLAIM_GIVEN" = 1 ]; then
+    fail "$id holds no live claim, so --claim $CLAIM_GEN names none; drop --claim"
+  fi
+  case "$verb" in
+    done|close|unhold) ;;
+    *) return 0 ;;
+  esac
+  sanctioned_caller && return 0
+  if shown_captain_hold; then
+    fail "$id is held for the captain; it closes or lifts only through bin/fm-captain-hold.sh (answer, or answer --release) with his own words"
+  fi
+  if shown_forwarding_row "$id"; then
+    fail "$id is a forwarding row for work handed to a secondmate; it closes when the secondmate reports its outcome (bin/fm-inbox.sh close-handed-off)"
+  fi
+  return 0
+}
+
+# Run one tasks-axi write with the backlog-lock retry.
+axi_write() {
+  fm_tasks_axi_retry_locked tasks-axi "$@"
+}
+
+# Whether the row last read by shown_body is one only the helm may take; prints
+# why. See the header's claim section for the list.
+helm_only_why() {  # <id>
+  local id=$1 kind owner pattern
+  if [ -e "$STATE/$id.meta" ] || [ -L "$STATE/$id.meta" ]; then
+    printf 'it has a live task record (state/%s.meta): a helm worker owns it' "$id"; return 0
+  fi
+  if [ -e "$STATE/$id.backlog-close" ] || [ -L "$STATE/$id.backlog-close" ]; then
+    printf 'a helm close of it is pending (state/%s.backlog-close)' "$id"; return 0
+  fi
+  if [ "$(shown_value hold_kind)" = captain ]; then
+    printf 'it is held for the captain'; return 0
+  fi
+  if shown_forwarding_row "$id"; then
+    printf 'it is a forwarding row for work handed to a secondmate'; return 0
+  fi
+  owner=$(fm_backlog_owner_of_body "$SHOWN_BODY")
+  if [ "$owner" = arjun ]; then
+    printf 'its next move is the captain'"'"'s (Owner: arjun)'; return 0
+  fi
+  kind=$(shown_value kind)
+  case " $FM_BACKLOG_CLAIM_KINDS " in
+    *" $kind "*) ;;
+    *) printf 'its kind is %s; a claim takes only a %s row' "${kind:-unset}" "$(printf '%s' "$FM_BACKLOG_CLAIM_KINDS" | sed 's/ /, /g')"; return 0 ;;
+  esac
+  case "$id" in
+    noticed-kept-checkout-*) printf 'it is a kept checkout only the helm may discard'; return 0 ;;
+  esac
+  if printf '%s\n' "$SHOWN_BODY" | grep -Eq '^[[:space:]]*Helm-only:'; then
+    printf 'its Helm-only: line keeps it for the helm'; return 0
+  fi
+  if [ -f "$CONFIG/claim-helm-only" ]; then
+    while IFS= read -r pattern || [ -n "$pattern" ]; do
+      pattern=$(printf '%s' "$pattern" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+      case "$pattern" in ''|'#'*) continue ;; esac
+      # shellcheck disable=SC2254  # the line is a glob on purpose
+      case "$id" in $pattern) printf 'config/claim-helm-only keeps ids matching %s for the helm' "$pattern"; return 0 ;; esac
+    done < "$CONFIG/claim-helm-only"
+  fi
+  return 1
+}
+
+# Print one claim result, as text or with --json as an object.
+CLAIM_JSON=0
+print_claim() {  # <verb: claimed|released|already> <id> <operator> <at> <generation>
+  if [ "$CLAIM_JSON" = 1 ]; then
+    jq -n --arg action "$1" --arg id "$2" --arg by "$3" --arg at "$4" --arg generation "$5" \
+      '{ok: true, action: $action, id: $id, claim: {by: $by, at: $at, generation: $generation}}'
+    return
+  fi
+  case "$1" in
+    claimed) printf 'ok: claimed %s by %s at %s generation %s\n' "$2" "$3" "$4" "$5" ;;
+    already) printf 'ok: %s already claimed by %s at %s generation %s\n' "$2" "$3" "$4" "$5" ;;
+    released) printf 'ok: released %s (claimed by %s, generation %s)\n' "$2" "$3" "$5" ;;
+  esac
+}
+
+# Write <body> as row <id>'s body, keeping its recorded owner line last.
+write_body() {  # <id> <body>
+  local owner body=$2
+  owner=$(fm_backlog_owner_of_body "$body")
+  [ -z "$owner" ] || body=$(fm_backlog_owner_body_with "$body" "$owner")
+  ARGS=(update "$1")
+  stage_body "$body"
+  if ! axi_write "${ARGS[@]}" >/dev/null; then
+    rm -f -- "$OWNER_BODY_FILE"
+    return 1
+  fi
+  rm -f -- "$OWNER_BODY_FILE"
+}
+
+# The wrapper-only `claim <id> --by <operator> [--json]` subcommand.
+command_claim() {
+  local id=${ARGS[1]:-} claim operator at generation state why body
+  case "$id" in ''|-*) fail "usage: claim <id> --by <operator> [--json]" ;; esac
+  [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || fail "a row id is letters, digits, dots, dashes and underscores: $id"
+  [ -n "$CLAIM_BY" ] || fail "claim needs --by <operator>: cade, t3:<thread id> or claude:<session id>"
+  for why in "${ARGS[@]:2}"; do
+    [ "$why" = --json ] || fail "usage: claim <id> --by <operator> [--json]"
+    CLAIM_JSON=1
+  done
+  task_lock "$id"
+  meta_lock "$id"
+  shown_body "$id" || fail "no backlog row $id in this home"
+  if claim=$(shown_claim); then
+    read -r operator at generation <<<"$claim"
+    [ "$operator" = "$CLAIM_BY" ] \
+      || fail "$id is already claimed by $operator since $at; it is that operator's until it is released"
+    print_claim already "$id" "$operator" "$at" "$generation"
+    return 0
+  fi
+  state=$(shown_value state)
+  case "$state" in
+    queued) ;;
+    in_flight) fail "$id is in flight: the helm or a worker has it" ;;
+    done) fail "$id is closed" ;;
+    *) fail "$id is in state ${state:-unknown}, not queued" ;;
+  esac
+  if why=$(helm_only_why "$id"); then
+    fail "$id is not open to a claim: $why"
+  fi
+  [ "$(shown_value held)" = no ] \
+    || fail "$id is held ($(shown_value hold_kind): $(shown_value hold_reason)); it is not ready work to claim"
+  [ "$(shown_value blocked)" = no ] || fail "$id waits on a blocker ($(shown_value blocked_by)); it is not ready work to claim"
+  generation=$(fm_backlog_claim_generation_new)
+  at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  # The hold first, because it is what keeps a spawn off the row; the line
+  # after it, and the hold lifted again if the line cannot be written.
+  axi_write hold "$id" --kind external --reason "$FM_BACKLOG_CLAIM_REASON_PREFIX$CLAIM_BY" >/dev/null \
+    || fail "could not hold $id for the claim"
+  body=$(fm_backlog_row_field_body_with claimed-by "$SHOWN_BODY" "$CLAIM_BY $at $generation")
+  if ! write_body "$id" "$body"; then
+    axi_write unhold "$id" >/dev/null \
+      || fail "could not record the claim on $id, and its claim hold stayed; lift it with: tasks-axi unhold $id"
+    fail "could not record the claim on $id; nothing changed"
+  fi
+  print_claim claimed "$id" "$CLAIM_BY" "$at" "$generation"
+}
+
+# The wrapper-only `release <id> --claim <generation> [--json]` subcommand.
+command_release() {
+  local id=${ARGS[1]:-} claim operator at generation arg body
+  case "$id" in ''|-*) fail "usage: release <id> --claim <generation> [--json]" ;; esac
+  for arg in "${ARGS[@]:2}"; do
+    [ "$arg" = --json ] || fail "usage: release <id> --claim <generation> [--json]"
+    CLAIM_JSON=1
+  done
+  [ "$CLAIM_GIVEN" = 1 ] || fail "release needs --claim <generation>, the one claim printed"
+  task_lock "$id"
+  shown_body "$id" || fail "no backlog row $id in this home"
+  claim=$(shown_claim) || fail "$id holds no live claim"
+  refuse_claim_mismatch release "$id" "$claim"
+  read -r operator at generation <<<"$claim"
+  axi_write unhold "$id" >/dev/null || fail "could not lift the claim hold on $id"
+  body=$(fm_backlog_row_field_body_with claimed-by "$SHOWN_BODY" '')
+  write_body "$id" "$body" \
+    || printf 'fm-tasks-axi: %s is released, but its Claimed-by line stayed; with no claim hold it reads as no claim\n' "$id" >&2
+  print_claim released "$id" "$operator" "$at" "$generation"
 }
 
 # The wrapper-only `apply <file> [--check]` subcommand (see the header).
@@ -1380,7 +1761,9 @@ else
 fi
 
 guard_row_shape
-guard_superseded_quote
+# A plain hold checks the quote it cites under the row's control lock below,
+# so a captain answer landing between the check and the write is seen.
+[ "${1:-}" = hold ] || guard_superseded_quote
 
 cd "$FM_BACKLOG_AXI_ROOT" || fail "cannot enter the backlog root $FM_BACKLOG_AXI_ROOT"
 case "${1:-}" in
@@ -1418,6 +1801,14 @@ case "${1:-}" in
     command_apply
     exit $?
     ;;
+  claim)
+    command_claim
+    exit $?
+    ;;
+  release)
+    command_release
+    exit $?
+    ;;
   archive-path)
     [ "$#" -eq 1 ] || fail "archive-path takes no arguments"
     archive_status=0
@@ -1441,21 +1832,58 @@ if [ -n "$OWNER_BODY_FILE" ]; then
   case "${1:-}" in
     add|create)
       # Captured, then printed as is, so the filing hold knows the row's id.
-      added=$(tasks-axi ${ARGS[@]+"${ARGS[@]}"}) || status=$?
+      added=$(axi_write ${ARGS[@]+"${ARGS[@]}"}) || status=$?
       [ -z "$added" ] || printf '%s\n' "$added"
       ;;
-    *) tasks-axi ${ARGS[@]+"${ARGS[@]}"} || status=$? ;;
+    *) axi_write ${ARGS[@]+"${ARGS[@]}"} || status=$? ;;
   esac
+  task_unlock
   rm -f -- "$OWNER_BODY_FILE"
   case "${1:-}" in add|create) [ "$status" -ne 0 ] || hold_added_captain_row "$added" || status=1 ;; esac
   exit "$status"
 fi
 case "${1:-}" in
+  hold|unhold|start)
+    guard_shared_write "$1"
+    guard_superseded_quote
+    # A captain hold with no --until stands on the row's due date; read it
+    # again under the lock, so a due date cleared meanwhile is seen.
+    if [ "$1" = hold ] && [ "$GUARD_READ" = 1 ] && [ "$(arg_value --kind)" = captain ] && ! arg_value --until >/dev/null \
+      && [ -z "$(fm_backlog_row_field_of_body due "$SHOWN_BODY")" ]; then
+      fail "a live captain call goes through bin/fm-captain-hold.sh hold, which needs no date; or pass --until YYYY-MM-DD for when it comes back"
+    fi
+    status=0
+    axi_write ${ARGS[@]+"${ARGS[@]}"} || status=$?
+    task_unlock
+    exit "$status"
+    ;;
   done|close)
+    guard_shared_write "$1"
     read_close_asked
+    # A claim's close skips retention, so a busy lock in that later pass
+    # cannot fail a close that already landed and strand its hold; the next
+    # close prunes.
+    if [ -n "$CLAIM_CLOSE" ]; then
+      no_prune=0
+      for arg in "${ARGS[@]}"; do [ "$arg" != --no-prune ] || no_prune=1; done
+      [ "$no_prune" = 1 ] || ARGS+=(--no-prune)
+    fi
     # Captured, so a refusal of a row retention already archived reads as done.
     status=0
-    closed=$(tasks-axi ${ARGS[@]+"${ARGS[@]}"}) || status=$?
+    closed=$(axi_write ${ARGS[@]+"${ARGS[@]}"}) || status=$?
+    # A claim's close lifts its hold once the row is closed, as a forwarding
+    # row's close does, so the row is never open and unheld in between.
+    if [ "$status" -eq 0 ] && [ -n "$CLAIM_CLOSE" ]; then
+      close_args_kept=("${ARGS[@]}")
+      if ! axi_write unhold "$CLAIM_CLOSE" >/dev/null; then
+        printf 'fm-tasks-axi: %s is closed, but its claim hold stayed on the closed row; lift it with: bin/fm-tasks-axi.sh unhold %s\n' "$CLAIM_CLOSE" "$CLAIM_CLOSE" >&2
+      elif ! shown_body "$CLAIM_CLOSE" \
+        || ! write_body "$CLAIM_CLOSE" "$(printf '%s\n' "$SHOWN_BODY" | sed -E 's/^([[:space:]]*)Claimed-by:/\1Closed-by:/')"; then
+        printf 'fm-tasks-axi: %s is closed and unheld, but its Claimed-by line stayed; with no claim hold it reads as no claim\n' "$CLAIM_CLOSE" >&2
+      fi
+      ARGS=("${close_args_kept[@]}")
+    fi
+    task_unlock
     if [ "$status" -ne 0 ] && archived_close "$closed"; then
       exit 0
     fi
@@ -1470,15 +1898,25 @@ case "${1:-}" in
       tasks-axi show "$SUPERSEDED_BY" >/dev/null 2>&1 \
         || fail "--superseded-by names $SUPERSEDED_BY, which is not a row in this backlog; add the row that carries the work on first"
     fi
+    guard_shared_write "$1"
     read_close_asked
     handed_in=''
     [ -n "$SUPERSEDED_BY" ] || ! close_args || [ ! -f "$STATE/inbox/.handed-in/${CLOSE_ID:-.}" ] || handed_in=$CLOSE_ID
     status=0
-    tasks-axi ${ARGS[@]+"${ARGS[@]}"} || status=$?
+    axi_write ${ARGS[@]+"${ARGS[@]}"} || status=$?
+    task_unlock
     [ "$status" -eq 0 ] && close_reply "$1" && settle_close_ask "$1"
     # A refile written as a plain removal reads as failed in the parent home.
     [ "$status" -ne 0 ] || [ -z "$handed_in" ] || printf 'fm-tasks-axi: %s came from the parent home, which now shows it removed undone; when a row carries its work on, remove it with --superseded-by <new-id> instead\n' "$handed_in" >&2
     exit "$status"
     ;;
 esac
+# A locked update (a new body the wrapper passed on unchanged) frees its lock
+# after the write, so it cannot exec away from it.
+if [ -n "$TASK_LOCK" ]; then
+  status=0
+  axi_write ${ARGS[@]+"${ARGS[@]}"} || status=$?
+  task_unlock
+  exit "$status"
+fi
 exec tasks-axi ${ARGS[@]+"${ARGS[@]}"}

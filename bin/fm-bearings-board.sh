@@ -298,7 +298,7 @@ validate_payload() {  # <data.json>
       and (.dispatchable | type == "boolean")
       and ((has("kind") | not) or (.kind == "queued" or .kind == "warning"))
       and optional_filed
-      and ((has("wait") | not) or (.wait == "date" or .wait == "outside" or .wait == "work" or .wait == "none"))
+      and ((has("wait") | not) or (.wait == "date" or .wait == "claimed" or .wait == "outside" or .wait == "work" or .wait == "none"))
       and optional_date("wait_date")
       and (if .kind == "warning" then .dispatchable == false else true end);
     def inbox_input:

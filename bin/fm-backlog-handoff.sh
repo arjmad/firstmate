@@ -137,7 +137,38 @@ RECEIVER_WAKE_MESSAGE='New routed work is in your backlog. Run bin/fm-session-st
 ACTIVE_HANDOFF_LOCK=
 ACTIVE_REGISTRY_LOCK=
 RECEIVER_WAKE_IGNORE_ID=
+MOVE_ROW_LOCKS=()
+# The rows a move takes hold their control locks (the ones bin/fm-tasks-axi.sh
+# claim takes) from the claim re-check through the mv, so an operator's claim
+# lands either before the check, which refuses it, or after the move.
+lock_rows_for_move() {  # <keys...>
+  local key claimer
+  while IFS= read -r key; do
+    [ -n "$key" ] || continue
+    if ! fm_lock_acquire_wait_max "$STATE/.control-$key.lock" "${FM_HANDOFF_ROW_LOCK_SECS:-30}"; then
+      echo "error: the control lock for $key was not freed; nothing was moved" >&2
+      release_move_row_locks
+      return 1
+    fi
+    MOVE_ROW_LOCKS+=("$STATE/.control-$key.lock")
+  done < <(printf '%s\n' "$@" | LC_ALL=C sort -u)
+  for key in "$@"; do
+    if claimer=$(backlog_key_claimed "$MAIN_BACKLOG" "$key"); then
+      printf 'error: refusing to hand off %s: it is claimed by %s, whose work it is until it is released; nothing was moved\n' "$key" "$claimer" >&2
+      release_move_row_locks
+      return 1
+    fi
+  done
+}
+release_move_row_locks() {
+  local lock
+  for lock in ${MOVE_ROW_LOCKS[@]+"${MOVE_ROW_LOCKS[@]}"}; do
+    fm_lock_release "$lock" || true
+  done
+  MOVE_ROW_LOCKS=()
+}
 release_remote_locks() {
+  release_move_row_locks
   if [ -n "$ACTIVE_HANDOFF_LOCK" ]; then
     fm_lock_release "$ACTIVE_HANDOFF_LOCK"
     ACTIVE_HANDOFF_LOCK=
@@ -306,6 +337,29 @@ validate_backlog_file() {
     echo "error: $label is not a regular file: $path" >&2
     return 1
   fi
+}
+
+# Print the operator holding a key's row through a claim (bin/fm-tasks-axi.sh
+# claim: an external hold whose reason is `claimed by <operator>`), or fail.
+# A claimed row is that operator's work, so a handoff refuses it.
+backlog_key_claimed() {
+  local file=$1 key=$2
+  [ -f "$file" ] || return 1
+  awk -v key="$key" '
+    /^- \[ \] / {
+      rest = $0
+      sub(/^- \[ \] +/, "", rest)
+      id = rest
+      sub(/[ \t].*/, "", id)
+      if (id != key) next
+      if ($0 !~ /\(hold-kind: external\)/) exit 1
+      if (!match($0, /\(hold: claimed by [^()]*\)/)) exit 1
+      print substr($0, RSTART + 18, RLENGTH - 19)
+      found = 1
+      exit 0
+    }
+    END { if (!found) exit 1 }
+  ' "$file"
 }
 
 # Classify a single key by the section it lives under (## In flight /
@@ -1061,6 +1115,11 @@ remote_handoff() { # <secondmate-id> <keys...>
     return 0
   fi
   for key in "${to_move[@]+"${to_move[@]}"}"; do
+    if fwd=$(backlog_key_claimed "$MAIN_BACKLOG" "$key"); then
+      printf 'error: refusing to hand off %s: it is claimed by %s, whose work it is until it is released\n' "$key" "$fwd" >&2
+      echo "       nothing new was staged." >&2
+      return 1
+    fi
     while IFS= read -r line; do
       printf 'error: refusing to hand off %s: non-2-space continuation line: %s\n' "$key" "$line" >&2
       return 1
@@ -1080,11 +1139,14 @@ remote_handoff() { # <secondmate-id> <keys...>
   fi
   seed_backlog_scaffold "$outbox"
   if [ "${#to_move[@]}" -gt 0 ]; then
+    lock_rows_for_move "${to_move[@]}" || return 1
     if ! mv_out=$(tasks-axi mv "${to_move[@]}" --file "$MAIN_BACKLOG" --to "$outbox" --backend markdown 2>&1); then
+      release_move_row_locks
       [ -z "$mv_out" ] || printf '%s\n' "$mv_out" >&2
       echo "error: atomic outbox staging failed; nothing new was handed off" >&2
       return 1
     fi
+    release_move_row_locks
   fi
   # A hard local kill can land tasks-axi's target persist before its source
   # persist. The outbox is already authoritative in that state, so converge by
@@ -1287,6 +1349,10 @@ fi
 
 FAILED=0
 for key in "${TO_MOVE[@]}"; do
+  if claimer=$(backlog_key_claimed "$MAIN_BACKLOG" "$key"); then
+    printf 'error: refusing to hand off %s: it is claimed by %s, whose work it is until it is released\n' "$key" "$claimer" >&2
+    FAILED=1
+  fi
   while IFS= read -r line; do
     printf 'error: refusing to hand off %s: non-2-space continuation line: %s\n' \
       "$key" "$line" >&2
@@ -1302,6 +1368,8 @@ if ! fm_tasks_axi_compatible; then
   echo "error: a compatible tasks-axi with atomic multi-ID mv support is required to move backlog items; run bin/fm-bootstrap.sh for the required version" >&2
   exit 1
 fi
+# Held through the mv below; the exit trap releases them on any refusal.
+lock_rows_for_move "${TO_MOVE[@]}" || exit 1
 
 WAKE_PENDING_MARKER="$STATE/.backlog-handoff-$ID.wake-pending"
 if [ -e "$WAKE_PENDING_MARKER" ] || [ -L "$WAKE_PENDING_MARKER" ]; then
@@ -1357,6 +1425,7 @@ fi
 
 FORWARD_FAILED=0
 ensure_forwarding_rows "$ID" "$SUB_BACKLOG" "$@" || FORWARD_FAILED=1
+release_move_row_locks
 echo "handed off ${#TO_MOVE[@]} item(s) to $ID: ${TO_MOVE[*]}"
 echo "  into $SUB_BACKLOG"
 receiver_wake_promote_prepared "$ID" "$REQUESTED_BATCH" || {

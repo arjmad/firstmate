@@ -12,6 +12,10 @@
 # captain owns is held for him, any other row is dispatched, dated or closed
 # (fork patch, docs/fork-decisions/2026-11-20-heartbeat-lists-stale-unheld-rows.md).
 #
+# Its "Claimed" section lists each row an operator outside the helm holds
+# through a claim, and each claim the snapshot flags for reconciliation
+# (bin/fm-fleet-snapshot.sh owns claim and claim_reconcile).
+#
 # --compact is the short answer to a status question: one line per live worker
 # and per secondmate child (the home summary's endpoints rows), one line per
 # live captain call, and counts for the rest. A captain call is live by the
@@ -95,6 +99,8 @@ if [ "$MODE" = compact ]; then
     | ([.backlog.records[]? | select(.state == "done")] | length) as $done
     | ([$workers[] | (.hints.open_decisions // []) | length] | add // 0) as $worker_decisions
     | (waiting_unheld | length) as $unheld
+    | ([.backlog.records[]? | select(.structured and .claim != null)] | length) as $claimed
+    | ([.backlog.records[]? | select(.structured and .claim_reconcile != null)] | length) as $reconcile
     | "Fleet \(.generated) - \($workers | length) worker(s), \(($mates | length) + ($bare_mates | length)) secondmate(s) with \($children) child(ren), \(($calls | length) + ($mate_calls | length)) live captain call(s)"
       + (if $mate_decisions_omitted > 0 then " (\($mate_decisions_omitted) secondmate decision(s) past the summary bound unclassified)" else "" end),
       (if ($workers | length) > 0 then "workers (id | repo | state | PR | last status):" else empty end),
@@ -116,6 +122,7 @@ if [ "$MODE" = compact ]; then
       ($calls[] | "  \(.id) | \(dash(.title) | short(70)) | \(dash(.hold_reason) | short(120))"),
       ($mate_calls[] | "  \(.owner)/\(.id) | \(dash(.summary) | short(70)) | \(dash(.reason) | short(120))"),
       "counts for this home: \($queued) queued (\($unheld) unheld \($unheld_days)d+), \($deferred) captain hold(s) blocked, dated or aged, \($worker_decisions) open worker decision(s), \($done) done, \((.scout_reports // []) | length) scout report(s)",
+      (if ($claimed + $reconcile) > 0 then "claims on this home: \($claimed) row(s) claimed by an operator outside the helm, \($reconcile) claim(s) to reconcile (full view: Claimed)" else empty end),
       "more: bin/fm-fleet-view.sh (full view), bin/fm-bearings-snapshot.sh (captain questions in full)"
   '
   exit $?
@@ -177,6 +184,18 @@ printf '%s\n' "$SNAPSHOT" | jq -r --argjson unheld_days "$UNHELD_DAYS" "$VIEW_DE
     "| --- | --- | --- | --- | --- | --- |",
     (.backlog.records[] | select(.state == "queued") | backlog_row(.))
    end),
+  "",
+  "## Claimed",
+  ([.backlog.records[]? | select(.structured and (.claim != null or .claim_reconcile != null))] as $rows
+   | if ($rows | length) == 0 then
+       "No row is claimed by an operator outside the helm."
+     else
+       "Rows an operator outside the helm holds through a claim; a row marked reconcile needs its session, worktree, bound PR and pending merge checked, never a new owner by date.",
+       "",
+       "| ID | Title | Claimed by | Since | Reconcile |",
+       "| --- | --- | --- | --- | --- |",
+       ($rows[] | "| \(.id) | \(dash(.title)) | \(dash(.claim.by)) | \(dash(.claim.at)) | \(dash(.claim_reconcile)) |")
+     end),
   "",
   "## Waiting Unheld",
   (waiting_unheld as $rows

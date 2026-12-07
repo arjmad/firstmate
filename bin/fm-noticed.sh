@@ -804,7 +804,7 @@ cmd_file() {
       # so, because the caller cannot see that the closed row was a call.
       local lifted=''
       case "$(shown_field "$("$TASKS" show "$id" 2>/dev/null)" hold_kind)" in '' | - | null) ;; *)
-        "$TASKS" unhold "$id" >/dev/null || { echo "fm-noticed: $id is reopened but still held; unhold it before anything else" >&2; exit 1; }
+        FM_TASKS_AXI_CALLER=fm-noticed "$TASKS" unhold "$id" >/dev/null || { echo "fm-noticed: $id is reopened but still held; unhold it before anything else" >&2; exit 1; }
         lifted=' (lifted its earlier captain hold)' ;;
       esac
       "$TASKS" owner "$id" fleet >/dev/null \
@@ -820,7 +820,7 @@ cmd_file() {
     # Reopened rows are dispatchable until held, so hold at once, and close
     # the row again if the hold fails.
     if ! "$HOLD" hold "$id" --kind reversible --reason "$(hold_reason "$kind" "$title" "$why" "$from" "$call")" >/dev/null; then
-      "$TASKS" "done" "$id" >/dev/null 2>&1 \
+      FM_TASKS_AXI_CALLER=fm-noticed "$TASKS" "done" "$id" >/dev/null 2>&1 \
         || echo "fm-noticed: $id is reopened but unheld; hold or close it before anything dispatches" >&2
       echo "fm-noticed: could not re-hold $id" >&2
       exit 1
@@ -1117,7 +1117,8 @@ cmd_close() {
   title=$(shown_field "$show" title)
   append_body "$id" "$settled" || { echo "fm-noticed: could not record the evidence on $id" >&2; exit 1; }
   if [ "$(shown_field "$show" state)" != "done" ]; then
-    "$TASKS" "done" "$id" >/dev/null || { echo "fm-noticed: could not close $id" >&2; exit 1; }
+    # Settling a noticed item closes its call too (the noticed-queue skill).
+    FM_TASKS_AXI_CALLER=fm-noticed "$TASKS" "done" "$id" >/dev/null || { echo "fm-noticed: could not close $id" >&2; exit 1; }
   fi
   # An urgent row he has not been told about yet stays for the drain.
   if ! grep -q "^$id${TAB}now$TAB" "$UNSEEN" 2>/dev/null; then

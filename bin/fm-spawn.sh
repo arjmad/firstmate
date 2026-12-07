@@ -6243,6 +6243,20 @@ if [ "$SPAWN_META_LOCK_HELD" != 1 ]; then
   SPAWN_META_LOCK=$(fm_meta_lock_path "$STATE/$ID.meta") || exit 1
   fm_lock_acquire_wait "$SPAWN_META_LOCK"
   SPAWN_META_LOCK_HELD=1
+  # The preflight read the row before this lock. A writer that takes the row
+  # under it, such as an operator's claim (bin/fm-tasks-axi.sh), may have
+  # landed in between, so read the row again before any endpoint exists: the
+  # dispatch commit's own re-read comes after the launch is delivered.
+  if [ "$BACKLOG_TRANSITION" = 1 ] && [ "$RELAUNCH" -ne 1 ]; then
+    if ! fm_backlog_row_probe "$DATA" "$ID"; then
+      echo "error: task $ID's backlog item could not be read again under its task record lock ($FM_BACKLOG_ROW_ERROR)" >&2
+      exit 1
+    fi
+    if ! fm_backlog_row_dispatchable "$FM_BACKLOG_ROW_STATE"; then
+      echo "error: this home's backlog item $ID became $FM_BACKLOG_ROW_STATE while this spawn waited for its task record lock; no endpoint or local copy was created" >&2
+      exit 1
+    fi
+  fi
 fi
 if [ -e "$STATE/$ID.backlog-close" ] || [ -L "$STATE/$ID.backlog-close" ]; then
   echo "error: task $ID has a pending authoritative backlog close at $STATE/$ID.backlog-close; finish or repair that close before dispatching a new worker" >&2

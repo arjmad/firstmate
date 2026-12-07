@@ -613,7 +613,8 @@ load_decision() {  # <path>; sets DECISION_TEXT and DECISION_DIGEST
 # with a relocated data directory keeps one backlog. The explicit --file file
 # belongs to the markdown backend only; a non-markdown backend is addressed by
 # the root's own tasks-axi configuration, exactly like the transition library's
-# mutate path.
+# mutate path. A write that meets another writer's backlog lock is retried
+# (fm_tasks_axi_retry_locked), so a recorded answer is not lost to a busy lock.
 tasks_axi() {
   local data file root backend
   data=$(fm_backlog_data_absolute "$DATA") || fail "data directory cannot be resolved: $DATA"
@@ -621,9 +622,9 @@ tasks_axi() {
   backend=$(fm_tasks_axi_backend "$root") || return 2
   if [ "$backend" = markdown ]; then
     file=$(fm_backlog_file "$data") || fail "$FM_BACKLOG_TRANSITION_ERROR"
-    (cd "$root" && tasks-axi "$@" --file "$file")
+    (cd "$root" && fm_tasks_axi_retry_locked tasks-axi "$@" --file "$file")
   else
-    (cd "$root" && tasks-axi "$@")
+    (cd "$root" && fm_tasks_axi_retry_locked tasks-axi "$@")
   fi
 }
 
@@ -1443,7 +1444,7 @@ command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
   local decision_kind='' existing_reason='' due='' recorded_due batch='' recorded_batch
-  local options='' options_given=0 recommend='' recommend_given=0 ask='' ask_given=0 keep_choices=0
+  local options='' options_given=0 recommend='' recommend_given=0 ask='' ask_given=0 keep_choices=0 claim
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -1506,6 +1507,12 @@ command_hold() {
     fi
     [ "$state" != "done" ] \
       || fail "task $id is already closed; a new captain call needs its own task"
+    # An operator's claim (bin/fm-tasks-axi.sh claim) is that operator's work;
+    # a captain hold over it would end the claim behind the operator's back.
+    if claim=$(fm_backlog_claim_live "$state" "$(show_field_value "$show" hold_kind)" \
+      "$(fm_hold_reason_decode "$(show_field_value "$show" hold_reason)")" "$(show_field_value "$show" body)"); then
+      fail "task $id is claimed by ${claim%% *}; that operator releases it (bin/fm-tasks-axi.sh release) before it can wait on the captain, or file the question as its own call"
+    fi
     existing_hold_kind=$(show_field_value "$show" hold_kind)
     existing_held=$(show_field_value "$show" held)
     if [ "$existing_hold_kind" = captain ] && [ "$existing_held" = yes ]; then

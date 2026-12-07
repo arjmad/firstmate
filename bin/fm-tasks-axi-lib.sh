@@ -284,3 +284,29 @@ fm_tasks_axi_backend_available() {
   fm_backlog_backend_manual "$config_dir" && return 1
   fm_tasks_axi_compatible
 }
+
+# fm_tasks_axi_retry_locked <command> [args...]: run one tasks-axi write and,
+# while it fails with tasks-axi's own `code: LOCKED` (its backlog lock stayed
+# busy past its 2.5 s wait), run it again, at most FM_TASKS_AXI_LOCK_ATTEMPTS
+# times in all (default 4), so a write that meets another writer's lock waits
+# its turn instead of failing. Only the last attempt's standard output is
+# printed and its exit status kept; standard error passes through. Any other
+# failure returns at once, because only LOCKED says nothing was written. With
+# more than one writer on a backlog built for one (bin/fm-tasks-axi.sh owns the
+# shared-writes contract), bin/fm-tasks-axi.sh and bin/fm-captain-hold.sh run
+# their writes through this.
+fm_tasks_axi_retry_locked() {
+  local attempts=${FM_TASKS_AXI_LOCK_ATTEMPTS:-4} try=1 out status
+  case "$attempts" in ''|0|*[!0-9]*) attempts=4 ;; esac
+  while :; do
+    status=0
+    out=$("$@") || status=$?
+    if [ "$status" -eq 0 ] || [ "$try" -ge "$attempts" ] \
+      || ! printf '%s\n' "$out" | grep -qx 'code: LOCKED'; then
+      [ -z "$out" ] || printf '%s\n' "$out"
+      return "$status"
+    fi
+    try=$((try + 1))
+    sleep 0.$((RANDOM % 5 + 1))
+  done
+}

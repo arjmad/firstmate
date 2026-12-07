@@ -87,6 +87,25 @@
 # `jade-request:` line, once its reader takes this line over the header word).
 # bin/fm-tasks-axi.sh `handoff-failed` reads, writes and clears it.
 #
+# A row an operator outside the helm has taken (a claim; fork patch,
+# docs/fork-decisions/2026-12-07-backlog-claim-and-safe-writes.md) carries one
+# more field line and an undated `external` hold whose reason opens with
+# FM_BACKLOG_CLAIM_REASON_PREFIX, the hold that keeps the helm from
+# dispatching it:
+#
+#   Claimed-by: <operator> <YYYY-MM-DDTHH:MM:SSZ> <generation>
+#   (hold-kind: external) (hold: claimed by <operator>)
+#
+# <operator> is `cade`, `t3:<thread id>` or `claude:<session id>`
+# (fm_backlog_claim_operator_valid); the time is the claim's, in UTC; the
+# generation is `c<epoch seconds>.<8 hex digits>`, minted fresh by each claim,
+# and is what a release or close of that claim must present; an operator's
+# close leaves `Closed-by:` with the same three values in its place. A claim is live
+# only while the row is open and both records agree (fm_backlog_claim_live);
+# a line without its hold, or a hold without its line, is a claim to
+# reconcile, never one to honor. bin/fm-tasks-axi.sh `claim` and `release`
+# are its only writers and own the eligibility and generation checks.
+#
 # This file defines functions only.
 
 # fm_backlog_hold_kind_valid <kind>: succeed for one of the four hold kinds.
@@ -168,22 +187,24 @@ fm_backlog_title_dated() {
 # none: the writers put that line after quoted text, such as the captain's
 # recorded words, that still holds a line of the field's shape, so the quoted
 # line never reads as the row's own.
-fm_backlog_row_field_pattern() {  # <due|batch|asked|handoff-failed>
+fm_backlog_row_field_pattern() {  # <due|batch|asked|handoff-failed|claimed-by>
   case "$1" in
     due) printf '%s' '^[[:space:]]*Due:[[:space:]]*([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]|-)[[:space:]]*$' ;;
     batch) printf '%s' '^[[:space:]]*Batch:[[:space:]]*((place:)?[a-z0-9][a-z0-9-]*|board:[a-z0-9][a-z0-9._-]*|-)[[:space:]]*$' ;;
     asked) printf '%s' '^[[:space:]]*Asked:[[:space:]]*((sapna|sunita) [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]( [A-Za-z0-9][A-Za-z0-9._-]*)?|-)[[:space:]]*$' ;;
     handoff-failed) printf '%s' '^[[:space:]]*Handoff failed:[[:space:]]*(.*[^[:space:]])[[:space:]]*$' ;;
+    claimed-by) printf '%s' '^[[:space:]]*Claimed-by:[[:space:]]*((cade|t3:[A-Za-z0-9][A-Za-z0-9._-]*|claude:[A-Za-z0-9][A-Za-z0-9._-]*) [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z c[0-9][0-9]*\.[0-9a-f][0-9a-f]*|-)[[:space:]]*$' ;;
     *) return 1 ;;
   esac
 }
 
-fm_backlog_row_field_label() {  # <due|batch|asked|handoff-failed>
+fm_backlog_row_field_label() {  # <due|batch|asked|handoff-failed|claimed-by>
   case "$1" in
     due) printf 'Due' ;;
     batch) printf 'Batch' ;;
     asked) printf 'Asked' ;;
     handoff-failed) printf 'Handoff failed' ;;
+    claimed-by) printf 'Claimed-by' ;;
     *) return 1 ;;
   esac
 }
@@ -325,6 +346,53 @@ fm_backlog_row_field_body_append() {
     printf '%s\n\n%s: %s\n' "$kept" "$label" "$value"
   fi
   [ -z "$owner_line" ] || printf '\n%s\n' "$owner_line"
+}
+
+# The reason prefix of a claim's hold; a hold reason may not open with it
+# unless `claim` writes it.
+# shellcheck disable=SC2034  # read by the scripts that source this file
+FM_BACKLOG_CLAIM_REASON_PREFIX='claimed by '
+# The row kinds a claim may take: work an operator can carry out itself. A
+# captain call, an idea (his pick), a noticed row (bin/fm-noticed.sh closes
+# it and keeps the queue's books), ops and public-followup rows stay the helm's.
+# shellcheck disable=SC2034  # read by the scripts that source this file
+FM_BACKLOG_CLAIM_KINDS='ship scout task'
+
+# fm_backlog_claim_operator_valid <operator>: succeed for `cade`,
+# `t3:<thread id>` or `claude:<session id>`, an id of letters, digits, dots,
+# dashes and underscores, at most 128 characters, that opens with a letter or
+# digit.
+fm_backlog_claim_operator_valid() {
+  [ "${1:-}" = cade ] \
+    || [[ "${1:-}" =~ ^(t3|claude):[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]
+}
+
+# fm_backlog_claim_generation_valid <generation>: succeed for a generation a
+# claim mints, `c<epoch seconds>.<8 hex digits>`.
+fm_backlog_claim_generation_valid() {
+  [[ "${1:-}" =~ ^c[0-9]{1,12}\.[0-9a-f]{8}$ ]]
+}
+
+# fm_backlog_claim_generation_new: print a fresh generation.
+fm_backlog_claim_generation_new() {
+  local hex
+  hex=$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')
+  [ "${#hex}" = 8 ] || hex=$(printf '%04x%04x' "$RANDOM" "$RANDOM")
+  printf 'c%s.%s\n' "$(date -u +%s)" "$hex"
+}
+
+# fm_backlog_claim_live <state> <hold-kind> <decoded-hold-reason> <decoded-body>:
+# when the row holds a live claim (see the header), print its
+# `<operator> <utc> <generation>` and succeed; otherwise fail.
+fm_backlog_claim_live() {
+  local state=${1:-} kind=${2:-} reason=${3:-} value operator
+  case "$state" in done) return 1 ;; esac
+  [ "$kind" = external ] || return 1
+  value=$(fm_backlog_row_field_of_body claimed-by "${4:-}")
+  [ -n "$value" ] || return 1
+  operator=${value%% *}
+  [ "$reason" = "$FM_BACKLOG_CLAIM_REASON_PREFIX$operator" ] || return 1
+  printf '%s\n' "$value"
 }
 
 # fm_backlog_forwarding_row <markdown-backlog> <id>: when the row <id> in that
