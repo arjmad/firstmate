@@ -266,8 +266,8 @@ fm_worker_kit_farm_tags() {
             end
         end)).read
       | map_values(.tag)'
-    status=("${PIPESTATUS[@]}")
-    [ "${status[0]}" = 0 ] && [ "${status[1]}" = 0 ]
+    kit_tag_rcs="${PIPESTATUS[*]}"
+    [ "$kit_tag_rcs" = '0 0' ]
   ) || return 1
   printf '%s' "$out"
 }
