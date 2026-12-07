@@ -155,7 +155,6 @@ review_capture() {
   local line rc=0 n
   REVIEW_ERR=$(mktemp "${TMPDIR:-/tmp}/fm-capture-land-review.XXXXXX") || not_landed "could not make a scratch file"
   review_cli status "$URL" || rc=$?
-  line=$(printf '%s\n' "$REVIEW_OUT" | grep -E '^(exempt|reviewed|unreviewed): ' | head -n 1)
   case "$rc" in
     0) return 0 ;;
     1) ;;
