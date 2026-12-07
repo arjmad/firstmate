@@ -10,20 +10,10 @@
 # gets neither fleet review; docs/fork-decisions/2026-12-06-one-merge-path.md).
 # A head branch that cannot be read, or one from a fork, is not exempt.
 #
-# When the repository's main branch keeps a risk-tiers.toml at its root, every
-# other pull request is code-changing: no tier exempts one (Arjun, 2026-11-10,
-# "Keep both on everything", which replaced the 2026-10-19 tinker exemption),
-# and only a repository without a table keeps the path exemption below.
-#
-# Without a table, a changed path is exempt when it lies under docs/records/,
-# docs/receipts/, data/, or seed/, or names a Markdown file (*.md), and a pull
-# request is code-changing when any changed path is not exempt, so a receipts,
-# records, or prose-only pull request merges on green alone and everything
-# else carries a review first.
-#
-# Without a table a rename counts both its names, and GitHub lists at most
-# 3000 changed files, so a pull request at that cap counts as code-changing,
-# since the files it leaves unlisted cannot be classified.
+# Every other pull request is code-changing and carries a review first,
+# whatever it changes: no risk tier and no path exempts one (Arjun, 2026-11-10,
+# "Keep both on everything", which replaced the 2026-10-19 tinker exemption and
+# the 2026-10-17 records, receipts, data, seed, and Markdown exemption).
 #
 # The review is Claude Code's built-in /code-review skill at its medium level,
 # run headless by `review` on the home's pinned model with the PR's full URL
@@ -71,9 +61,10 @@
 # API, and carries the review only when the current head descends from that
 # head and the follow-up, counted cumulatively since that full review so a
 # chain of carries cannot grow past it, changes at most CODE_REVIEW_CARRY_LINES
-# (10) added plus deleted lines. Without a risk-tiers.toml the path exemption
-# above applies, so lines in exempt paths are not counted; with a table every
-# changed line counts, because only the table may exempt a path there. Ten
+# (10) added plus deleted lines. Without a risk-tiers.toml at the root of main,
+# lines under docs/records/, docs/receipts/, data/, or seed/, or in a Markdown
+# file (*.md), are not counted (a rename counts both its names); with a table
+# every changed line counts, because only the table may set paths aside there. Ten
 # lines covers the follow-ups that retro measured looping reviews over - a
 # test-count bump, a one-line reword, a fork-decisions PR number - while any
 # real change of logic still gets a full review. Refused: a head that does not
@@ -104,8 +95,8 @@
 # does: `off` reads nothing; `observe`, the default, keeps every verdict and
 # prints a second status line `gate-observe: <why>` when enforce would refuse,
 # or when the gate files could not be read, which bin/fm-pr-merge.sh logs once
-# the merge lands; `enforce` makes such a pull request code-changing even where
-# it would be exempt, reads it unreviewed until a record for its current diff
+# the merge lands; `enforce` reads such a pull request unreviewed until a
+# record for its current diff
 # carries the statement, and leaves it unreadable when its gate files cannot be
 # read. Any other mode reads as enforce, with a warning.
 #
@@ -161,10 +152,6 @@
 #       focus, then the base branch's REVIEW.md rules when it keeps one.
 #       Exits 0, 1 when that REVIEW.md cannot be read, or 2 when the URL is
 #       not a GitHub pull request.
-#   fm-code-review.sh classify [<path>...]
-#       Paths from the arguments, or one per line on stdin when there are none,
-#       classified as a repository without a table classifies them. Prints
-#       `code-changing` or `exempt` and exits 0.
 #   fm-code-review.sh status <pr-url>
 #       Prints one line: `exempt: ...`, `reviewed: diff <id> ...`, or
 #       `unreviewed: diff <id> ...`, then in observe mode the optional
@@ -228,16 +215,6 @@ code_review_path_exempt() {
     docs/records/*|docs/receipts/*|data/*|seed/*|*.md) return 0 ;;
   esac
   return 1
-}
-
-# Reads paths one per line on stdin; empty lines are ignored.
-code_review_classify_stream() {
-  local path
-  while IFS= read -r path; do
-    [ -n "$path" ] || continue
-    code_review_path_exempt "$path" || { echo code-changing; return 0; }
-  done
-  echo exempt
 }
 
 CODE_REVIEW_GATE_MODE=
@@ -1103,7 +1080,7 @@ CODE_REVIEW_HAS_TABLE=
 # Sets CODE_REVIEW_LINE to the status line and returns 0 exempt or reviewed, 1
 # unreviewed, 2 unreadable; sets CODE_REVIEW_DIFF_ID for a code-changing PR.
 code_review_status() {
-  local files verdict ids status=0 changes='changes code' gate=0 gate_why
+  local ids status=0 changes gate=0 gate_why
   CODE_REVIEW_DIFF_ID=
   CODE_REVIEW_LINE=
   CODE_REVIEW_FILES_READ=0
@@ -1114,44 +1091,26 @@ code_review_status() {
     CODE_REVIEW_LINE="exempt: $FM_PR_URL is an Infinitary pull request (a same-repository inf/ head branch), which gets no fleet review"
     return 0
   fi
+  # Every other pull request is reviewed, whatever it changes; the table only
+  # decides which paths a carry counts.
   code_review_has_table || status=$?
   CODE_REVIEW_HAS_TABLE=$status
   case "$status" in
-    0)
-      verdict=code-changing
-      changes="is under its repository's risk-tiers.toml, where every pull request is reviewed,"
-      ;;
-    1)
-      if ! files=$(code_review_files); then
-        echo "error: could not read the changed files of $FM_PR_URL" >&2
-        return 2
-      fi
-      CODE_REVIEW_FILES=$files
-      CODE_REVIEW_FILES_READ=1
-      verdict=$(printf '%s\n' "$files" | sed 's/^[FP] //' | code_review_classify_stream)
-      if [ "$(printf '%s\n' "$files" | grep -c '^F ')" -ge 3000 ]; then
-        verdict=code-changing
-      fi
-      ;;
+    0|1) ;;
     *)
       echo "error: could not read whether $FM_PR_OWNER/$FM_PR_REPO keeps a risk-tiers.toml on main" >&2
       return 2
       ;;
   esac
+  changes="is not an Infinitary pull request, so it is reviewed whatever it changes,"
   code_review_gate_check || return 2
   # Enforce mode holds a pull request that edits its own gate until a record
-  # for its diff states the gate change, even one that would be exempt, and
-  # then reports that record; observe mode keeps every verdict.
+  # for its diff states the gate change, and then reports that record; observe
+  # mode only notes it.
   if [ -n "$CODE_REVIEW_GATE_FILES" ] && [ "$CODE_REVIEW_GATE_MODE" = enforce ]; then
-    [ "$verdict" = code-changing ] || changes='would be exempt by its paths'
-    verdict=code-changing
     [ "$CODE_REVIEW_GATE_STATED" = 1 ] || gate=1
   fi
   gate_why="edits its own gate files ($CODE_REVIEW_GATE_FILES) and carries no code review record for it stating what the gate change loosens or tightens; add the statement with fm-code-review.sh record $FM_PR_URL --gate <statement>"
-  if [ "$verdict" = exempt ]; then
-    CODE_REVIEW_LINE="exempt: every changed path of $FM_PR_URL is a record, receipt, data, seed, or Markdown file"
-    return 0
-  fi
   if [ -z "$CODE_REVIEW_DIFF_ID" ] && ! CODE_REVIEW_DIFF_ID=$(code_review_diff_id); then
     echo "error: could not fingerprint the diff of $FM_PR_URL" >&2
     return 2
@@ -1301,8 +1260,7 @@ code_review_post_status() {  # <head> <rc>
     return 2
   fi
   case $CODE_REVIEW_LINE in
-    "exempt: $FM_PR_URL is an Infinitary "*) desc="exempt: an Infinitary inf/ pull request gets no fleet review" ;;
-    exempt:*) desc="exempt: only records, receipts, data, seed, or Markdown changed" ;;
+    exempt:*) desc="exempt: an Infinitary inf/ pull request gets no fleet review" ;;
     reviewed:*) desc="reviewed: a code review record covers diff ${CODE_REVIEW_DIFF_ID:0:12}" ;;
     *) desc="unreviewed: run fm-code-review.sh review, then record" ;;
   esac
@@ -1342,13 +1300,6 @@ case "$cmd" in
     rc=0
     code_review_run "$model" || rc=$?
     exit "$rc"
-    ;;
-  classify)
-    if [ "$#" -gt 0 ]; then
-      printf '%s\n' "$@" | code_review_classify_stream
-    else
-      code_review_classify_stream
-    fi
     ;;
   status)
     [ "$#" -eq 1 ] || { echo "error: usage: fm-code-review.sh status <pr-url>" >&2; exit 2; }
@@ -1414,7 +1365,7 @@ case "$cmd" in
     ;;
   -h|--help) usage ;;
   *)
-    echo "error: usage: fm-code-review.sh review|args|classify|status|publish|record (see --help)" >&2
+    echo "error: usage: fm-code-review.sh review|args|status|publish|record (see --help)" >&2
     exit 2
     ;;
 esac

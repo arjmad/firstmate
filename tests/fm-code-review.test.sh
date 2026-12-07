@@ -252,45 +252,34 @@ paths = ["check.sh", "hooks/**"]
 TOML
 }
 
-test_classify_exempts_records_receipts_data_seed_and_markdown_only() {
-  local dir path
-  dir=$(make_case classify)
-  for path in docs/records/2026/a.json docs/receipts/r.pdf data/x/y.csv seed/products.json README.md docs/guide.md; do
-    run_case "$dir" classify "$path"
-    [ "$OUT" = exempt ] || fail "classify: $path should be exempt, got '$OUT'"
-  done
-  for path in bin/tool.sh docs/recordsx/a.json src/data/x.py seed.sql README.md.sh .github/workflows/ci.yml docs/guide.html; do
-    run_case "$dir" classify "$path"
-    [ "$OUT" = code-changing ] || fail "classify: $path should be code-changing, got '$OUT'"
-  done
-  run_case "$dir" classify docs/records/a.json data/b README.md
-  [ "$OUT" = exempt ] || fail "classify: an all-exempt set should be exempt, got '$OUT'"
-  run_case "$dir" classify docs/records/a.json bin/tool.sh
-  [ "$OUT" = code-changing ] || fail "classify: one code path should make the set code-changing, got '$OUT'"
-  printf '%s\n' data/a '' seed/b | FM_TEST_DIR="$dir" "$CODE_REVIEW" classify > "$dir/out"
-  [ "$(cat "$dir/out")" = exempt ] || fail "classify: stdin paths should classify the same way"
+# Arjun's 2026-11-10 ruling ("Keep both on everything"): no path exempts a
+# pull request, so a records, receipts, data, seed, or Markdown-only one is
+# reviewed like any other.
+test_status_reviews_every_path() {
+  local dir id
+  dir=$(make_case status-paths data/x.csv docs/records/a.json docs/receipts/r.pdf seed/products.json README.md)
+  id=$(diff_id "$dir")
+  run_case "$dir" status "$URL"
+  expect_code 1 "$RC" "status-paths: a records and Markdown-only PR must need a review"
+  [ "$OUT" = "unreviewed: diff $id of $URL is not an Infinitary pull request, so it is reviewed whatever it changes, and carries no code review record for it" ] \
+    || fail "status-paths: got '$OUT'"
+  run_case "$dir" classify docs/records/a.json
+  [ "$RC" != 0 ] || fail "status-paths: the classify subcommand should be gone"
   # A link to the script, such as one on PATH, runs it from its own home.
   mkdir -p "$dir/linked/bin"
   ln -s "$CODE_REVIEW" "$dir/linked/fm-code-review.sh"
   ln -s ../fm-code-review.sh "$dir/linked/bin/fm-code-review.sh"
-  [ "$("$dir/linked/bin/fm-code-review.sh" classify bin/tool.sh 2>&1)" = code-changing ] \
-    || fail "classify: the script did not run through a chain of links"
-  pass "fm-code-review classify exempts only records, receipts, data, seed, and Markdown paths"
+  set +e
+  FM_TEST_DIR="$dir" PATH="$dir/fakebin:$PATH" TMPDIR="$dir/tmp" FM_CONFIG_OVERRIDE="$dir/config" \
+    "$dir/linked/bin/fm-code-review.sh" status "$URL" > "$dir/out" 2> "$dir/err"
+  RC=$?
+  set -e
+  expect_code 1 "$RC" "status-paths: the script did not run through a chain of links: $(cat "$dir/err")"
+  pass "fm-code-review status reviews a records, data, seed, or Markdown-only pull request too"
 }
 
-test_status_reads_exempt_unreviewed_and_reviewed() {
+test_status_reads_unreviewed_and_reviewed() {
   local dir id
-  dir=$(make_case status-exempt data/x.csv docs/records/a.json)
-  run_case "$dir" status "$URL"
-  expect_code 0 "$RC" "status-exempt: an exempt PR should exit 0"
-  case "$OUT" in exempt:*) ;; *) fail "status-exempt: got '$OUT'" ;; esac
-  assert_no_grep 'pr diff' "$dir/gh.log" "status-exempt: an exempt PR needs no diff read"
-
-  dir=$(make_case status-rename docs/new-name.md)
-  jq -c '.[0].previous_filename = "bin/old.sh"' "$dir/files.json" > "$dir/files.next" && mv "$dir/files.next" "$dir/files.json"
-  run_case "$dir" status "$URL"
-  expect_code 1 "$RC" "status-rename: a rename out of code is code-changing"
-
   dir=$(make_case status-unreviewed bin/tool.sh)
   id=$(diff_id "$dir")
   jq -nc --arg b "<!-- fm-code-review v1 diff=$id head=$HEAD_SHA -->" \
@@ -298,7 +287,7 @@ test_status_reads_exempt_unreviewed_and_reviewed() {
     > "$dir/comments.json"
   run_case "$dir" status "$URL"
   expect_code 1 "$RC" "status-unreviewed: an untrusted or inexact record must not count"
-  [ "$OUT" = "unreviewed: diff $id of $URL changes code and carries no code review record for it" ] \
+  [ "$OUT" = "unreviewed: diff $id of $URL is not an Infinitary pull request, so it is reviewed whatever it changes, and carries no code review record for it" ] \
     || fail "status-unreviewed: got '$OUT'"
 
   jq -nc --arg b "note above
@@ -326,7 +315,7 @@ Code review done." '[{author_association: "MEMBER", body: $b}]' > "$dir/comments
     '[{author_association: "OWNER", body: $b}]' > "$dir/comments.json"
   run_case "$dir" status "$URL"
   expect_code 0 "$RC" "status-crlf: a CRLF record should count"
-  pass "fm-code-review status reads exempt, unreviewed, and reviewed by trusted record and diff"
+  pass "fm-code-review status reads unreviewed and reviewed by trusted record and diff"
 }
 
 test_status_handles_github_limits() {
@@ -363,22 +352,16 @@ test_status_handles_github_limits() {
   : > "$dir/old-gh"
   run_case "$dir" status "$URL"
   expect_code 1 "$RC" "status-old-gh: an older gh must still fingerprint an ordinary diff"
-
-  # GitHub lists at most 3000 files, so the unlisted rest may be code.
-  dir=$(make_case status-file-cap)
-  seq 1 3000 | sed 's|^|docs/records/r|' | jq -R . | jq -sc 'map({filename: .})' > "$dir/files.json"
-  run_case "$dir" status "$URL"
-  expect_code 1 "$RC" "status-file-cap: a PR at the file-list cap must count as code-changing"
-  pass "fm-code-review status keys an unservable diff by head, reads a diff gh calls unsafe to print on any gh, and treats the file-list cap as code"
+  pass "fm-code-review status keys an unservable diff by head and reads a diff gh calls unsafe to print on any gh"
 }
 
 test_status_refuses_unreadable_and_non_github() {
   local dir
   dir=$(make_case status-unreadable bin/tool.sh)
-  : > "$dir/files-fail"
+  : > "$dir/table-fail"
   run_case "$dir" status "$URL"
-  expect_code 2 "$RC" "status-unreadable: an unreadable file list should exit 2"
-  assert_contains "$ERR" 'could not read the changed files' "status-unreadable: error did not say why"
+  expect_code 2 "$RC" "status-unreadable: an unreadable PR should exit 2"
+  assert_contains "$ERR" 'could not read whether' "status-unreadable: error did not say why"
   run_case "$dir" status https://gitlab.example/group/project/-/merge_requests/7
   expect_code 2 "$RC" "status-gitlab: a GitLab URL is not reviewable here"
   run_case "$dir" status
@@ -994,7 +977,8 @@ test_record_posts_once_for_the_current_diff() {
   assert_contains "$ERR" 'cannot pose as a record marker' "record-forged-note: the refusal did not say why"
   [ "$(jq length "$dir/comments.json")" -eq 0 ] || fail "record-forged-note: a refused note was posted"
 
-  dir=$(make_case record-exempt seed/a.json)
+  dir=$(make_case record-exempt bin/tool.sh)
+  printf 'false\tinf/x\n' > "$dir/head-ref"
   run_case "$dir" record "$URL"
   expect_code 0 "$RC" "record-exempt: an exempt PR needs no record"
   assert_no_grep 'pr comment' "$dir/gh.log" "record-exempt: a record was posted for an exempt PR"
@@ -1018,11 +1002,10 @@ test_status_with_a_table_reviews_every_pull_request() {
   run_case "$dir" status "$URL"
   expect_code 1 "$RC" "table-tinker: a pull request the table calls tinker still needs a review"
   id=$(diff_id "$dir")
-  [ "$OUT" = "unreviewed: diff $id of $URL is under its repository's risk-tiers.toml, where every pull request is reviewed, and carries no code review record for it" ] \
+  [ "$OUT" = "unreviewed: diff $id of $URL is not an Infinitary pull request, so it is reviewed whatever it changes, and carries no code review record for it" ] \
     || fail "table-tinker: got '$OUT' ($ERR)"
-  assert_no_grep 'pulls/12/files' "$dir/gh.log" "table-tinker: under a table the path list decides nothing"
+  assert_no_grep 'pulls/12/files' "$dir/gh.log" "table-tinker: the path list decides nothing"
 
-  # Only a repository without a table keeps the path exemption.
   dir=$(make_case table-seed seed/ads.json)
   write_table "$dir"
   make_remote "$dir" seed/ads.json
@@ -1094,7 +1077,7 @@ test_publish_posts_the_review_status_at_the_head() {
   id=$(diff_id "$dir")
   run_case "$dir" publish "$URL"
   expect_code 1 "$RC" "publish: an unreviewed pull request should exit 1"
-  [ "$OUT" = "unreviewed: diff $id of $URL changes code and carries no code review record for it" ] \
+  [ "$OUT" = "unreviewed: diff $id of $URL is not an Infinitary pull request, so it is reviewed whatever it changes, and carries no code review record for it" ] \
     || fail "publish: status line was '$OUT'"
   assert_contains "$ERR" "published: review left unposted at $HEAD_SHA" "publish: no published line"
   [ ! -s "$dir/statuses.log" ] || fail "publish: an unreviewed head with no review status should get none"
@@ -1124,10 +1107,11 @@ test_publish_posts_the_review_status_at_the_head() {
   expect_code 1 "$RC" "publish-status-unreadable: an unreviewed pull request should exit 1"
   assert_grep 'state=pending context=review' "$dir/statuses.log" "publish-status-unreadable: an unreadable status must be overwritten with pending"
 
-  dir=$(make_case publish-exempt seed/a.json)
+  # A seed/ and Markdown-only pull request is reviewed like any other.
+  dir=$(make_case publish-paths seed/a.json README.md)
   run_case "$dir" publish "$URL"
-  expect_code 0 "$RC" "publish-exempt: an exempt pull request should exit 0"
-  assert_grep 'state=success context=review description=exempt: only records' "$dir/statuses.log" "publish-exempt: no exempt success"
+  expect_code 1 "$RC" "publish-paths: a seed and Markdown-only pull request should read unreviewed"
+  [ ! -s "$dir/statuses.log" ] || fail "publish-paths: posted '$(cat "$dir/statuses.log")'"
 
   dir=$(make_case publish-inf bin/tool.sh)
   printf 'false\tinf/x\n' > "$dir/head-ref"
@@ -1145,7 +1129,7 @@ test_publish_posts_the_review_status_at_the_head() {
   [ ! -s "$dir/statuses.log" ] || fail "publish-moved: a status was posted for a moved head"
 
   dir=$(make_case publish-unreadable bin/tool.sh)
-  : > "$dir/files-fail"
+  printf 'could not find pull request diff: HTTP 401: Bad credentials\n' > "$dir/diff-fail"
   run_case "$dir" publish "$URL"
   expect_code 2 "$RC" "publish-unreadable: an unreadable state must post nothing"
   [ ! -s "$dir/statuses.log" ] || fail "publish-unreadable: a status was posted for an unreadable state"
@@ -1363,22 +1347,25 @@ test_gate_self_edit_observe_keeps_verdicts_and_notes_would_block() {
   jq -r '.[-1].body' "$dir/comments.json" | grep -qx '<!-- fm-code-review-gate -->' \
     || fail "gate-observe: a statement at a reviewed diff posed as a new review: $(jq -r '.[-1].body' "$dir/comments.json")"
 
-  # A REVIEW.md-only pull request stays exempt, but is noted.
-  dir=$(make_case gate-observe-exempt REVIEW.md)
+  # A REVIEW.md-only pull request is reviewed like any other, and is noted.
+  dir=$(make_case gate-observe-prose REVIEW.md)
   run_case "$dir" status "$URL"
-  expect_code 0 "$RC" "gate-observe-exempt: observe mode must keep the exempt verdict"
+  expect_code 1 "$RC" "gate-observe-prose: a REVIEW.md-only PR must need a review"
   case "$OUT" in
-    "exempt: "*$'\n'"gate-observe: $URL edits its own gate files (REVIEW.md) "*) ;;
-    *) fail "gate-observe-exempt: got '$OUT'" ;;
+    "unreviewed: "*$'\n'"gate-observe: $URL edits its own gate files (REVIEW.md) "*) ;;
+    *) fail "gate-observe-prose: got '$OUT'" ;;
   esac
-  # Nor does a statement post there: a record at an exempt diff would pose as
-  # a full review that later carries measure from.
+
+  # No statement posts on an exempt Infinitary diff: a record there would
+  # pose as a full review that later carries measure from.
+  dir=$(make_case gate-observe-exempt REVIEW.md)
+  printf 'false\tinf/x\n' > "$dir/head-ref"
   run_case "$dir" record "$URL" --gate 'Nothing loosened: the rules only gain an item'
   expect_code 0 "$RC" "gate-observe-exempt: record --gate stays a no-op on an exempt diff"
   assert_contains "$ERR" 'needs no gate statement at this diff' "gate-observe-exempt: record did not say the statement was not posted"
   [ "$(jq length "$dir/comments.json")" = 0 ] || fail "gate-observe-exempt: record --gate posted on an exempt diff"
   case "$OUT" in
-    "exempt: "*$'\n'"gate-observe: "*) ;;
+    "exempt: "*) ;;
     *) fail "gate-observe-exempt: after record --gate got '$OUT'" ;;
   esac
 
@@ -1435,13 +1422,13 @@ test_gate_self_edit_observe_keeps_verdicts_and_notes_would_block() {
 # shellcheck disable=SC2016  # the check.sh lines are fixture text, not expansion
 test_gate_self_edit_enforce_holds_until_the_record_states_the_change() {
   local dir id path
-  dir=$(make_case gate-enforce-exempt REVIEW.md)
+  dir=$(make_case gate-enforce-prose REVIEW.md)
   gate_mode "$dir" enforce
   id=$(diff_id "$dir")
   run_case "$dir" status "$URL"
-  expect_code 1 "$RC" "gate-enforce-exempt: a REVIEW.md-only PR must not be exempt in enforce mode"
-  [ "$OUT" = "unreviewed: diff $id of $URL would be exempt by its paths and carries no code review record for it; it also edits its own gate files (REVIEW.md), so after its /code-review the record needs --gate <statement>" ] \
-    || fail "gate-enforce-exempt: got '$OUT'"
+  expect_code 1 "$RC" "gate-enforce-prose: a REVIEW.md-only PR must need a review in enforce mode"
+  [ "$OUT" = "unreviewed: diff $id of $URL is not an Infinitary pull request, so it is reviewed whatever it changes, and carries no code review record for it; it also edits its own gate files (REVIEW.md), so after its /code-review the record needs --gate <statement>" ] \
+    || fail "gate-enforce-prose: got '$OUT'"
 
   # A plain record cannot pass the gate, nor can a carry, nor a statement
   # that names neither direction.
@@ -1515,7 +1502,7 @@ test_gate_self_edit_enforce_holds_until_the_record_states_the_change() {
   dir=$(make_case gate-off REVIEW.md)
   gate_mode "$dir" off
   run_case "$dir" status "$URL"
-  expect_code 0 "$RC" "gate-off: off mode keeps the exempt verdict"
+  expect_code 1 "$RC" "gate-off: off mode keeps the unreviewed verdict"
   [ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 1 ] || fail "gate-off: off mode printed a note: $OUT"
   assert_no_grep 'contents/check.sh' "$dir/gh.log" "gate-off: off mode read the gate"
   dir=$(make_case gate-typo REVIEW.md)
@@ -1658,12 +1645,12 @@ test_review_md_includes_follow_the_service_rules() {
   pass "fm-code-review includes REVIEW.md's @ files one level deep within the service's file and byte limits"
 }
 
-test_classify_exempts_records_receipts_data_seed_and_markdown_only
+test_status_reviews_every_path
 test_status_with_a_table_reviews_every_pull_request
 test_status_with_a_table_fails_closed
 test_status_exempts_only_a_same_repository_inf_branch
 test_publish_posts_the_review_status_at_the_head
-test_status_reads_exempt_unreviewed_and_reviewed
+test_status_reads_unreviewed_and_reviewed
 test_status_handles_github_limits
 test_status_refuses_unreadable_and_non_github
 test_args_carry_the_merge_gate_focus
