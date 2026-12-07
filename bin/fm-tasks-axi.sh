@@ -326,6 +326,7 @@ esac
 # sees the command itself.
 if [ "${1:-}" = task ] && [ "$#" -gt 1 ]; then
   shift
+  [ "${1:-}" != task ] || fail "name the command once: task <command> or <command>, not task task"
 fi
 
 CALLER_DIR=$(pwd)
@@ -1841,6 +1842,12 @@ case "${1:-}" in
   hold|unhold|start)
     guard_shared_write "$1"
     guard_superseded_quote
+    # A captain hold with no --until stands on the row's due date; read it
+    # again under the lock, so a due date cleared meanwhile is seen.
+    if [ "$1" = hold ] && [ "$(arg_value --kind)" = captain ] && ! arg_value --until >/dev/null \
+      && [ -n "${SHOWN_BODY:-}" ] && [ -z "$(fm_backlog_row_field_of_body due "$SHOWN_BODY")" ]; then
+      fail "a live captain call goes through bin/fm-captain-hold.sh hold, which needs no date; or pass --until YYYY-MM-DD for when it comes back"
+    fi
     status=0
     axi_write ${ARGS[@]+"${ARGS[@]}"} || status=$?
     task_unlock
@@ -1853,7 +1860,9 @@ case "${1:-}" in
     # cannot fail a close that already landed and strand its hold; the next
     # close prunes.
     if [ -n "$CLAIM_CLOSE" ]; then
-      case " ${ARGS[*]} " in *" --no-prune "*) ;; *) ARGS+=(--no-prune) ;; esac
+      no_prune=0
+      for arg in "${ARGS[@]}"; do [ "$arg" != --no-prune ] || no_prune=1; done
+      [ "$no_prune" = 1 ] || ARGS+=(--no-prune)
     fi
     # Captured, so a refusal of a row retention already archived reads as done.
     status=0
