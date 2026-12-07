@@ -15,6 +15,7 @@ TMP_ROOT=$(fm_test_tmproot fm-capture-land-tests)
 URL=https://github.com/arjmad/nova/pull/266
 HEAD_SHA=1111111111111111111111111111111111111111
 OTHER_SHA=2222222222222222222222222222222222222222
+DIFF_ID=3333333333333333333333333333333333333333
 ID=capture-nova-266
 
 # new_case: a code root with stubbed merge and sync, a home whose nova project
@@ -28,15 +29,42 @@ new_case() {
   cat > "$c/code/bin/fm-pr-merge.sh" <<STUB
 #!/usr/bin/env bash
 echo "\$*" >> '$c/merge.log'
+echo merge >> '$c/order.log'
 cp "\$FM_HOME/state/\$1.meta" '$c/meta-at-merge' 2>/dev/null || true
 exit "\$(cat '$c/merge-rc' 2>/dev/null || echo 0)"
+STUB
+  # The code review stub: review-state is unreviewed (the default), reviewed,
+  # or unreadable; review prints review-out (default: no findings) and exits
+  # review-rc, and when review-moves-head exists it rewrites the PR's head;
+  # record marks the PR reviewed at record-diff (default: the reviewed diff).
+  cat > "$c/code/bin/fm-code-review.sh" <<STUB
+#!/usr/bin/env bash
+echo "\$*" >> '$c/review.log'
+echo "\$1" >> '$c/order.log'
+state=\$(cat '$c/review-state' 2>/dev/null || echo unreviewed)
+case "\$1" in
+  status)
+    case \$state in
+      reviewed) echo "reviewed: diff $DIFF_ID of \$2 carries a code review record"; exit 0 ;;
+      unreadable) echo "error: could not read \$2" >&2; exit 2 ;;
+      *) echo "unreviewed: diff $DIFF_ID of \$2 is not an Infinitary pull request, so it is reviewed whatever it changes, and carries no code review record for it"; exit 1 ;;
+    esac ;;
+  review)
+    cat '$c/review-out' 2>/dev/null || echo "posted: 0 inline, 0 file and 0 general comments for 0 findings on \$2"
+    [ ! -e '$c/review-moves-head' ] || printf '%s\t%s\t%s\tmain\t%s\t%s\n' OPEN false nova/skill-capture $OTHER_SHA false > '$c/pr.tsv'
+    exit "\$(cat '$c/review-rc' 2>/dev/null || echo 0)" ;;
+  record)
+    echo reviewed > '$c/review-state'
+    echo "reviewed: diff \$(cat '$c/record-diff' 2>/dev/null || echo $DIFF_ID) of \$2 carries a code review record"
+    echo "published: review success at $HEAD_SHA" >&2 ;;
+esac
 STUB
   cat > "$c/code/bin/fm-fleet-sync.sh" <<STUB
 #!/usr/bin/env bash
 echo "\$*" >> '$c/sync.log'
 [ "\${1:-}" != --settle-capture ] || cat '$c/sync-out' 2>/dev/null || true
 STUB
-  chmod +x "$c/code/bin/fm-pr-merge.sh" "$c/code/bin/fm-fleet-sync.sh"
+  chmod +x "$c/code/bin/fm-pr-merge.sh" "$c/code/bin/fm-fleet-sync.sh" "$c/code/bin/fm-code-review.sh"
   cat > "$c/fakebin/gh" <<STUB
 #!/usr/bin/env bash
 echo "\$*" >> '$c/gh.log'
@@ -105,6 +133,81 @@ test_lands_an_open_capture_pr_end_to_end() {
   assert_equals "## Done" "$(backlog_section_of "$c" "$ID")" "the backlog item is Done"
   assert_contains "$OUT" "landed: $URL" "the outcome is reported"
   pass "an open capture PR is recorded, merged, settled, synced, and closed"
+}
+
+test_unreviewed_capture_is_reviewed_and_recorded_before_merge() {
+  local c
+  c=$(new_case)
+  echo claude-test-model > "$c/home/config/code-review-model"
+  land "$c" "$URL" --head "$HEAD_SHA"
+  assert_equals 0 "$RC" "an unreviewed capture PR with a clean review lands: $OUT"
+  assert_equals "status review record merge" "$(tr '\n' ' ' < "$c/order.log" | sed 's/ $//')" \
+    "the review runs and is recorded before the merge"
+  assert_equals "review $URL --model claude-test-model" "$(sed -n 2p "$c/review.log")" \
+    "the review runs on the home's pinned review model"
+  assert_contains "$(sed -n 3p "$c/review.log")" "record $URL --note " "the record names the unattended review"
+  assert_contains "$OUT" "landed: $URL" "the outcome is reported"
+  pass "an unreviewed capture PR gets its code review and record, then merges"
+}
+
+test_reviewed_capture_merges_without_a_new_review() {
+  local c
+  c=$(new_case)
+  echo reviewed > "$c/review-state"
+  land "$c" "$URL"
+  assert_equals 0 "$RC" "a reviewed capture PR lands: $OUT"
+  assert_equals "status merge" "$(tr '\n' ' ' < "$c/order.log" | sed 's/ $//')" "no second review or record runs"
+  pass "a capture PR that already carries its record merges without a new review"
+}
+
+test_review_that_does_not_pass_keeps_the_record_and_merges_nothing() {
+  local c
+  # Findings: posted for the owner, never recorded over.
+  c=$(new_case)
+  echo "posted: 2 inline, 0 file and 0 general comments for 2 findings on $URL" > "$c/review-out"
+  land "$c" "$URL"
+  assert_equals 1 "$RC" "a review with findings does not land"
+  assert_contains "$(printf '%s\n' "$OUT" | tail -n 1)" "the code review posted 2 finding(s) on $URL" \
+    "the last line, which autoland's wake carries, names the findings"
+  assert_equals "status review" "$(tr '\n' ' ' < "$c/order.log" | sed 's/ $//')" "nothing is recorded or merged"
+  assert_present "$c/home/state/$ID.meta" "the record stays for the re-run"
+  assert_equals "## In flight" "$(backlog_section_of "$c" "$ID")" "the backlog item stays in flight"
+  # A failed review run.
+  c=$(new_case)
+  echo 1 > "$c/review-rc"
+  echo "error: the headless /code-review exited 1" > "$c/review-out"
+  land "$c" "$URL"
+  assert_equals 1 "$RC" "a failed review does not land"
+  assert_contains "$(printf '%s\n' "$OUT" | tail -n 1)" "the code review of $URL did not finish" "the failure is the last line"
+  assert_absent "$c/merge.log" "nothing was merged"
+  # A review that printed no posted: line.
+  c=$(new_case)
+  echo "something else" > "$c/review-out"
+  land "$c" "$URL"
+  assert_equals 1 "$RC" "a review whose finding count cannot be read does not land"
+  assert_absent "$c/merge.log" "nothing was merged"
+  # A head that moved during the review.
+  c=$(new_case)
+  : > "$c/review-moves-head"
+  land "$c" "$URL" --head "$HEAD_SHA"
+  assert_equals 1 "$RC" "a head that moved during the review does not land"
+  assert_contains "$(printf '%s\n' "$OUT" | tail -n 1)" "moved from $HEAD_SHA to $OTHER_SHA during its code review" \
+    "the moved head is the last line"
+  assert_equals "status review" "$(tr '\n' ' ' < "$c/order.log" | sed 's/ $//')" "a moved head is never recorded"
+  # A record that covers a diff the review did not see.
+  c=$(new_case)
+  echo 4444444444444444444444444444444444444444 > "$c/record-diff"
+  land "$c" "$URL"
+  assert_equals 1 "$RC" "a record for another diff does not land"
+  assert_contains "$OUT" "not diff $DIFF_ID the review saw" "the refusal names both diffs"
+  assert_absent "$c/merge.log" "nothing was merged"
+  # An unreadable review state.
+  c=$(new_case)
+  echo unreadable > "$c/review-state"
+  land "$c" "$URL"
+  assert_equals 1 "$RC" "an unreadable review state does not land"
+  assert_equals "status" "$(tr '\n' ' ' < "$c/order.log" | sed 's/ $//')" "no review runs on an unreadable state"
+  pass "a review with findings, a failed or unreadable review, or a moved head records nothing and merges nothing"
 }
 
 test_capture_start_off_entry_still_lands() {
@@ -368,6 +471,9 @@ SCRIPT
 }
 
 test_lands_an_open_capture_pr_end_to_end
+test_unreviewed_capture_is_reviewed_and_recorded_before_merge
+test_reviewed_capture_merges_without_a_new_review
+test_review_that_does_not_pass_keeps_the_record_and_merges_nothing
 test_settle_never_reverts_a_landed_edit_the_fast_forward_cannot_bring_back
 test_merge_time_record_reads_the_head_without_a_worktree
 test_capture_start_off_entry_still_lands
