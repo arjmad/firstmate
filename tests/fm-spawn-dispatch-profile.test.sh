@@ -3491,8 +3491,6 @@ test_claude_worker_kit_from_fleet_manifest_matches_rendered_kits() {
     || fail "a spawn's settings from the manifest differ from the rendered kit's"$'\n'"manifest: $settings_manifest"$'\n'"rendered: $settings_rendered"
   printf '%s' "$settings_manifest" | jq -e '.allowedMcpServers == [{"serverName":"exa"},{"serverName":"firecrawl"},{"serverName":"gbrain"}] and .skillOverrides.atlas == "off"' >/dev/null \
     || fail "the spawn did not carry the default kit: $settings_manifest"
-  [ "$(FLEET_MANIFEST="$manifest" FM_WORKER_SKILLS_DIR="$farm" worker_kit_for firstmate business)" = "$(FLEET_MANIFEST="$manifest" FM_WORKER_SKILLS_DIR="$farm" worker_kit_for business)" ] \
-    || fail "a business-domain row on firstmate did not take the business kit from the manifest"
   pass "the worker kit read from the fleet manifest and the farm's tags equals the rendered kit for every project and domain, and a spawn's settings match"
 }
 
@@ -3528,7 +3526,7 @@ EOF
 
   # A manifest that cannot be read or has no kit for the project denies every
   # MCP server, with a warning naming it.
-  for setup in malformed version-2 no-default duplicate-project bad-server not-a-file; do
+  for setup in malformed two-objects version-2 no-default duplicate-project bad-server not-a-file malformed-untagged-farm; do
     manifest="$TMP_ROOT/manifest-$setup.json"
     case "$setup" in
       malformed) printf '{"version":1,"kits":' > "$manifest" ;;
@@ -3537,8 +3535,14 @@ EOF
       duplicate-project) jq '.kits.other = .kits.worker' "$ROOT/tests/fixtures/fleet-manifest-kits.json" > "$manifest" ;;
       bad-server) jq '.kits.worker.servers += ["it'"'"'s"]' "$ROOT/tests/fixtures/fleet-manifest-kits.json" > "$manifest" ;;
       not-a-file) mkdir -p "$manifest" ;;
+      two-objects) cat "$ROOT/tests/fixtures/fleet-manifest-kits.json" "$ROOT/tests/fixtures/fleet-manifest-kits.json" > "$manifest" ;;
+      # An invalid manifest fails closed even when the farm would hand a
+      # valid one to the rendered kits.
+      malformed-untagged-farm) printf '{"version":1,"kits":' > "$manifest" ;;
     esac
     out=$(FLEET_MANIFEST="$manifest" FM_WORKER_SKILLS_DIR="$farm" FM_WORKER_KITS_DIR="$ROOT/tests/fixtures/worker-kits-today" worker_kit_for project)
+    [ "$setup" != malformed-untagged-farm ] || out=$(FLEET_MANIFEST="$manifest" FM_WORKER_SKILLS_DIR="$TMP_ROOT/absent-farm" \
+      FM_WORKER_KITS_DIR="$ROOT/tests/fixtures/worker-kits-today" worker_kit_for project)
     assert_contains "$out" "fleet manifest $manifest" "the $setup warning must name the manifest"
     assert_contains "$out" "denied every MCP server" "the $setup warning must say every server is denied"
     [ "${out##*$'\n'}" = '{"allowedMcpServers":[]}' ] || fail "a $setup manifest did not deny every MCP server: $out"

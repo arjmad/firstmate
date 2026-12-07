@@ -273,16 +273,16 @@ fm_worker_kit_farm_tags() {
 # rendered file; its servers, in manifest order, as allowedMcpServers; and each farm
 # skill whose tag is not in its skills, an untagged one included, as "off" in
 # skillOverrides sorted by name, the key left out when none is. Non-zero when the
-# manifest is not version 1 with a kits object whose kits with a project each
+# manifest is not one JSON object of version 1 with a kits object whose kits with a project each
 # have a distinct project name and lists of server and skill names, or when no
 # kit matches and none is "default".
 fm_worker_kit_from_manifest() {
   local manifest=$1 project=$2 tags=$3 domain=${4:-}
   [[ "$project" =~ ^[A-Za-z0-9_-]+$ ]] || project=default
   [[ "$domain" =~ ^[A-Za-z0-9_-]+$ ]] || domain=''
-  jq -ce --arg project "$project" --arg domain "$domain" --argjson tags "$tags" '
+  jq -cse --arg project "$project" --arg domain "$domain" --argjson tags "$tags" '
     def name: type == "string" and test("\\A[A-Za-z0-9_-]+\\z");
-    if type == "object" and .version == 1 and (.kits | type == "object") then . else error("malformed") end
+    if length == 1 and (.[0] | type == "object" and .version == 1 and (.kits | type == "object")) then .[0] else error("malformed") end
     | [.kits[] | select(type == "object" and has("project"))] as $kits
     | if all($kits[]; (.project | name)
           and (.servers | type == "array" and all(.[]; name))
@@ -324,13 +324,15 @@ fm_worker_kit_check() {
   local farm=${FM_WORKER_SKILLS_DIR:-$HOME/.claude/skills}
   [ "$raw" = 1 ] || [ "$harness" = claude ] || return 0
   if [ -e "$manifest" ] || [ -L "$manifest" ]; then
-    if ! tags=$(fm_worker_kit_farm_tags "$farm" 2>/dev/null); then
-      tags=
-      file=$manifest
-    elif printf '%s' "$tags" | jq -e 'any(.[]; . != null)' >/dev/null; then
-      file=$manifest
-    else
+    # The manifest is checked before the farm, so only a valid one can hand
+    # an untagged farm to the rendered kits; an invalid one fails closed below.
+    file=$manifest tags=
+    if [ -f "$manifest" ] && [ -r "$manifest" ] \
+      && fm_worker_kit_from_manifest "$manifest" "$project" '{}' "$domain" >/dev/null \
+      && tags=$(fm_worker_kit_farm_tags "$farm" 2>/dev/null) \
+      && ! printf '%s' "$tags" | jq -e 'any(.[]; . != null)' >/dev/null; then
       echo "warning: no skill in $farm names a kit (metadata.fleet-kit), so this Claude worker's kit comes from the rendered worker kits instead of $manifest; deploy the tagged skills store or set FM_WORKER_SKILLS_DIR" >&2
+      file='' tags=
     fi
   fi
   [ -n "$file" ] || file=$(fm_worker_kit_file "$project" "$domain")
