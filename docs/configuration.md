@@ -567,7 +567,7 @@ The captain-ask freshness gate is opt-in and off by default: a home with no `con
 Create the empty, home-local, gitignored `config/fm-ask-freshness` file to enable the gate for that home.
 The file's presence turns the gate on; its content is not interpreted.
 `FM_CONFIG_OVERRIDE` overrides where the file is read, as for every other `config/` choice.
-While the gate is on, the AGENTS.md section 7 line applies and the script checks a triage report before a row from it becomes a captain ask.
+While the gate is on, the intake rule in [the task lifecycle](task-lifecycle.md#intake-and-authority) applies and the script checks a triage report before a row from it becomes a captain ask.
 The script's own header and `--help` own its CLI, exit codes, and the checked table format.
 
 ## Backlog backend (.tasks.toml / config/backlog-backend)
@@ -4253,6 +4253,7 @@ The optional local, gitignored `config/progress-sweep` presence flag opts this h
 It is off by default: with the file absent, `bin/fm-watch.sh` never runs the sweep and its heartbeat behaves exactly as before.
 With it present, each heartbeat runs `bin/fm-progress-sweep.sh`, the single owner of which backlog items are orphaned: every In-flight item, and every Queued item `tasks-axi ready` lists, must carry exactly one typed reason it is not progressing (such as a blocker, a hold, a declared wait, a live working or paused worker, the grace window, or full capacity; the script header owns the full list), and an item with none is an orphan.
 The heartbeat queues each orphan once as `check: progress-orphan <id> <reason>` and re-queues it after firstmate acknowledged it without giving the item a reason; an orphan is never absorbed and resets the heartbeat backoff.
+Firstmate answers that wake by giving the item one typed reason: dispatching, steering, relaunching, landing within authority, or recording a hold or blocker; a teardown or merge refusal becomes a captain hold, never a `--force`.
 A sweep that cannot read its structured sources, or that exceeds `FM_PROGRESS_SWEEP_TIMEOUT_SECS` (default 20), is itself queued once as `check: progress-sweep failed`.
 The sweep is a read-only pure read of structured state (backlog rows, task records, status-log folds, crew state, and the capacity declarations) and never parses prose.
 Rows owned by secondmate homes and remote task records are out of scope.
