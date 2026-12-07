@@ -6,4 +6,4 @@ The helm's own launch settings in `config/primary-harness` are a separate settin
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| A relaunch drops a stale `compact_window=` from a record written before the retirement | `bin/fm-spawn.sh` (`preserve_relaunch_meta` dropped keys and its comment) | same file | carried | 01ad11c8 |
+| A relaunch drops a stale `compact_window=` from a record written before the retirement | `bin/fm-spawn.sh` (`preserve_relaunch_meta` dropped keys and its comment) | same file | carried | ac3e1a56 |
