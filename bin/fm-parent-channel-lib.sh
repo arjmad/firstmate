@@ -27,6 +27,8 @@
 #                                    with this resolver choosing its destination
 #   - bin/fm-noticed.sh              an idea or noticed captain call, handed to
 #                                    the main home instead of a local row
+#   - bin/fm-inbox.sh                the close of a row the parent handed in
+#                                    (close-reply and the close-handed-off poll)
 # The mate's own appends are reserved for judgement (bin/fm-brief.sh charter).
 # docs/secondmate-parent-channel.md records the design and its coverage.
 #

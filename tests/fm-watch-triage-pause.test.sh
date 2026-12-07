@@ -1892,15 +1892,15 @@ test_unusable_self_update_source_wakes_once_per_reason() {
 }
 
 # A handoff row moved to a secondmate is answered by the watcher's own poll once
-# the mate's merged line reaches this home's copy of its parent channel.
-test_secondmate_merged_line_answers_a_moved_handoff() {
+# the report of the mate's close reaches this home's copy of its parent channel.
+test_secondmate_close_report_answers_a_moved_handoff() {
   local dir state out pid i reply
   dir=$(make_case handed-off-reply); dir=$(cd "$dir" && pwd -P); state="$dir/state"; out="$dir/watch.out"
   FM_HOME="$dir" FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-inbox.sh" note --acknowledged \
     --request-id handoff:hf-1 "[claude] handoff hf-1: fix it" >/dev/null || fail "could not save the handoff note"
   mkdir -p "$state/inbox/.handed-off"
   printf 'sm-1\n' > "$state/inbox/.handed-off/hf-1"
-  printf '%s\n' "done [key=merged-hf-1] [at=1794600200]: merged hf-1 https://github.com/o/r/pull/7" > "$state/sm-1.status"
+  printf '%s\n' "done [key=hf-1] [at=1794600200]: handoff hf-1 done pr=https://github.com/o/r/pull/7" > "$state/sm-1.status"
   inbox_rewake_watch "$dir" "$out"
   pid=$!
   i=0
@@ -1911,8 +1911,35 @@ test_secondmate_merged_line_answers_a_moved_handoff() {
   reap "$pid"
   [ ! -e "$state/inbox/.handed-off/hf-1" ] || fail "the watcher poll never answered the moved handoff: $(cat "$out")"
   reply=$(cat "$state/inbox/.replies"/[0-9]* 2>/dev/null || true)
-  case "$reply" in *"PR: https://github.com/o/r/pull/7"*) ;; *) fail "the reply does not carry the merged PR: $reply" ;; esac
-  pass "the watcher poll answers a moved handoff from the secondmate's merged line"
+  case "$reply" in *"PR: https://github.com/o/r/pull/7"*) ;; *) fail "the reply does not carry the PR: $reply" ;; esac
+  pass "the watcher poll answers a moved handoff from the secondmate's close report"
+}
+
+# In the secondmate home, the watcher's own poll reports a handed-in row that
+# closed without its close step (a bare tasks-axi close) on the parent channel.
+test_secondmate_poll_reports_a_handed_in_row_closed_without_its_step() {
+  local dir state out pid i channel
+  dir=$(make_case handed-in-poll); dir=$(cd "$dir" && pwd -P); state="$dir/state"; out="$dir/watch.out"
+  mkdir -p "$dir/parent/state" "$dir/data" "$state/inbox/.handed-in"
+  channel="$dir/parent/state/sm-1.status"
+  printf 'sm-1\n' > "$dir/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$dir/parent" > "$dir/.fm-secondmate-parent"
+  fm_test_tasks_toml "$dir/.tasks.toml"
+  printf '## In flight\n\n## Queued\n\n## Done\n- [x] hf-2 - fix it (done 2026-12-07)\n  links: pr:https://github.com/o/r/pull/8\n' \
+    > "$dir/data/backlog.md"
+  printf 'hf-2\n' > "$state/inbox/.handed-in/hf-2"
+  inbox_rewake_watch "$dir" "$out"
+  pid=$!
+  i=0
+  while [ "$i" -lt 100 ] && [ -e "$state/inbox/.handed-in/hf-2" ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  reap "$pid"
+  [ ! -e "$state/inbox/.handed-in/hf-2" ] || fail "the watcher poll never reported the handed-in row: $(cat "$out")"
+  grep -Eq '^done \[key=hf-2\] \[at=[0-9]+\]: handoff hf-2 done' "$channel" \
+    || fail "the watcher poll's report is not on the parent channel: $(cat "$channel" 2>/dev/null)"
+  pass "the watcher poll reports a handed-in row closed without its close step"
 }
 
 # Lines a detached overdue scan left behind are claimed once as one wake.
@@ -2762,7 +2789,8 @@ fm_test_run \
   test_acknowledged_inbox_note_never_rewakes_the_watcher \
   test_landed_firstmate_head_wakes_once_for_self_update \
   test_unusable_self_update_source_wakes_once_per_reason \
-  test_secondmate_merged_line_answers_a_moved_handoff \
+  test_secondmate_close_report_answers_a_moved_handoff \
+  test_secondmate_poll_reports_a_handed_in_row_closed_without_its_step \
   test_overdue_scan_lines_surface_as_one_check_wake \
   test_leftover_sitting_state_wakes_once_to_surface_held_calls \
   test_leftover_sitting_tick_stamp_clears_silently \

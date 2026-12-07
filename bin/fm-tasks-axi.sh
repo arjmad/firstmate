@@ -98,10 +98,18 @@
 # --pr/--report/--note, or removed with the reason `rm` takes as
 # `--reason <text>`, which the wrapper consumes. A row no handoff filed is
 # untouched, and the reply never changes the close's exit status or stdout.
+# The same close-reply also reports the close of a row the parent home handed
+# to this secondmate home on the parent channel (its `handed-in` section owns
+# that). `rm <id> --superseded-by <new-id>`, which the wrapper consumes and
+# which refuses a <new-id> not in this backlog, says the work goes on as
+# <new-id>, such as an idea refiled as a ship row, so <new-id>'s close answers
+# for it.
 # A caller whose close is not the work being done sets FM_HANDOFF_CLOSE_REPLY:
 # `removed` answers as removed with the --note as the reason (the weekly prune
-# drops rows through `done`), and `skip` writes nothing, leaving the reply to a
-# person (bin/fm-inbox.sh unread resurfaces it). A help read writes nothing.
+# drops rows through `done`), and `skip` writes no reply, leaving it to a
+# person (bin/fm-inbox.sh unread resurfaces it), though a handed-in row's
+# close is still reported, marked reply=skip so the parent home leaves its
+# reply to a person too. A help read writes nothing.
 # Reply before closing when you have a fuller answer: a note keeps one reply.
 # A row carrying an `Asked:` line is read just before the close, and after the
 # close lands bin/fm-asks.sh settle runs with that value, the row's title and
@@ -276,6 +284,8 @@ ARGS=()
 CITE_OLDER_QUOTE=0
 REASON=
 reason_value_next=0
+SUPERSEDED_BY=
+superseded_value_next=0
 OWNER=
 DUE=
 DUE_GIVEN=0
@@ -300,6 +310,11 @@ for arg in "$@"; do
   if [ "$reason_value_next" = 1 ]; then
     REASON=$arg
     reason_value_next=0
+    continue
+  fi
+  if [ "$superseded_value_next" = 1 ]; then
+    SUPERSEDED_BY=$arg
+    superseded_value_next=0
     continue
   fi
   case "$row_value_next" in
@@ -358,6 +373,18 @@ for arg in "$@"; do
         *) ARGS+=("$arg") ;;
       esac
       ;;
+    --superseded-by|--superseded-by=*)
+      case "${1:-}" in
+        rm|delete)
+          if [ "$arg" = --superseded-by ]; then
+            superseded_value_next=1
+          else
+            SUPERSEDED_BY=${arg#--superseded-by=}
+          fi
+          ;;
+        *) ARGS+=("$arg") ;;
+      esac
+      ;;
     --cite-older-quote)
       if [ "${1:-}" = hold ]; then
         CITE_OLDER_QUOTE=1
@@ -380,6 +407,7 @@ done
 
 [ "$owner_value_next" = 0 ] || fail "--owner needs a value: arjun or fleet"
 [ "$reason_value_next" = 0 ] || fail "--reason needs a value"
+[ "$superseded_value_next" = 0 ] || fail "--superseded-by needs the id of the row that carries the work on"
 if [ -n "$OWNER" ] && ! fm_backlog_owner_valid "$OWNER"; then
   fail "--owner must be arjun or fleet, not $OWNER"
 fi
@@ -1316,10 +1344,11 @@ archived_close() {  # <tasks-axi output>
   printf 'ok: %s already done (archived)\n' "$CLOSE_ID"
 }
 
+# FM_HANDOFF_CLOSE_REPLY reaches close-reply through the environment, which
+# owns what skip still writes.
 close_reply() {  # <verb>
   local verb=$1 id how="done" note
   local -a flags=()
-  [ "${FM_HANDOFF_CLOSE_REPLY:-}" != skip ] || return 0
   close_args || return 0
   id=$CLOSE_ID
   note=$CLOSE_NOTE
@@ -1327,9 +1356,10 @@ close_reply() {  # <verb>
   [ -n "$id" ] || return 0
   case "$verb" in rm|delete) how=removed; flags=(--reason "$REASON") ;; esac
   [ "${FM_HANDOFF_CLOSE_REPLY:-}" != removed ] || { how=removed; flags=(--reason "${REASON:-$note}"); }
+  [ -z "$SUPERSEDED_BY" ] || flags+=(--superseded-by "$SUPERSEDED_BY")
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
     "$SCRIPT_DIR/fm-inbox.sh" close-reply "$id" "$how" ${flags[@]+"${flags[@]}"} >&2 \
-    || printf 'fm-tasks-axi: %s %s landed, but its handoff reply was not written; answer it with bin/fm-inbox.sh reply\n' "$verb" "$id" >&2
+    || printf 'fm-tasks-axi: %s %s landed, but its handoff reply or its report to the parent home was not written; the watcher poll retries the report, and bin/fm-inbox.sh reply answers a note\n' "$verb" "$id" >&2
   return 0
 }
 
@@ -1434,10 +1464,20 @@ case "${1:-}" in
     exit "$status"
     ;;
   rm|delete)
+    if [ -n "$SUPERSEDED_BY" ]; then
+      close_args && [ -n "$CLOSE_ID" ] || fail "rm --superseded-by needs the id of the row it removes"
+      [ "$SUPERSEDED_BY" != "$CLOSE_ID" ] || fail "a row cannot supersede itself: $CLOSE_ID"
+      tasks-axi show "$SUPERSEDED_BY" >/dev/null 2>&1 \
+        || fail "--superseded-by names $SUPERSEDED_BY, which is not a row in this backlog; add the row that carries the work on first"
+    fi
     read_close_asked
+    handed_in=''
+    [ -n "$SUPERSEDED_BY" ] || ! close_args || [ ! -f "$STATE/inbox/.handed-in/${CLOSE_ID:-.}" ] || handed_in=$CLOSE_ID
     status=0
     tasks-axi ${ARGS[@]+"${ARGS[@]}"} || status=$?
     [ "$status" -eq 0 ] && close_reply "$1" && settle_close_ask "$1"
+    # A refile written as a plain removal reads as failed in the parent home.
+    [ "$status" -ne 0 ] || [ -z "$handed_in" ] || printf 'fm-tasks-axi: %s came from the parent home, which now shows it removed undone; when a row carries its work on, remove it with --superseded-by <new-id> instead\n' "$handed_in" >&2
     exit "$status"
     ;;
 esac

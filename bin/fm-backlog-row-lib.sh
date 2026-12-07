@@ -65,10 +65,7 @@
 # bin/fm-teardown.sh reads it when it closes the ship's row and prints one
 # `covers:` line per named row still open; the one row it closes itself is a
 # released captain call the ship carried out (bin/fm-captain-hold.sh carried
-# owns which qualify). In a
-# secondmate home bin/fm-merge-outcome-lib.sh also reads it
-# (fm_backlog_row_covers), so the ship's merged line names the rows it carried
-# and the main home can close the forwarding rows it left for them.
+# owns which qualify).
 #
 # A forwarding row is the row bin/fm-backlog-handoff.sh leaves in the source
 # home when it hands a row to a secondmate, under the same id (fork patch,
@@ -79,18 +76,16 @@
 #
 # The script header owns what else the row carries and when it is written;
 # bin/fm-inbox.sh close-handed-off closes it. fm_backlog_forwarding_row is the
-# one reader of that line. A forwarding row whose secondmate reported the work
-# failed also carries the mate's note on one field line, since its header reads
-# done like any close:
+# one reader of that line. A forwarding row whose secondmate removed the work
+# undone also carries the mate's reason on one field line, since its header
+# reads done like any close:
 #
-#   Handoff failed: <the mate's note>
+#   Handoff failed: <the mate's reason>
 #
-# That line is the row's failed verdict: this home reads it, and it is the
-# field a requester that follows the row reads for a failure (Jade's
-# my_handoffs, through the row's `jade-request:` line, once its reader takes
-# this line over the header word); a recovered child's later merge removes it.
-# fm_backlog_forwarding_failure reads it, and bin/fm-tasks-axi.sh
-# `handoff-failed` writes and clears it.
+# That line is the row's failed verdict: it is the field a requester that
+# follows the row reads for a failure (Jade's my_handoffs, through the row's
+# `jade-request:` line, once its reader takes this line over the header word).
+# bin/fm-tasks-axi.sh `handoff-failed` reads, writes and clears it.
 #
 # This file defines functions only.
 
@@ -258,30 +253,6 @@ fm_backlog_row_covers_of_body() {
       }'
 }
 
-# fm_backlog_row_covers <markdown-backlog> <id>: print each row id the row
-# <id> in that file names on its `Covers:` lines, as
-# fm_backlog_row_covers_of_body reads them, without <id> itself; prints nothing
-# for a row that is absent or names none. Like fm_backlog_forwarding_row it
-# reads the file itself. Only the row's body counts: its blank lines and lines
-# indented two or more spaces, as tasks-axi reads a body, up to the first other
-# line, so a note or another row after it lends it no `Covers:` line.
-fm_backlog_row_covers() {
-  local body
-  [ -f "${1:-}" ] && [ -n "${2:-}" ] || return 0
-  body=$(awk -v key="$2" '
-    capturing && /^[[:space:]]*$/ { print; next }
-    capturing && /^  / { print; next }
-    capturing { exit }
-    /^- \[[ x]\] / {
-      id = $0
-      sub(/^- \[[ x]\] +/, "", id)
-      sub(/[ \t].*/, "", id)
-      capturing = (id == key)
-    }
-  ' "$1")
-  fm_backlog_row_covers_of_body "$body" | grep -vxF -- "$2" || true
-}
-
 fm_backlog_row_trim_trailing_blank() {  # <text>
   local text=${1:-}
   while [ -n "$text" ] && [ -z "$(printf '%s\n' "$text" | tail -1 | tr -d '[:space:]')" ]; do
@@ -388,28 +359,4 @@ fm_backlog_forwarding_row() {
       print mate, (closed ? "done" : "open"), (held ? "held" : "unheld")
     }
   ' "$1"
-}
-
-# fm_backlog_forwarding_failure <markdown-backlog> <id>: when the row <id> in
-# that file carries a `Handoff failed:` line, print the mate's note it holds and
-# succeed; otherwise fail. Like fm_backlog_forwarding_row it reads the file
-# itself.
-fm_backlog_forwarding_failure() {
-  local body note
-  [ -f "${1:-}" ] && [ -n "${2:-}" ] || return 1
-  body=$(awk -v key="$2" '
-    /^##[[:space:]]/ { if (capturing) exit; next }
-    /^- \[[ x]\] / {
-      if (capturing) exit
-      id = $0
-      sub(/^- \[[ x]\] +/, "", id)
-      sub(/[ \t].*/, "", id)
-      capturing = (id == key)
-      next
-    }
-    capturing { print }
-  ' "$1")
-  note=$(fm_backlog_row_field_of_body handoff-failed "$body")
-  [ -n "$note" ] || return 1
-  printf '%s\n' "$note"
 }

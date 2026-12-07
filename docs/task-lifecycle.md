@@ -174,6 +174,7 @@ A dated item still queued and undispatched past a grace period (12 hours by defa
 `.tasks.toml`, `docs/configuration.md`, and current `tasks-axi --help` own the backlog schema, compatibility, retention, and routine command syntax.
 Use compatible `tasks-axi` when the configured backend selects it, always through `bin/fm-tasks-axi.sh` so the call reaches this home's backlog from any directory, and the documented manual path otherwise; keep only the configured recent Done entries.
 `secondmate-provisioning` and `bin/fm-backlog-handoff.sh` own cross-home handoff safety.
+In a secondmate home, every close of a row the parent handed in reports to the parent, and a plain removal reads there as failed; when another row carries its work on (an idea refiled as a ship row), remove it with `bin/fm-tasks-axi.sh rm <id> --superseded-by <new-id>`, so the new row's close answers for it (`bin/fm-inbox.sh` HANDED-IN ROWS).
 
 Keep free-form notes free of temporary paths, moving versions, ephemeral identifiers, and copied state that will rot.
 Inspect the current task note before replacing its considered body, and archive the superseded body when recoverability matters rather than appending by default; a captain's deferral replaces the row's deferral record and archives the old words the same way.
