@@ -171,7 +171,8 @@ while keep_owning; do
   done
   if [ "$closed_unseen" -eq 1 ]; then
     EARLY_CLOSES=$((EARLY_CLOSES + 1))
-    [ "$(cat "$PENDING" 2>/dev/null)" = "$TOKEN" ] || exit 0
+    # A mid-turn sweep owner holds no hand-back token, as in the wait below.
+    [ "$SWEEP" -eq 1 ] || [ "$(cat "$PENDING" 2>/dev/null)" = "$TOKEN" ] || exit 0
     PREDECESSOR=$ARM
     ARM=
     rm -f "$OUT"
