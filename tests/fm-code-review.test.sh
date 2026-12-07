@@ -989,6 +989,19 @@ test_record_posts_once_for_the_current_diff() {
   expect_code 0 "$RC" "record-exempt: an exempt PR needs no record"
   assert_no_grep 'pr comment' "$dir/gh.log" "record-exempt: a record was posted for an exempt PR"
 
+  dir=$(make_case record-expected-head bin/tool.sh)
+  run_case "$dir" record "$URL" --expected-head 2222222222222222222222222222222222222222
+  expect_code 1 "$RC" "record-expected-head: a head other than the reviewed one should refuse"
+  assert_contains "$ERR" "is $HEAD_SHA, not 2222222222222222222222222222222222222222 the caller reviewed" \
+    "record-expected-head: the refusal did not name both heads"
+  [ "$(jq length "$dir/comments.json")" -eq 0 ] || fail "record-expected-head: a record was posted for an unreviewed head"
+  [ ! -s "$dir/statuses.log" ] || fail "record-expected-head: a status was published for an unreviewed head"
+  run_case "$dir" record "$URL" --expected-head "$HEAD_SHA"
+  expect_code 0 "$RC" "record-expected-head: the reviewed head should record: $ERR"
+  [ "$(jq length "$dir/comments.json")" -eq 1 ] || fail "record-expected-head: the record at the reviewed head was not posted"
+  run_case "$dir" record "$URL" --expected-head nothex
+  expect_code 2 "$RC" "record-expected-head: a malformed head should be a usage error"
+
   dir=$(make_case record-fails bin/tool.sh)
   : > "$dir/comment-fail"
   run_case "$dir" record "$URL"

@@ -34,9 +34,10 @@ cp "\$FM_HOME/state/\$1.meta" '$c/meta-at-merge' 2>/dev/null || true
 exit "\$(cat '$c/merge-rc' 2>/dev/null || echo 0)"
 STUB
   # The code review stub: review-state is unreviewed (the default), reviewed,
-  # or unreadable; review prints review-out (default: no findings) and exits
-  # review-rc, and when review-moves-head exists it rewrites the PR's head;
-  # record marks the PR reviewed at record-diff (default: the reviewed diff).
+  # or unreadable; review prints review-out (default: no findings) and
+  # review-err on stderr and exits review-rc, and when review-moves-head exists
+  # it rewrites the PR's head; record refuses, as the real one does, when the
+  # PR's head is not its --expected-head, and otherwise marks the PR reviewed.
   cat > "$c/code/bin/fm-code-review.sh" <<STUB
 #!/usr/bin/env bash
 echo "\$*" >> '$c/review.log'
@@ -51,11 +52,14 @@ case "\$1" in
     esac ;;
   review)
     cat '$c/review-out' 2>/dev/null || echo "posted: 0 inline, 0 file and 0 general comments for 0 findings on \$2"
+    cat '$c/review-err' >&2 2>/dev/null || true
     [ ! -e '$c/review-moves-head' ] || printf '%s\t%s\t%s\tmain\t%s\t%s\n' OPEN false nova/skill-capture $OTHER_SHA false > '$c/pr.tsv'
     exit "\$(cat '$c/review-rc' 2>/dev/null || echo 0)" ;;
   record)
+    head=\$(cut -f5 '$c/pr.tsv')
+    [ "\$3 \$4" = "--expected-head \$head" ] || { echo "error: the head of \$2 is \$head, not \$4 the caller reviewed, so nothing was recorded; review it again" >&2; exit 1; }
     echo reviewed > '$c/review-state'
-    echo "reviewed: diff \$(cat '$c/record-diff' 2>/dev/null || echo $DIFF_ID) of \$2 carries a code review record"
+    echo "reviewed: diff $DIFF_ID of \$2 carries a code review record"
     echo "published: review success at $HEAD_SHA" >&2 ;;
 esac
 STUB
@@ -76,8 +80,6 @@ case "\$1 \$2" in
     esac ;;
   "api repos/arjmad/nova") echo main ;;
   "api repos/arjmad/nova/compare/"*) cat '$c/behind' ;;
-  "api --paginate") echo 555 ;;
-  "api -X") echo "\$*" >> '$c/delete.log'; echo unreviewed > '$c/review-state' ;;
   *) exit 1 ;;
 esac
 STUB
@@ -147,7 +149,8 @@ test_unreviewed_capture_is_reviewed_and_recorded_before_merge() {
     "the review runs and is recorded before the merge"
   assert_equals "review $URL" "$(sed -n 2p "$c/review.log")" \
     "the review runs on the review script's own pinned model"
-  assert_contains "$(sed -n 3p "$c/review.log")" "record $URL --note " "the record names the unattended review"
+  assert_contains "$(sed -n 3p "$c/review.log")" "record $URL --expected-head $HEAD_SHA --note " \
+    "the record is bound to the checked head and names the unattended review"
   assert_contains "$OUT" "landed: $URL" "the outcome is reported"
   pass "an unreviewed capture PR gets its code review and record, then merges"
 }
@@ -177,11 +180,13 @@ test_review_that_does_not_pass_keeps_the_record_and_merges_nothing() {
   # A failed review run.
   c=$(new_case)
   echo 1 > "$c/review-rc"
-  echo "error: the headless /code-review exited 1" > "$c/review-out"
+  echo "error: the reviewer's own words" > "$c/review-out"
+  printf '%s\n' "error: the review printed no JSON findings block, so no finding was posted; its output is above" \
+    "error: run the review again" > "$c/review-err"
   land "$c" "$URL"
   assert_equals 1 "$RC" "a failed review does not land"
-  assert_contains "$(printf '%s\n' "$OUT" | tail -n 1)" "not landed: code review failed: error: the headless /code-review exited 1" \
-    "the review's own error is the last line"
+  assert_contains "$(printf '%s\n' "$OUT" | tail -n 1)" "not landed: code review failed: error: the review printed no JSON findings block" \
+    "the script's first error, not the reviewer's words or its last hint, is the last line"
   assert_absent "$c/merge.log" "nothing was merged"
   # A review that printed no posted: line.
   c=$(new_case)
@@ -194,21 +199,10 @@ test_review_that_does_not_pass_keeps_the_record_and_merges_nothing() {
   : > "$c/review-moves-head"
   land "$c" "$URL" --head "$HEAD_SHA"
   assert_equals 1 "$RC" "a head that moved during the review does not land"
-  assert_contains "$(printf '%s\n' "$OUT" | tail -n 1)" "its head moved from $HEAD_SHA to $OTHER_SHA during its code review" \
-    "the moved head is the last line"
-  assert_equals "status review" "$(tr '\n' ' ' < "$c/order.log" | sed 's/ $//')" "a moved head is never recorded"
-  # A record that covers a diff the review did not see.
-  c=$(new_case)
-  echo 4444444444444444444444444444444444444444 > "$c/record-diff"
-  land "$c" "$URL"
-  assert_equals 1 "$RC" "a record for another diff does not land"
   assert_contains "$(printf '%s\n' "$OUT" | tail -n 1)" \
-    "its record covered diff 4444444444444444444444444444444444444444, not $DIFF_ID the review saw, so it was deleted" \
-    "the refusal names both diffs"
-  assert_equals "api -X DELETE repos/arjmad/nova/issues/comments/555" "$(cat "$c/delete.log")" "the mismatched record is deleted"
-  assert_equals "publish $URL" "$(tail -n 1 "$c/review.log")" "the head's review status is published again"
-  land "$c" "$URL"
-  assert_equals 1 "$RC" "a re-run never trusts the deleted record"
+    "not landed: code review record failed: error: the head of $URL is $OTHER_SHA, not $HEAD_SHA the caller reviewed" \
+    "the record bound to the checked head refuses the moved head, and says so last"
+  assert_equals "unreviewed" "$(cat "$c/review-state" 2>/dev/null || echo unreviewed)" "a moved head is never recorded"
   assert_absent "$c/merge.log" "nothing was merged"
   # An unreadable review state.
   c=$(new_case)

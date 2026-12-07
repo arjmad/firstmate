@@ -17,9 +17,9 @@
 #      and a state/<id>.meta naming no worktree and no live endpoint;
 #   4. gives a PR bin/fm-code-review.sh reads as unreviewed its code review
 #      (fork patch, docs/fork-decisions/2026-12-07-capture-land-review.md):
-#      `review` on the home's pinned model, then `record`, which publishes the
-#      `review` status, only when the review posted no finding and the head did
-#      not move; anything else stops before the merge with the record In
+#      `review` on the home's pinned model, then `record` bound to the head
+#      checked above, which publishes the `review` status, only when the review
+#      posted no finding; anything else stops before the merge with the record In
 #      flight and its reason as the last line, and a re-run on a PR whose
 #      record is posted goes straight to the merge;
 #      then merges only through bin/fm-pr-merge.sh, pinned to the head checked
@@ -118,7 +118,7 @@ BRANCH="$PROJECT/skill-capture"
 mkdir -p "$STATE"
 LOCK="$STATE/.capture-land-$ID.lock"
 fm_lock_acquire_wait "$LOCK" || refuse "could not take $LOCK"
-trap 'fm_lock_release "$LOCK" || true' EXIT
+trap 'fm_lock_release "$LOCK" || true; [ -z "${REVIEW_ERR:-}" ] || rm -f -- "$REVIEW_ERR"' EXIT
 
 pr_fields() {
   gh pr view "$URL" --json state,isDraft,headRefName,baseRefName,headRefOid,isCrossRepository \
@@ -127,74 +127,51 @@ pr_fields() {
 
 # The code review bin/fm-pr-merge.sh requires (header step 4). A pull request
 # bin/fm-code-review.sh reads as unreviewed gets its headless review on the
-# home's pinned model; only a run that posted no finding, at a head that did
-# not move, is recorded, and a record that covers another diff than the one the
-# review saw is deleted again, so no re-run trusts it. Anything else stops here
-# with the record in flight and its reason first on the last line, which
+# home's pinned model, and only a run that posted no finding is recorded, with
+# --expected-head binding the record to the head checked above, so a push
+# during the review is never recorded. Anything else stops here with the record
+# in flight and its reason first on the last line, which
 # bin/fm-capture-autoland.sh carries in its wake.
-REVIEW_NOTE="capture land: the unattended /code-review posted no finding"
 not_landed() {
   echo "not landed: $*; task $ID stays in flight - re-run this command once it clears" >&2
   exit 1
 }
-# The reason a review command gave: its last error line, else its exit.
-review_why() {  # <output> <exit>
-  local why
-  why=$(printf '%s\n' "$1" | grep -E '^(error|warning): ' | tail -n 1)
-  printf '%s\n' "${why:-exit $2}"
-}
+REVIEW_ERR=
+# One bin/fm-code-review.sh run: its stdout in REVIEW_OUT and printed, its
+# stderr kept for review_why.
 review_cli() {
-  FM_CONFIG_OVERRIDE="${FM_CONFIG_OVERRIDE:-$CONFIG}" "$SCRIPT_DIR/fm-code-review.sh" "$@" </dev/null 2>&1
+  local rc=0
+  REVIEW_OUT=$(FM_CONFIG_OVERRIDE="${FM_CONFIG_OVERRIDE:-$CONFIG}" "$SCRIPT_DIR/fm-code-review.sh" "$@" </dev/null 2>"$REVIEW_ERR") || rc=$?
+  [ -z "$REVIEW_OUT" ] || printf '%s\n' "$REVIEW_OUT"
+  return "$rc"
 }
-review_head_unmoved() {
-  local head
-  FIELDS=$(pr_fields) || not_landed "could not read $URL after its code review"
-  IFS=$'\t' read -r _ _ _ _ head _ <<< "$FIELDS"
-  [ "$head" = "$PR_HEAD" ] || not_landed "its head moved from $PR_HEAD to $head during its code review, which did not see that diff"
+# Why the last run failed: its first error line, else its exit.
+review_why() {  # <exit>
+  local why
+  why=$(grep -m 1 '^error: ' "$REVIEW_ERR" 2>/dev/null || true)
+  printf '%s\n' "${why:-exit $1}"
 }
 review_capture() {
-  local out line rc=0 diff got n ids id
-  out=$(review_cli status "$URL") || rc=$?
-  line=$(printf '%s\n' "$out" | grep -E '^(exempt|reviewed|unreviewed): ' | head -n 1)
+  local line rc=0 n
+  REVIEW_ERR=$(mktemp "${TMPDIR:-/tmp}/fm-capture-land-review.XXXXXX") || not_landed "could not make a scratch file"
+  review_cli status "$URL" || rc=$?
+  line=$(printf '%s\n' "$REVIEW_OUT" | grep -E '^(exempt|reviewed|unreviewed): ' | head -n 1)
   case "$rc" in
-    0) echo "review: $line"; return 0 ;;
+    0) return 0 ;;
     1) ;;
-    *) not_landed "code review state unreadable: $(review_why "$out" "$rc")" ;;
+    *) not_landed "code review state unreadable: $(review_why "$rc")" ;;
   esac
-  diff=${line#unreviewed: diff }
-  diff=${diff%% *}
-  echo "review: $line; running its code review"
   rc=0
-  out=$(review_cli review "$URL") || rc=$?
-  [ -z "$out" ] || printf '%s\n' "$out"
-  [ "$rc" = 0 ] || not_landed "code review failed: $(review_why "$out" "$rc")"
-  line=$(printf '%s\n' "$out" | grep '^posted: ' | tail -n 1)
+  review_cli review "$URL" || rc=$?
+  [ "$rc" = 0 ] || not_landed "code review failed: $(review_why "$rc")"
+  line=$(printf '%s\n' "$REVIEW_OUT" | grep '^posted: ' | tail -n 1)
   [[ $line =~ \ for\ ([0-9]+)\ findings\ on\  ]] || not_landed "code review printed no finding count"
   n=${BASH_REMATCH[1]}
   [ "$n" = 0 ] || not_landed "code review posted $n finding(s) on $URL; fix or answer each, then run fm-code-review.sh record $URL"
-  review_head_unmoved
   rc=0
-  out=$(review_cli record "$URL" --note "$REVIEW_NOTE") || rc=$?
-  [ -z "$out" ] || printf '%s\n' "$out"
-  [ "$rc" = 0 ] || not_landed "code review record failed: $(review_why "$out" "$rc")"
-  line=$(printf '%s\n' "$out" | grep '^reviewed: diff ' | head -n 1)
-  got=${line#reviewed: diff }
-  got=${got%% *}
-  [ -n "$got" ] || not_landed "its code review record reads back no reviewed diff; check $URL"
-  if [ "$got" = "$diff" ]; then
-    review_head_unmoved
-    return 0
-  fi
-  # Delete this command's record for the diff the review did not see, then
-  # publish again so the head's review status no longer reads success.
-  ids=$(gh api --paginate "repos/$SLUG/issues/$FM_PR_NUMBER/comments" --jq ".[] | select(.body | contains(\"<!-- fm-code-review v1 diff=$got \") and contains(\"$REVIEW_NOTE\")) | .id") \
-    || not_landed "its record covers diff $got, not $diff the review saw, and could not be read back: delete it on $URL by hand"
-  for id in $ids; do
-    gh api -X DELETE "repos/$SLUG/issues/comments/$id" >/dev/null \
-      || not_landed "its record covers diff $got, not $diff the review saw, and comment $id could not be deleted: delete it on $URL by hand"
-  done
-  review_cli publish "$URL" >/dev/null || true
-  not_landed "its record covered diff $got, not $diff the review saw, so it was deleted"
+  review_cli record "$URL" --expected-head "$PR_HEAD" \
+    --note "capture land: the unattended /code-review posted no finding" || rc=$?
+  [ "$rc" = 0 ] || not_landed "code review record failed: $(review_why "$rc")"
 }
 
 FIELDS=$(pr_fields) || refuse "could not read $URL"
