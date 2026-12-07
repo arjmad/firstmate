@@ -1,0 +1,46 @@
+{
+  "allowedMcpServers": [
+    {
+      "serverName": "exa"
+    },
+    {
+      "serverName": "firecrawl"
+    },
+    {
+      "serverName": "gbrain"
+    },
+    {
+      "serverName": "gws-arjmad"
+    },
+    {
+      "serverName": "gws-ecomills"
+    },
+    {
+      "serverName": "gws-kempf"
+    },
+    {
+      "serverName": "gws-shan"
+    },
+    {
+      "serverName": "monarch"
+    }
+  ],
+  "skillOverrides": {
+    "atlas": "off",
+    "fafnirshot": "off",
+    "fenrirshot": "off",
+    "fps-log": "off",
+    "hyperframes": "off",
+    "hyperframes-cli": "off",
+    "hyperframes-registry": "off",
+    "media-generation": "off",
+    "media-use": "off",
+    "omarchy-contribute": "off",
+    "omarchy-diagnose-crash": "off",
+    "omarchy-make-app": "off",
+    "omarchy-make-game": "off",
+    "omarchy-make-plugin": "off",
+    "omarchy-make-theme": "off",
+    "thorshot": "off"
+  }
+}

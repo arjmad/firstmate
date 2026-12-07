@@ -171,6 +171,9 @@ export FM_WORKER_DENIED_MCP_TOOLS_FILE="$ROOT/tests/fixtures/worker-denied-mcp-t
 # Claude spawn keeps its whole kit whatever the host renders; a case that
 # exercises a kit points it at its own directory.
 export FM_WORKER_KITS_DIR="$ROOT/tests/fixtures/worker-kits-none"
+# And at a fleet manifest that does not exist, so the kit never comes from the
+# host's published manifest; a case that exercises one points it at its own.
+export FLEET_MANIFEST="$ROOT/tests/fixtures/fleet-manifest-none.json"
 # Likewise pin a --content worker's MCP config to a fixture whose one server
 # points at a closed local port, so no test reads the host's config or reaches
 # a real content service.

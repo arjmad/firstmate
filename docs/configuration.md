@@ -2135,11 +2135,18 @@ A raw launch command and the T3 Code backend refuse whenever the file names a to
 
 ## Worker kits
 
-The fleet configuration renders `~/.config/fleet/claude/worker-kits/`, which holds a Claude settings fragment per project that narrows what a Claude ship or scout loads: `<project>.json` for that project's workers and `default.json` for every other project.
-`FM_WORKER_KITS_DIR` points it at another directory, as the test suite does.
-The project's name is the last component of its directory path, and a name outside letters, digits, `_` and `-` takes `default.json`.
-A task whose backlog row names a domain on a `domain=<domain>` body line (`bin/fm-tasks-axi.sh add --domain`, or a fleet-handoff row's envelope) loads `<domain>.json` first when that file exists, so a business task run from a fleet repository gets the business kit; the spawn record keeps the domain for a relaunch.
-A kit is one JSON object with only these keys:
+A worker kit is a Claude settings fragment that narrows what a Claude ship or scout loads, chosen by the project's name, the last component of its directory path.
+A task whose backlog row names a domain on a `domain=<domain>` body line (`bin/fm-tasks-axi.sh add --domain`, or a fleet-handoff row's envelope) takes the kit named for that domain first when one exists, so a business task run from a fleet repository gets the business kit; the spawn record keeps the domain for a relaunch.
+
+Its source is the fleet manifest's published JSON, `~/.config/fleet/manifest.json`, which `FLEET_MANIFEST` overrides, read at each launch.
+The manifest's `kits` section names one kit per project in a kit's `project` field, and the kit whose `project` is `default` serves every other project, including a name outside letters, digits, `_` and `-`.
+That kit's `servers` become `allowedMcpServers`, in manifest order.
+Each skill in the skills farm `~/.claude/skills`, which `FM_WORKER_SKILLS_DIR` overrides, names its kit as `metadata.fleet-kit` in its `SKILL.md` frontmatter, and every farm skill whose kit is not in the kit's `skills` list, an untagged one included, becomes `"off"` in `skillOverrides`, sorted by name and left out when none is.
+This is the fragment the fleet's `bin/fleet-manifest worker-kits` renders from the same manifest and farm, so a launch matches that render byte for byte.
+
+When the manifest path does not exist, or no farm skill names a kit, the kit comes instead from the rendered `~/.config/fleet/claude/worker-kits/`, which `FM_WORKER_KITS_DIR` overrides, as before the manifest: `<domain>.json` or `<project>.json` when that file exists, else `default.json`.
+A farm whose skills name no kit with the manifest present also prints a warning, since the fleet's renderer likewise refuses such a farm and leaves its last rendered kits in place.
+A rendered kit is one JSON object with only these keys:
 
 ```json
 {
@@ -2154,8 +2161,8 @@ Each Claude ship and scout spawn and relaunch adds the kit's two keys to its inl
 A worker on firstmate's own repository also gets `"off"` entries for its supervisor-only project skills merged into `skillOverrides`, with or without a kit ([fork decision](fork-decisions/2026-12-05-self-repo-worker-skips-supervisor-skills.md)).
 The helm, the captain's own sessions, a secondmate's own agent, and other runtimes never get a kit.
 
-When the directory is missing, no kit applies and the worker keeps its whole kit, as before.
-When the directory exists, the kit fails closed: a `<project>.json` or `default.json` that is missing, dangling, unreadable, or not that shape prints a warning naming the file, and the worker launches with `"allowedMcpServers":[]`, `--strict-mcp-config`, and `--no-chrome`, which deny it every MCP server; a valid kit with an empty `allowedMcpServers` gets the same flags.
+When neither the manifest nor the rendered directory exists, no kit applies and the worker keeps its whole kit, as before.
+Otherwise the kit fails closed: a manifest that is not a readable file of `version` 1 whose kits with a `project` each name a distinct project and list only server names of letters, digits, `_` and `-`, a manifest with no kit for the project and no `default` one, an unreadable farm `SKILL.md`, or a rendered `<project>.json` or `default.json` that is missing, dangling, unreadable, or not that shape prints a warning naming the file, and the worker launches with `"allowedMcpServers":[]`, `--strict-mcp-config`, and `--no-chrome`, which deny it every MCP server; a valid kit with an empty `allowedMcpServers` gets the same flags.
 When the worker-denied MCP server list falls back to denying every server, the kit's `allowedMcpServers` is dropped and its `skillOverrides` still applies.
 A raw launch command and the T3 Code backend refuse whenever a kit applies, because neither can carry it.
 

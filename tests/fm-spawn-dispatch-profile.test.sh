@@ -3435,6 +3435,161 @@ test_claude_content_and_full_kit_skip_the_worker_kit() {
   pass "--content and --full-kit skip the worker kit; --full-kit is recorded, forwarded to a batch, and refused beside a secondmate or --relaunch"
 }
 
+# The worker kit read from the fleet manifest's published JSON (FLEET_MANIFEST)
+# and the skills farm's metadata.fleet-kit tags (FM_WORKER_SKILLS_DIR).
+# tests/fixtures/fleet-manifest-kits.json holds the fleet manifest's kits,
+# tests/fixtures/worker-kit-farm-tags each skill's kit as the skills store tags
+# it, and tests/fixtures/worker-kits-today the kits the fleet rendered from
+# them, which a host without the manifest still reads.
+make_kit_farm() {  # <dir> ; reads "<skill> <kit or ->" lines on stdin
+  local dir=$1 skill kit
+  while read -r skill kit; do
+    mkdir -p "$dir/$skill"
+    if [ "$kit" = - ]; then
+      printf -- '---\nname: %s\ndescription: x\n---\n' "$skill" > "$dir/$skill/SKILL.md"
+    else
+      printf -- '---\nname: %s\ndescription: x\nmetadata:\n  fleet-kit: %s\n---\n' "$skill" "$kit" > "$dir/$skill/SKILL.md"
+    fi
+  done
+}
+
+worker_kit_for() {  # <project> [<domain>] ; fm_worker_kit_check for a claude ship, stderr kept
+  bash -c '. "$1"; fm_worker_kit_check claude 0 tmux "$2" "$3"' _ "$ROOT/bin/fm-exclude-tools-lib.sh" "$1" "${2:-}" 2>&1
+}
+
+test_claude_worker_kit_from_fleet_manifest_matches_rendered_kits() {
+  local farm project from_manifest from_rendered rec id out settings_manifest settings_rendered
+  local manifest="$ROOT/tests/fixtures/fleet-manifest-kits.json" today="$ROOT/tests/fixtures/worker-kits-today"
+  farm="$TMP_ROOT/kit-farm-today"
+  make_kit_farm "$farm" < "$ROOT/tests/fixtures/worker-kit-farm-tags"
+  # firstmate:business is a business-domain row on firstmate, which takes the
+  # business kit; firstmate:ecomills names a domain no kit carries.
+  for project in default: business: skills: firstmate: firstmate:business firstmate:ecomills; do
+    from_manifest=$(FLEET_MANIFEST="$manifest" FM_WORKER_SKILLS_DIR="$farm" FM_WORKER_KITS_DIR="$TMP_ROOT/absent" worker_kit_for "${project%%:*}" "${project#*:}")
+    from_rendered=$(FM_WORKER_KITS_DIR="$today" worker_kit_for "${project%%:*}" "${project#*:}")
+    printf '%s' "$from_rendered" | jq -e '.allowedMcpServers | length > 0' >/dev/null \
+      || fail "the rendered $project kit did not load: $from_rendered"
+    [ "$from_manifest" = "$from_rendered" ] \
+      || fail "the $project kit from the manifest differs from the rendered kit"$'\n'"manifest: $from_manifest"$'\n'"rendered: $from_rendered"
+  done
+  # The same through a spawn: the launch settings match byte for byte.
+  id=claude-kit-manifest-z47
+  rec=$(make_spawn_case claude-kit-manifest claude "$id")
+  read_case_record "$rec"
+  out=$(FLEET_MANIFEST="$manifest" FM_WORKER_SKILLS_DIR="$farm" FM_WORKER_KITS_DIR="$CASE_DIR/absent" \
+    run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" 2>&1)
+  expect_code 0 "$?" "a claude spawn reading the manifest's kit should succeed"$'\n'"$out"
+  assert_not_contains "$out" "worker kit" "a valid manifest kit must not warn"
+  settings_manifest=$(claude_settings_json_arg "$(cat "$LAUNCH_LOG")")
+  id=claude-kit-rendered-z47
+  rec=$(make_spawn_case claude-kit-rendered claude "$id")
+  read_case_record "$rec"
+  out=$(FM_WORKER_KITS_DIR="$today" run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" 2>&1)
+  expect_code 0 "$?" "a claude spawn reading the rendered kit should succeed"$'\n'"$out"
+  settings_rendered=$(claude_settings_json_arg "$(cat "$LAUNCH_LOG")")
+  [ "$settings_manifest" = "$settings_rendered" ] \
+    || fail "a spawn's settings from the manifest differ from the rendered kit's"$'\n'"manifest: $settings_manifest"$'\n'"rendered: $settings_rendered"
+  printf '%s' "$settings_manifest" | jq -e '.allowedMcpServers == [{"serverName":"exa"},{"serverName":"firecrawl"},{"serverName":"gbrain"}] and .skillOverrides.atlas == "off"' >/dev/null \
+    || fail "the spawn did not carry the default kit: $settings_manifest"
+  pass "the worker kit read from the fleet manifest and the farm's tags equals the rendered kit for every project and domain, and a spawn's settings match"
+}
+
+test_claude_worker_kit_manifest_reads_tags_and_fails_closed() {
+  local farm skills out setup manifest rec id launch settings
+  farm="$TMP_ROOT/kit-farm-edges"
+  mkdir -p "$farm/.hidden" "$farm/bad.name" "$farm/nodoc" "$farm/toplevel" "$farm/othermap" "$farm/afterfront" "$farm/nofront" "$farm/crlf"
+  make_kit_farm "$farm" <<'EOF'
+plain worker
+business worker-business
+EOF
+  printf -- '---\nname: quoted\nmetadata:\n  fleet-kit: "worker"\n---\n' > "$farm/plain/SKILL.md"
+  mkdir -p "$farm/single" "$farm/commented" "$farm/empty-kit"
+  printf -- "---\nmetadata:\n  internal: true\n  fleet-kit: 'lean'\n---\n" > "$farm/single/SKILL.md"
+  printf -- '---\nmetadata:\n  fleet-kit: worker  # tagged by phase 2\n---\n' > "$farm/commented/SKILL.md"
+  printf -- '---\nmetadata:\n  fleet-kit:\n---\n' > "$farm/empty-kit/SKILL.md"
+  printf -- '---\nfleet-kit: worker\n---\n' > "$farm/toplevel/SKILL.md"
+  printf -- '---\nother:\n  fleet-kit: worker\n---\n' > "$farm/othermap/SKILL.md"
+  printf -- '---\nname: afterfront\n---\nmetadata:\n  fleet-kit: worker\n' > "$farm/afterfront/SKILL.md"
+  printf -- 'metadata:\n  fleet-kit: worker\n' > "$farm/nofront/SKILL.md"
+  printf -- '---\r\nmetadata:\r\n  fleet-kit: worker\r\n---\r\n' > "$farm/crlf/SKILL.md"
+  # A SKILL.md without a final newline must not swallow the next file's first
+  # line, so the skill after it keeps its tag.
+  mkdir -p "$farm/aa-unterminated" "$farm/ab-next"
+  printf -- '---\nmetadata:\n  fleet-kit: worker\n---' > "$farm/aa-unterminated/SKILL.md"
+  printf -- '---\nmetadata:\n  fleet-kit: lean\n---\n' > "$farm/ab-next/SKILL.md"
+  printf -- '---\nmetadata:\n  fleet-kit: content\n---\n' > "$farm/.hidden/SKILL.md"
+  printf -- '---\nmetadata:\n  fleet-kit: content\n---\n' > "$farm/bad.name/SKILL.md"
+  out=$(FLEET_MANIFEST="$ROOT/tests/fixtures/fleet-manifest-kits.json" FM_WORKER_SKILLS_DIR="$farm" worker_kit_for project)
+  [ "$out" = '{"allowedMcpServers":[{"serverName":"exa"},{"serverName":"firecrawl"},{"serverName":"gbrain"}],"skillOverrides":{"afterfront":"off","business":"off","empty-kit":"off","nofront":"off","othermap":"off","toplevel":"off"}}' ] \
+    || fail "the default kit did not read the farm's tags as the fleet renders them: $out"
+  out=$(FLEET_MANIFEST="$ROOT/tests/fixtures/fleet-manifest-kits.json" FM_WORKER_SKILLS_DIR="$farm" worker_kit_for business)
+  printf '%s' "$out" | jq -e '.skillOverrides | has("business") | not' >/dev/null \
+    || fail "the business kit switched off its own skill: $out"
+  out=$(FLEET_MANIFEST="$ROOT/tests/fixtures/fleet-manifest-kits.json" FM_WORKER_SKILLS_DIR="$farm" worker_kit_for skills)
+  printf '%s' "$out" | jq -e '.skillOverrides == {"afterfront":"off","empty-kit":"off","nofront":"off","othermap":"off","toplevel":"off"}' >/dev/null \
+    || fail "the skills kit, which carries every kit, did not switch off only the untagged skills: $out"
+
+  # A manifest that cannot be read or has no kit for the project denies every
+  # MCP server, with a warning naming it.
+  for setup in malformed two-objects version-2 no-default duplicate-project bad-server not-a-file malformed-untagged-farm; do
+    manifest="$TMP_ROOT/manifest-$setup.json"
+    case "$setup" in
+      malformed) printf '{"version":1,"kits":' > "$manifest" ;;
+      version-2) jq '.version = 2' "$ROOT/tests/fixtures/fleet-manifest-kits.json" > "$manifest" ;;
+      no-default) jq 'del(.kits.worker)' "$ROOT/tests/fixtures/fleet-manifest-kits.json" > "$manifest" ;;
+      duplicate-project) jq '.kits.other = .kits.worker' "$ROOT/tests/fixtures/fleet-manifest-kits.json" > "$manifest" ;;
+      bad-server) jq '.kits.worker.servers += ["it'"'"'s"]' "$ROOT/tests/fixtures/fleet-manifest-kits.json" > "$manifest" ;;
+      not-a-file) mkdir -p "$manifest" ;;
+      two-objects) cat "$ROOT/tests/fixtures/fleet-manifest-kits.json" "$ROOT/tests/fixtures/fleet-manifest-kits.json" > "$manifest" ;;
+      # An invalid manifest fails closed even when the farm would hand a
+      # valid one to the rendered kits.
+      malformed-untagged-farm) printf '{"version":1,"kits":' > "$manifest" ;;
+    esac
+    skills=$farm
+    [ "$setup" != malformed-untagged-farm ] || skills="$TMP_ROOT/absent-farm"
+    out=$(FLEET_MANIFEST="$manifest" FM_WORKER_SKILLS_DIR="$skills" FM_WORKER_KITS_DIR="$ROOT/tests/fixtures/worker-kits-today" worker_kit_for project)
+    assert_contains "$out" "fleet manifest $manifest" "the $setup warning must name the manifest"
+    assert_contains "$out" "denied every MCP server" "the $setup warning must say every server is denied"
+    [ "${out##*$'\n'}" = '{"allowedMcpServers":[]}' ] || fail "a $setup manifest did not deny every MCP server: $out"
+  done
+  # Through a spawn, that fallback also skips every other MCP configuration.
+  id=claude-kit-manifest-closed-z48
+  rec=$(make_spawn_case claude-kit-manifest-closed claude "$id")
+  read_case_record "$rec"
+  out=$(FLEET_MANIFEST="$TMP_ROOT/manifest-malformed.json" FM_WORKER_SKILLS_DIR="$farm" \
+    run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" 2>&1)
+  expect_code 0 "$?" "a claude spawn with a malformed manifest should still launch"$'\n'"$out"
+  launch=$(cat "$LAUNCH_LOG")
+  settings=$(claude_settings_json_arg "$launch")
+  printf '%s' "$settings" | jq -e '.allowedMcpServers == [] and (has("skillOverrides") | not)' >/dev/null \
+    || fail "a malformed manifest did not deny every MCP server: $settings"
+  assert_contains "$launch" " --strict-mcp-config --no-chrome " "a malformed manifest must also skip every other MCP configuration"
+
+  # A farm whose skills name no kit keeps the rendered kits, as the fleet's
+  # renderer keeps the last ones it wrote, and says so.
+  mkdir -p "$TMP_ROOT/kit-farm-untagged"
+  make_kit_farm "$TMP_ROOT/kit-farm-untagged" <<'EOF'
+atlas -
+inventory -
+EOF
+  out=$(FLEET_MANIFEST="$ROOT/tests/fixtures/fleet-manifest-kits.json" FM_WORKER_SKILLS_DIR="$TMP_ROOT/kit-farm-untagged" \
+    FM_WORKER_KITS_DIR="$ROOT/tests/fixtures/worker-kits-today" worker_kit_for business)
+  assert_contains "$out" "names a kit (metadata.fleet-kit)" "an untagged farm must warn"
+  [ "${out##*$'\n'}" = "$(FM_WORKER_KITS_DIR="$ROOT/tests/fixtures/worker-kits-today" worker_kit_for business)" ] \
+    || fail "an untagged farm did not keep the rendered kit: $out"
+  out=$(FLEET_MANIFEST="$ROOT/tests/fixtures/fleet-manifest-kits.json" FM_WORKER_SKILLS_DIR="$TMP_ROOT/absent-farm" \
+    FM_WORKER_KITS_DIR="$TMP_ROOT/absent" worker_kit_for business)
+  assert_contains "$out" "names a kit" "a missing farm must warn"
+  assert_not_contains "$out" "allowedMcpServers" "a missing farm without rendered kits must keep the whole kit, as before the manifest"
+
+  # A raw command cannot carry the manifest's kit either.
+  out=$(FLEET_MANIFEST="$ROOT/tests/fixtures/fleet-manifest-kits.json" FM_WORKER_SKILLS_DIR="$farm" \
+    bash -c '. "$1"; fm_worker_kit_check claude 1 tmux project' _ "$ROOT/bin/fm-exclude-tools-lib.sh" 2>&1)
+  expect_code 1 "$?" "a raw launch with a manifest kit must refuse"$'\n'"$out"
+  assert_contains "$out" "a raw launch command cannot carry it" "the raw refusal must say why"
+  pass "the manifest kit reads each skill's metadata.fleet-kit as the fleet renders it; an unreadable or kitless manifest denies every MCP server; an untagged farm keeps the rendered kits; a raw command refuses"
+}
+
 # --docs and --no-docs, retired on 2026-11-30, are accepted no-ops: no launch
 # loads a docs MCP config, even with the retired opt-in file still at its old
 # path, and no record or spawned line carries docs=on.
@@ -4320,6 +4475,8 @@ test_claude_content_refuses_launches_that_cannot_load_it
 test_claude_task_workers_load_their_worker_kit
 test_claude_worker_kit_fails_closed
 test_claude_content_and_full_kit_skip_the_worker_kit
+test_claude_worker_kit_from_fleet_manifest_matches_rendered_kits
+test_claude_worker_kit_manifest_reads_tags_and_fails_closed
 test_claude_docs_flags_are_retired_no_ops
 test_claude_long_launch_is_delivered_intact
 test_claude_crewmate_launch_carries_the_attribution_policy

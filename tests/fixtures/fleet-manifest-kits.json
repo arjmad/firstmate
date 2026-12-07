@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "kits": {
+    "content": {
+      "servers": [
+        "exa",
+        "firecrawl",
+        "gbrain",
+        "gws-arjmad",
+        "gws-ecomills",
+        "gws-kempf",
+        "gws-shan",
+        "higgsfield",
+        "monarch"
+      ],
+      "skills": [
+        "content",
+        "operator",
+        "lean",
+        "worker",
+        "worker-business",
+        "worker-skills"
+      ],
+      "who": "a firstmate worker started with --content, which also takes Higgsfield through claude-content"
+    },
+    "lean": {
+      "servers": [
+        "exa",
+        "gbrain"
+      ],
+      "skills": [
+        "lean"
+      ],
+      "who": "Arjun's Pi sessions: the control skills, gbrain and Exa; business asks go to firstmate"
+    },
+    "operator": {
+      "servers": [
+        "exa",
+        "firecrawl",
+        "gbrain",
+        "gws-arjmad",
+        "gws-ecomills",
+        "gws-kempf",
+        "gws-shan",
+        "homeassistant",
+        "monarch"
+      ],
+      "skills": [
+        "operator",
+        "lean",
+        "worker",
+        "worker-business",
+        "worker-skills",
+        "content"
+      ],
+      "who": "Arjun's own sessions (Claude Code, Codex, T3 Code) and the agents that operate for him"
+    },
+    "worker": {
+      "project": "default",
+      "servers": [
+        "exa",
+        "firecrawl",
+        "gbrain"
+      ],
+      "skills": [
+        "worker",
+        "lean"
+      ],
+      "who": "firstmate's Claude ships and scouts on every project without its own kit"
+    },
+    "worker-business": {
+      "project": "business",
+      "servers": [
+        "exa",
+        "firecrawl",
+        "gbrain",
+        "gws-arjmad",
+        "gws-ecomills",
+        "gws-kempf",
+        "gws-shan",
+        "monarch"
+      ],
+      "skills": [
+        "worker-business",
+        "lean",
+        "worker"
+      ],
+      "who": "firstmate's Claude ships and scouts on the business repository"
+    },
+    "worker-skills": {
+      "project": "skills",
+      "servers": [
+        "exa",
+        "firecrawl",
+        "gbrain"
+      ],
+      "skills": [
+        "worker-skills",
+        "operator",
+        "lean",
+        "worker",
+        "worker-business",
+        "content"
+      ],
+      "who": "firstmate's Claude ships and scouts on the skills store, which edit every skill"
+    }
+  }
+}
