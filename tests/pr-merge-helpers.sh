@@ -464,8 +464,13 @@ case "${1:-} ${2:-}" in
     # filter the queue reader below applies.
     case " $* " in
       *" repos/"*"/commits/"*"/status "*)
-        # The head's combined status: the review status this case last posted.
-        state=$(sed -n 's/.* state=\([a-z]*\) context=review$/\1/p' "$fixtures/github-statuses.log" 2>/dev/null | tail -n 1)
+        # The head's combined status: the review status this case last posted
+        # at that head, since GitHub keeps statuses per commit.
+        sha=" $* "
+        sha=${sha#*/commits/}
+        sha=${sha%%/status *}
+        state=$(grep -F "/statuses/$sha " "$fixtures/github-statuses.log" 2>/dev/null \
+          | sed -n 's/.* state=\([a-z]*\) context=review$/\1/p' | tail -n 1)
         jq -nc --arg s "$state" '{statuses: (if $s == "" then [] else [{context: "review", state: $s}] end)}' \
           > "$fixtures/github-commit-status.json"
         gh_jq "$fixtures/github-commit-status.json" "$@"
@@ -481,9 +486,12 @@ case "${1:-} ${2:-}" in
         printf '%s\n' "$line" >> "$fixtures/github-statuses.log"
         state=${line#* state=}
         state=${state%% *}
-        jq -c --arg s "$(printf '%s' "$state" | tr '[:lower:]' '[:upper:]')" \
-          '.statusCheckRollup = ([.statusCheckRollup[] | select(.context != "review")]
-            + [{__typename: "StatusContext", context: "review", state: $s}])' \
+        sha=${line%% *}
+        sha=${sha##*/}
+        jq -c --arg s "$(printf '%s' "$state" | tr '[:lower:]' '[:upper:]')" --arg h "$sha" \
+          'if .headRefOid != $h then . else
+            .statusCheckRollup = ([.statusCheckRollup[] | select(.context != "review")]
+            + [{__typename: "StatusContext", context: "review", state: $s}]) end' \
           "$FM_TEST_GH_VIEW_JSON" > "$FM_TEST_GH_VIEW_JSON.tmp" \
           && mv "$FM_TEST_GH_VIEW_JSON.tmp" "$FM_TEST_GH_VIEW_JSON"
         exit 0
