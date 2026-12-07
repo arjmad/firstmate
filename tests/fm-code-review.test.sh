@@ -110,6 +110,14 @@ case "$1 $2" in
     fi
     cat "$FM_TEST_DIR/diff"
     ;;
+  "api repos/example/repo/commits/"*"/status")
+    # The head's combined status: the review status this case last posted.
+    [ ! -f "$FM_TEST_DIR/commit-status-fail" ] || exit 1
+    state=$(sed -n 's/.* state=\([a-z]*\) context=review .*/\1/p' "$FM_TEST_DIR/statuses.log" 2>/dev/null | tail -n 1)
+    jq -nc --arg s "$state" '{statuses: (if $s == "" then [] else [{context: "review", state: $s}] end)}' \
+      > "$FM_TEST_DIR/commit-status.json"
+    gh_jq "$FM_TEST_DIR/commit-status.json" "$@"
+    ;;
   "api repos/example/repo/compare/"*)
     [ -f "$FM_TEST_DIR/compare.json" ] || exit 1
     gh_jq "$FM_TEST_DIR/compare.json" "$@"
@@ -118,6 +126,12 @@ case "$1 $2" in
     case " $* " in
       *" baseRefName "*)
         cat "$FM_TEST_DIR/base-ref" 2>/dev/null || echo main
+        exit 0
+        ;;
+      *" headRefName,isCrossRepository "*)
+        # Already through the --jq filter: fork flag, tab, head branch.
+        [ ! -f "$FM_TEST_DIR/head-ref-fail" ] || exit 1
+        cat "$FM_TEST_DIR/head-ref" 2>/dev/null || printf 'false\tfm/change\n'
         exit 0
         ;;
     esac
@@ -131,6 +145,21 @@ case "$1 $2" in
     fi
     ;;
   "api -X")
+    # The review commit status: logged as endpoint and fields, one line.
+    case "$3 $4" in
+      "POST repos/example/repo/statuses/"*)
+        [ ! -f "$FM_TEST_DIR/statuses-fail" ] || exit 1
+        shift 3
+        line=$1
+        shift
+        while [ "$#" -gt 0 ]; do
+          [ "$1" != -f ] || { line="$line $2"; shift; }
+          shift
+        done
+        printf '%s\n' "$line" >> "$FM_TEST_DIR/statuses.log"
+        exit 0
+        ;;
+    esac
     # An inline review comment: refused (HTTP 422) for a path:line listed in
     # inline-refuse, as GitHub refuses a line outside the diff. A file comment
     # has no line, so path:null refuses a file outside the diff.
@@ -166,7 +195,6 @@ run_case() {
   set +e
   FM_TEST_DIR="$dir" PATH="$dir/fakebin:$PATH" TMPDIR="$dir/tmp" \
     FM_CONFIG_OVERRIDE="$dir/config" \
-    FM_RISK_TIER="${FM_TEST_CLASSIFIER:-$dir/fakebin/risk-tier}" \
     GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$dir/remote.git.insteadOf" \
     GIT_CONFIG_VALUE_0=https://github.com/example/repo.git \
     "$CODE_REVIEW" "$@" > "$dir/out" 2> "$dir/err"
@@ -180,11 +208,9 @@ diff_id() {
   git patch-id --verbatim < "$1/diff" | awk '{ print $1 }'
 }
 
-# The repository the classifier's clone fetches: main holds the table at
+# The repository a review's clone fetches: main holds the table at
 # $dir/table.toml and bin/tool.sh, and refs/pull/12/head adds one commit that
-# writes each listed path. A stub classifier stands in for the fleet's
-# risk-tier: it checks the clone it was handed and prints $dir/tier. Args: dir
-# path...
+# writes each listed path. Args: dir path...
 make_remote() {
   local dir=$1 work path
   shift
@@ -206,17 +232,6 @@ make_remote() {
   git -C "$work" push -q "$dir/remote.git" HEAD~1:refs/heads/main HEAD:refs/pull/12/head
   git -C "$work" rev-parse HEAD > "$dir/pr-head"
   cp "$dir/pr-head" "$dir/head"
-  cat > "$dir/fakebin/risk-tier" <<'SH'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >> "$FM_TEST_DIR/classifier.log"
-[ "$1 $3" = "--root --head" ] && [ "$#" -eq 4 ] || { echo "stub: usage" >&2; exit 2; }
-cmp -s "$2/risk-tiers.toml" "$FM_TEST_DIR/table.toml" || { echo "stub: main's table is not in the tree" >&2; exit 2; }
-git -C "$2" rev-parse -q --verify origin/main > /dev/null || { echo "stub: no origin/main" >&2; exit 2; }
-[ "$4" = "$(cat "$FM_TEST_DIR/pr-head")" ] || { echo "stub: not the PR head" >&2; exit 2; }
-cat "$FM_TEST_DIR/tier"
-exit "$(cat "$FM_TEST_DIR/tier-rc" 2>/dev/null || echo 0)"
-SH
-  chmod +x "$dir/fakebin/risk-tier"
 }
 
 # A tier table like the fleet's: Thor is tinker, the gate is shared, and
@@ -237,39 +252,34 @@ paths = ["check.sh", "hooks/**"]
 TOML
 }
 
-test_classify_exempts_records_receipts_data_seed_and_markdown_only() {
-  local dir path
-  dir=$(make_case classify)
-  for path in docs/records/2026/a.json docs/receipts/r.pdf data/x/y.csv seed/products.json README.md docs/guide.md; do
-    run_case "$dir" classify "$path"
-    [ "$OUT" = exempt ] || fail "classify: $path should be exempt, got '$OUT'"
-  done
-  for path in bin/tool.sh docs/recordsx/a.json src/data/x.py seed.sql README.md.sh .github/workflows/ci.yml docs/guide.html; do
-    run_case "$dir" classify "$path"
-    [ "$OUT" = code-changing ] || fail "classify: $path should be code-changing, got '$OUT'"
-  done
-  run_case "$dir" classify docs/records/a.json data/b README.md
-  [ "$OUT" = exempt ] || fail "classify: an all-exempt set should be exempt, got '$OUT'"
-  run_case "$dir" classify docs/records/a.json bin/tool.sh
-  [ "$OUT" = code-changing ] || fail "classify: one code path should make the set code-changing, got '$OUT'"
-  printf '%s\n' data/a '' seed/b | FM_TEST_DIR="$dir" "$CODE_REVIEW" classify > "$dir/out"
-  [ "$(cat "$dir/out")" = exempt ] || fail "classify: stdin paths should classify the same way"
-  pass "fm-code-review classify exempts only records, receipts, data, seed, and Markdown paths"
+# Arjun's 2026-11-10 ruling ("Keep both on everything"): no path exempts a
+# pull request, so a records, receipts, data, seed, or Markdown-only one is
+# reviewed like any other.
+test_status_reviews_every_path() {
+  local dir id
+  dir=$(make_case status-paths data/x.csv docs/records/a.json docs/receipts/r.pdf seed/products.json README.md)
+  id=$(diff_id "$dir")
+  run_case "$dir" status "$URL"
+  expect_code 1 "$RC" "status-paths: a records and Markdown-only PR must need a review"
+  [ "$OUT" = "unreviewed: diff $id of $URL is not an Infinitary pull request, so it is reviewed whatever it changes, and carries no code review record for it" ] \
+    || fail "status-paths: got '$OUT'"
+  run_case "$dir" classify docs/records/a.json
+  [ "$RC" != 0 ] || fail "status-paths: the classify subcommand should be gone"
+  # A link to the script, such as one on PATH, runs it from its own home.
+  mkdir -p "$dir/linked/bin"
+  ln -s "$CODE_REVIEW" "$dir/linked/fm-code-review.sh"
+  ln -s ../fm-code-review.sh "$dir/linked/bin/fm-code-review.sh"
+  set +e
+  FM_TEST_DIR="$dir" PATH="$dir/fakebin:$PATH" TMPDIR="$dir/tmp" FM_CONFIG_OVERRIDE="$dir/config" \
+    "$dir/linked/bin/fm-code-review.sh" status "$URL" > "$dir/out" 2> "$dir/err"
+  RC=$?
+  set -e
+  expect_code 1 "$RC" "status-paths: the script did not run through a chain of links: $(cat "$dir/err")"
+  pass "fm-code-review status reviews a records, data, seed, or Markdown-only pull request too"
 }
 
-test_status_reads_exempt_unreviewed_and_reviewed() {
+test_status_reads_unreviewed_and_reviewed() {
   local dir id
-  dir=$(make_case status-exempt data/x.csv docs/records/a.json)
-  run_case "$dir" status "$URL"
-  expect_code 0 "$RC" "status-exempt: an exempt PR should exit 0"
-  case "$OUT" in exempt:*) ;; *) fail "status-exempt: got '$OUT'" ;; esac
-  assert_no_grep 'pr diff' "$dir/gh.log" "status-exempt: an exempt PR needs no diff read"
-
-  dir=$(make_case status-rename docs/new-name.md)
-  jq -c '.[0].previous_filename = "bin/old.sh"' "$dir/files.json" > "$dir/files.next" && mv "$dir/files.next" "$dir/files.json"
-  run_case "$dir" status "$URL"
-  expect_code 1 "$RC" "status-rename: a rename out of code is code-changing"
-
   dir=$(make_case status-unreviewed bin/tool.sh)
   id=$(diff_id "$dir")
   jq -nc --arg b "<!-- fm-code-review v1 diff=$id head=$HEAD_SHA -->" \
@@ -277,7 +287,7 @@ test_status_reads_exempt_unreviewed_and_reviewed() {
     > "$dir/comments.json"
   run_case "$dir" status "$URL"
   expect_code 1 "$RC" "status-unreviewed: an untrusted or inexact record must not count"
-  [ "$OUT" = "unreviewed: diff $id of $URL changes code and carries no code review record for it" ] \
+  [ "$OUT" = "unreviewed: diff $id of $URL is not an Infinitary pull request, so it is reviewed whatever it changes, and carries no code review record for it" ] \
     || fail "status-unreviewed: got '$OUT'"
 
   jq -nc --arg b "note above
@@ -305,7 +315,7 @@ Code review done." '[{author_association: "MEMBER", body: $b}]' > "$dir/comments
     '[{author_association: "OWNER", body: $b}]' > "$dir/comments.json"
   run_case "$dir" status "$URL"
   expect_code 0 "$RC" "status-crlf: a CRLF record should count"
-  pass "fm-code-review status reads exempt, unreviewed, and reviewed by trusted record and diff"
+  pass "fm-code-review status reads unreviewed and reviewed by trusted record and diff"
 }
 
 test_status_handles_github_limits() {
@@ -342,27 +352,17 @@ test_status_handles_github_limits() {
   : > "$dir/old-gh"
   run_case "$dir" status "$URL"
   expect_code 1 "$RC" "status-old-gh: an older gh must still fingerprint an ordinary diff"
-
-  # GitHub lists at most 3000 files, so the unlisted rest may be code.
-  dir=$(make_case status-file-cap)
-  seq 1 3000 | sed 's|^|docs/records/r|' | jq -R . | jq -sc 'map({filename: .})' > "$dir/files.json"
-  run_case "$dir" status "$URL"
-  expect_code 1 "$RC" "status-file-cap: a PR at the file-list cap must count as code-changing"
-  pass "fm-code-review status keys an unservable diff by head, reads a diff gh calls unsafe to print on any gh, and treats the file-list cap as code"
+  pass "fm-code-review status keys an unservable diff by head and reads a diff gh calls unsafe to print on any gh"
 }
 
-test_status_refuses_unreadable_and_non_github() {
+test_status_refuses_non_github_urls() {
   local dir
-  dir=$(make_case status-unreadable bin/tool.sh)
-  : > "$dir/files-fail"
-  run_case "$dir" status "$URL"
-  expect_code 2 "$RC" "status-unreadable: an unreadable file list should exit 2"
-  assert_contains "$ERR" 'could not read the changed files' "status-unreadable: error did not say why"
+  dir=$(make_case status-non-github bin/tool.sh)
   run_case "$dir" status https://gitlab.example/group/project/-/merge_requests/7
   expect_code 2 "$RC" "status-gitlab: a GitLab URL is not reviewable here"
   run_case "$dir" status
   expect_code 2 "$RC" "status-usage: a missing URL is a usage error"
-  pass "fm-code-review status refuses unreadable PRs and non-GitHub URLs"
+  pass "fm-code-review status refuses non-GitHub URLs and a missing URL"
 }
 
 test_args_carry_the_merge_gate_focus() {
@@ -973,7 +973,8 @@ test_record_posts_once_for_the_current_diff() {
   assert_contains "$ERR" 'cannot pose as a record marker' "record-forged-note: the refusal did not say why"
   [ "$(jq length "$dir/comments.json")" -eq 0 ] || fail "record-forged-note: a refused note was posted"
 
-  dir=$(make_case record-exempt seed/a.json)
+  dir=$(make_case record-exempt bin/tool.sh)
+  printf 'false\tinf/x\n' > "$dir/head-ref"
   run_case "$dir" record "$URL"
   expect_code 0 "$RC" "record-exempt: an exempt PR needs no record"
   assert_no_grep 'pr comment' "$dir/gh.log" "record-exempt: a record was posted for an exempt PR"
@@ -986,203 +987,175 @@ test_record_posts_once_for_the_current_diff() {
   pass "fm-code-review record posts one record for the current diff and reads it back"
 }
 
-test_status_with_a_table_asks_the_classifier_for_the_tier() {
+# Arjun's 2026-11-10 ruling: no tier exempts a pull request, so under a table
+# every one is reviewed, the table's tinker paths and seed/ included.
+test_status_with_a_table_reviews_every_pull_request() {
   local dir id
   dir=$(make_case table-tinker hosts/thor/homebrew.nix)
-  # The gate self-edit check reads the changed files on its own; off here, so
-  # the read below proves the tier comes from the table alone.
   gate_mode "$dir" off
   write_table "$dir"
   make_remote "$dir" hosts/thor/homebrew.nix
-  printf 'tinker: every change against origin/main (abc) is tinker for thor: hosts/thor/homebrew.nix\n' > "$dir/tier"
   run_case "$dir" status "$URL"
-  expect_code 0 "$RC" "table-tinker: a tinker PR should be exempt"
-  [ "$OUT" = "exempt: $URL is tinker under its risk-tiers.toml: every change against origin/main (abc) is tinker for thor: hosts/thor/homebrew.nix" ] \
+  expect_code 1 "$RC" "table-tinker: a pull request the table calls tinker still needs a review"
+  id=$(diff_id "$dir")
+  [ "$OUT" = "unreviewed: diff $id of $URL is not an Infinitary pull request, so it is reviewed whatever it changes, and carries no code review record for it" ] \
     || fail "table-tinker: got '$OUT' ($ERR)"
-  assert_no_grep 'pr diff' "$dir/gh.log" "table-tinker: a tinker PR needs no diff read"
-  assert_no_grep 'pulls/12/files' "$dir/gh.log" "table-tinker: the table, not the path list, decides"
-  [ -z "$(ls -A "$dir/tmp")" ] || fail "table-tinker: the classifier's clone was left behind"
+  assert_no_grep 'pulls/12/files' "$dir/gh.log" "table-tinker: the path list decides nothing"
 
-  # The tier, not the path exemption, decides: seed/ is reviewed under a table.
-  dir=$(make_case table-business seed/ads.json)
+  dir=$(make_case table-seed seed/ads.json)
   write_table "$dir"
   make_remote "$dir" seed/ads.json
-  printf 'business: seed/ads.json matches no rule (default business)\n' > "$dir/tier"
   run_case "$dir" status "$URL"
-  expect_code 1 "$RC" "table-business: a business PR needs a review"
-  id=$(diff_id "$dir")
-  [ "$OUT" = "unreviewed: diff $id of $URL is business under its risk-tiers.toml (seed/ads.json matches no rule (default business)) and carries no code review record for it" ] \
-    || fail "table-business: got '$OUT' ($ERR)"
+  expect_code 1 "$RC" "table-seed: a seed/ pull request under a table needs a review"
 
   dir=$(make_case table-shared hooks/pre-push)
   write_table "$dir"
   make_remote "$dir" hooks/pre-push
-  printf 'shared: hooks/pre-push is shared (check.sh, hooks/**)\n' > "$dir/tier"
   run_case "$dir" record "$URL"
-  expect_code 0 "$RC" "table-shared: recording a shared PR's review should succeed"
+  expect_code 0 "$RC" "table-shared: recording a tabled pull request's review should succeed"
   assert_contains "$OUT" 'reviewed: diff' "table-shared: record read back '$OUT'"
-  [ "$(wc -l < "$dir/classifier.log")" -eq 1 ] || fail "table-shared: the classifier ran more than once in one record"
-  pass "fm-code-review status takes a tabled repository's tier from its classifier: tinker exempt, others reviewed"
+  [ -z "$(ls -A "$dir/tmp")" ] || fail "table-shared: a scratch file was left behind"
+  pass "fm-code-review status reviews every pull request of a tabled repository, tinker paths included"
 }
 
-test_status_with_a_table_fails_closed() {
-  local dir
-  dir=$(make_case table-refused hosts/thor/a.nix)
+# Only a carry reads the table, so an unreadable one leaves status and a full
+# record standing and refuses only the carry.
+test_unreadable_table_refuses_only_a_carry() {
+  local dir id
+  dir=$(make_case table-unknown hosts/thor/a.nix)
   write_table "$dir"
   make_remote "$dir" hosts/thor/a.nix
-  printf '' > "$dir/tier"
-  printf '2\n' > "$dir/tier-rc"
-  run_case "$dir" status "$URL"
-  expect_code 2 "$RC" "table-refused: a classifier that refuses the table must leave the state unreadable"
-
-  printf 'tinker: printed before a failure\n' > "$dir/tier"
-  printf '1\n' > "$dir/tier-rc"
-  run_case "$dir" status "$URL"
-  expect_code 2 "$RC" "table-failed-tier: a classifier that fails after printing a tier must leave the state unreadable"
-
-  printf 'fast: whatever\n' > "$dir/tier"
-  printf '0\n' > "$dir/tier-rc"
-  run_case "$dir" status "$URL"
-  expect_code 2 "$RC" "table-garbled: a line that names no tier must leave the state unreadable"
-  assert_contains "$ERR" 'printed no tier' "table-garbled: error did not say why"
-
-  printf 'tinker: fine\n' > "$dir/tier"
-  FM_TEST_CLASSIFIER="$dir/no-such-risk-tier" run_case "$dir" status "$URL"
-  expect_code 2 "$RC" "table-no-classifier: a missing classifier must leave the state unreadable"
-  assert_contains "$ERR" 'no-such-risk-tier is not an executable file' "table-no-classifier: error did not name it"
-
-  # GitHub can serve a new head before its pull request ref moves to it.
-  printf '%s\n' 9999999999999999999999999999999999999999 > "$dir/head"
-  run_case "$dir" status "$URL"
-  expect_code 2 "$RC" "table-ref-lags: a pull request ref behind the head must not be classified"
-  assert_contains "$ERR" 'not its head 9999999999999999999999999999999999999999 yet' "table-ref-lags: error did not say why"
-  cp "$dir/pr-head" "$dir/head"
-
-  git --git-dir="$dir/remote.git" update-ref -d refs/pull/12/head
-  run_case "$dir" status "$URL"
-  expect_code 2 "$RC" "table-no-head: an unfetchable PR head must leave the state unreadable"
-  assert_contains "$ERR" 'could not fetch main and the head' "table-no-head: error did not say why"
-
   : > "$dir/table-fail"
   run_case "$dir" status "$URL"
-  expect_code 2 "$RC" "table-unknown: an unreadable table check must leave the state unreadable"
-  assert_contains "$ERR" 'keeps a risk-tiers.toml on main' "table-unknown: error did not say why"
-  [ -z "$(ls -A "$dir/tmp")" ] || fail "table-refused: a classifier clone was left behind"
-  pass "fm-code-review status fails closed when a tabled repository's tier cannot be read"
+  expect_code 1 "$RC" "table-unknown: status must not need the table: $ERR"
+  assert_no_grep 'risk-tiers.toml' "$dir/gh.log" "table-unknown: status read the table"
+  id=$(diff_id "$dir")
+  run_case "$dir" record "$URL"
+  expect_code 0 "$RC" "table-unknown: a full record must not need the table: $ERR"
+  [ "$OUT" = "reviewed: diff $id of $URL carries a code review record" ] || fail "table-unknown: record read back '$OUT'"
+
+  dir=$(make_case table-unknown-carry bin/tool.sh)
+  full_record "$dir" "$REVIEWED_HEAD"
+  write_compare "$dir" ahead 'bin/tool.sh 4'
+  : > "$dir/table-fail"
+  run_case "$dir" record "$URL" --carry
+  expect_code 2 "$RC" "table-unknown-carry: a carry must fail closed on an unreadable table"
+  assert_contains "$ERR" 'keeps a risk-tiers.toml on main' "table-unknown-carry: error did not say why"
+  pass "an unreadable risk-tiers.toml refuses only a carry, never status or a full record"
 }
 
-# The fleet's classifier is a `#!/usr/bin/env python3` script that imports
-# tomllib, and a host can put a python3 without it (3.9) first on PATH while a
-# newer one sits later. The case puts a python3 that cannot import tomllib, and
-# python3.11 to python3.14 that run nothing, ahead of the real interpreter, so
-# the status read must find the later python3 itself; with no usable
-# interpreter left on PATH it must fail closed and say why.
-test_status_with_a_table_finds_a_python_with_tomllib() {
-  local dir real name py_dir no_py path_dir tool
-  local -a path_dirs
-  real=$(command -v python3 2>/dev/null)
-  if [ -z "$real" ] || ! "$real" -c 'import tomllib' >/dev/null 2>&1; then
-    echo "skip: no python3 with tomllib on PATH to stand behind the old one"
-    return 0
-  fi
-  dir=$(make_case table-old-python hosts/thor/homebrew.nix)
-  gate_mode "$dir" off
-  write_table "$dir"
-  make_remote "$dir" hosts/thor/homebrew.nix
-  printf 'tinker: every change is tinker for thor: hosts/thor/homebrew.nix\n' > "$dir/tier"
-  cat > "$dir/fakebin/risk-tier" <<'PYSRC'
-#!/usr/bin/env python3
-import os
-import sys
-import tomllib
-with open(os.path.join(sys.argv[2], "risk-tiers.toml"), "rb") as stream:
-    tomllib.load(stream)
-with open(os.path.join(os.environ["FM_TEST_DIR"], "tier")) as stream:
-    sys.stdout.write(stream.read())
-PYSRC
-  chmod +x "$dir/fakebin/risk-tier"
-  py_dir="$dir/old-python"
-  mkdir -p "$py_dir"
-  cat > "$py_dir/python3" <<'SH'
-#!/usr/bin/env bash
-echo "old python: no such module" >&2
-exit 1
-SH
-  for name in python3.11 python3.12 python3.13 python3.14; do
-    printf '#!/usr/bin/env bash\nexit 1\n' > "$py_dir/$name"
-  done
-  chmod +x "$py_dir"/python3*
-  # The old interpreter really shadows the classifier's own lookup.
-  if FM_TEST_DIR="$dir" PATH="$py_dir:$PATH" "$dir/fakebin/risk-tier" --root "$dir/remote-work" >/dev/null 2>&1; then
-    fail "table-old-python: the classifier ran under the shadowing python3, so the case proves nothing"
-  fi
-  PATH="$py_dir:$PATH" run_case "$dir" status "$URL"
-  expect_code 0 "$RC" "table-old-python: a later python3 with tomllib should classify the PR ($ERR)"
-  assert_contains "$OUT" 'is tinker under its risk-tiers.toml' "table-old-python: got '$OUT'"
-  [ -z "$(ls -A "$dir/tmp")" ] || fail "table-old-python: the classifier's clone or interpreter shim was left behind"
+# Infinitary's own pull requests get no fleet review (Arjun, 2026-12-02), and
+# only a same-repository head branch named inf/<something> is one.
+test_status_exempts_only_a_same_repository_inf_branch() {
+  local dir ref
+  dir=$(make_case inf bin/tool.sh)
+  printf 'false\tinf/pi-5-thing\n' > "$dir/head-ref"
+  run_case "$dir" status "$URL"
+  expect_code 0 "$RC" "inf: an inf/ pull request should be exempt: $ERR"
+  [ "$OUT" = "exempt: $URL is an Infinitary pull request (a same-repository inf/ head branch), which gets no fleet review" ] \
+    || fail "inf: got '$OUT'"
+  assert_no_grep 'pr diff' "$dir/gh.log" "inf: an Infinitary pull request needs no diff read"
 
-  # Nothing on PATH can import tomllib: every other tool stays reachable through
-  # a directory of links that leaves out each python.
-  no_py="$dir/no-python"
-  mkdir -p "$no_py"
-  IFS=: read -r -a path_dirs <<< "$PATH"
-  for path_dir in "${path_dirs[@]}"; do
-    [ -n "$path_dir" ] && [ -d "$path_dir" ] || continue
-    for tool in "$path_dir"/*; do
-      name=${tool##*/}
-      case "$name" in python*) continue ;; esac
-      [ -x "$tool" ] && [ ! -e "$no_py/$name" ] || continue
-      ln -s "$tool" "$no_py/$name"
-    done
+  dir=$(make_case inf-table hosts/thor/a.nix check.sh)
+  gate_mode "$dir" enforce
+  write_table "$dir"
+  make_remote "$dir" hosts/thor/a.nix check.sh
+  printf 'false\tinf/edit-gate\n' > "$dir/head-ref"
+  run_case "$dir" status "$URL"
+  expect_code 0 "$RC" "inf-table: an inf/ pull request is exempt under a table and a gate edit too: $ERR"
+
+  for ref in 'true\tinf/from-a-fork' 'false\tfm/inf/x' 'false\tinf/' 'false\tinfo/x' 'false\tINF/x'; do
+    dir=$(make_case "inf-not-$(printf '%s' "$ref" | tr -c 'a-z0-9' -)" bin/tool.sh)
+    # shellcheck disable=SC2059  # the fixture's \t is the printf escape
+    printf "$ref\\n" > "$dir/head-ref"
+    run_case "$dir" status "$URL"
+    expect_code 1 "$RC" "inf-not: head '$ref' must not be exempt"
   done
-  PATH="$py_dir:$no_py" run_case "$dir" status "$URL"
-  expect_code 2 "$RC" "table-no-tomllib: a classifier with no usable python must leave the state unreadable"
-  assert_contains "$ERR" 'tomllib' "table-no-tomllib: the error did not name the missing tomllib"
-  [ -z "$(ls -A "$dir/tmp")" ] || fail "table-no-tomllib: the classifier's clone was left behind"
-  pass "fm-code-review status runs a tabled repository's classifier on a python3 with tomllib, wherever it sits on PATH"
+  dir=$(make_case inf-unreadable bin/tool.sh)
+  printf 'false\tinf/x\n' > "$dir/head-ref"
+  : > "$dir/head-ref-fail"
+  run_case "$dir" status "$URL"
+  expect_code 2 "$RC" "inf-unreadable: a head branch that cannot be read must read as unreadable"
+  run_case "$dir" publish "$URL"
+  expect_code 2 "$RC" "inf-unreadable: publish must post nothing when the head branch cannot be read"
+  [ ! -s "$dir/statuses.log" ] || fail "inf-unreadable: a status was posted for an unreadable head branch"
+  pass "fm-code-review status exempts only a same-repository inf/ head branch"
 }
 
-# The fleet's own classifier, when this host has it (FM_TEST_RISK_TIER, or
-# FLEET_NIX's bin/risk-tier), on the cases the stub cannot speak for.
-test_status_with_the_fleet_classifier() {
-  local classifier=${FM_TEST_RISK_TIER:-${FLEET_NIX:-$HOME/nix}/bin/risk-tier} dir
-  if [ ! -x "$classifier" ]; then
-    echo "skip: no fleet risk-tier classifier at $classifier (set FM_TEST_RISK_TIER)"
-    return 0
-  fi
-  dir=$(make_case real-tinker hosts/thor/homebrew.nix docs/thor.md)
-  write_table "$dir"
-  make_remote "$dir" hosts/thor/homebrew.nix docs/thor.md
-  FM_TEST_CLASSIFIER=$classifier run_case "$dir" status "$URL"
-  expect_code 0 "$RC" "real-tinker: a Thor-only PR should be exempt ($ERR)"
-  assert_contains "$OUT" 'is tinker under its risk-tiers.toml' "real-tinker: got '$OUT'"
+# The `review` commit status branch protection can require: posted at the head
+# the verdict was read for, never at a head that moved meanwhile.
+test_publish_posts_the_review_status_at_the_head() {
+  local dir id
+  dir=$(make_case publish bin/tool.sh)
+  id=$(diff_id "$dir")
+  run_case "$dir" publish "$URL"
+  expect_code 1 "$RC" "publish: an unreviewed pull request should exit 1"
+  [ "$OUT" = "unreviewed: diff $id of $URL is not an Infinitary pull request, so it is reviewed whatever it changes, and carries no code review record for it" ] \
+    || fail "publish: status line was '$OUT'"
+  assert_contains "$ERR" "published: review left unposted at $HEAD_SHA" "publish: no published line"
+  [ ! -s "$dir/statuses.log" ] || fail "publish: an unreviewed head with no review status should get none"
 
-  dir=$(make_case real-seed seed/ads.json)
-  write_table "$dir"
-  make_remote "$dir" seed/ads.json
-  FM_TEST_CLASSIFIER=$classifier run_case "$dir" status "$URL"
-  expect_code 1 "$RC" "real-seed: a seed/ PR should need a review ($ERR)"
-  assert_contains "$OUT" 'is business under' "real-seed: got '$OUT'"
+  run_case "$dir" record "$URL"
+  expect_code 0 "$RC" "publish-record: a record should publish success: $ERR"
+  assert_contains "$ERR" "published: review success at $HEAD_SHA" "publish-record: record did not publish"
+  [ "$(tail -n 1 "$dir/statuses.log")" = "repos/example/repo/statuses/$HEAD_SHA state=success context=review description=reviewed: a code review record covers diff ${id:0:12}" ] \
+    || fail "publish-record: posted '$(tail -n 1 "$dir/statuses.log")'"
+  run_case "$dir" record "$URL"
+  expect_code 0 "$RC" "publish-record-again: a record needing nothing new still publishes"
+  [ "$(wc -l < "$dir/statuses.log")" -eq 2 ] || fail "publish-record-again: expected a second post"
+  run_case "$dir" publish "$URL"
+  expect_code 0 "$RC" "publish-reviewed: a reviewed pull request should exit 0"
+  [ "$(tail -n 1 "$dir/statuses.log" | sed 's/ description=.*//')" = "repos/example/repo/statuses/$HEAD_SHA state=success context=review" ] \
+    || fail "publish-reviewed: posted '$(tail -n 1 "$dir/statuses.log")'"
+  # The diff changes under the same head: the earlier success is replaced.
+  sed 's/^+echo new$/+echo newer/' "$dir/diff" > "$dir/diff.next" && mv "$dir/diff.next" "$dir/diff"
+  run_case "$dir" publish "$URL"
+  expect_code 1 "$RC" "publish-stale: a changed diff should read unreviewed"
+  [ "$(tail -n 1 "$dir/statuses.log")" = "repos/example/repo/statuses/$HEAD_SHA state=pending context=review description=unreviewed: run fm-code-review.sh review, then record" ] \
+    || fail "publish-stale: posted '$(tail -n 1 "$dir/statuses.log")'"
 
-  # A PR that rewrites the table to make itself tinker is still the default.
-  dir=$(make_case real-self risk-tiers.toml hosts/thor/a.nix)
-  write_table "$dir"
-  make_remote "$dir" hosts/thor/a.nix
-  printf '[[tinker]]\npaths = ["**"]\nreadback = "none"\n' > "$dir/remote-work/extra.toml"
-  (cd "$dir/remote-work" && git checkout -q HEAD -- . && sed -i.bak '/^\[\[shared\]\]/,$d' risk-tiers.toml \
-    && rm -f risk-tiers.toml.bak && cat extra.toml >> risk-tiers.toml && rm extra.toml \
-    && git add -A && git -c user.name=t -c user.email=t@example.com commit -q -m lower \
-    && git push -q -f "$dir/remote.git" HEAD:refs/pull/12/head && git rev-parse HEAD > "$dir/head")
-  FM_TEST_CLASSIFIER=$classifier run_case "$dir" status "$URL"
-  expect_code 1 "$RC" "real-self: a PR that lowers its own table must need a review ($ERR)"
-  assert_contains "$OUT" 'risk-tiers.toml itself changed' "real-self: got '$OUT'"
+  dir=$(make_case publish-status-unreadable bin/tool.sh)
+  : > "$dir/commit-status-fail"
+  run_case "$dir" publish "$URL"
+  expect_code 1 "$RC" "publish-status-unreadable: an unreviewed pull request should exit 1"
+  assert_grep 'state=pending context=review' "$dir/statuses.log" "publish-status-unreadable: an unreadable status must be overwritten with pending"
 
-  dir=$(make_case real-docs docs/guide.md)
-  write_table "$dir"
-  make_remote "$dir" docs/guide.md
-  FM_TEST_CLASSIFIER=$classifier run_case "$dir" status "$URL"
-  expect_code 1 "$RC" "real-docs: a PR of only ignored paths takes the default and needs a review ($ERR)"
-  pass "fm-code-review status with the fleet classifier: Thor exempt, seed reviewed, a self-lowering table reviewed"
+  # A seed/ and Markdown-only pull request is reviewed like any other.
+  dir=$(make_case publish-paths seed/a.json README.md)
+  run_case "$dir" publish "$URL"
+  expect_code 1 "$RC" "publish-paths: a seed and Markdown-only pull request should read unreviewed"
+  [ ! -s "$dir/statuses.log" ] || fail "publish-paths: posted '$(cat "$dir/statuses.log")'"
+
+  dir=$(make_case publish-inf bin/tool.sh)
+  printf 'false\tinf/x\n' > "$dir/head-ref"
+  run_case "$dir" publish "$URL"
+  expect_code 0 "$RC" "publish-inf: an Infinitary pull request should exit 0"
+  assert_grep 'state=success context=review description=exempt: an Infinitary inf/ pull request' "$dir/statuses.log" "publish-inf: no Infinitary exempt"
+
+  dir=$(make_case publish-moved bin/tool.sh)
+  jq -nc --arg b "<!-- fm-code-review v1 diff=$(diff_id "$dir") head=$HEAD_SHA -->" \
+    '[{author_association: "OWNER", body: $b}]' > "$dir/comments.json"
+  printf '%s\n' "$HEAD_SHA" eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee > "$dir/heads"
+  run_case "$dir" publish "$URL"
+  expect_code 2 "$RC" "publish-moved: a head that moved must post nothing"
+  assert_contains "$ERR" 'moved from' "publish-moved: error did not say why"
+  [ ! -s "$dir/statuses.log" ] || fail "publish-moved: a status was posted for a moved head"
+
+  dir=$(make_case publish-unreadable bin/tool.sh)
+  printf 'could not find pull request diff: HTTP 401: Bad credentials\n' > "$dir/diff-fail"
+  run_case "$dir" publish "$URL"
+  expect_code 2 "$RC" "publish-unreadable: an unreadable state must post nothing"
+  [ ! -s "$dir/statuses.log" ] || fail "publish-unreadable: a status was posted for an unreadable state"
+
+  dir=$(make_case publish-refused bin/tool.sh)
+  : > "$dir/statuses-fail"
+  run_case "$dir" record "$URL"
+  expect_code 0 "$RC" "publish-refused-record: a record whose status does not post still stands"
+  assert_contains "$ERR" 'the record stands, but the review status was not posted' "publish-refused-record: no warning"
+  [ "$(jq length "$dir/comments.json")" -eq 1 ] || fail "publish-refused-record: the record itself should stand"
+  run_case "$dir" publish "$URL"
+  expect_code 2 "$RC" "publish-refused: a status GitHub refuses should exit 2"
+  pass "fm-code-review publish posts the review status at the head it read, and record publishes it"
 }
 
 # A trusted full record for an earlier diff at <head>, plus optional extra
@@ -1306,14 +1279,13 @@ test_record_carry_refuses_what_it_cannot_cover() {
   pass "fm-code-review record --carry refuses no full record, the cap, a rebase, an unchanged head, a rename into code, a moving head, an unmeasurable file, and an unreadable compare"
 }
 
-# Under a risk-tiers.toml only the table exempts a path, so a carry counts
-# Markdown and data lines too.
+# Under a risk-tiers.toml no path is exempt, so a carry counts Markdown and
+# data lines too.
 test_record_carry_counts_every_path_under_a_table() {
   local dir
   dir=$(make_case carry-table seed/ads.json)
   write_table "$dir"
   make_remote "$dir" seed/ads.json
-  printf 'business: seed/ads.json matches no rule (default business)\n' > "$dir/tier"
   full_record "$dir" "$REVIEWED_HEAD"
   write_compare "$dir" ahead 'AGENTS.md 400'
   run_case "$dir" record "$URL" --carry
@@ -1322,7 +1294,7 @@ test_record_carry_counts_every_path_under_a_table() {
   write_compare "$dir" ahead 'AGENTS.md 3'
   run_case "$dir" record "$URL" --carry
   expect_code 0 "$RC" "carry-table: a small follow-up under a table should carry"
-  pass "fm-code-review record --carry counts every path where a risk-tiers.toml decides"
+  pass "fm-code-review record --carry counts every path under a risk-tiers.toml"
 }
 
 # A carry measures from the last full review, never from an earlier carry, so
@@ -1388,22 +1360,25 @@ test_gate_self_edit_observe_keeps_verdicts_and_notes_would_block() {
   jq -r '.[-1].body' "$dir/comments.json" | grep -qx '<!-- fm-code-review-gate -->' \
     || fail "gate-observe: a statement at a reviewed diff posed as a new review: $(jq -r '.[-1].body' "$dir/comments.json")"
 
-  # A REVIEW.md-only pull request stays exempt, but is noted.
-  dir=$(make_case gate-observe-exempt REVIEW.md)
+  # A REVIEW.md-only pull request is reviewed like any other, and is noted.
+  dir=$(make_case gate-observe-prose REVIEW.md)
   run_case "$dir" status "$URL"
-  expect_code 0 "$RC" "gate-observe-exempt: observe mode must keep the exempt verdict"
+  expect_code 1 "$RC" "gate-observe-prose: a REVIEW.md-only PR must need a review"
   case "$OUT" in
-    "exempt: "*$'\n'"gate-observe: $URL edits its own gate files (REVIEW.md) "*) ;;
-    *) fail "gate-observe-exempt: got '$OUT'" ;;
+    "unreviewed: "*$'\n'"gate-observe: $URL edits its own gate files (REVIEW.md) "*) ;;
+    *) fail "gate-observe-prose: got '$OUT'" ;;
   esac
-  # Nor does a statement post there: a record at an exempt diff would pose as
-  # a full review that later carries measure from.
+
+  # No statement posts on an exempt Infinitary diff: a record there would
+  # pose as a full review that later carries measure from.
+  dir=$(make_case gate-observe-exempt REVIEW.md)
+  printf 'false\tinf/x\n' > "$dir/head-ref"
   run_case "$dir" record "$URL" --gate 'Nothing loosened: the rules only gain an item'
   expect_code 0 "$RC" "gate-observe-exempt: record --gate stays a no-op on an exempt diff"
   assert_contains "$ERR" 'needs no gate statement at this diff' "gate-observe-exempt: record did not say the statement was not posted"
   [ "$(jq length "$dir/comments.json")" = 0 ] || fail "gate-observe-exempt: record --gate posted on an exempt diff"
   case "$OUT" in
-    "exempt: "*$'\n'"gate-observe: "*) ;;
+    "exempt: "*) ;;
     *) fail "gate-observe-exempt: after record --gate got '$OUT'" ;;
   esac
 
@@ -1460,13 +1435,13 @@ test_gate_self_edit_observe_keeps_verdicts_and_notes_would_block() {
 # shellcheck disable=SC2016  # the check.sh lines are fixture text, not expansion
 test_gate_self_edit_enforce_holds_until_the_record_states_the_change() {
   local dir id path
-  dir=$(make_case gate-enforce-exempt REVIEW.md)
+  dir=$(make_case gate-enforce-prose REVIEW.md)
   gate_mode "$dir" enforce
   id=$(diff_id "$dir")
   run_case "$dir" status "$URL"
-  expect_code 1 "$RC" "gate-enforce-exempt: a REVIEW.md-only PR must not be exempt in enforce mode"
-  [ "$OUT" = "unreviewed: diff $id of $URL would be exempt by its paths and carries no code review record for it; it also edits its own gate files (REVIEW.md), so after its /code-review the record needs --gate <statement>" ] \
-    || fail "gate-enforce-exempt: got '$OUT'"
+  expect_code 1 "$RC" "gate-enforce-prose: a REVIEW.md-only PR must need a review in enforce mode"
+  [ "$OUT" = "unreviewed: diff $id of $URL is not an Infinitary pull request, so it is reviewed whatever it changes, and carries no code review record for it; it also edits its own gate files (REVIEW.md), so after its /code-review the record needs --gate <statement>" ] \
+    || fail "gate-enforce-prose: got '$OUT'"
 
   # A plain record cannot pass the gate, nor can a carry, nor a statement
   # that names neither direction.
@@ -1540,7 +1515,7 @@ test_gate_self_edit_enforce_holds_until_the_record_states_the_change() {
   dir=$(make_case gate-off REVIEW.md)
   gate_mode "$dir" off
   run_case "$dir" status "$URL"
-  expect_code 0 "$RC" "gate-off: off mode keeps the exempt verdict"
+  expect_code 1 "$RC" "gate-off: off mode keeps the unreviewed verdict"
   [ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 1 ] || fail "gate-off: off mode printed a note: $OUT"
   assert_no_grep 'contents/check.sh' "$dir/gh.log" "gate-off: off mode read the gate"
   dir=$(make_case gate-typo REVIEW.md)
@@ -1556,12 +1531,11 @@ test_gate_self_edit_under_a_table() {
   dir=$(make_case gate-table check.sh)
   gate_mode "$dir" enforce
   write_table "$dir"
-  printf 'tinker: the change is small\n' > "$dir/tier"
   make_remote "$dir" check.sh
   run_case "$dir" status "$URL"
-  expect_code 1 "$RC" "gate-table: a tinker PR that edits check.sh must not be exempt in enforce mode: $ERR"
+  expect_code 1 "$RC" "gate-table: a tabled PR that edits check.sh must not be reviewed without its statement: $ERR"
   assert_contains "$OUT" "edits its own gate files (check.sh)" "gate-table: the gate files were not named"
-  pass "fm-code-review enforce mode holds a gate edit even where the tier table calls it tinker"
+  pass "fm-code-review enforce mode holds a gate edit under a tier table too"
 }
 
 # shellcheck disable=SC2016  # the backticks are Markdown fences, not expansion
@@ -1684,14 +1658,14 @@ test_review_md_includes_follow_the_service_rules() {
   pass "fm-code-review includes REVIEW.md's @ files one level deep within the service's file and byte limits"
 }
 
-test_classify_exempts_records_receipts_data_seed_and_markdown_only
-test_status_with_a_table_asks_the_classifier_for_the_tier
-test_status_with_a_table_fails_closed
-test_status_with_a_table_finds_a_python_with_tomllib
-test_status_with_the_fleet_classifier
-test_status_reads_exempt_unreviewed_and_reviewed
+test_status_reviews_every_path
+test_status_with_a_table_reviews_every_pull_request
+test_unreadable_table_refuses_only_a_carry
+test_status_exempts_only_a_same_repository_inf_branch
+test_publish_posts_the_review_status_at_the_head
+test_status_reads_unreviewed_and_reviewed
 test_status_handles_github_limits
-test_status_refuses_unreadable_and_non_github
+test_status_refuses_non_github_urls
 test_args_carry_the_merge_gate_focus
 test_review_posts_every_finding_itself
 test_review_runs_in_a_throwaway_checkout

@@ -496,17 +496,19 @@ test_behind_pr_is_updated_from_base_then_merged_at_the_new_head() {
   assert_logged_gh_merge "$case_dir" 95 example/repo --squash
 
   # The task's control lock is released for the wait, so the watcher and
-  # other task controls are not blocked behind it.
+  # other task controls are not blocked behind it. The wait really sleeps and
+  # its timeout leaves room for the first poll's review publish on a slow
+  # runner, so it always reaches a sleep before it times out.
   case_dir=$(make_case behind-lock-released)
   mkdir -p "$case_dir/wt"
   add_behind_case "$case_dir" "$head" "$updated" "$(check_run ci IN_PROGRESS -)"
   cat > "$case_dir/fakebin/sleep" <<SH
 #!/usr/bin/env bash
 { [ -e "$case_dir/state/.control-task-x1.lock" ] || [ -L "$case_dir/state/.control-task-x1.lock" ]; } && echo held >> "$case_dir/lock-at-wait" || echo free >> "$case_dir/lock-at-wait"
-exit 0
+exec $(type -P sleep) "\$@"
 SH
   chmod +x "$case_dir/fakebin/sleep"
-  FM_PR_GITHUB_UPDATE_TIMEOUT=1 run_behind_case "$case_dir"
+  FM_PR_GITHUB_UPDATE_TIMEOUT=5 run_behind_case "$case_dir"
   expect_code 1 "$RC" "behind-lock-released: a check still running must time out"
   assert_no_grep held "$case_dir/lock-at-wait" "behind-lock-released: the task's control lock was held through the wait"
   assert_grep free "$case_dir/lock-at-wait" "behind-lock-released: the wait did not run"
@@ -565,6 +567,28 @@ test_behind_pr_whose_update_changes_the_reviewed_diff_needs_a_fresh_review() {
     "behind-review-stale: the refusal did not say the update needs a fresh review"
   assert_no_grep 'pr merge' "$case_dir/gh.log" "behind-review-stale: a merge ran without a review of the updated diff"
 
+  # Where the base requires the review status, the run stops at the new head
+  # with the review commands rather than waiting on a status only they make green.
+  case_dir=$(make_case behind-review-required)
+  mkdir -p "$case_dir/wt"
+  add_behind_case "$case_dir" "$head" "$updated"
+  write_github_required "$case_dir" classic:ci classic:review
+  write_github_pr_files "$case_dir" bin/tool.sh
+  id=$(github_pr_diff_id "$case_dir")
+  {
+    printf '['
+    github_pr_comment OWNER "<!-- fm-code-review v1 diff=$id head=$head -->"
+    printf ']\n'
+  } > "$case_dir/github-pr-comments.json"
+  sed 's/^+echo new$/+echo newer/' "$case_dir/github-pr-diff" > "$case_dir/github-pr-diff-after-update"
+  run_behind_case "$case_dir"
+  expect_code 1 "$RC" "behind-review-required: a diff the update changed must not merge"
+  assert_grep "required review status cannot pass at the new head without a fresh review: unreviewed: diff" "$case_dir/stderr" \
+    "behind-review-required: the run did not stop on the unreviewed new head: $(cat "$case_dir/stderr")"
+  assert_grep "fm-code-review.sh review https://github.com/example/repo/pull/95 --model" "$case_dir/stderr" \
+    "behind-review-required: the refusal did not name the review command"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "behind-review-required: a merge ran without a review of the updated diff"
+
   case_dir=$(make_case behind-review-carried)
   mkdir -p "$case_dir/wt"
   add_behind_case "$case_dir" "$head" "$updated"
@@ -577,6 +601,27 @@ test_behind_pr_whose_update_changes_the_reviewed_diff_needs_a_fresh_review() {
   } > "$case_dir/github-pr-comments.json"
   run_behind_case "$case_dir"
   expect_code 0 "$RC" "behind-review-carried: an update that leaves the diff alone keeps its review: $(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 95 example/repo --squash
+
+  # Where the base requires the review status, a publish GitHub refuses at the
+  # new head is tried again on the next poll rather than waited out.
+  case_dir=$(make_case behind-review-publish-retry)
+  mkdir -p "$case_dir/wt"
+  add_behind_case "$case_dir" "$head" "$updated"
+  write_github_required "$case_dir" classic:ci classic:review
+  write_github_pr_files "$case_dir" bin/tool.sh
+  id=$(github_pr_diff_id "$case_dir")
+  {
+    printf '['
+    github_pr_comment OWNER "<!-- fm-code-review v1 diff=$id head=$head -->"
+    printf ']\n'
+  } > "$case_dir/github-pr-comments.json"
+  printf '%s\n' "$updated" > "$case_dir/github-statuses-fail-once"
+  FM_PR_GITHUB_UPDATE_TIMEOUT=20 run_behind_case "$case_dir"
+  expect_code 0 "$RC" "behind-review-publish-retry: a refused publish must be retried: $(cat "$case_dir/stderr")"
+  [ ! -e "$case_dir/github-statuses-fail-once" ] || fail "behind-review-publish-retry: the refused post never happened"
+  assert_grep "repos/example/repo/statuses/$updated state=success context=review" "$case_dir/github-statuses.log" \
+    "behind-review-publish-retry: the review status was not posted at the new head"
   assert_logged_gh_merge "$case_dir" 95 example/repo --squash
   pass "fm-pr-merge keeps a behind PR's review only while the update leaves its reviewed diff unchanged"
 }
@@ -811,6 +856,38 @@ test_github_behind_update_keeps_expected_head_pin() {
     fi
   done
   pass "fm-pr-merge retains --expected-head before and after a consented behind-branch update"
+}
+
+# A consented update whose new diff no record covers, on a base that requires
+# the review status, stops at once, yet still records the new head and keeps
+# the verify's own refusal, here the caller's pin, beside the review commands.
+test_github_behind_update_to_an_unreviewed_head_records_it_and_keeps_the_pin() {
+  local case_dir id old_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa new_head=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  case_dir=$(make_case github-behind-update-unreviewed)
+  add_gh_mocks "$case_dir" "$old_head"
+  write_github_required "$case_dir" classic:ci classic:review
+  write_github_pr_files "$case_dir" bin/tool.sh
+  id=$(github_pr_diff_id "$case_dir")
+  { printf '['; github_pr_comment OWNER "<!-- fm-code-review v1 diff=$id head=$old_head -->"; printf ']\n'; } \
+    > "$case_dir/github-pr-comments.json"
+  sed 's/^+echo new$/+echo newer/' "$case_dir/github-pr-diff" > "$case_dir/github-pr-diff-after-update"
+  jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
+  mv "$case_dir/view.tmp" "$case_dir/github-view.json"
+  jq --arg head "$new_head" '.mergeStateStatus = "CLEAN" | .headRefOid = $head' \
+    "$case_dir/github-view.json" > "$case_dir/github-view-after-update.json"
+  printf '%s\n' "$new_head" > "$case_dir/github-head-after-update"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/6187 \
+    --update-branch --expected-head "$old_head" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  RC=$?
+  set -e
+  expect_code 1 "$RC" "behind-update-unreviewed: an unreviewed updated head must not merge"
+  assert_grep "required review status cannot pass at the new head without a fresh review" "$case_dir/stderr" \
+    "behind-update-unreviewed: the run did not stop on the unreviewed head: $(cat "$case_dir/stderr")"
+  assert_grep "not the expected head $old_head" "$case_dir/stderr" "behind-update-unreviewed: the pin's refusal was dropped"
+  assert_grep "pr_head=$new_head" "$case_dir/state/task-x1.meta" "behind-update-unreviewed: the new head was not recorded"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "behind-update-unreviewed: gh pr merge ran"
+  pass "fm-pr-merge records an updated head it stops on for a fresh review and keeps the verify's refusal"
 }
 
 test_github_updated_head_failure_refuses_without_waiting_for_pending() {
@@ -1481,6 +1558,7 @@ test_github_updated_head_other_refusals_stop_waiting
 test_github_behind_update_refuses_concurrent_head_change
 test_github_behind_update_requires_opt_in_and_passing_guards
 test_github_behind_update_keeps_expected_head_pin
+test_github_behind_update_to_an_unreviewed_head_records_it_and_keeps_the_pin
 test_github_updated_head_failure_refuses_without_waiting_for_pending
 test_github_behind_updates_and_rechecks_before_merge
 test_merge_that_undoes_landed_work_is_refused

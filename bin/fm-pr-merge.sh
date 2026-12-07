@@ -19,7 +19,28 @@
 #     [--waive-review <reason>] [--one-way-approved] [--allow-revert]
 #     [--captain-approval-file <path>]
 #     [-- <forge merge flags>]
+#   fm-pr-merge.sh <pr-url> [the same flags]
 #   fm-pr-merge.sh -h | --help
+#
+# Direct sessions (fork patch, docs/fork-decisions/2026-12-06-one-merge-path.md):
+# the URL-first form merges a pull request no firstmate task records, for an
+# operator session outside a task, such as a T3 thread or a Claude or Codex
+# session. Every live gate below runs unchanged: open, mergeable, green with
+# every required check reported at the exact current head and bound to it,
+# landed work, upstream syncs, the code review, the door, the customer-visible
+# preview, and the away-posture authority read with its attended-only flags,
+# under a per-pull-request control lock in this home's state. A URL any task in
+# this home records as pr= or also_pr_<repo>=, in any letter case, is refused,
+# naming the task form, because that task's holds and outcome are its own.
+# With no task, the run records no task metadata, checks no task's captain
+# hold, reads no brief's Class line, applies no home patch, reports no outcome
+# to supervision, and syncs no live checkout. A one-way door or a
+# customer-visible sites pull request is refused with the route to the captain
+# instead of a hold, and the captain's explicit word, passed as
+# --one-way-approved with --expected-head pinning the head he approved, or as
+# --captain-approval-file, still merges it. A home's bin/fm-pr-merge.sh may be
+# linked onto PATH: the script resolves the link, so it runs as the home it
+# lives in.
 #
 # Merge method on GitHub defaults to --squash when the caller passes none of
 # --squash, --merge, --rebase, or --method after the optional -- separator.
@@ -249,9 +270,11 @@
 # Code review (fork patch, docs/fork-decisions.md 2026-10-17): after the live
 # green check, a GitHub merge, companion PRs included, is refused while
 # bin/fm-code-review.sh status reads the pull request as unreviewed or cannot
-# read it; that script owns which pull requests change code, including the
-# repository's risk-tiers.toml deciding it where main keeps one, and what
-# record counts. An attended --waive-review <reason>, passed once with the reason as a
+# read it; that script owns which pull requests change code, including every
+# one of a repository whose main keeps a risk-tiers.toml, and what record
+# counts. The run first publishes that script's `review` commit status at the
+# live head, which a base branch's protection may require, and a refusal for an
+# unreviewed pull request names the exact review and record commands. An attended --waive-review <reason>, passed once with the reason as a
 # separate argument, waives only that refusal for one merge on the captain's
 # word, and once the forge accepts that merge it is appended to
 # state/code-review-waivers.log as one tab-separated line of epoch, task id,
@@ -470,7 +493,13 @@ case "${1:-}" in
     ;;
 esac
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# A link to this script, such as one on PATH, resolves to the home it lives in.
+fm_self=${BASH_SOURCE[0]}
+while [ -L "$fm_self" ]; do
+  fm_link=$(readlink "$fm_self")
+  case $fm_link in /*) fm_self=$fm_link ;; *) fm_self=$(dirname "$fm_self")/$fm_link ;; esac
+done
+SCRIPT_DIR="$(cd "$(dirname "$fm_self")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
@@ -491,17 +520,38 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 # shellcheck source=bin/fm-pr-revert-lib.sh
 . "$SCRIPT_DIR/fm-pr-revert-lib.sh"
 
-if [ "$#" -lt 2 ]; then
-  echo "error: invalid PR merge request" >&2
-  exit 2
+# A direct session's URL-first form (see the header): a URL is never a valid
+# task id, so the two forms cannot be confused, and the task form never falls
+# back to it when its task has no metadata.
+DIRECT=false
+if [ "$#" -ge 1 ] && ! fm_pr_task_id_valid "$1" && fm_pr_url_parse "$1"; then
+  DIRECT=true
+  ID=direct
+  RAW_URL=$1
+  ARGS_TAKEN=1
+else
+  if [ "$#" -lt 2 ]; then
+    echo "error: invalid PR merge request" >&2
+    exit 2
+  fi
+  ID=$1
+  RAW_URL=$2
+  ARGS_TAKEN=2
 fi
-ID=$1
-RAW_URL=$2
 if ! fm_pr_task_id_valid "$ID" || ! fm_pr_url_parse "$RAW_URL"; then
   echo "error: invalid PR merge request" >&2
   exit 2
 fi
 URL=$FM_PR_URL
+# What a refusal tells the caller to re-run and whom to steer: a direct merge
+# names its URL-first form and the pull request's author, never the placeholder
+# task id.
+MERGE_RETRY_TARGET="$ID $URL"
+MERGE_BRANCH_OWNER="task $ID's worker"
+if [ "$DIRECT" = true ]; then
+  MERGE_RETRY_TARGET=$URL
+  MERGE_BRANCH_OWNER="the pull request's author"
+fi
 PROVIDER=$FM_PR_PROVIDER
 PR_HOST=$FM_PR_HOST
 PR_PATH=$FM_PR_PATH
@@ -530,7 +580,7 @@ if [ "$PROVIDER" = gerrit ]; then
   echo "error: firstmate does not submit a Gerrit change: submitting requires an attributed human approval it must not manufacture, so a human submits the change on the server" >&2
   exit 2
 fi
-shift 2
+shift "$ARGS_TAKEN"
 ATTENDED_OVERRIDE=false
 UPDATE_BRANCH=false
 ALLOW_NO_PIPELINE=false
@@ -1024,9 +1074,32 @@ fm_backlog_directory_present "$STATE" "state directory" || {
   exit 1
 }
 META="$STATE/$ID.meta"
+if [ "$DIRECT" = true ]; then
+  # No task: a dot name no task id can take, which nothing ever creates.
+  META="$STATE/.direct-merge.meta"
+  # A URL a task records is that task's to merge (see the header). Forges
+  # take any letter case in an owner or repository name, so case never hides
+  # a recorded URL.
+  direct_owner=$(find "$STATE" -maxdepth 1 -name '*.meta' -type f ! -name '.*' -print 2>/dev/null \
+    | while IFS= read -r direct_meta; do
+        if awk -v url="$URL" '
+            BEGIN { url = tolower(url) }
+            index($0, "pr=") == 1 && tolower(substr($0, 4)) == url { found = 1 }
+            index($0, "also_pr_") == 1 && tolower(substr($0, index($0, "=") + 1)) == url { found = 1 }
+            END { exit !found }' "$direct_meta"; then
+          direct_meta=${direct_meta##*/}
+          printf '%s\n' "${direct_meta%.meta}"
+        fi
+      done | sort | head -n 1)
+  if [ -n "$direct_owner" ]; then
+    printf 'error: PR merge refused: firstmate task %s records %s, so that task merges it with its holds and outcome: fm-pr-merge.sh %s %s (firstmate runs it; from another session, hand it to firstmate)\n' \
+      "$direct_owner" "$URL" "$direct_owner" "$URL" >&2
+    exit 1
+  fi
+fi
 # A companion PR recorded on this task (see the header).
 COMPANION_REPO=
-if [ -f "$META" ] && [ ! -L "$META" ]; then
+if [ "$DIRECT" = false ] && [ -f "$META" ] && [ ! -L "$META" ]; then
   COMPANION_REPO=$(awk -v url="$URL" '
     index($0, "also_pr_") == 1 {
       key = substr($0, 1, index($0, "=") - 1)
@@ -1093,15 +1166,24 @@ require_merge_actor() {
 }
 require_merge_actor
 
-if [ ! -f "$META" ] || [ -L "$META" ]; then
-  echo "error: task metadata is unavailable" >&2
-  exit 1
+MERGE_EXPECTED_SPAWN_GEN=
+# The control lock serializes merges of one task, or of one pull request for a
+# direct session, whose key no task id can take.
+MERGE_CONTROL_LOCK_PATH="$STATE/.control-$ID.lock"
+if [ "$DIRECT" = true ]; then
+  # Lower case, as the ownership scan reads it, so two spellings share a lock.
+  MERGE_CONTROL_LOCK_PATH="$STATE/.control-direct-$(printf '%s' "$PR_HOST/$PR_PATH/$PR_NUMBER" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9._-' '_').lock"
+else
+  if [ ! -f "$META" ] || [ -L "$META" ]; then
+    echo "error: task metadata is unavailable" >&2
+    exit 1
+  fi
+  if ! fm_backlog_meta_spawn_gen_optional "$META" "$STATE"; then
+    echo "error: PR merge refused: $FM_BACKLOG_TRANSITION_ERROR" >&2
+    exit 1
+  fi
+  MERGE_EXPECTED_SPAWN_GEN=$FM_BACKLOG_META_SPAWN_GEN
 fi
-if ! fm_backlog_meta_spawn_gen_optional "$META" "$STATE"; then
-  echo "error: PR merge refused: $FM_BACKLOG_TRANSITION_ERROR" >&2
-  exit 1
-fi
-MERGE_EXPECTED_SPAWN_GEN=$FM_BACKLOG_META_SPAWN_GEN
 
 MERGE_CONTROL_LOCK=
 MERGE_META_LOCK=
@@ -1121,7 +1203,7 @@ merge_control_cleanup() {
   fi
 }
 trap merge_control_cleanup EXIT
-MERGE_CONTROL_LOCK="$STATE/.control-$ID.lock"
+MERGE_CONTROL_LOCK=$MERGE_CONTROL_LOCK_PATH
 fm_lock_acquire_wait "$MERGE_CONTROL_LOCK"
 # This run now holds the task's control lock, so any gate it runs must not take
 # that same lock again: a local-only named-head pin would otherwise deadlock
@@ -1129,13 +1211,15 @@ fm_lock_acquire_wait "$MERGE_CONTROL_LOCK"
 # control-locked to fm_dod_accept_ship_done when it sees this marker.
 FM_MERGE_HOLDS_CONTROL_LOCK=1
 export FM_MERGE_HOLDS_CONTROL_LOCK
-if ! fm_backlog_meta_spawn_gen_optional "$META" "$STATE"; then
-  echo "error: task $ID changed while waiting to merge; refusing: $FM_BACKLOG_TRANSITION_ERROR" >&2
-  exit 1
-fi
-if [ "$FM_BACKLOG_META_SPAWN_GEN" != "$MERGE_EXPECTED_SPAWN_GEN" ]; then
-  echo "error: task $ID changed incarnation while waiting to merge; refusing" >&2
-  exit 1
+if [ "$DIRECT" = false ]; then
+  if ! fm_backlog_meta_spawn_gen_optional "$META" "$STATE"; then
+    echo "error: task $ID changed while waiting to merge; refusing: $FM_BACKLOG_TRANSITION_ERROR" >&2
+    exit 1
+  fi
+  if [ "$FM_BACKLOG_META_SPAWN_GEN" != "$MERGE_EXPECTED_SPAWN_GEN" ]; then
+    echo "error: task $ID changed incarnation while waiting to merge; refusing" >&2
+    exit 1
+  fi
 fi
 
 # Reading the merge request state needs both tools. Report them together and
@@ -1188,7 +1272,7 @@ fi
 # The recorded head is read before bin/fm-pr-check.sh rewrites the metadata,
 # because that script re-records pr= and drops a pr_head= it cannot resolve.
 RECORDED_HEAD=
-if [ "$PROVIDER" = gitlab ] || [ "$PROVIDER" = forgejo ]; then
+if [ "$DIRECT" = false ] && { [ "$PROVIDER" = gitlab ] || [ "$PROVIDER" = forgejo ]; }; then
   RECORDED_HEAD=$(grep '^pr_head=' "$META" | tail -1 | cut -d= -f2- || true)
 fi
 
@@ -1824,8 +1908,9 @@ github_branch_needs_update() {
 # Take the task's control lock again after the update wait, with the same
 # incarnation and captain-hold checks the run made when it first took it.
 github_retake_control_lock() {
-  MERGE_CONTROL_LOCK="$STATE/.control-$ID.lock"
+  MERGE_CONTROL_LOCK=$MERGE_CONTROL_LOCK_PATH
   fm_lock_acquire_wait "$MERGE_CONTROL_LOCK"
+  [ "$DIRECT" = false ] || return 0
   if ! fm_backlog_meta_spawn_gen_optional "$META" "$STATE" \
     || [ "$FM_BACKLOG_META_SPAWN_GEN" != "$MERGE_EXPECTED_SPAWN_GEN" ]; then
     echo "error: task $ID changed while its branch update was checked; refusing" >&2
@@ -1843,7 +1928,7 @@ github_retake_control_lock() {
 # again after; the caller re-runs every pre-merge gate on that head, which
 # judges the finished checks.
 github_update_branch_from_base() {
-  local old_head=$FM_PR_MERGE_HEAD out rc=0 expected timeout interval start json verdict=''
+  local old_head=$FM_PR_MERGE_HEAD out rc=0 expected timeout interval start json verdict='' published=false
   timeout=${FM_PR_GITHUB_UPDATE_TIMEOUT:-900}
   case "$timeout" in '' | *[!0-9]*) timeout=900 ;; esac
   interval=${FM_PR_GITHUB_UPDATE_POLL:-15}
@@ -1860,12 +1945,12 @@ github_update_branch_from_base() {
     printf '%s\n' "$out" | sed 's/^/error: > /' >&2
     case "$out" in
       *[Cc]onflict*)
-        printf 'error: its branch conflicts with %s: steer task %s'"'"'s worker to merge %s into its branch, resolve the conflict, and push\n' \
-          "$FM_PR_GITHUB_BASE" "$ID" "$FM_PR_GITHUB_BASE" >&2
+        printf 'error: its branch conflicts with %s: steer %s to merge %s into its branch, resolve the conflict, and push\n' \
+          "$FM_PR_GITHUB_BASE" "$MERGE_BRANCH_OWNER" "$FM_PR_GITHUB_BASE" >&2
         ;;
       *)
-        printf 'error: when the branch conflicts with %s, steer task %s'"'"'s worker to merge %s into it, resolve the conflict, and push; when its head moved, re-run\n' \
-          "$FM_PR_GITHUB_BASE" "$ID" "$FM_PR_GITHUB_BASE" >&2
+        printf 'error: when the branch conflicts with %s, steer %s to merge %s into it, resolve the conflict, and push; when its head moved, re-run\n' \
+          "$FM_PR_GITHUB_BASE" "$MERGE_BRANCH_OWNER" "$FM_PR_GITHUB_BASE" >&2
         ;;
     esac
     return 1
@@ -1876,6 +1961,15 @@ github_update_branch_from_base() {
   start=$(date +%s)
   while :; do
     verdict=
+    # The new head needs its own review status before a required one can
+    # report there; the record still covers it while its diff is unchanged.
+    if [ "$published" = false ] && json=$(gh pr view "$URL" --json headRefOid 2>/dev/null) \
+      && [ "$(printf '%s' "$json" | jq -r '.headRefOid // ""' 2>/dev/null)" != "$old_head" ]; then
+      github_publish_review_status
+      # A failed publish is tried again on the next poll.
+      [ "$REVIEW_PUBLISH_STATUS" -gt 1 ] || published=true
+      ! review_update_needs_review || return 1
+    fi
     if json=$(gh pr view "$URL" --json headRefOid,statusCheckRollup 2>/dev/null) && [ -n "$json" ]; then
       verdict=$(printf '%s' "$json" | jq -r --arg old "$old_head" --argjson expected "$expected" '
         (.headRefOid // "") as $head
@@ -1911,7 +2005,7 @@ github_update_branch_from_base() {
 }
 
 github_update_behind_branch() {
-  local old_head=$FM_PR_MERGE_HEAD new_head='' attempt_error status
+  local old_head=$FM_PR_MERGE_HEAD new_head='' attempt_error status refusal
   local poll=${mergeable_retry_delay:-3} deadline
   deadline=$((SECONDS + poll * 5))
   attempt_error=$(mktemp "${TMPDIR:-/tmp}/fm-pr-merge-update.XXXXXX") || return 1
@@ -1930,8 +2024,17 @@ github_update_behind_branch() {
     fi
     if [ -z "$new_head" ] && [ "$FM_PR_GITHUB_LIVE_HEAD" != "$old_head" ]; then
       new_head=$FM_PR_GITHUB_LIVE_HEAD
-      if ! record_pr_metadata || ! grep -qxF "pr_head=$new_head" "$META"; then
+      if [ "$DIRECT" = false ] && { ! record_pr_metadata || ! grep -qxF "pr_head=$new_head" "$META"; }; then
         echo "error: could not record the updated GitHub head $new_head" >&2
+        rm -f "$attempt_error"
+        return 1
+      fi
+      github_publish_review_status
+      # The verify's own refusals, such as a pinned head that no longer
+      # matches, come first, then the review this new head needs.
+      if refusal=$(review_update_needs_review 2>&1); then
+        cat "$attempt_error" >&2
+        printf '%s\n' "$refusal" >&2
         rm -f "$attempt_error"
         return 1
       fi
@@ -2393,6 +2496,30 @@ require_door_authority() {
       ;;
   esac
   blast=${blast:-not stated}
+  # A direct session has no task to hold, so the captain's word reaches the
+  # merge only as the caller's flag (see the header's direct-sessions paragraph).
+  if [ "$DIRECT" = true ]; then
+    # With no hold to bind his word to a head, the caller pins it instead, so a
+    # push after he answered is a new merge call.
+    if [ "$ONE_WAY_APPROVED" = true ] && [ -z "$EXPECTED_HEAD" ]; then
+      printf 'error: refusing to merge %s: from a direct session --one-way-approved needs --expected-head naming the head the captain approved; when his word covers head %s, re-run with --one-way-approved --expected-head %s\n' "$URL" "$FM_PR_MERGE_HEAD" "$FM_PR_MERGE_HEAD" >&2
+      return 1
+    fi
+    if [ "$ONE_WAY_APPROVED" = true ]; then
+      printf 'verified: %s is a one-way door, merging on the captain'"'"'s explicit word (--one-way-approved)\n' "$URL" >&2
+      FM_PR_ONE_WAY_BLAST=$blast
+      FM_PR_ONE_WAY_MERGE=true
+      return 0
+    fi
+    printf 'error: refusing to merge %s under standing authority\n' "$URL" >&2
+    if [ "$door" = one-way ]; then
+      echo "  - its Merge Danger marks it a one-way door" >&2
+    else
+      printf '  - %s, so it is read as a one-way door\n' "$why" >&2
+    fi
+    printf 'error: only the captain'"'"'s explicit word merges it (blast radius: %s): when he gave it in this session for head %s, re-run with --one-way-approved --expected-head %s; otherwise hand the merge call to firstmate with fleet-handoff, which holds it for him\n' "$blast" "$FM_PR_MERGE_HEAD" "$FM_PR_MERGE_HEAD" >&2
+    return 1
+  fi
   if [ "$ONE_WAY_APPROVED" = true ]; then
     if one_way_hold_recorded; then
       printf 'verified: %s is a one-way door, merging on the captain'"'"'s explicit word (--one-way-approved)\n' "$URL" >&2
@@ -2543,6 +2670,10 @@ require_visual_review_approval() {  # [--no-hold]
   echo "error: only the captain's yes to its Visual review preview merges it: write his words to a file when he answers, then re-run with --captain-approval-file <file>" >&2
   [ "${1:-}" != --no-hold ] || return 1
   [ "$FM_PR_BRANCH_STANDING" = false ] || return 1
+  if [ "$DIRECT" = true ]; then
+    echo "error: a direct session places no hold: when the captain has not answered, hand this merge call to firstmate with fleet-handoff, which holds it for him" >&2
+    return 1
+  fi
   visual_hold_recorded && return 1
   # Recorded before the hold, under the control lock, so a concurrent run sees
   # the call as already brought instead of placing a second hold.
@@ -2580,6 +2711,15 @@ require_pr_class() {
   local class status=0 may_write=true
   [ "${1:-}" != --read-only ] || may_write=false
   [ "$FM_PR_CLASS_WRITTEN" = false ] || may_write=false
+  # The Class line counts a firstmate task's effort, which its brief asks
+  # for; a direct session has no task, so it merges as one briefed before it.
+  if [ "$DIRECT" = true ]; then
+    [ -z "$ADD_CLASS" ] || {
+      printf 'error: refusing to merge %s: a direct merge has no task brief asking for a Class line, so --add-class has nothing to add; merge without it\n' "$URL" >&2
+      return 1
+    }
+    return 0
+  fi
   if ! fm_pr_class_brief_requires "$DATA/$ID/brief.md"; then
     [ -z "$ADD_CLASS" ] || {
       printf "error: refusing to merge %s: task %s's brief asks for no Class line, so --add-class has nothing to add; merge without it\n" "$URL" "$ID" >&2
@@ -2743,14 +2883,74 @@ require_code_review() {
       printf 'error: refusing to merge %s\n  - its code review state could not be read\n' "$URL" >&2
       ;;
   esac
+  # Each status line ends in a fixed remedy, while the gate files it names
+  # come from the pull request, so only that suffix decides, the unreviewed
+  # one first because both end in --gate <statement>.
   case $line in
-    *" edits its own gate files "*" stating what the gate change "*)
-      echo "error: the pull request edits the gate that judges it, so its worker states what that change loosens or tightens against the base branch's gate, or nothing loosened, with bin/fm-code-review.sh record $URL --gate <statement>, after its /code-review if none is recorded; only an explicit captain instruction may pass --waive-review <reason>" >&2
+    *", so after its /code-review the record needs --gate <statement>") ;;
+    *"; add the statement with fm-code-review.sh record "*" --gate <statement>")
+      echo "error: the pull request edits the gate that judges it, so its worker states what that change loosens or tightens against the base branch's gate, or nothing loosened, with $SCRIPT_DIR/fm-code-review.sh record $URL --gate '<statement>'; only an explicit captain instruction may pass --waive-review <reason>" >&2
       return 1
       ;;
   esac
-  echo "error: run Claude Code's /code-review headless on the pinned model with bin/fm-code-review.sh review $URL --model <config/code-review-model, default claude-opus-5-5>, which posts its findings to the PR, fix or answer each finding, then record it with bin/fm-code-review.sh record $URL (docs/task-lifecycle.md); only an explicit captain instruction may pass --waive-review <reason>" >&2
+  print_code_review_commands "$line"
+  echo "error: only an explicit captain instruction may pass --waive-review <reason>" >&2
   return 1
+}
+
+# The exact commands that give this pull request its code review, with this
+# home's script path and pinned model resolved, so any session can run them
+# (docs/task-lifecycle.md owns the review step). Given the status line, the
+# record of a gate edit also states its gate change, which enforce mode
+# requires, and a reviewed gate edit needs only that statement.
+print_code_review_commands() {  # [<fm-code-review status line>]
+  local model gate=
+  case ${1:-} in
+    *", so after its /code-review the record needs --gate <statement>") gate=" --gate '<what the gate change loosens or tightens, or nothing loosened>'" ;;
+    *"; add the statement with fm-code-review.sh record "*" --gate <statement>")
+      printf "error: state its gate change: run %s record %s --gate '<what the gate change loosens or tightens, or nothing loosened>'; then merge again\n" \
+        "$SCRIPT_DIR/fm-code-review.sh" "$URL" >&2
+      return 0
+      ;;
+  esac
+  model=$(FM_CONFIG_OVERRIDE="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
+    bash -c '. "$1/fm-dod-lib.sh" && fm_dod_code_review_model' _ "$SCRIPT_DIR" 2>/dev/null) \
+    || model=claude-opus-5-5
+  printf 'error: give it its code review: run %s review %s --model %s, which runs Claude Code'"'"'s /code-review headless and posts its findings to the PR in many minutes; fix or answer each finding and push; then run %s record %s%s, which records the review and publishes the review status; then merge again\n' \
+    "$SCRIPT_DIR/fm-code-review.sh" "$URL" "${model:-claude-opus-5-5}" "$SCRIPT_DIR/fm-code-review.sh" "$URL" "$gate" >&2
+}
+
+# The `review` commit status (bin/fm-code-review.sh publish) at the live head,
+# posted before the live verify reads the checks, so a base branch that
+# requires it sees this pull request's state, and again at a head a branch
+# update made. It never refuses on its own: the code review gate judges, and a
+# required status that is not success refuses in the verify, which then names
+# the review commands when this read was unreviewed.
+REVIEW_PUBLISH_STATUS=
+REVIEW_PUBLISH_LINE=
+github_publish_review_status() {
+  local out rc=0
+  out=$(FM_CONFIG_OVERRIDE="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
+    "$SCRIPT_DIR/fm-code-review.sh" publish "$URL" 2>&1) || rc=$?
+  REVIEW_PUBLISH_STATUS=$rc
+  REVIEW_PUBLISH_LINE=$(printf '%s\n' "$out" | grep -E '^(exempt|reviewed|unreviewed): ' | head -n 1)
+  if [ "$rc" -le 1 ]; then
+    printf 'note: %s\n' "$(printf '%s\n' "$out" | grep '^published: ' | tail -n 1)" >&2
+  else
+    printf 'note: the review status of %s was not published: %s\n' "$URL" "$(printf '%s\n' "$out" | tail -n 1)" >&2
+  fi
+}
+
+# After a branch update, a required review status this run's publish read as
+# unreviewed turns green only after a fresh review, so waiting on it is a dead
+# end: stop and name the review commands instead.
+review_update_needs_review() {
+  case $REVIEW_PUBLISH_LINE in unreviewed:*) ;; *) return 1 ;; esac
+  printf '%s' "$FM_PR_GITHUB_REQUIRED" | jq -e --arg waived "${ALLOW_MISSING[0]:-}" \
+    '[.[].context] - [$waived] | index("review") != null' >/dev/null 2>&1 || return 1
+  printf 'error: not merged: %s was updated from %s, and its required review status cannot pass at the new head without a fresh review: %s\n' \
+    "$URL" "$FM_PR_GITHUB_BASE" "$REVIEW_PUBLISH_LINE" >&2
+  print_code_review_commands "$REVIEW_PUBLISH_LINE"
 }
 
 # The pre-merge landed-work check (see the header) at the verified head.
@@ -2975,8 +3175,9 @@ log_gate_self_edit_observed() {
 
 persist_accepted_merge_authority() {
   local status=0
-  # A companion PR has no merge poll of its own to attribute (see the header).
-  [ -z "$COMPANION_REPO" ] || return 0
+  # A companion PR has no merge poll of its own to attribute (see the header),
+  # and nor does a direct session's.
+  [ -z "$COMPANION_REPO" ] && [ "$DIRECT" = false ] || return 0
   MERGE_META_LOCK=$(fm_meta_lock_path "$META") || return 1
   fm_lock_acquire_wait "$MERGE_META_LOCK" || return 1
   fm_merge_authority_persist "$STATE" "$ID" "$META" \
@@ -3092,8 +3293,8 @@ github_report_queue_rules() {
         printf 'error: this run refuses even though the request for %s was accepted with the exact flags base branch %s requires (--auto --%s): the pull request has still not entered the merge queue, so no landed or queued outcome is proven; re-check the pull request'"'"'s merge queue state before retrying\n' \
           "$URL" "$FM_PR_GITHUB_BASE" "$queue_method" >&2
       else
-        printf 'error: base branch %s requires the merge queue; retry with: %s %s %s --attended-override -- --auto --%s\n' \
-          "$FM_PR_GITHUB_BASE" "$0" "$ID" "$URL" "$queue_method" >&2
+        printf 'error: base branch %s requires the merge queue; retry with: %s %s --attended-override -- --auto --%s\n' \
+          "$FM_PR_GITHUB_BASE" "$0" "$MERGE_RETRY_TARGET" "$queue_method" >&2
       fi
       ;;
     conflicting)
@@ -3185,9 +3386,11 @@ forgejo_confirm_merged() {
 away_status=0
 require_current_away_authority || away_status=$?
 [ "$away_status" -eq 0 ] || exit "$away_status"
-require_recorded_pr_identity || exit 1
-record_pr_metadata || exit 1
-require_released_captain_hold || exit 1
+if [ "$DIRECT" = false ]; then
+  require_recorded_pr_identity || exit 1
+  record_pr_metadata || exit 1
+  require_released_captain_hold || exit 1
+fi
 
 # Posts the captain-approval comment (see the header) right before the forge
 # merge; a comment that does not post refuses the merge.
@@ -3202,7 +3405,7 @@ post_captain_approval() {
   return 1
 }
 # Advisory only (see the header's later-rulings paragraph).
-{ FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-later-rulings.sh" "$ID" --found-only 2>/dev/null || true; } \
+[ "$DIRECT" = true ] || { FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-later-rulings.sh" "$ID" --found-only 2>/dev/null || true; } \
   | sed 's/^/note: /' >&2 || true
 # Advisory only (see the header's home-patch paragraph): the helm reviews the
 # diff here, before the forge merge, and the tail below applies it.
@@ -3210,7 +3413,7 @@ post_captain_approval() {
 # point stays pending rather than landing unreviewed.
 HOME_PATCH_RC=4
 HOME_PATCH_DIGEST=
-if [ -z "$COMPANION_REPO" ]; then
+if [ -z "$COMPANION_REPO" ] && [ "$DIRECT" = false ]; then
   HOME_PATCH_RC=0
   # Only an attended run's notes reach the helm, so only it records the
   # digest that teardown may later apply (apply --shown).
@@ -3250,6 +3453,7 @@ case "$PROVIDER" in
     # A pull request BEHIND its base is updated from it once and every gate
     # below runs again on the new head (see the header's behind-base paragraph).
     while :; do
+      github_publish_review_status
       mergeable_attempt=1
       while :; do
         mergeable_status=0
@@ -3266,6 +3470,10 @@ case "$PROVIDER" in
       if [ "$mergeable_status" -ne 0 ]; then
         if [ "$mergeable_status" -eq 3 ]; then
           printf 'error: mergeability for %s is still being computed by GitHub; retry shortly\n' "$URL" >&2
+        fi
+        if [ "$REVIEW_PUBLISH_STATUS" = 1 ] && [ -z "$WAIVE_REVIEW" ]; then
+          printf 'error: it has no code review record for its diff: %s\n' "$REVIEW_PUBLISH_LINE" >&2
+          print_code_review_commands "$REVIEW_PUBLISH_LINE"
         fi
         exit 1
       fi
@@ -3493,7 +3701,9 @@ esac
 # refused or failed merge above, and a queued forge merge exits without an
 # outcome while its existing poll remains armed.
 outcome_rc=0
-if [ -n "$COMPANION_REPO" ]; then
+if [ "$DIRECT" = true ]; then
+  printf 'merged: %s from a direct session; no firstmate task records it, so no outcome is reported to supervision and no live checkout is synced\n' "$URL"
+elif [ -n "$COMPANION_REPO" ]; then
   printf 'merged: companion %s PR %s for task %s; the task lands with its own PR\n' "$COMPANION_REPO" "$URL" "$ID"
 else
 merge_origin=self
@@ -3516,7 +3726,7 @@ esac
 # after an attended merge, and only as the digest the note above showed; under
 # any other authority nobody reviewed that note, so it stays pending for
 # teardown or the helm. It never changes the exit.
-if [ -z "$COMPANION_REPO" ] && [ "$HOME_PATCH_RC" != 3 ]; then
+if [ -z "$COMPANION_REPO" ] && [ "$DIRECT" = false ] && [ "$HOME_PATCH_RC" != 3 ]; then
   if [ "$HOME_PATCH_RC" = 4 ]; then
     [ ! -e "$DATA/$ID/home-patch.md" ] \
       || printf 'actionable: merged %s, but data/%s/home-patch.md appeared after the merge showed none, so it stays unapplied until the helm reviews it: bin/fm-home-patch.sh show %s\n' \
