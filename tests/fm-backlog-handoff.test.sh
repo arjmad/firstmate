@@ -138,6 +138,117 @@ run_home_inbox() { # <home> <args...>
     FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-inbox.sh" "$@"
 }
 
+# Run this checkout's fm-tasks-axi.sh against a fixture home.
+run_home_tasks() { # <home> <args...>
+  local home=$1
+  shift
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-tasks-axi.sh" "$@"
+}
+
+# Close <id> in <home> the way teardown does: the backlog close transition,
+# with the close's own flags.
+run_home_close_transition() { # <home> <id> [done flag...]
+  local home=$1 id=$2
+  shift 2
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" bash -c '
+      . "$1/bin/fm-tasks-axi-lib.sh"
+      . "$1/bin/fm-backlog-transition-lib.sh"
+      home=$2 id=$3
+      shift 3
+      fm_backlog_atomic_transition close "" "$home/state/$id.backlog-close" "$home/data" "$id" "$home/state" "$@" \
+        || { printf "%s\n" "$FM_BACKLOG_TRANSITION_ERROR" >&2; exit 1; }
+    ' _ "$ROOT" "$home" "$id" "$@"
+}
+
+# Publish a merge from <home> the way its merge, poll and teardown do.
+run_home_merge_outcome() { # <home> <task-id> <pr-url> <origin>
+  FM_HOME="$1" FM_STATE_OVERRIDE="$1/state" FM_DATA_OVERRIDE="$1/data" FM_CONFIG_OVERRIDE="$1/config" \
+    bash -c '. "$1/bin/fm-merge-outcome-lib.sh"; fm_merge_outcome_report "$2" "$2/state" "$3" "$4" "$5"' \
+    _ "$ROOT" "$@"
+}
+
+# A local secondmate home bound to its parent, so its scripts publish on the
+# parent channel (bin/fm-parent-channel-lib.sh).
+bind_mate_to_parent() { # <mate-home> <parent-home>
+  mkdir -p "$1/state" "$1/data" "$1/config"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$(cd "$2" && pwd -P)" \
+    > "$1/.fm-secondmate-parent"
+  fm_test_tasks_toml "$1/.tasks.toml"
+}
+
+# The contract (docs/fork-decisions/2026-12-07-handoff-closes-from-the-mate-row.md):
+# a row handed to a secondmate closes in the main home from the mate's own
+# close of its copy, whichever way the mate closes it. Two real homes, every
+# close through the entry point the mate uses for it; only the main home's
+# rows are asserted. Each route that leaves its main row open is named.
+test_forwarding_row_closes_by_every_route_the_mate_closes_its_copy() {
+  local home="$TMP_ROOT/routes-main" sub="$TMP_ROOT/routes-sub" out route open=''
+  setup_homes "$home" "$sub"
+  bind_mate_to_parent "$sub" "$home"
+  fm_test_tasks_toml "$home/.tasks.toml"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$sub/data/backlog.md"
+  {
+    printf '## In flight\n\n## Queued\n'
+    for route in merge cover teardown forced refile remove raw; do
+      printf -- '- [ ] r-%s - the %s route (repo: alpha) (kind: noticed)\n  The detail.\n\n  Owner: fleet\n' "$route" "$route"
+    done
+    printf '\n## Done\n'
+  } > "$home/data/backlog.md"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design \
+    r-merge r-cover r-teardown r-forced r-refile r-remove r-raw 2>&1) || fail "handoff failed: $out"
+  for route in merge cover teardown forced refile remove raw; do
+    assert_forwarding_row "$home/data/backlog.md" "r-$route" design "the handoff left no forwarding row for r-$route"
+  done
+
+  # merge: the mate dispatched the row under its own id, its PR merged, and
+  # its teardown closed the row with the PR.
+  run_home_merge_outcome "$sub" r-merge https://github.com/o/alpha/pull/101 self >/dev/null 2>&1 || true
+  run_home_close_transition "$sub" r-merge --pr https://github.com/o/alpha/pull/101 >/dev/null 2>&1 || true
+  # cover: a ship of the mate's own carried the row on its Covers: line; the
+  # ship merged and the landing closed the covered row with its PR.
+  run_home_tasks "$sub" add ship-cover 'carry the cover route' --kind ship --repo alpha \
+    --body 'Covers: r-cover' >/dev/null 2>&1 || true
+  run_home_merge_outcome "$sub" ship-cover https://github.com/o/alpha/pull/102 self >/dev/null 2>&1 || true
+  run_home_close_transition "$sub" ship-cover --pr https://github.com/o/alpha/pull/102 >/dev/null 2>&1 || true
+  run_home_tasks "$sub" done r-cover --pr https://github.com/o/alpha/pull/102 >/dev/null 2>&1 || true
+  # teardown: another home merged the PR, and the mate's teardown proved the
+  # merge before any poll saw it.
+  run_home_merge_outcome "$sub" r-teardown https://github.com/o/alpha/pull/103 teardown >/dev/null 2>&1 || true
+  run_home_close_transition "$sub" r-teardown --pr https://github.com/o/alpha/pull/103 >/dev/null 2>&1 || true
+  # forced: a forced teardown closed the row, which writes no handoff reply.
+  FM_HANDOFF_CLOSE_REPLY=skip run_home_close_transition "$sub" r-forced >/dev/null 2>&1 || true
+  # refile: the mate refiled the row as a new ship row and removed it; the
+  # new row's merge is the outcome.
+  run_home_tasks "$sub" add ship-refile 'ship the refile route' --kind ship --repo alpha >/dev/null 2>&1 || true
+  run_home_tasks "$sub" rm r-refile --superseded-by ship-refile >/dev/null 2>&1 || true
+  run_home_close_transition "$sub" ship-refile --pr https://github.com/o/alpha/pull/104 >/dev/null 2>&1 || true
+  # remove: the mate took the row off its backlog without doing it.
+  run_home_tasks "$sub" rm r-remove --reason 'the API it needs is gone' >/dev/null 2>&1 || true
+  # raw: a close that runs neither hook (bare tasks-axi), seen by the mate's
+  # own watcher poll.
+  tasks-axi done r-raw --pr https://github.com/o/alpha/pull/105 --file "$sub/data/backlog.md" --backend markdown >/dev/null 2>&1 || true
+  run_home_inbox "$sub" close-handed-off >/dev/null 2>&1 || true
+
+  out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "the main home's close-handed-off failed: $out"
+  for route in merge:101 cover:102 teardown:103 refile:104 raw:105; do
+    grep -Eq "^- \[x\] r-${route%%:*} - Handed off to secondmate design: .*https://github\.com/o/alpha/pull/${route#*:}.* \(merged [0-9-]+\)\$" \
+      "$home/data/backlog.md" || open="$open ${route%%:*}"
+  done
+  grep -Eq '^- \[x\] r-forced - Handed off to secondmate design: .*\(done [0-9-]+\)$' "$home/data/backlog.md" \
+    || open="$open forced"
+  if grep -Eq '^- \[x\] r-remove - Failed at secondmate design: ' "$home/data/backlog.md"; then
+    assert_contains "$(run_home_tasks "$home" handoff-failed r-remove 2>/dev/null)" 'the API it needs is gone' \
+      "the removed row lost the mate's reason"
+  else
+    open="$open remove"
+  fi
+  [ -z "$open" ] || fail "forwarding rows left open after the mate closed its copy, by route:$open
+$(grep -E '^- \[.\] r-' "$home/data/backlog.md")"
+  pass "a forwarding row closes however the secondmate closes its copy"
+}
+
 # A Jade row: she follows it by its `jade-request:` line, and her one reply was
 # spent at filing, so no handoff:<key> note is owed. Handing it to a secondmate
 # keeps a forwarding row she still finds, and the mate's merged line closes it
@@ -1833,6 +1944,7 @@ EOF
 }
 
 test_handoff_wakes_live_local_receiver
+test_forwarding_row_closes_by_every_route_the_mate_closes_its_copy
 test_forwarding_row_closes_with_the_mates_merged_pr
 test_forwarding_row_closes_with_a_covering_ships_merge
 test_forwarding_row_closes_with_a_merge_its_teardown_published
