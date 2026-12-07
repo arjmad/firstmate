@@ -31,15 +31,14 @@
 # preview, and the away-posture authority read with its attended-only flags,
 # under a per-pull-request control lock in this home's state. A URL any task in
 # this home records as pr= or also_pr_<repo>=, in any letter case, is refused,
-# naming the task form,
-# because that task's holds and outcome are its own. With no task, the run
-# records no task metadata, checks no task's captain hold, reads no brief's
-# Class line, applies no home patch, reports no outcome to supervision, and
-# syncs no live checkout. A one-way door or a customer-visible sites pull
-# request is refused with the route to the captain instead of a hold, and the
-# captain's explicit word, passed as --one-way-approved with --expected-head
-# pinning the head he approved, or as --captain-approval-file, still merges it.
-# A home's bin/fm-pr-merge.sh may be
+# naming the task form, because that task's holds and outcome are its own.
+# With no task, the run records no task metadata, checks no task's captain
+# hold, reads no brief's Class line, applies no home patch, reports no outcome
+# to supervision, and syncs no live checkout. A one-way door or a
+# customer-visible sites pull request is refused with the route to the captain
+# instead of a hold, and the captain's explicit word, passed as
+# --one-way-approved with --expected-head pinning the head he approved, or as
+# --captain-approval-file, still merges it. A home's bin/fm-pr-merge.sh may be
 # linked onto PATH: the script resolves the link, so it runs as the home it
 # lives in.
 #
