@@ -38,7 +38,7 @@ Leading assignments and the `env`, `command`, `exec`, `sudo`, `nohup`, `timeout`
 
 The guard **allows** everything else, including:
 
-- The sanctioned paths: `bin/fm-pr-merge.sh <task> <pr-url>` and `~/nix/bin/brain-managed-refresh arjun --merge-pr <n>`.
+- The sanctioned paths: `bin/fm-pr-merge.sh <task> <pr-url>`, its direct-session form `bin/fm-pr-merge.sh <pr-url>` for a PR no task records, and `~/nix/bin/brain-managed-refresh arjun --merge-pr <n>`.
 - Reads such as `gh pr view`, `gh pr list --search merge`, `gh pr status`, and a `GET` of the merge endpoint, which only reports whether the PR merged.
 - `gh pr merge --help` and `gh pr merge --disable-auto`, which merge nothing.
 - The text `gh pr merge` as data: quoted, in a comment, or as an argument to `echo`, `grep`, or `printf`.

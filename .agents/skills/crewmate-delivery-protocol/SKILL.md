@@ -20,7 +20,7 @@ Where a step says to push, a direct-PR worker pushes from its copy, and a no-mis
 This step applies to a code-changing GitHub PR, before the done report; a PR on any other forge skips it.
 
 1. Run `<review script> status <pr-url>`.
-   `exempt` or `reviewed` needs nothing more, except the gate statement in step 6 when `status` says the PR edits its own gate files, so a tinker-tier or docs-only PR runs neither review below.
+   `exempt` or `reviewed` needs nothing more, except the gate statement in step 6 when `status` says the PR edits its own gate files, so a docs-only or Infinitary `inf/` PR runs neither review below.
 2. On `unreviewed`, first run the `tstack-sol-loop` skill on your branch against the PR's base once the local checks the repository's own guidance names pass on it.
    GPT Sol on the Codex subscription reviews the change for at most 3 rounds, never the skill's extended 5, and the skill's own rules decide when the loop stops.
    Settle each Sol finding as that skill says: fix the real ones with the smallest change, and decline nits and out-of-scope findings in one line in its ledger.

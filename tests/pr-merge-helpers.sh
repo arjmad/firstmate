@@ -340,6 +340,12 @@ case "${1:-} ${2:-}" in
         jq -r .baseRefName "$FM_TEST_GH_VIEW_JSON"
         exit 0
         ;;
+      *" headRefName,isCrossRepository "*)
+        # The head branch bin/fm-code-review.sh reads, already through its
+        # --jq filter; a case with no fixture reads as a task branch.
+        cat "$fixtures/github-head-ref" 2>/dev/null || printf 'false\tfm/task-x1\n'
+        exit 0
+        ;;
       *headRefOid*)
         cat "$FM_TEST_GH_HEAD"
         exit 0
@@ -457,6 +463,31 @@ case "${1:-} ${2:-}" in
     # reads: the branch itself, and its rules read without the merge-queue
     # filter the queue reader below applies.
     case " $* " in
+      *" repos/"*"/commits/"*"/status "*)
+        # The head's combined status: the review status this case last posted.
+        state=$(sed -n 's/.* state=\([a-z]*\) context=review$/\1/p' "$fixtures/github-statuses.log" 2>/dev/null | tail -n 1)
+        jq -nc --arg s "$state" '{statuses: (if $s == "" then [] else [{context: "review", state: $s}] end)}' \
+          > "$fixtures/github-commit-status.json"
+        gh_jq "$fixtures/github-commit-status.json" "$@"
+        exit $?
+        ;;
+      *" repos/"*"/statuses/"*)
+        # The review commit status (bin/fm-code-review.sh publish): logged,
+        # and reported in the live view's rollup as GitHub would report it.
+        line=
+        for arg in "$@"; do
+          case "$arg" in repos/*|state=*|context=*) line="${line:+$line }$arg" ;; esac
+        done
+        printf '%s\n' "$line" >> "$fixtures/github-statuses.log"
+        state=${line#* state=}
+        state=${state%% *}
+        jq -c --arg s "$(printf '%s' "$state" | tr '[:lower:]' '[:upper:]')" \
+          '.statusCheckRollup = ([.statusCheckRollup[] | select(.context != "review")]
+            + [{__typename: "StatusContext", context: "review", state: $s}])' \
+          "$FM_TEST_GH_VIEW_JSON" > "$FM_TEST_GH_VIEW_JSON.tmp" \
+          && mv "$FM_TEST_GH_VIEW_JSON.tmp" "$FM_TEST_GH_VIEW_JSON"
+        exit 0
+        ;;
       *" repos/"*"/pulls/"*"/update-branch "*)
         # Two callers share this endpoint: the fork's automatic behind-base
         # update (gh api -X PUT, driven by the case's after-update fixtures)

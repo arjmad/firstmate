@@ -1880,54 +1880,37 @@ Gate change: tightens the lint job; nothing loosened"; printf ']\n'; } > "$case_
   pass "fm-pr-merge logs an observed gate self-edit after it lands and refuses an unstated one in enforce mode"
 }
 
-# Gives a case's repository a risk-tiers.toml on main and a pull request head
-# in a local remote that the code review's clone fetches, with a stub classifier
-# that prints the tier line given; the head is left in tier-head for
-# add_gh_mocks. Args: case_dir pr_number tier_line
+# Gives a case's repository a risk-tiers.toml on main, which the gh mock
+# reports while the case keeps tier-remote.git. Args: case_dir
 add_tier_remote() {
-  local case_dir=$1 number=$2 work="$1/tier-work"
-  git init -q --bare "$case_dir/tier-remote.git"
-  git init -q -b main "$work"
-  printf 'default = "shared"\n' > "$work/risk-tiers.toml"
-  git -C "$work" add -A
-  git -C "$work" -c user.name=t -c user.email=t@example.com commit -q -m main
-  git -C "$work" push -q "$case_dir/tier-remote.git" HEAD:refs/heads/main "HEAD:refs/pull/$number/head"
-  git -C "$work" rev-parse HEAD > "$case_dir/tier-head"
-  printf '#!/usr/bin/env bash\nprintf "%%s\\n" %q\n' "$3" > "$case_dir/fakebin/risk-tier"
-  chmod +x "$case_dir/fakebin/risk-tier"
+  git init -q --bare "$1/tier-remote.git"
 }
 
-# Runs run_review_case with the case's tier remote and stub classifier.
-run_tier_review_case() {
-  local case_dir=$1
-  FM_RISK_TIER="$case_dir/fakebin/risk-tier" GIT_CONFIG_COUNT=1 \
-    GIT_CONFIG_KEY_0="url.$case_dir/tier-remote.git.insteadOf" \
-    GIT_CONFIG_VALUE_0=https://github.com/example/repo.git \
-    run_review_case "$@"
-}
-
-test_tier_table_decides_whether_a_merge_needs_review() {
+# Arjun's 2026-11-10 ruling: no tier exempts a pull request, so under a table
+# every merge needs its review, a path the table calls tinker and a record
+# included, and the refusal names the exact commands that give it one.
+test_tier_table_never_exempts_a_merge_from_review() {
   local case_dir
   case_dir=$(make_case review-tinker)
   mkdir -p "$case_dir/wt"
-  add_tier_remote "$case_dir" 86 'tinker: every change against origin/main is tinker for thor: hosts/thor/homebrew.nix'
-  add_gh_mocks "$case_dir" "$(cat "$case_dir/tier-head")"
+  add_tier_remote "$case_dir"
+  add_gh_mocks "$case_dir" cccccccccccccccccccccccccccccccccccccccc
   write_github_pr_files "$case_dir" hosts/thor/homebrew.nix
-  run_tier_review_case "$case_dir" 86
-  expect_code 0 "$RC" "review-tinker: a tinker PR must merge without a review"
-  assert_grep 'is tinker under its risk-tiers.toml' "$case_dir/stderr" "review-tinker: the tier exemption was not reported"
-  assert_logged_gh_merge "$case_dir" 86 example/repo --squash
+  run_review_case "$case_dir" 86
+  expect_code 1 "$RC" "review-tinker: a PR the table calls tinker must be refused without a review"
+  assert_grep "is under its repository's risk-tiers.toml, where every pull request is reviewed" "$case_dir/stderr" "review-tinker: refusal did not say why"
+  assert_grep "run $ROOT/bin/fm-code-review.sh review https://github.com/example/repo/pull/86 --model claude-opus-5-5," "$case_dir/stderr" "review-tinker: refusal did not name the resolved review command"
+  assert_grep "then run $ROOT/bin/fm-code-review.sh record https://github.com/example/repo/pull/86," "$case_dir/stderr" "review-tinker: refusal did not name the record command"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "review-tinker: gh pr merge ran without a review"
 
-  # Under a table the record exemption no longer applies.
-  case_dir=$(make_case review-table-shared)
+  case_dir=$(make_case review-table-records)
   mkdir -p "$case_dir/wt"
-  add_tier_remote "$case_dir" 87 'shared: docs/records/2026-10-17.json matches no rule (default shared)'
-  add_gh_mocks "$case_dir" "$(cat "$case_dir/tier-head")"
-  run_tier_review_case "$case_dir" 87
-  expect_code 1 "$RC" "review-table-shared: a shared PR must be refused without a review"
-  assert_grep 'is shared under its risk-tiers.toml' "$case_dir/stderr" "review-table-shared: refusal did not name the tier"
-  assert_no_grep 'pr merge' "$case_dir/gh.log" "review-table-shared: gh pr merge ran without a review"
-  pass "fm-pr-merge lets the repository's tier table decide which PRs need a review"
+  add_tier_remote "$case_dir"
+  add_gh_mocks "$case_dir" cccccccccccccccccccccccccccccccccccccccc
+  run_review_case "$case_dir" 87
+  expect_code 1 "$RC" "review-table-records: a records-only PR under a table must be refused without a review"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "review-table-records: gh pr merge ran without a review"
+  pass "fm-pr-merge needs a review for every PR of a tabled repository and names the exact review commands"
 }
 
 test_review_state_unreadable_refuses() {
@@ -2180,7 +2163,7 @@ test_allow_red_refused_on_forgejo
 test_allow_missing_refused_on_forgejo
 test_code_changing_pr_needs_a_trusted_review_record_for_its_diff
 test_gate_self_edit_observe_logs_and_enforce_refuses
-test_tier_table_decides_whether_a_merge_needs_review
+test_tier_table_never_exempts_a_merge_from_review
 test_review_state_unreadable_refuses
 test_waive_review_merges_once_and_is_logged
 test_waive_review_is_attended_github_only_and_well_formed

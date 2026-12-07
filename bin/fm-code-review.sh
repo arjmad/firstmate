@@ -174,10 +174,13 @@
 #   fm-code-review.sh publish <pr-url>
 #       Posts the `review` commit status at the pull request's head, which a
 #       base branch's protection can require: `success` when status reads
-#       exempt or reviewed, its description starting with that word, and
-#       `pending` when it reads unreviewed, so an earlier `success` at the same
-#       head cannot outlive a diff that changed under it. The head is read
-#       before and after the status, and a head that moved posts nothing.
+#       exempt or reviewed, its description starting with that word. When it
+#       reads unreviewed it posts nothing, so a branch that does not require
+#       the status is not held by it, unless the head already carries a
+#       `review` status or that cannot be read: then it posts `pending`, so an
+#       earlier `success` cannot outlive a diff that changed under the same
+#       head. The head is read before and after the status, and a head that
+#       moved posts nothing.
 #       Prints the status lines, and `published: review <state> at <head>` on
 #       stderr.
 #       Exits as status does, except that a moved head or a status GitHub
@@ -1273,10 +1276,24 @@ Gate change: $gate"
 # read before that status; a head that moved since posts nothing. Returns 0
 # once posted and 2 otherwise.
 code_review_post_status() {  # <head> <rc>
-  local head=$1 rc=$2 now state desc
+  local head=$1 rc=$2 now state desc existing
   case $rc in
     0) state=success ;;
-    1) state=pending ;;
+    1)
+      # Unreviewed posts nothing unless the head already carries a review
+      # status, or that cannot be read: a pending status would hold even a
+      # merge that does not require one.
+      existing=$(gh api "repos/$FM_PR_OWNER/$FM_PR_REPO/commits/$head/status" \
+        --jq '[(.statuses // [])[] | select(.context == "review") | .state][0] // ""' 2>/dev/null) \
+        || existing=unreadable
+      case $existing in
+        ''|pending)
+          printf 'published: review left unposted at %s until a record covers its diff\n' "$head" >&2
+          return 0
+          ;;
+      esac
+      state=pending
+      ;;
     *) return 2 ;;
   esac
   if ! now=$(code_review_head) || [ "$now" != "$head" ]; then

@@ -78,6 +78,142 @@ EOF
     || fail "the $omit-free search path still resolved $omit"
 }
 
+# A direct session's URL-first merge (bin/fm-pr-merge.sh "Direct sessions").
+# The case's base branch requires ci and the review commit status, so a merge
+# lands only when the review status the run publishes reads success.
+make_direct_case() {  # <name> <head>
+  local case_dir
+  case_dir=$(make_case "$1")
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$2"
+  write_github_required "$case_dir" classic:ci classic:review
+  write_github_pr_files "$case_dir" bin/tool.sh
+  cp "$case_dir/state/task-x1.meta" "$case_dir/task-meta-before"
+  printf '%s\n' "$case_dir"
+}
+
+# A trusted review record for the case's current diff.
+record_direct_review() {  # <case_dir> <head>
+  printf '[%s]\n' "$(github_pr_comment OWNER "<!-- fm-code-review v1 diff=$(github_pr_diff_id "$1") head=$2 -->")" \
+    > "$1/github-pr-comments.json"
+}
+
+run_direct_merge() {  # <case_dir> <url> [flags]
+  local case_dir=$1
+  shift
+  set +e
+  run_pr_merge "$case_dir" "$@" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  RC=$?
+  set -e
+}
+
+test_direct_session_merges_through_every_gate() {
+  local case_dir head=d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1 link
+  case_dir=$(make_direct_case direct-reviewed "$head")
+  record_direct_review "$case_dir" "$head"
+  run_direct_merge "$case_dir" https://github.com/example/repo/pull/41
+  expect_code 0 "$RC" "direct-reviewed: a reviewed, green PR should merge from a direct session: $(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 41 example/repo --squash
+  assert_grep "repos/example/repo/statuses/$head state=success context=review" "$case_dir/github-statuses.log" \
+    "direct-reviewed: the review status was not published as success at the head"
+  assert_grep 'merged: https://github.com/example/repo/pull/41 from a direct session' "$case_dir/stdout" \
+    "direct-reviewed: the direct merge was not reported"
+  cmp -s "$case_dir/task-meta-before" "$case_dir/state/task-x1.meta" \
+    || fail "direct-reviewed: a direct merge changed a task's metadata"
+  [ ! -e "$case_dir/state/direct.meta" ] && [ ! -e "$case_dir/state/.direct-merge.meta" ] \
+    || fail "direct-reviewed: a direct merge wrote task metadata"
+
+  # The same merge through a link on PATH runs as the home the script lives in.
+  case_dir=$(make_direct_case direct-linked "$head")
+  record_direct_review "$case_dir" "$head"
+  mkdir -p "$case_dir/linkbin"
+  link="$case_dir/linkbin/fm-pr-merge.sh"
+  ln -s "$ROOT/bin/fm-pr-merge.sh" "$link"
+  PR_MERGE=$link run_direct_merge "$case_dir" https://github.com/example/repo/pull/42
+  expect_code 0 "$RC" "direct-linked: a linked fm-pr-merge.sh should merge: $(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 42 example/repo --squash
+
+  # Infinitary's inf/ pull request publishes an exempt success and merges unreviewed.
+  case_dir=$(make_direct_case direct-inf "$head")
+  printf 'false\tinf/pi-7\n' > "$case_dir/github-head-ref"
+  run_direct_merge "$case_dir" https://github.com/example/repo/pull/43
+  expect_code 0 "$RC" "direct-inf: an inf/ PR should merge without a record: $(cat "$case_dir/stderr")"
+  assert_grep 'state=success context=review' "$case_dir/github-statuses.log" "direct-inf: no exempt success was published"
+  pass "fm-pr-merge merges from a direct session, through a link too, publishing the review status first and touching no task"
+}
+
+test_direct_session_keeps_the_head_check_and_review_guards() {
+  local case_dir head=d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2
+  case_dir=$(make_direct_case direct-red "$head")
+  record_direct_review "$case_dir" "$head"
+  write_github_red_json "$case_dir" "$head" ci
+  run_direct_merge "$case_dir" https://github.com/example/repo/pull/44
+  expect_code 1 "$RC" "direct-red: a red PR must be refused from a direct session"
+  assert_grep "check 'ci' is not green" "$case_dir/stderr" "direct-red: the red check was not named"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "direct-red: gh pr merge ran"
+
+  case_dir=$(make_direct_case direct-pinned "$head")
+  record_direct_review "$case_dir" "$head"
+  run_direct_merge "$case_dir" https://github.com/example/repo/pull/45 --expected-head eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+  expect_code 1 "$RC" "direct-pinned: a head other than the pinned one must be refused"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "direct-pinned: gh pr merge ran"
+
+  # No record: the required review status never reports, and the refusal names
+  # the exact commands that give the PR its review.
+  case_dir=$(make_direct_case direct-unreviewed "$head")
+  run_direct_merge "$case_dir" https://github.com/example/repo/pull/46
+  expect_code 1 "$RC" "direct-unreviewed: an unreviewed PR must be refused"
+  [ ! -s "$case_dir/github-statuses.log" ] || fail "direct-unreviewed: a review status was posted for an unreviewed PR"
+  assert_grep "required check 'review' has not reported" "$case_dir/stderr" "direct-unreviewed: the required review status was not named"
+  assert_grep 'it has no code review record for its diff: unreviewed: diff' "$case_dir/stderr" "direct-unreviewed: the review state was not named"
+  assert_grep "run $ROOT/bin/fm-code-review.sh review https://github.com/example/repo/pull/46 --model claude-opus-5-5," \
+    "$case_dir/stderr" "direct-unreviewed: the review command was not named"
+  assert_grep "then run $ROOT/bin/fm-code-review.sh record https://github.com/example/repo/pull/46," \
+    "$case_dir/stderr" "direct-unreviewed: the record command was not named"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "direct-unreviewed: gh pr merge ran"
+
+  # An attended override still needs the captain's word in its own flag.
+  case_dir=$(make_direct_case direct-admin "$head")
+  record_direct_review "$case_dir" "$head"
+  run_direct_merge "$case_dir" https://github.com/example/repo/pull/47 -- --admin
+  expect_code 1 "$RC" "direct-admin: --admin without --attended-override must be refused"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "direct-admin: gh pr merge ran"
+  pass "fm-pr-merge keeps the head, check, and review guards for a direct session and names the review commands"
+}
+
+test_direct_session_leaves_task_prs_and_captain_calls_alone() {
+  local case_dir head=d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3
+  case_dir=$(make_direct_case direct-task-pr "$head")
+  record_direct_review "$case_dir" "$head"
+  printf 'pr=%s\n' https://github.com/example/repo/pull/48 >> "$case_dir/state/task-x1.meta"
+  run_direct_merge "$case_dir" https://github.com/example/repo/pull/48
+  expect_code 1 "$RC" "direct-task-pr: a PR a task records must be refused from a direct session"
+  assert_grep 'firstmate task task-x1 records https://github.com/example/repo/pull/48' "$case_dir/stderr" \
+    "direct-task-pr: the owning task was not named"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "direct-task-pr: gh pr merge ran"
+
+  # The task form never falls back to a direct merge when its task is unknown.
+  run_direct_merge "$case_dir" task-unknown https://github.com/example/repo/pull/49
+  expect_code 1 "$RC" "direct-no-fallback: an unknown task must still be refused"
+  assert_grep 'task metadata is unavailable' "$case_dir/stderr" "direct-no-fallback: wrong refusal"
+
+  # A one-way door is refused with the route to the captain, places no hold,
+  # and merges on his explicit word.
+  case_dir=$(make_direct_case direct-one-way "$head")
+  record_direct_review "$case_dir" "$head"
+  set_pr_body "$case_dir/github-view.json" body $'## Merge Danger\n\n**Door:** one-way\n\n**Blast Radius:** the live database'
+  run_direct_merge "$case_dir" https://github.com/example/repo/pull/50
+  expect_code 1 "$RC" "direct-one-way: a one-way door must be refused without the captain's word"
+  assert_grep 'hand the merge call to firstmate with fleet-handoff' "$case_dir/stderr" "direct-one-way: no route to the captain"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "direct-one-way: gh pr merge ran"
+  cmp -s "$case_dir/task-meta-before" "$case_dir/state/task-x1.meta" || fail "direct-one-way: a task was held"
+  run_direct_merge "$case_dir" https://github.com/example/repo/pull/50 --one-way-approved
+  expect_code 0 "$RC" "direct-one-way-approved: the captain's word should merge it: $(cat "$case_dir/stderr")"
+  assert_grep $'\tdirect\thttps://github.com/example/repo/pull/50\t' "$case_dir/state/one-way-door-merges.log" \
+    "direct-one-way-approved: the one-way merge was not logged"
+  pass "fm-pr-merge leaves a task's PR to its task, never falls back to a direct merge, and routes a direct one-way door to the captain"
+}
+
 test_verified_merge_records_pr_and_head() {
   local case_dir rc
   case_dir=$(make_case records-before-merge)
@@ -2931,6 +3067,9 @@ test_github_zero_exit_queue_required_refuses_with_exact_retry
 test_github_closed_unqueued_outcome_omits_retry_flags
 test_github_agreeing_queue_rules_keep_retry_guidance
 test_github_conflicting_queue_rules_report_ambiguity
+test_direct_session_merges_through_every_gate
+test_direct_session_keeps_the_head_check_and_review_guards
+test_direct_session_leaves_task_prs_and_captain_calls_alone
 test_verified_merge_records_pr_and_head
 test_later_rulings_are_listed_without_blocking_the_merge
 test_home_patch_is_noted_then_applied_after_an_attended_merge

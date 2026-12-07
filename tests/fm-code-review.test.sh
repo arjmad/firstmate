@@ -110,6 +110,14 @@ case "$1 $2" in
     fi
     cat "$FM_TEST_DIR/diff"
     ;;
+  "api repos/example/repo/commits/"*"/status")
+    # The head's combined status: the review status this case last posted.
+    [ ! -f "$FM_TEST_DIR/commit-status-fail" ] || exit 1
+    state=$(sed -n 's/.* state=\([a-z]*\) context=review .*/\1/p' "$FM_TEST_DIR/statuses.log" 2>/dev/null | tail -n 1)
+    jq -nc --arg s "$state" '{statuses: (if $s == "" then [] else [{context: "review", state: $s}] end)}' \
+      > "$FM_TEST_DIR/commit-status.json"
+    gh_jq "$FM_TEST_DIR/commit-status.json" "$@"
+    ;;
   "api repos/example/repo/compare/"*)
     [ -f "$FM_TEST_DIR/compare.json" ] || exit 1
     gh_jq "$FM_TEST_DIR/compare.json" "$@"
@@ -1088,9 +1096,8 @@ test_publish_posts_the_review_status_at_the_head() {
   expect_code 1 "$RC" "publish: an unreviewed pull request should exit 1"
   [ "$OUT" = "unreviewed: diff $id of $URL changes code and carries no code review record for it" ] \
     || fail "publish: status line was '$OUT'"
-  assert_contains "$ERR" "published: review pending at $HEAD_SHA" "publish: no published line"
-  [ "$(tail -n 1 "$dir/statuses.log")" = "repos/example/repo/statuses/$HEAD_SHA state=pending context=review description=unreviewed: run fm-code-review.sh review, then record" ] \
-    || fail "publish: posted '$(tail -n 1 "$dir/statuses.log")'"
+  assert_contains "$ERR" "published: review left unposted at $HEAD_SHA" "publish: no published line"
+  [ ! -s "$dir/statuses.log" ] || fail "publish: an unreviewed head with no review status should get none"
 
   run_case "$dir" record "$URL"
   expect_code 0 "$RC" "publish-record: a record should publish success: $ERR"
@@ -1099,11 +1106,23 @@ test_publish_posts_the_review_status_at_the_head() {
     || fail "publish-record: posted '$(tail -n 1 "$dir/statuses.log")'"
   run_case "$dir" record "$URL"
   expect_code 0 "$RC" "publish-record-again: a record needing nothing new still publishes"
-  [ "$(wc -l < "$dir/statuses.log")" -eq 3 ] || fail "publish-record-again: expected a third post"
+  [ "$(wc -l < "$dir/statuses.log")" -eq 2 ] || fail "publish-record-again: expected a second post"
   run_case "$dir" publish "$URL"
   expect_code 0 "$RC" "publish-reviewed: a reviewed pull request should exit 0"
   [ "$(tail -n 1 "$dir/statuses.log" | sed 's/ description=.*//')" = "repos/example/repo/statuses/$HEAD_SHA state=success context=review" ] \
     || fail "publish-reviewed: posted '$(tail -n 1 "$dir/statuses.log")'"
+  # The diff changes under the same head: the earlier success is replaced.
+  sed 's/^+echo new$/+echo newer/' "$dir/diff" > "$dir/diff.next" && mv "$dir/diff.next" "$dir/diff"
+  run_case "$dir" publish "$URL"
+  expect_code 1 "$RC" "publish-stale: a changed diff should read unreviewed"
+  [ "$(tail -n 1 "$dir/statuses.log")" = "repos/example/repo/statuses/$HEAD_SHA state=pending context=review description=unreviewed: run fm-code-review.sh review, then record" ] \
+    || fail "publish-stale: posted '$(tail -n 1 "$dir/statuses.log")'"
+
+  dir=$(make_case publish-status-unreadable bin/tool.sh)
+  : > "$dir/commit-status-fail"
+  run_case "$dir" publish "$URL"
+  expect_code 1 "$RC" "publish-status-unreadable: an unreviewed pull request should exit 1"
+  assert_grep 'state=pending context=review' "$dir/statuses.log" "publish-status-unreadable: an unreadable status must be overwritten with pending"
 
   dir=$(make_case publish-exempt seed/a.json)
   run_case "$dir" publish "$URL"
@@ -1117,6 +1136,8 @@ test_publish_posts_the_review_status_at_the_head() {
   assert_grep 'state=success context=review description=exempt: an Infinitary inf/ pull request' "$dir/statuses.log" "publish-inf: no Infinitary exempt"
 
   dir=$(make_case publish-moved bin/tool.sh)
+  jq -nc --arg b "<!-- fm-code-review v1 diff=$(diff_id "$dir") head=$HEAD_SHA -->" \
+    '[{author_association: "OWNER", body: $b}]' > "$dir/comments.json"
   printf '%s\n' "$HEAD_SHA" eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee > "$dir/heads"
   run_case "$dir" publish "$URL"
   expect_code 2 "$RC" "publish-moved: a head that moved must post nothing"
@@ -1131,12 +1152,12 @@ test_publish_posts_the_review_status_at_the_head() {
 
   dir=$(make_case publish-refused bin/tool.sh)
   : > "$dir/statuses-fail"
-  run_case "$dir" publish "$URL"
-  expect_code 2 "$RC" "publish-refused: a status GitHub refuses should exit 2"
-  assert_contains "$ERR" 'could not post the review status' "publish-refused: error did not say why"
   run_case "$dir" record "$URL"
   expect_code 1 "$RC" "publish-refused-record: a record whose status does not post should exit 1"
+  assert_contains "$ERR" 'could not post the review status' "publish-refused-record: error did not say why"
   [ "$(jq length "$dir/comments.json")" -eq 1 ] || fail "publish-refused-record: the record itself should stand"
+  run_case "$dir" publish "$URL"
+  expect_code 2 "$RC" "publish-refused: a status GitHub refuses should exit 2"
   pass "fm-code-review publish posts the review status at the head it read, and record publishes it"
 }
 
