@@ -2,4 +2,4 @@ PR: #58
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| Let Claude primaries cd once the harness resets the shell cwd | `bin/fm-cd-pretool-check.sh` | same file, `.claude/settings.json`, `docs/cd-guard.md` | carried | 01ad11c8 |
+| Let Claude primaries cd once the harness resets the shell cwd | `bin/fm-cd-pretool-check.sh` | same file, `.claude/settings.json`, `docs/cd-guard.md` | carried | ac3e1a56 |

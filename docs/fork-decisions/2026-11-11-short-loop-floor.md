@@ -5,6 +5,6 @@ No upstream proposal yet: the floor follows Arjun's own working method.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| Short-loop floor text | `bin/fm-dod-lib.sh` (`fm_dod_short_loop_block`), `tests/fm-dod-lib.test.sh` | same file | carried | 01ad11c8 |
-| Ship and scout briefs carry the floor unless poteto-mode | `bin/fm-brief.sh`, `tests/fm-brief.test.sh` | same file | carried | 01ad11c8 |
-| Promoted scouts carry the floor | `bin/fm-promote.sh` | same file | carried | 01ad11c8 |
+| Short-loop floor text | `bin/fm-dod-lib.sh` (`fm_dod_short_loop_block`), `tests/fm-dod-lib.test.sh` | same file | carried | ac3e1a56 |
+| Ship and scout briefs carry the floor unless poteto-mode | `bin/fm-brief.sh`, `tests/fm-brief.test.sh` | same file | carried | ac3e1a56 |
+| Promoted scouts carry the floor | `bin/fm-promote.sh` | same file | carried | ac3e1a56 |

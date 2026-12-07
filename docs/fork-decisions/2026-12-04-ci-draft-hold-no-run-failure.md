@@ -6,5 +6,5 @@ This amends the 2026-11-24 draft gate record and does not replace it.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| A draft's failing `Ready for review` check no longer fails its run | `.github/workflows/ci.yml` (`ready-for-review` `continue-on-error`, the draft gate header comment), `tests/fm-ci-workflow.test.sh` (`job_results`, `run_conclusion`, `test_a_draft_run_mails_no_failure_but_keeps_its_red_check`, the continue-on-error ban in `test_ci_keeps_the_timecap_safeguards`) | `.github/workflows/ci.yml`, `tests/fm-ci-workflow.test.sh` | carried | 01ad11c8 |
-| The contributor guide says a draft's run passes while its `Ready for review` check stays red | `CONTRIBUTING.md` (Development) | `CONTRIBUTING.md` | carried | 01ad11c8 |
+| A draft's failing `Ready for review` check no longer fails its run | `.github/workflows/ci.yml` (`ready-for-review` `continue-on-error`, the draft gate header comment), `tests/fm-ci-workflow.test.sh` (`job_results`, `run_conclusion`, `test_a_draft_run_mails_no_failure_but_keeps_its_red_check`, the continue-on-error ban in `test_ci_keeps_the_timecap_safeguards`) | `.github/workflows/ci.yml`, `tests/fm-ci-workflow.test.sh` | carried | ac3e1a56 |
+| The contributor guide says a draft's run passes while its `Ready for review` check stays red | `CONTRIBUTING.md` (Development) | `CONTRIBUTING.md` | carried | ac3e1a56 |

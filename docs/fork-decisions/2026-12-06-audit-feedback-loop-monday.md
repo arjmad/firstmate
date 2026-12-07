@@ -7,6 +7,6 @@ No upstream proposal: the noticed queue is this fork's own patch.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| `collect` records a `Noticed:` line as a first sighting, `file` carries it into the row on the second, and `sightings` lists or drops them | `bin/fm-noticed.sh` (header, `first_sighting`, `cmd_file`, `cmd_collect`, `cmd_sightings`), `tests/fm-noticed.test.sh`, `tests/fm-teardown.test.sh` (`test_scout_teardown_files_what_it_noticed`, `test_scout_teardown_names_a_line_it_could_not_file`) | none (fork files) | carried | 649502a4 |
-| The scorecard line | `bin/fm-scorecard.sh`, `tests/fm-scorecard.test.sh` | none (fork files) | carried | 649502a4 |
-| The health review, scorecard, baseline and drain before discover | `.agents/skills/noticed-queue/SKILL.md`, `.agents/skills/noticed-queue/references/feedback-loop.md` | none (fork files) | carried | 649502a4 |
+| `collect` records a `Noticed:` line as a first sighting, `file` carries it into the row on the second, and `sightings` lists or drops them | `bin/fm-noticed.sh` (header, `first_sighting`, `cmd_file`, `cmd_collect`, `cmd_sightings`), `tests/fm-noticed.test.sh`, `tests/fm-teardown.test.sh` (`test_scout_teardown_files_what_it_noticed`, `test_scout_teardown_names_a_line_it_could_not_file`) | none (fork files) | carried | ac3e1a56 |
+| The scorecard line | `bin/fm-scorecard.sh`, `tests/fm-scorecard.test.sh` | none (fork files) | carried | ac3e1a56 |
+| The health review, scorecard, baseline and drain before discover | `.agents/skills/noticed-queue/SKILL.md`, `.agents/skills/noticed-queue/references/feedback-loop.md` | none (fork files) | carried | ac3e1a56 |
