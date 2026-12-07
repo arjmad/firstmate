@@ -402,6 +402,9 @@ test_proof2_stale_generation_refused() {
   assert_equals "done" "$(field "$case_dir" s1 state)" "the live claim's done must close the row"
   assert_equals "no" "$(field "$case_dir" s1 held)" "an operator's done must lift the claim hold"
   row_block "$case_dir" s1 | grep -q 'https://github.com/o/r/pull/10' || fail "the operator's done must record its PR link"
+  row_block "$case_dir" s1 | grep -Eq "^  Closed-by: t3:new [0-9T:-]+Z $new\$" \
+    || fail "the operator's done must record who closed it: $(row_block "$case_dir" s1)"
+  ! row_block "$case_dir" s1 | grep -q 'Claimed-by:' || fail "a closed claim must leave no Claimed-by line for a reopen to revive"
   pass "proof 2: an earlier generation cannot release, close or remove a newer claim; the live one closes with its link"
 }
 

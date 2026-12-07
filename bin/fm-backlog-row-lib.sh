@@ -99,7 +99,8 @@
 # <operator> is `cade`, `t3:<thread id>` or `claude:<session id>`
 # (fm_backlog_claim_operator_valid); the time is the claim's, in UTC; the
 # generation is `c<epoch seconds>.<8 hex digits>`, minted fresh by each claim,
-# and is what a release or close of that claim must present. A claim is live
+# and is what a release or close of that claim must present; an operator's
+# close leaves `Closed-by:` with the same three values in its place. A claim is live
 # only while the row is open and both records agree (fm_backlog_claim_live);
 # a line without its hold, or a hold without its line, is a claim to
 # reconcile, never one to honor. bin/fm-tasks-axi.sh `claim` and `release`

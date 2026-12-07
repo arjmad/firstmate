@@ -55,9 +55,10 @@
 # in this home's optional config/claim-helm-only (one per line, `#` comments).
 # `release <id> --claim <generation>` lifts the claim's hold and drops its
 # line; an operator's close is `done <id> --claim <generation>` with `--pr` or
-# `--report`, which closes the row with that link, then lifts the hold, and
-# keeps the Claimed-by line as the record of who closed it, because no
-# teardown will. On a claimed row, `done`, `close`, `rm` and `delete` need that
+# `--report`, which closes the row with that link, then lifts the hold and
+# turns the Claimed-by line into `Closed-by: <operator> <utc> <generation>`,
+# the record of who closed it (no teardown will), which no reopen reads as a
+# claim. On a claimed row, `done`, `close`, `rm` and `delete` need that
 # generation, and `hold`, `unhold` and `start` are refused, so a session whose
 # claim ended cannot act on a newer one. `hold` refuses a reason that opens with `claimed by `,
 # and an `update` body may not write a Claimed-by line of its own; one that
@@ -1873,8 +1874,14 @@ case "${1:-}" in
     # A claim's close lifts its hold once the row is closed, as a forwarding
     # row's close does, so the row is never open and unheld in between.
     if [ "$status" -eq 0 ] && [ -n "$CLAIM_CLOSE" ]; then
-      axi_write unhold "$CLAIM_CLOSE" >/dev/null \
-        || printf 'fm-tasks-axi: %s is closed, but its claim hold stayed on the closed row\n' "$CLAIM_CLOSE" >&2
+      close_args_kept=("${ARGS[@]}")
+      if ! axi_write unhold "$CLAIM_CLOSE" >/dev/null; then
+        printf 'fm-tasks-axi: %s is closed, but its claim hold stayed on the closed row; lift it with: bin/fm-tasks-axi.sh unhold %s\n' "$CLAIM_CLOSE" "$CLAIM_CLOSE" >&2
+      elif ! shown_body "$CLAIM_CLOSE" \
+        || ! write_body "$CLAIM_CLOSE" "$(printf '%s\n' "$SHOWN_BODY" | sed -E 's/^([[:space:]]*)Claimed-by:/\1Closed-by:/')"; then
+        printf 'fm-tasks-axi: %s is closed and unheld, but its Claimed-by line stayed; with no claim hold it reads as no claim\n' "$CLAIM_CLOSE" >&2
+      fi
+      ARGS=("${close_args_kept[@]}")
     fi
     task_unlock
     if [ "$status" -ne 0 ] && archived_close "$closed"; then
