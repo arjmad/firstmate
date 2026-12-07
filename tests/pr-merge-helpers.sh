@@ -225,17 +225,21 @@ revert_api() {
   endpoint=${endpoint%%\?*}
   if [ ! -d "$repo" ]; then
     case "$endpoint" in
-      # A case's pr-merged file makes the pull request read as merged here,
-      # its merge-commit file names the commit it merged as, and its
-      # landed-head file the head it merged at (else the live head).
+      # The pull request as GitHub's REST API reads it: merged once the case's
+      # pr-merged file exists (the merge mock below writes it when the case's
+      # outcome says merged), with the commit it merged as (merge-commit), the
+      # head it merged at (landed-head, else the live head), its commit count
+      # (pr-commits, else 1), and an auto-merge request when pr-auto-merge exists.
       */pulls/*)
-        if [ -f "$fixtures/pr-merged" ]; then
-          printf '{"created_at":"2026-01-01T00:00:00Z","state":"closed","merged":true,"merge_commit_sha":"%s","head":{"sha":"%s"},"base":{"ref":"main"}}\n' \
-            "$(cat "$fixtures/merge-commit" 2>/dev/null || printf '9999999999999999999999999999999999999999')" \
-            "$(cat "$fixtures/landed-head" 2>/dev/null || cat "$fixtures/github-head" 2>/dev/null)"
-        else
-          printf '{"created_at":"2026-01-01T00:00:00Z","merge_commit_sha":"9999999999999999999999999999999999999999"}\n'
-        fi
+        pr_state=open pr_merged=false pr_auto=null
+        [ ! -f "$fixtures/pr-merged" ] || { pr_state=closed; pr_merged=true; }
+        [ ! -f "$fixtures/pr-auto-merge" ] || pr_auto='{"merge_method":"squash"}'
+        printf '{"created_at":"2026-01-01T00:00:00Z","state":"%s","merged":%s,"merge_commit_sha":"%s","head":{"sha":"%s"},"base":{"ref":"%s"},"commits":%s,"auto_merge":%s}\n' \
+          "$pr_state" "$pr_merged" \
+          "$(cat "$fixtures/merge-commit" 2>/dev/null || printf '9999999999999999999999999999999999999999')" \
+          "$(cat "$fixtures/landed-head" 2>/dev/null || cat "$fixtures/github-head" 2>/dev/null)" \
+          "$(cat "$fixtures/base-ref" 2>/dev/null || printf main)" \
+          "$(cat "$fixtures/pr-commits" 2>/dev/null || printf 1)" "$pr_auto"
         ;;
       */compare/*) printf '{"status":"ahead","merge_base_commit":{"sha":"8888888888888888888888888888888888888888"},"base_commit":{"sha":"8888888888888888888888888888888888888888"},"total_commits":0,"commits":[],"files":[]}\n' ;;
       */commits) printf '[]\n' ;;
@@ -427,6 +431,11 @@ case "${1:-} ${2:-}" in
     fi
     if [ -f "$fixtures/github-outcome-after-merge" ]; then
       cp "$fixtures/github-outcome-after-merge" "$FM_TEST_GH_OUTCOME"
+    fi
+    # Whatever this command exits with, GitHub's REST read agrees with the
+    # outcome the case gives the GraphQL read.
+    if grep -qx 'merged=true' "$FM_TEST_GH_OUTCOME" 2>/dev/null; then
+      : > "$fixtures/pr-merged"
     fi
     if [ -n "${FM_TEST_META_AT_MERGE:-}" ] && [ -f "${FM_STATE_OVERRIDE:-}/task-x1.meta" ]; then
       cat "$FM_STATE_OVERRIDE/task-x1.meta" > "$FM_TEST_META_AT_MERGE"

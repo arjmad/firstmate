@@ -289,18 +289,6 @@ direct_forge_now_merged() {  # <case_dir>
   : > "$1/pr-merged"
 }
 
-# GitHub reads the pull request as merged only once the merge command has run,
-# as it does for a merge that landed while that command was failing.
-direct_merged_after_merge_command() {  # <case_dir>
-  cat > "$1/fakebin/gh-real" < "$1/fakebin/gh"
-  chmod +x "$1/fakebin/gh-real"
-  cat > "$1/fakebin/gh" <<'SH'
-#!/usr/bin/env bash
-[ "${1:-} ${2:-}" != "pr merge" ] || : > "${FM_TEST_GH_VIEW_JSON%/*}/pr-merged"
-exec "$(dirname "$0")/gh-real" "$@"
-SH
-}
-
 test_direct_already_merged_pr_reports_what_landed() {
   local view case_dir head=d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4 url=https://github.com/example/repo/pull/60
   local commit=7777777777777777777777777777777777777777 other=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
@@ -332,6 +320,17 @@ test_direct_already_merged_pr_reports_what_landed() {
   assert_no_grep 'merged: ' "$case_dir/stdout" "direct-already-merged-other-head: a merged line was printed"
   assert_no_grep 'live: ' "$case_dir/stdout" "direct-already-merged-other-head: a live line was printed"
 
+  # Several commits landed as one single-parent commit: a squash cannot be
+  # told from a rebase, so the landed-work check is not run, and says so.
+  printf '3\n' > "$case_dir/pr-commits"
+  run_direct_merge "$case_dir" "$url"
+  expect_code 0 "$RC" "direct-already-merged-rebase: the run should still report the merge: $(cat "$case_dir/stderr")"
+  assert_grep "note: the landed-work check was not run for $url: it has 3 commits and landed as a single-parent commit" "$case_dir/stderr" \
+    "direct-already-merged-rebase: the run did not say the check was not run"
+  assert_no_grep 'verified: the merged commit' "$case_dir/stderr" \
+    "direct-already-merged-rebase: an unsound landed-work check was reported as verified"
+  rm -f "$case_dir/pr-commits"
+
   # A URL a task records is still that task's, merged or not.
   printf 'pr=%s\n' "$url" >> "$case_dir/state/task-x1.meta"
   run_direct_merge "$case_dir" "$url"
@@ -354,30 +353,49 @@ test_direct_already_merged_pr_reports_what_landed() {
 # direct run reports.
 test_direct_merge_reports_the_forge_read_back() {
   local case_dir head=d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5 url=https://github.com/example/repo/pull/61
-  local other=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee rerun failed
-  rerun="$PR_MERGE $url --expected-head $head"
+  local other=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee check failed
+  # The command a run names for an outcome it cannot state only reads.
+  check="gh pr view $url --json state,mergedAt,mergeCommit,headRefOid,autoMergeRequest"
 
   # gh pr merge fails, and the pull request reads back merged at the verified head.
   case_dir=$(make_direct_case direct-cli-failed-merged "$head")
   record_direct_review "$case_dir" "$head"
   printf '1\n' > "$case_dir/github-merge-rc"
-  direct_merged_after_merge_command "$case_dir"
-  run_direct_merge "$case_dir" "$url"
+  set_pr_body "$case_dir/github-view.json" body $'## Merge Danger\n\n**Door:** one-way\n\n**Blast Radius:** the live database'
+  run_direct_merge "$case_dir" "$url" --one-way-approved --expected-head "$head"
   expect_code 0 "$RC" "direct-cli-failed-merged: a landed merge should exit 0 whatever the CLI said: $(cat "$case_dir/stderr")"
   assert_grep "merged: $url head $head merge 9999999999999999999999999999999999999999" "$case_dir/stdout" \
     "direct-cli-failed-merged: the landed merge was not reported"
+  assert_grep $'\tdirect\t'"$url"$'\thead='"$head"$'\tthe live database' "$case_dir/state/one-way-door-merges.log" \
+    "direct-cli-failed-merged: the one-way door merge was not logged"
 
   # It reads back merged at another head: someone else's merge, not this run's.
   case_dir=$(make_direct_case direct-cli-failed-other-head "$head")
   record_direct_review "$case_dir" "$head"
   printf '1\n' > "$case_dir/github-merge-rc"
   printf '%s\n' "$other" > "$case_dir/landed-head"
-  direct_merged_after_merge_command "$case_dir"
   run_direct_merge "$case_dir" "$url"
   expect_code 1 "$RC" "direct-cli-failed-other-head: another head's merge must be refused"
-  assert_grep "error: $url merged at head $other, not at head $head, the one this run verified" "$case_dir/stderr" \
+  assert_grep "error: $url merged at head $other, not at head $head, the one this run gated" "$case_dir/stderr" \
     "direct-cli-failed-other-head: the refusal did not name both heads"
   assert_no_grep 'merged: ' "$case_dir/stdout" "direct-cli-failed-other-head: another head's merge was reported as this run's"
+  assert_no_grep 'verified: the merged commit' "$case_dir/stderr" \
+    "direct-cli-failed-other-head: another head's merge was reported as checked"
+
+  # gh pr merge exits 0 for a pull request someone else merged at another head:
+  # refused before anything reads as verified, and nothing is logged for it.
+  case_dir=$(make_direct_case direct-cli-ok-other-head "$head")
+  record_direct_review "$case_dir" "$head"
+  set_pr_body "$case_dir/github-view.json" body $'## Merge Danger\n\n**Door:** one-way\n\n**Blast Radius:** the live database'
+  printf '%s\n' "$other" > "$case_dir/landed-head"
+  run_direct_merge "$case_dir" "$url" --one-way-approved --expected-head "$head"
+  expect_code 1 "$RC" "direct-cli-ok-other-head: another head's merge must be refused after a zero exit too"
+  assert_grep "error: $url merged at head $other, not at head $head, the one this run gated" "$case_dir/stderr" \
+    "direct-cli-ok-other-head: the refusal did not name both heads"
+  assert_no_grep 'merged: ' "$case_dir/stdout" "direct-cli-ok-other-head: another head's merge was reported as this run's"
+  assert_no_grep "verified: $url is merged" "$case_dir/stdout" "direct-cli-ok-other-head: another head's merge read as verified"
+  assert_no_grep 'verified: the merged commit' "$case_dir/stderr" "direct-cli-ok-other-head: another head's merge was reported as checked"
+  assert_absent "$case_dir/state/one-way-door-merges.log" "direct-cli-ok-other-head: another head's merge was logged as this run's one-way merge"
 
   # It reads back queued, after a failed command and after a successful one.
   case_dir=$(make_direct_case direct-cli-failed-queued "$head")
@@ -386,7 +404,7 @@ test_direct_merge_reports_the_forge_read_back() {
   write_github_outcome "$case_dir" OPEN false true main
   FM_TEST_GH_MERGE_STATE=open run_direct_merge "$case_dir" "$url"
   expect_code 0 "$RC" "direct-cli-failed-queued: a queued merge should exit 0 whatever the CLI said: $(cat "$case_dir/stderr")"
-  [ "$(tail -n 1 "$case_dir/stdout")" = "queued: $url is in the merge queue, not merged yet; re-run this command to confirm once it lands: $rerun" ] \
+  [ "$(tail -n 1 "$case_dir/stdout")" = "queued: $url is in the merge queue, not merged yet; check it with: $check" ] \
     || fail "direct-cli-failed-queued: the last line did not say queued: $(tail -n 1 "$case_dir/stdout")"
   assert_no_grep 'merged: ' "$case_dir/stdout" "direct-cli-failed-queued: a queued merge was reported as merged"
   case_dir=$(make_direct_case direct-queued "$head")
@@ -394,26 +412,34 @@ test_direct_merge_reports_the_forge_read_back() {
   write_github_outcome "$case_dir" OPEN false true main
   FM_TEST_GH_MERGE_STATE=open run_direct_merge "$case_dir" "$url"
   expect_code 0 "$RC" "direct-queued: a queued merge should exit 0: $(cat "$case_dir/stderr")"
-  [ "$(tail -n 1 "$case_dir/stdout")" = "queued: $url is in the merge queue, not merged yet; re-run this command to confirm once it lands: $rerun" ] \
+  [ "$(tail -n 1 "$case_dir/stdout")" = "queued: $url is in the merge queue, not merged yet; check it with: $check" ] \
     || fail "direct-queued: the last line did not say queued: $(tail -n 1 "$case_dir/stdout")"
   assert_no_grep 'merged: ' "$case_dir/stdout" "direct-queued: a queued merge was reported as merged"
   assert_no_grep 'live: ' "$case_dir/stdout" "direct-queued: a queued merge printed a live line"
-  # Once it lands, the printed command confirms it and submits nothing.
+  # Once it has landed, running the direct form again reports it and submits nothing.
   direct_forge_now_merged "$case_dir"
   run_direct_merge "$case_dir" "$url" --expected-head "$head"
   expect_code 0 "$RC" "direct-queued: the confirming run should succeed: $(cat "$case_dir/stderr")"
   assert_grep "merged: $url head $head merge " "$case_dir/stdout" "direct-queued: the landed merge was not reported"
   [ "$(direct_merge_calls "$case_dir")" = 1 ] || fail "direct-queued: the confirming run asked the forge to merge again"
 
-  # A caller's --auto that was accepted with nothing landed: armed, not merged.
+  # A caller's --auto with nothing landed is armed only when GitHub itself
+  # reads an auto-merge request; without one the earlier refusal stands.
   case_dir=$(make_direct_case direct-auto-armed "$head")
   record_direct_review "$case_dir" "$head"
   write_github_outcome "$case_dir" OPEN false false main
+  : > "$case_dir/pr-auto-merge"
   FM_TEST_GH_MERGE_STATE=open run_direct_merge "$case_dir" "$url" --attended-override -- --auto --squash
   expect_code 0 "$RC" "direct-auto-armed: an armed auto-merge should exit 0: $(cat "$case_dir/stderr")"
-  [ "$(tail -n 1 "$case_dir/stdout")" = "queued: $url has auto-merge armed, not merged yet; re-run this command to confirm once it lands: $rerun" ] \
+  [ "$(tail -n 1 "$case_dir/stdout")" = "queued: $url has auto-merge armed, not merged yet; check it with: $check" ] \
     || fail "direct-auto-armed: the last line did not say armed: $(tail -n 1 "$case_dir/stdout")"
   assert_no_grep 'merged: ' "$case_dir/stdout" "direct-auto-armed: an armed merge was reported as merged"
+  case_dir=$(make_direct_case direct-auto-not-armed "$head")
+  record_direct_review "$case_dir" "$head"
+  write_github_outcome "$case_dir" OPEN false false main
+  FM_TEST_GH_MERGE_STATE=open run_direct_merge "$case_dir" "$url" --attended-override -- --auto --squash
+  expect_code 1 "$RC" "direct-auto-not-armed: --auto with no auto-merge request on the forge must be refused"
+  assert_no_grep 'queued: ' "$case_dir/stdout" "direct-auto-not-armed: an unarmed pull request was reported as queued"
 
   # Neither reader can say what happened: unknown, with the command to read it again.
   for failed in 0 1; do
@@ -423,15 +449,16 @@ test_direct_merge_reports_the_forge_read_back() {
     printf '%s\n' "$failed" > "$case_dir/github-merge-rc"
     FM_TEST_GH_MERGE_STATE=open run_direct_merge "$case_dir" "$url"
     [ "$RC" -ne 0 ] || fail "direct-outcome-unread-$failed: an unread outcome must exit nonzero"
-    assert_grep "error: the outcome of merging $url is unknown, because the forge could not be read back; read it again with: $rerun" \
-      "$case_dir/stderr" "direct-outcome-unread-$failed: the run did not name the command that reads it again"
+    assert_grep "error: the outcome of merging $url is unknown, because the forge could not be read back; read it with: $check" \
+      "$case_dir/stderr" "direct-outcome-unread-$failed: the run did not name a command that reads it"
+    assert_no_grep 'merge poll' "$case_dir/stderr" "direct-outcome-unread-$failed: a direct run named a merge poll it never armed"
     assert_no_grep 'merged: ' "$case_dir/stdout" "direct-outcome-unread-$failed: an unread merge was reported as merged"
   done
   pass "fm-pr-merge reports a GitHub direct merge from the forge's read-back: merged, queued, armed, or unknown"
 }
 
 test_direct_merge_says_how_the_change_goes_live() {
-  local case_dir head=d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6 url=https://github.com/example/repo/pull/62 fork
+  local case_dir head=d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6 url=https://github.com/example/repo/pull/62 fork sync
   case_dir=$(make_direct_case direct-live "$head")
   record_direct_review "$case_dir" "$head"
   # The home's own checkout has the pull request's repository as its origin,
@@ -453,15 +480,29 @@ test_direct_merge_says_how_the_change_goes_live() {
     || fail "direct-live: the fork fixture's origin is not rewritten"
   [ "$(git -C "$case_dir/home/projects/stray" remote get-url origin)" = https://github.com/example/repo.git ] \
     || fail "direct-live: the stray directory does not resolve the enclosing home's origin"
+  # A clone whose name needs quoting, and one whose default branch is not the
+  # pull request's base branch.
+  fm_git_init_commit "$case_dir/home/projects/my svc"
+  git -C "$case_dir/home/projects/my svc" remote add origin https://github.com/example/repo
+  fm_git_init_commit "$case_dir/home/projects/rel"
+  git -C "$case_dir/home/projects/rel" branch -M develop
+  git -C "$case_dir/home/projects/rel" remote add origin https://github.com/example/repo.git
+  sync=$(printf 'FM_HOME=%q %q' "$case_dir/home" "$ROOT/bin/fm-fleet-sync.sh")
   printf '600\n' > "$case_dir/home/config/fleet-sync-interval"
   printf 'svc %s touch ../svc-deployed\n' "$case_dir/home/projects/svc" > "$case_dir/home/config/live-checkouts"
   run_direct_merge "$case_dir" "$url"
   expect_code 0 "$RC" "direct-live: the merge should land: $(cat "$case_dir/stderr")"
-  [ "$(tail -n 2 "$case_dir/stdout")" = "merged: $url head $head merge 9999999999999999999999999999999999999999
-live: next scheduled sync (within 600s) or now: $ROOT/bin/fm-fleet-sync.sh svc" ] \
+  [ "$(grep -v '^verified: ' "$case_dir/stdout")" = "merged: $url head $head merge 9999999999999999999999999999999999999999
+live: firstmate's scheduled sync, when its watcher is running, every 600s as configured, or now: $sync $(printf '%q' "$case_dir/home/projects/my svc")
+live: $url merged into main, and the clone $case_dir/home/projects/rel syncs its default branch develop, so a sync will not carry it
+live: firstmate's scheduled sync, when its watcher is running, every 600s as configured, or now: $sync $case_dir/home/projects/svc" ] \
     || fail "direct-live: the last lines did not say what landed and how it goes live: $(cat "$case_dir/stdout")"
-  [ "$(grep -c '^live: ' "$case_dir/stdout")" = 1 ] \
-    || fail "direct-live: a directory that is no clone of the repository got a live line: $(cat "$case_dir/stdout")"
+  # The printed command is one a shell can run as it stands: its last word is
+  # the clone's own directory, spaces and all.
+  ( eval "set -- $(sed -n 's/^live: .* or now: //p' "$case_dir/stdout" | sed -n 1p)"
+    while [ "$#" -gt 1 ]; do shift; done
+    [ "$1" = "$case_dir/home/projects/my svc" ] ) \
+    || fail "direct-live: the printed command does not name the clone's directory when read by a shell"
   assert_absent "$case_dir/svc-deployed" "direct-live: the merge ran a post-update command"
   assert_absent "$case_dir/state/live-checkouts" "direct-live: the merge ran a sync"
 
@@ -470,7 +511,7 @@ live: next scheduled sync (within 600s) or now: $ROOT/bin/fm-fleet-sync.sh svc" 
   direct_forge_now_merged "$case_dir"
   run_direct_merge "$case_dir" "$url"
   expect_code 0 "$RC" "direct-live-off: the already-merged run should succeed: $(cat "$case_dir/stderr")"
-  [ "$(tail -n 1 "$case_dir/stdout")" = "live: the scheduled sync is off, so only this command applies: $ROOT/bin/fm-fleet-sync.sh svc" ] \
+  [ "$(tail -n 1 "$case_dir/stdout")" = "live: firstmate's scheduled sync is off, so only this command applies: $sync $case_dir/home/projects/svc" ] \
     || fail "direct-live-off: the last line did not say the scheduled sync is off: $(cat "$case_dir/stdout")"
 
   # No project is cloned from the repository.
