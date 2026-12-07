@@ -4598,7 +4598,7 @@ teardown_covers_report() {
         # What settling its ask printed, such as a list line to strike.
         printf '%s\n' "$carried_out" | grep -vxF -e "closed: $covered" -e '' \
           | sed "s/^/covered-closed: $covered: /" || true
-      elif [ "$carried_status" = 2 ]; then
+      elif [ "$carried_status" != 1 ]; then
         echo "covers: $covered is still open: closing it as a released call failed ($(printf '%s' "$carried_out" | tr '\n' ' ')); $ID carried it, so check it and close it by hand (ship-landing skill)"
       else
         echo "covers: $covered is still open; $ID carried it, so close it with $ID's evidence or rewrite it to the step it still holds (ship-landing skill)"

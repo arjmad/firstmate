@@ -1057,15 +1057,17 @@ test_teardown_closes_a_released_call_its_row_covers() {
   FM_DATA_OVERRIDE="$case_dir/data" FM_HOME="$case_dir" "$ROOT/bin/fm-tasks-axi.sh" owner call-his arjun >/dev/null \
     || fail "covers-released: could not hand call-his back to the captain"
   # call-quoted's newest record is a repair, and only prose above it quotes a
-  # released record inline, so it is not read as released.
+  # released record, inline and as a fenced example, so it is not read as
+  # released.
   printf '%s\n' 'Note: the old Resolution recorded by fm-captain-hold.' 'Resolution mode: released' '' \
+    'Example:' '```' 'Resolution recorded by fm-captain-hold.' 'Resolution mode: released' '```' '' \
     'Resolution recorded by fm-captain-hold.' 'Decision digest: 0000' 'Resolution mode: repaired' \
     'Resolved at: 2026-12-05T00:00:00Z' '' 'Captain decision:' 'Fleet restores it over SSH.' '' 'Owner: fleet' \
     > "$case_dir/quoted.body"
   tasks-axi update call-quoted --body-file "$case_dir/quoted.body" --file "$backlog" >/dev/null \
     || fail "covers-released: could not rewrite call-quoted's body"
   assert_contains "$(tasks-axi show call-quoted --full --file "$backlog")" \
-    'Note: the old Resolution recorded by fm-captain-hold.\nResolution mode: released\n\nResolution recorded by fm-captain-hold.\nDecision digest: 0000\nResolution mode: repaired' \
+    '```\n\nResolution recorded by fm-captain-hold.\nDecision digest: 0000\nResolution mode: repaired' \
     "covers-released: call-quoted's body was not rewritten"
   tasks-axi add task-x1 "teardown fixture task" --kind ship --start --file "$backlog" \
     --body 'Covers: call-released, call-his, call-held, call-quoted' >/dev/null

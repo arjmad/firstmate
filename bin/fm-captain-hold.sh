@@ -518,9 +518,11 @@ captain_hold_cleanup() {
 }
 trap captain_hold_cleanup EXIT
 
+# fail's exit status; only `carried` raises it to 2.
+FAIL_STATUS=1
 fail() {
   printf 'fm-captain-hold: %s\n' "$*" >&2
-  exit "${FAIL_STATUS:-1}"
+  exit "$FAIL_STATUS"
 }
 
 validate_slug() {  # <label> <value>
@@ -3490,13 +3492,16 @@ command_carried() {  # <task-id> --by <follow-up-task-id>
   kind=$(show_field_value "$show" kind)
   body=$(show_field_value "$show" body)
   # The newest record is the first one in the body (write_resolution_record
-  # puts a new one on top). Its mode is read only from its own header, the
-  # lines between a whole leader line and the first blank line, so prose that
+  # puts a new one on top). Its mode is read only from the first complete
+  # record, as resolution_block writes one: a whole leader line, a header with
+  # its digest and mode up to a blank line, then its label line, so prose that
   # quotes a leader or a mode is never read as one.
   mode=$(printf '%s\n' "$body" | awk '
-    !on && /^Resolution recorded by fm-(captain|decision)-hold\.$/ { on = 1; next }
-    on && /^[[:space:]]*$/ { exit }
-    on && sub(/^Resolution mode: /, "") { print; exit }
+    at == 2 { if (digest && mode != "" && /^(Captain decision|Reconciliation evidence|Default release):$/) { print mode; exit } at = 0 }
+    at == 1 && /^[[:space:]]*$/ { at = 2; next }
+    /^Resolution recorded by fm-(captain|decision)-hold\.$/ { at = 1; digest = 0; mode = ""; next }
+    at == 1 && /^Decision digest: / { digest = 1; next }
+    at == 1 && /^Resolution mode: / { mode = substr($0, 18); next }
   ')
   owner=$(fm_backlog_owner_of_body "$body")
   if [ "$id" = "$by" ]; then why="it is the follow-up's own row"
