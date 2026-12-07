@@ -1204,10 +1204,23 @@ handed_in_publish() {  # <row> <done|removed|superseded> <pr> <report> <text> <n
     [ "$id" = "$row" ] || note="$note as $row"
     note="$note$fields"
     [ -z "$text" ] || note="$note: $text"
-    fm_parent_channel_append_once "$destination" "$(status_stamp_line "done [key=$id]: $note")" "$id" || failed=1
+    handed_in_append "$destination" "$(status_stamp_line "done [key=$id]: $note")" || failed=1
   done
   [ "$failed" -eq 0 ] || return 1
   rm -f "$record" "$HANDED_IN/.seen-$row" "$HANDED_IN/.close-$row"
+}
+
+# Append one report line to the parent channel <path>. Not deduplicated against
+# the key's latest line: a row id handed off again would match its earlier
+# report, and the parent reads only lines after its new marker's offset; the
+# parent answers a repeated line once (cmd_close_handed_off).
+handed_in_append() {  # <path> <line>
+  if [ -e "$1" ] || [ -L "$1" ]; then
+    [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  else
+    mkdir -p "$(dirname "$1")" || return 1
+  fi
+  printf '%s\n' "$2" >> "$1"
 }
 
 # Keep what the close step knows about <row>'s close (its outcome, links, the
@@ -1405,6 +1418,11 @@ cmd_close_handed_off() {
         continue
       fi
     fi
+    # A removed outcome is final, and so is a failed row's report.
+    if [ -n "$fwd" ] && { [ "$fwd" = failed ] || [ "$how" = removed ]; }; then
+      rm -f "$marker"
+      continue
+    fi
     [ -n "$(forwarding_row_state "$item" "$mate")" ] || { [ "$reply" != skip ] && ! handed_off_answered "$note_id"; } \
       || rm -f "$marker"
   done
@@ -1426,7 +1444,8 @@ handed_off_answered() {  # <note-id-or-empty>
 }
 
 # `open` when <item>'s forwarding row for <mate> is open in this home's
-# backlog, `held` when it is closed but still carries its hold, else nothing.
+# backlog, `held` when it is closed but still carries its hold, `failed` when
+# it is closed as `Failed at secondmate <mate>`, else nothing.
 forwarding_row_state() {  # <item> <mate>
   local row
   row=$(fm_backlog_forwarding_row "$DATA/backlog.md" "$1") || return 0
@@ -1434,6 +1453,11 @@ forwarding_row_state() {  # <item> <mate>
   case "$row" in
     *' open '*) printf 'open' ;;
     *' done held') printf 'held' ;;
+    *' done unheld')
+      if grep -qF -- "- [x] $1 - Failed at secondmate $2: " "$DATA/backlog.md"; then
+        printf 'failed'
+      fi
+      ;;
   esac
 }
 
@@ -1480,6 +1504,24 @@ close_forwarding_done() {  # <item> <mate> <pr> <report> <reply> <text>
 close_forwarding_row() {  # <item> <mate> <state> <done|removed> <pr> <report> <reply> <text>
   local item=$1 mate=$2 state=$3 how=$4 pr=$5 report=$6 reply=$7 text=$8 title failure mode=removed
   local prefix="Handed off to secondmate $mate: " failed_prefix="Failed at secondmate $mate: "
+  if [ "$state" = failed ]; then
+    # A row an older version closed as failed when a child failed and kept
+    # watched for a later merge: a done report backfills the close with its PR
+    # (once), brings the handoff title back, and clears the failure line last,
+    # so a failed step leaves it failed and retried. Anything else ends the watch.
+    [ "$how" = "done" ] || return 0
+    if ! grep -qE -- "^- \[x\] $item - .*\(merged [^()]*\)[[:space:]]*$" "$DATA/backlog.md"; then
+      close_forwarding_done "$item" "$mate" "$pr" "$report" "$reply" "$text" || return 1
+    fi
+    title=$(forwarding_row_title "$item") || return 1
+    case "$title" in
+      "$failed_prefix"*)
+        forwarding_tasks_axi update "$item" --title "$prefix${title#"$failed_prefix"}" || return 1
+        ;;
+    esac
+    forwarding_tasks_axi handoff-failed "$item" - || return 1
+    return 0
+  fi
   if [ "$state" = open ]; then
     if [ "$how" = "done" ]; then
       close_forwarding_done "$item" "$mate" "$pr" "$report" "$reply" "$text" || return 1

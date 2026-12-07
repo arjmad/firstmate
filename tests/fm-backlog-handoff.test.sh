@@ -455,7 +455,21 @@ EOF
     || fail "a body update of the failed row failed: $out"
   assert_contains "$(tasks-axi show jade-fail --full --file "$home/data/backlog.md" --backend markdown)" \
     'Handoff failed: the API refused the token' "a body update dropped the failure line"
-  pass "a failed forwarding row carries the failure and the mate's reason"
+  [ ! -e "$home/state/inbox/.handed-off/jade-fail" ] || fail "a removed outcome left its row watched"
+
+  # A row an older version closed as failed and kept watched for a later merge
+  # is repaired by the mate's later done report.
+  printf 'design\n%s\n' "$(wc -c < "$home/state/design.status" | tr -d ' ')" > "$home/state/inbox/.handed-off/jade-fail"
+  printf 'done [key=jade-fail] [at=1794600400]: handoff jade-fail done pr=https://github.com/o/business/pull/1003\n' \
+    >> "$home/state/design.status"
+  out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed on the later done report: $out"
+  grep -Eq '^- \[x\] jade-fail - Handed off to secondmate design: build the Jade ask .*https://github\.com/o/business/pull/1003.* \(merged [0-9-]+\)$' \
+    "$home/data/backlog.md" \
+    || fail "a done report after an older failure did not leave the row merged with its PR: $(grep -F jade-fail "$home/data/backlog.md")"
+  assert_not_contains "$(tasks-axi show jade-fail --full --file "$home/data/backlog.md" --backend markdown)" \
+    'Handoff failed:' "a done report after an older failure left the row reading as failed"
+  [ ! -e "$home/state/inbox/.handed-off/jade-fail" ] || fail "a repaired row kept its handed-off record"
+  pass "a failed forwarding row carries the failure and the mate's reason, and an older watched one is repaired by a done report"
 }
 
 # A removed close interrupted after the failure line was written leaves the

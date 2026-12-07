@@ -1359,7 +1359,7 @@ close_reply() {  # <verb>
   [ -z "$SUPERSEDED_BY" ] || flags+=(--superseded-by "$SUPERSEDED_BY")
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
     "$SCRIPT_DIR/fm-inbox.sh" close-reply "$id" "$how" ${flags[@]+"${flags[@]}"} >&2 \
-    || printf 'fm-tasks-axi: %s %s landed, but its handoff reply was not written; answer it with bin/fm-inbox.sh reply\n' "$verb" "$id" >&2
+    || printf 'fm-tasks-axi: %s %s landed, but its handoff reply or its report to the parent home was not written; the watcher poll retries the report, and bin/fm-inbox.sh reply answers a note\n' "$verb" "$id" >&2
   return 0
 }
 

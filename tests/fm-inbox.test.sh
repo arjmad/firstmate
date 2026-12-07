@@ -1017,6 +1017,18 @@ assert_contains "$retried" "handoff hi-open done as hi-new pr=https://github.com
   || fail "a retried report left its record behind"
 pass "handed-in --if-open records only open rows, a supersede moves the ids, and a failed report retries as closed"
 
+# A row id handed in again reports its second close too, though the line
+# matches the first one.
+printf '## In flight\n\n## Queued\n\n## Done\n' >"$mate/data/backlog.md"
+for round in 1 2; do
+  run_inbox "$mate" handed-in hi-again >/dev/null || fail "handed-in failed in round $round"
+  run_inbox "$mate" close-reply hi-again removed --reason "not needed" >/dev/null 2>&1 \
+    || fail "close-reply failed in round $round"
+done
+assert_equals "2" "$(grep -c 'handoff hi-again removed: not needed' "$parent/state/sm-1.status")" \
+  "a reused row id's second close was not reported"
+pass "a reused row id reports each close"
+
 # --- no-action notes and repeat alerts ----------------------------------------
 # A fake harness (bash under the name "claude") holds each home's session lock,
 # so the gate reads a real process ancestry, the way it reads the primary when a
