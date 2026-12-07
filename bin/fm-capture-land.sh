@@ -15,7 +15,14 @@
 #   3. records the minimal task capture-<project>-<number>: a backlog item In
 #      flight when this home's backlog applies (bin/fm-backlog-transition-lib.sh)
 #      and a state/<id>.meta naming no worktree and no live endpoint;
-#   4. merges only through bin/fm-pr-merge.sh, whose every guard (green at the
+#   4. gives a PR bin/fm-code-review.sh reads as unreviewed its code review
+#      (fork patch, docs/fork-decisions/2026-12-07-capture-land-review.md):
+#      `review` on the home's pinned model, then `record` bound to the head
+#      checked above, which publishes the `review` status, only when the review
+#      posted no finding; anything else stops before the merge with the record In
+#      flight and its reason as the last line, and a re-run on a PR whose
+#      record is posted goes straight to the merge;
+#      then merges only through bin/fm-pr-merge.sh, whose every guard (green at the
 #      live head, required checks, code review, one-way door, captain hold, away
 #      authority) still decides; its refusal is reported and leaves the record In
 #      flight with the PR's merge poll armed, so a re-run lands it once it is fixed;
@@ -110,12 +117,62 @@ BRANCH="$PROJECT/skill-capture"
 mkdir -p "$STATE"
 LOCK="$STATE/.capture-land-$ID.lock"
 fm_lock_acquire_wait "$LOCK" || refuse "could not take $LOCK"
-trap 'fm_lock_release "$LOCK" || true' EXIT
+trap 'fm_lock_release "$LOCK" || true; [ -z "${REVIEW_ERR:-}" ] || rm -f -- "$REVIEW_ERR"' EXIT
 
 pr_fields() {
   gh pr view "$URL" --json state,isDraft,headRefName,baseRefName,headRefOid,isCrossRepository \
     --jq '[.state, .isDraft, .headRefName, .baseRefName, .headRefOid, .isCrossRepository] | @tsv'
 }
+
+# The code review bin/fm-pr-merge.sh requires (header step 4). A pull request
+# bin/fm-code-review.sh reads as unreviewed gets its headless review on the
+# home's pinned model, and only a run that posted no finding is recorded, with
+# --expected-head binding the record to the head checked above, so a push
+# during the review is never recorded. Anything else stops here with the record
+# in flight and its reason first on the last line, which
+# bin/fm-capture-autoland.sh carries in its wake.
+not_landed() {
+  echo "not landed: $*; task $ID stays in flight - re-run this command once it clears" >&2
+  exit 1
+}
+REVIEW_ERR=
+# One bin/fm-code-review.sh run: its stdout in REVIEW_OUT, and both printed,
+# its stderr also kept for review_why.
+review_cli() {
+  local rc=0
+  REVIEW_OUT=$(FM_CONFIG_OVERRIDE="${FM_CONFIG_OVERRIDE:-$CONFIG}" "$SCRIPT_DIR/fm-code-review.sh" "$@" </dev/null 2>"$REVIEW_ERR") || rc=$?
+  [ -z "$REVIEW_OUT" ] || printf '%s\n' "$REVIEW_OUT"
+  cat -- "$REVIEW_ERR" >&2
+  return "$rc"
+}
+# Why the last run failed: its first error line, else its exit.
+review_why() {  # <exit>
+  local why
+  why=$(grep -m 1 '^error: ' "$REVIEW_ERR" 2>/dev/null || true)
+  printf '%s\n' "${why:-exit $1}"
+}
+review_capture() {
+  local line rc=0 n
+  REVIEW_ERR=$(mktemp "${TMPDIR:-/tmp}/fm-capture-land-review.XXXXXX") || not_landed "could not make a scratch file"
+  review_cli status "$URL" || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    1) ;;
+    *) not_landed "code review state unreadable: $(review_why "$rc")" ;;
+  esac
+  rc=0
+  review_cli review "$URL" || rc=$?
+  [ "$rc" = 0 ] || not_landed "code review failed: $(review_why "$rc")"
+  line=$(printf '%s\n' "$REVIEW_OUT" | grep '^posted: ' | tail -n 1)
+  [[ $line =~ \ for\ ([0-9]+)\ findings\ on\  ]] || not_landed "code review printed no finding count"
+  n=${BASH_REMATCH[1]}
+  [ "$n" = 0 ] || not_landed "code review posted $n finding(s) on $URL; fix or answer each, then run fm-code-review.sh record $URL"
+  rc=0
+  review_cli record "$URL" --expected-head "$PR_HEAD" \
+    --note "capture land: the unattended /code-review posted no finding" || rc=$?
+  [ "$rc" = 0 ] || not_landed "code review record failed: $(review_why "$rc")"
+}
+
 FIELDS=$(pr_fields) || refuse "could not read $URL"
 IFS=$'\t' read -r PR_STATE PR_DRAFT PR_HEAD_REF PR_BASE PR_HEAD PR_FORK <<< "$FIELDS"
 [ "$PR_HEAD_REF" = "$BRANCH" ] && [ "$PR_FORK" = false ] \
@@ -169,6 +226,7 @@ if [ "$PR_STATE" = OPEN ]; then
     echo "record: task $ID"
   fi
 
+  review_capture
   MERGE_RC=0
   "$SCRIPT_DIR/fm-pr-merge.sh" "$ID" "$URL" || MERGE_RC=$?
   # The forge decides what happened: a merge can land and still exit non-zero

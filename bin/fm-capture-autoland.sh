@@ -10,7 +10,8 @@
 # When this home opts the note's subject tag in, bin/fm-inbox.sh hands such a
 # note to `take` before it appends any wake, and `take` starts a detached
 # `run` that executes this repository's own bin/fm-capture-land.sh with the
-# note's two arguments. Every guard of that command and of bin/fm-pr-merge.sh
+# note's two arguments; that command gives an unreviewed capture PR its code
+# review before the merge, so a run takes many minutes. Every guard of that command and of bin/fm-pr-merge.sh
 # still decides. A landed note is acknowledged with no wake at all. Any other
 # outcome - a refusal, a merge queue, an unsettled checkout, a crash - announces
 # the note to firstmate exactly as before, with the exit code, the last output

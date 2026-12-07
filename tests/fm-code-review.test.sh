@@ -607,11 +607,21 @@ test_review_fails_closed() {
 
   dir=$(make_case review-usage bin/tool.sh)
   make_claude "$dir"
-  run_review "$dir" "$URL"
-  expect_code 2 "$RC" "review-usage: a review without --model is a usage error"
+  run_review "$dir" "$URL" --model
+  expect_code 2 "$RC" "review-usage: --model without a model is a usage error"
   run_review "$dir" https://gitlab.example/group/project/-/merge_requests/7 --model claude-opus-5-5
   expect_code 2 "$RC" "review-gitlab: a GitLab URL gets no review"
   [ ! -e "$dir/claude.log" ] || fail "review-usage: a refused review still ran claude"
+
+  dir=$(make_case review-default-model bin/tool.sh)
+  make_claude "$dir"
+  printf '```json\n[]\n```\n' > "$dir/claude-out"
+  mkdir -p "$dir/config"
+  echo claude-pinned-model > "$dir/config/code-review-model"
+  FM_CONFIG_OVERRIDE="$dir/config" run_review "$dir" "$URL"
+  expect_code 0 "$RC" "review-default-model: a review without --model runs: $ERR"
+  [ "$(sed -n 4,5p "$dir/claude.log" | tr '\n' ' ')" = '--model claude-pinned-model ' ] \
+    || fail "review-default-model: a review without --model did not run on the home's pinned model: $(cat "$dir/claude.log")"
   pass "fm-code-review review fails closed on a failed run, a missing findings block, an unposted finding, and bad usage"
 }
 
@@ -978,6 +988,19 @@ test_record_posts_once_for_the_current_diff() {
   run_case "$dir" record "$URL"
   expect_code 0 "$RC" "record-exempt: an exempt PR needs no record"
   assert_no_grep 'pr comment' "$dir/gh.log" "record-exempt: a record was posted for an exempt PR"
+
+  dir=$(make_case record-expected-head bin/tool.sh)
+  run_case "$dir" record "$URL" --expected-head 2222222222222222222222222222222222222222
+  expect_code 1 "$RC" "record-expected-head: a head other than the reviewed one should refuse"
+  assert_contains "$ERR" "is $HEAD_SHA, not 2222222222222222222222222222222222222222 the caller reviewed" \
+    "record-expected-head: the refusal did not name both heads"
+  [ "$(jq length "$dir/comments.json")" -eq 0 ] || fail "record-expected-head: a record was posted for an unreviewed head"
+  [ ! -s "$dir/statuses.log" ] || fail "record-expected-head: a status was published for an unreviewed head"
+  run_case "$dir" record "$URL" --expected-head "$HEAD_SHA"
+  expect_code 0 "$RC" "record-expected-head: the reviewed head should record: $ERR"
+  [ "$(jq length "$dir/comments.json")" -eq 1 ] || fail "record-expected-head: the record at the reviewed head was not posted"
+  run_case "$dir" record "$URL" --expected-head nothex
+  expect_code 2 "$RC" "record-expected-head: a malformed head should be a usage error"
 
   dir=$(make_case record-fails bin/tool.sh)
   : > "$dir/comment-fail"

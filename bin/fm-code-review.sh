@@ -125,13 +125,14 @@
 # to those forges.
 #
 # Usage:
-#   fm-code-review.sh review <pr-url> --model <model>
+#   fm-code-review.sh review <pr-url> [--model <model>]
 #       Runs `claude -p --settings '{"disableAllHooks":true}' --model <model>
 #       "/code-review medium <pr-url> <focus>"` (with the base branch's
 #       REVIEW.md rules after the focus when it keeps one) in a throwaway clone
 #       detached at the base branch, never in the caller's checkout, with no
-#       hooks run,
-#       printing its output, then posts each finding of its
+#       hooks run, <model> defaulting to the home's pinned review model
+#       (config/code-review-model, read as the gate self-edit mode is, else
+#       claude-opus-5-5), printing its output, then posts each finding of its
 #       JSON findings block and prints one `posted:` line. A diff GitHub
 #       refuses for its size replaces the URL with that diff's range in the
 #       clone.
@@ -176,6 +177,7 @@
 #       refuses exits 2. Safe to run again at any time; `record` runs it after
 #       every record it posts or finds.
 #   fm-code-review.sh record <pr-url> [--carry] [--note <text>] [--gate <statement>]
+#                            [--expected-head <sha>]
 #       Posts the record for the PR's current diff, unless the PR is exempt
 #       or already reviewed at that diff, with <text> on its own line after
 #       the standard line saying which review ran, such as the worker's
@@ -194,7 +196,11 @@
 #       record (an `fm-code-review-gate` line, claiming no review, never a
 #       carry's baseline), and never at an exempt one; a pull request
 #       that edits its gate and gets no --gate is refused with exit 1 in
-#       enforce mode, and warned about in observe mode.
+#       enforce mode, and warned about in observe mode. --expected-head names
+#       the head the caller reviewed: unless the head, read before and after
+#       the diff the record fingerprints, is that commit, it records and
+#       publishes nothing and exits 1, so an unattended caller whose review
+#       ran on that head cannot record a push it did not see.
 set -eu
 
 # A symlink to this script, such as one on PATH, resolves to the home it
@@ -1146,8 +1152,16 @@ code_review_status() {
   return 1
 }
 
-code_review_record() {  # <note> <carry 0|1> <gate statement>
-  local note=$1 carry=$2 gate=$3 status=0 head head0='' body marker ids stmt
+# A record's --expected-head: the head read before and after the diff it
+# fingerprints must be the one the caller reviewed (see the header).
+code_review_expected_head() {  # <head> <expected head or empty>
+  [ -z "$2" ] || [ "$1" = "$2" ] && return 0
+  echo "error: the head of $FM_PR_URL is $1, not $2 the caller reviewed, so nothing was recorded; review it again" >&2
+  return 1
+}
+
+code_review_record() {  # <note> <carry 0|1> <gate statement> [<expected head>]
+  local note=$1 carry=$2 gate=$3 expected=${4:-} status=0 head head0='' body marker ids stmt
   local line="Code review: Claude Code \`/code-review\` (medium) ran on this diff; each finding is posted inline and was fixed or answered in its thread."
   # A carry binds the diff it fingerprints, the head it measures, and the head
   # it records to one push: the head is read before and after both. The
@@ -1157,6 +1171,7 @@ code_review_record() {  # <note> <carry 0|1> <gate statement>
     echo "error: could not read the head commit of $FM_PR_URL" >&2
     return 1
   fi
+  code_review_expected_head "$head0" "$expected" || return 1
   code_review_status || status=$?
   case "$status" in
     0)
@@ -1202,6 +1217,7 @@ code_review_record() {  # <note> <carry 0|1> <gate statement>
     echo "error: could not read the head commit of $FM_PR_URL" >&2
     return 1
   fi
+  code_review_expected_head "$head" "$expected" || return 1
   marker="<!-- fm-code-review v1 diff=$CODE_REVIEW_DIFF_ID head=$head -->"
   if [ "$stmt" = 1 ]; then
     marker="$marker
@@ -1300,7 +1316,7 @@ case "$cmd" in
     printf 'medium --comment %s %s\n' "$FM_PR_URL" "$tail"
     ;;
   review)
-    [ "$#" -ge 1 ] || { echo "error: usage: fm-code-review.sh review <pr-url> --model <model>" >&2; exit 2; }
+    [ "$#" -ge 1 ] || { echo "error: usage: fm-code-review.sh review <pr-url> [--model <model>]" >&2; exit 2; }
     code_review_parse_url "$1" || exit 2
     shift
     model=
@@ -1314,7 +1330,10 @@ case "$cmd" in
         *) echo "error: unknown review argument: $1" >&2; exit 2 ;;
       esac
     done
-    [ -n "$model" ] || { echo "error: review needs --model <model>, the home's pinned review model" >&2; exit 2; }
+    # The home's pinned model, which bin/fm-dod-lib.sh owns.
+    [ -n "$model" ] || model=$(CONFIG=${FM_CONFIG_OVERRIDE:-${FM_HOME:-$SCRIPT_DIR/..}/config} \
+      bash -c '. "$1/fm-dod-lib.sh" && fm_dod_code_review_model' _ "$SCRIPT_DIR" 2>/dev/null) \
+      || model=claude-opus-5-5
     rc=0
     code_review_run "$model" || rc=$?
     exit "$rc"
@@ -1342,17 +1361,23 @@ case "$cmd" in
     exit "$rc"
     ;;
   record)
-    [ "$#" -ge 1 ] || { echo "error: usage: fm-code-review.sh record <pr-url> [--carry] [--note <text>] [--gate <statement>]" >&2; exit 2; }
+    [ "$#" -ge 1 ] || { echo "error: usage: fm-code-review.sh record <pr-url> [--carry] [--note <text>] [--gate <statement>] [--expected-head <sha>]" >&2; exit 2; }
     code_review_parse_url "$1" || exit 2
     shift
     note=
     gate=
     carry=0
+    expected=
     while [ "$#" -gt 0 ]; do
       case "$1" in
         --carry)
           carry=1
           shift
+          ;;
+        --expected-head)
+          fm_pr_head_valid "${2:-}" || { echo "error: --expected-head requires a full lowercase commit sha" >&2; exit 2; }
+          expected=$2
+          shift 2
           ;;
         --note)
           [ -n "${2:-}" ] || { echo "error: --note requires text" >&2; exit 2; }
@@ -1378,7 +1403,7 @@ case "$cmd" in
       esac
     done
     rc=0
-    code_review_record "$note" "$carry" "$gate" || rc=$?
+    code_review_record "$note" "$carry" "$gate" "$expected" || rc=$?
     exit "$rc"
     ;;
   -h|--help) usage ;;
