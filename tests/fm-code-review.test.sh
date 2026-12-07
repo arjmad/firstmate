@@ -355,18 +355,14 @@ test_status_handles_github_limits() {
   pass "fm-code-review status keys an unservable diff by head and reads a diff gh calls unsafe to print on any gh"
 }
 
-test_status_refuses_unreadable_and_non_github() {
+test_status_refuses_non_github_urls() {
   local dir
-  dir=$(make_case status-unreadable bin/tool.sh)
-  : > "$dir/table-fail"
-  run_case "$dir" status "$URL"
-  expect_code 2 "$RC" "status-unreadable: an unreadable PR should exit 2"
-  assert_contains "$ERR" 'could not read whether' "status-unreadable: error did not say why"
+  dir=$(make_case status-non-github bin/tool.sh)
   run_case "$dir" status https://gitlab.example/group/project/-/merge_requests/7
   expect_code 2 "$RC" "status-gitlab: a GitLab URL is not reviewable here"
   run_case "$dir" status
   expect_code 2 "$RC" "status-usage: a missing URL is a usage error"
-  pass "fm-code-review status refuses unreadable PRs and non-GitHub URLs"
+  pass "fm-code-review status refuses non-GitHub URLs and a missing URL"
 }
 
 test_args_carry_the_merge_gate_focus() {
@@ -1022,16 +1018,30 @@ test_status_with_a_table_reviews_every_pull_request() {
   pass "fm-code-review status reviews every pull request of a tabled repository, tinker paths included"
 }
 
-test_status_with_a_table_fails_closed() {
-  local dir
+# Only a carry reads the table, so an unreadable one leaves status and a full
+# record standing and refuses only the carry.
+test_unreadable_table_refuses_only_a_carry() {
+  local dir id
   dir=$(make_case table-unknown hosts/thor/a.nix)
   write_table "$dir"
   make_remote "$dir" hosts/thor/a.nix
   : > "$dir/table-fail"
   run_case "$dir" status "$URL"
-  expect_code 2 "$RC" "table-unknown: an unreadable table check must leave the state unreadable"
-  assert_contains "$ERR" 'keeps a risk-tiers.toml on main' "table-unknown: error did not say why"
-  pass "fm-code-review status fails closed when it cannot read whether main keeps a risk-tiers.toml"
+  expect_code 1 "$RC" "table-unknown: status must not need the table: $ERR"
+  assert_no_grep 'risk-tiers.toml' "$dir/gh.log" "table-unknown: status read the table"
+  id=$(diff_id "$dir")
+  run_case "$dir" record "$URL"
+  expect_code 0 "$RC" "table-unknown: a full record must not need the table: $ERR"
+  [ "$OUT" = "reviewed: diff $id of $URL carries a code review record" ] || fail "table-unknown: record read back '$OUT'"
+
+  dir=$(make_case table-unknown-carry bin/tool.sh)
+  full_record "$dir" "$REVIEWED_HEAD"
+  write_compare "$dir" ahead 'bin/tool.sh 4'
+  : > "$dir/table-fail"
+  run_case "$dir" record "$URL" --carry
+  expect_code 2 "$RC" "table-unknown-carry: a carry must fail closed on an unreadable table"
+  assert_contains "$ERR" 'keeps a risk-tiers.toml on main' "table-unknown-carry: error did not say why"
+  pass "an unreadable risk-tiers.toml refuses only a carry, never status or a full record"
 }
 
 # Infinitary's own pull requests get no fleet review (Arjun, 2026-12-02), and
@@ -1647,12 +1657,12 @@ test_review_md_includes_follow_the_service_rules() {
 
 test_status_reviews_every_path
 test_status_with_a_table_reviews_every_pull_request
-test_status_with_a_table_fails_closed
+test_unreadable_table_refuses_only_a_carry
 test_status_exempts_only_a_same_repository_inf_branch
 test_publish_posts_the_review_status_at_the_head
 test_status_reads_unreviewed_and_reviewed
 test_status_handles_github_limits
-test_status_refuses_unreadable_and_non_github
+test_status_refuses_non_github_urls
 test_args_carry_the_merge_gate_focus
 test_review_posts_every_finding_itself
 test_review_runs_in_a_throwaway_checkout

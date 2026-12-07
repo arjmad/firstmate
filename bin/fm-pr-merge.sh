@@ -30,7 +30,8 @@
 # landed work, upstream syncs, the code review, the door, the customer-visible
 # preview, and the away-posture authority read with its attended-only flags,
 # under a per-pull-request control lock in this home's state. A URL any task in
-# this home records as pr= or also_pr_<repo>= is refused, naming the task form,
+# this home records as pr= or also_pr_<repo>=, in any letter case, is refused,
+# naming the task form,
 # because that task's holds and outcome are its own. With no task, the run
 # records no task metadata, checks no task's captain hold, reads no brief's
 # Class line, applies no home patch, reports no outcome to supervision, and
@@ -1068,12 +1069,15 @@ META="$STATE/$ID.meta"
 if [ "$DIRECT" = true ]; then
   # No task: a dot name no task id can take, which nothing ever creates.
   META="$STATE/.direct-merge.meta"
-  # A URL a task records is that task's to merge (see the header).
+  # A URL a task records is that task's to merge (see the header). Forges
+  # take any letter case in an owner or repository name, so case never hides
+  # a recorded URL.
   direct_owner=$(find "$STATE" -maxdepth 1 -name '*.meta' -type f ! -name '.*' -print 2>/dev/null \
     | while IFS= read -r direct_meta; do
         if awk -v url="$URL" '
-            index($0, "pr=") == 1 && substr($0, 4) == url { found = 1 }
-            index($0, "also_pr_") == 1 && substr($0, index($0, "=") + 1) == url { found = 1 }
+            BEGIN { url = tolower(url) }
+            index($0, "pr=") == 1 && tolower(substr($0, 4)) == url { found = 1 }
+            index($0, "also_pr_") == 1 && tolower(substr($0, index($0, "=") + 1)) == url { found = 1 }
             END { exit !found }' "$direct_meta"; then
           direct_meta=${direct_meta##*/}
           printf '%s\n' "${direct_meta%.meta}"
@@ -2693,8 +2697,16 @@ require_pr_class() {
   local class status=0 may_write=true
   [ "${1:-}" != --read-only ] || may_write=false
   [ "$FM_PR_CLASS_WRITTEN" = false ] || may_write=false
-  # A direct session has no brief, so it merges as a task briefed before the line.
-  if [ "$DIRECT" = true ] || ! fm_pr_class_brief_requires "$DATA/$ID/brief.md"; then
+  # The Class line counts a firstmate task's effort, which its brief asks
+  # for; a direct session has no task, so it merges as one briefed before it.
+  if [ "$DIRECT" = true ]; then
+    [ -z "$ADD_CLASS" ] || {
+      printf 'error: refusing to merge %s: a direct merge has no task brief asking for a Class line, so --add-class has nothing to add; merge without it\n' "$URL" >&2
+      return 1
+    }
+    return 0
+  fi
+  if ! fm_pr_class_brief_requires "$DATA/$ID/brief.md"; then
     [ -z "$ADD_CLASS" ] || {
       printf "error: refusing to merge %s: task %s's brief asks for no Class line, so --add-class has nothing to add; merge without it\n" "$URL" "$ID" >&2
       return 1
@@ -2859,7 +2871,12 @@ require_code_review() {
   esac
   case $line in
     *" edits its own gate files "*" stating what the gate change "*)
-      echo "error: the pull request edits the gate that judges it, so its worker states what that change loosens or tightens against the base branch's gate, or nothing loosened, with bin/fm-code-review.sh record $URL --gate <statement>, after its /code-review if none is recorded; only an explicit captain instruction may pass --waive-review <reason>" >&2
+      echo "error: the pull request edits the gate that judges it, so its worker states what that change loosens or tightens against the base branch's gate, or nothing loosened, with $SCRIPT_DIR/fm-code-review.sh record $URL --gate '<statement>'; only an explicit captain instruction may pass --waive-review <reason>" >&2
+      return 1
+      ;;
+    *" edits its own gate files "*" the record needs --gate "*)
+      print_code_review_commands gate
+      echo "error: only an explicit captain instruction may pass --waive-review <reason>" >&2
       return 1
       ;;
   esac
@@ -2870,14 +2887,16 @@ require_code_review() {
 
 # The exact commands that give this pull request its code review, with this
 # home's script path and pinned model resolved, so any session can run them
-# (docs/task-lifecycle.md owns the review step).
+# (docs/task-lifecycle.md owns the review step). With `gate`, the record also
+# states the gate change, which enforce mode requires of a gate edit.
 print_code_review_commands() {
-  local model
+  local model gate=
+  [ "${1:-}" != gate ] || gate=" --gate '<what the gate change loosens or tightens, or nothing loosened>'"
   model=$(FM_CONFIG_OVERRIDE="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
     bash -c '. "$1/fm-dod-lib.sh" && fm_dod_code_review_model' _ "$SCRIPT_DIR" 2>/dev/null) \
     || model=claude-opus-5-5
-  printf 'error: give it its code review: run %s review %s --model %s, which runs Claude Code'"'"'s /code-review headless and posts its findings to the PR in many minutes; fix or answer each finding and push; then run %s record %s, which records the review and publishes the review status; then merge again\n' \
-    "$SCRIPT_DIR/fm-code-review.sh" "$URL" "${model:-claude-opus-5-5}" "$SCRIPT_DIR/fm-code-review.sh" "$URL" >&2
+  printf 'error: give it its code review: run %s review %s --model %s, which runs Claude Code'"'"'s /code-review headless and posts its findings to the PR in many minutes; fix or answer each finding and push; then run %s record %s%s, which records the review and publishes the review status; then merge again\n' \
+    "$SCRIPT_DIR/fm-code-review.sh" "$URL" "${model:-claude-opus-5-5}" "$SCRIPT_DIR/fm-code-review.sh" "$URL" "$gate" >&2
 }
 
 # The `review` commit status (bin/fm-code-review.sh publish) at the live head,

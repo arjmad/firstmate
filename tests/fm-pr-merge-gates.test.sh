@@ -1870,7 +1870,17 @@ test_gate_self_edit_observe_logs_and_enforce_refuses() {
   expect_code 1 "$RC" "gate-enforce: a gate edit without a statement must be refused"
   assert_grep 'edits its own gate files (.github/workflows/ci.yml)' "$case_dir/stderr" "gate-enforce: the refusal did not name the gate files"
   assert_grep 'record https://github.com/example/repo/pull/94 --gate <statement>' "$case_dir/stderr" "gate-enforce: the refusal did not name the gate remedy"
+  assert_grep "with $ROOT/bin/fm-code-review.sh record https://github.com/example/repo/pull/94 --gate '<statement>';" "$case_dir/stderr" "gate-enforce: the gate remedy did not name this home's script"
   assert_no_grep 'pr merge' "$case_dir/gh.log" "gate-enforce: gh pr merge ran"
+
+  # With no review yet, the record command the refusal names carries --gate,
+  # which enforce mode refuses a record of a gate edit without.
+  printf '[]\n' > "$case_dir/github-pr-comments.json"
+  run_review_case "$case_dir" 94
+  expect_code 1 "$RC" "gate-enforce-unreviewed: an unreviewed gate edit must be refused"
+  assert_grep "run $ROOT/bin/fm-code-review.sh review https://github.com/example/repo/pull/94 --model " "$case_dir/stderr" "gate-enforce-unreviewed: the refusal did not name the review command"
+  assert_grep "then run $ROOT/bin/fm-code-review.sh record https://github.com/example/repo/pull/94 --gate '<what the gate change loosens or tightens, or nothing loosened>'," "$case_dir/stderr" "gate-enforce-unreviewed: the record command lacked --gate"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "gate-enforce-unreviewed: gh pr merge ran"
 
   { printf '['; github_pr_comment OWNER "<!-- fm-code-review v1 diff=$id head=$head -->
 Gate change: tightens the lint job; nothing loosened"; printf ']\n'; } > "$case_dir/github-pr-comments.json"

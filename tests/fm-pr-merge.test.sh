@@ -193,6 +193,29 @@ test_direct_session_leaves_task_prs_and_captain_calls_alone() {
     "direct-task-pr: the owning task was not named"
   assert_no_grep 'pr merge' "$case_dir/gh.log" "direct-task-pr: gh pr merge ran"
 
+  # Letter case never hides a URL a task records: forges take any case.
+  printf 'pr=%s\n' https://github.com/Example/Repo/pull/51 >> "$case_dir/state/task-x1.meta"
+  run_direct_merge "$case_dir" https://github.com/example/repo/pull/51
+  expect_code 1 "$RC" "direct-task-pr-case: a recorded PR spelled in other case must be refused"
+  assert_grep 'firstmate task task-x1 records https://github.com/example/repo/pull/51' "$case_dir/stderr" \
+    "direct-task-pr-case: the owning task was not named"
+
+  # Run by its bare name from PATH in another directory, with no home or state
+  # override, the link reads the state of the home it resolves to.
+  mkdir -p "$case_dir/linked-home/state" "$case_dir/linkbin" "$case_dir/elsewhere"
+  ln -s "$ROOT/bin" "$case_dir/linked-home/bin"
+  ln -s "$case_dir/linked-home/bin/fm-pr-merge.sh" "$case_dir/linkbin/fm-pr-merge.sh"
+  printf 'pr=%s\n' https://github.com/example/repo/pull/48 > "$case_dir/linked-home/state/task-x9.meta"
+  set +e
+  (cd "$case_dir/elsewhere" && env -u FM_ROOT_OVERRIDE -u FM_HOME -u FM_STATE_OVERRIDE -u FM_DATA_OVERRIDE \
+    HOME="$case_dir/user-home" PATH="$case_dir/linkbin:$PATH" \
+    fm-pr-merge.sh https://github.com/example/repo/pull/48) > "$case_dir/stdout" 2> "$case_dir/stderr"
+  RC=$?
+  set -e
+  expect_code 1 "$RC" "direct-path-link: the linked home's task PR must be refused"
+  assert_grep 'firstmate task task-x9 records https://github.com/example/repo/pull/48' "$case_dir/stderr" \
+    "direct-path-link: the link did not read its own home's state"
+
   # The task form never falls back to a direct merge when its task is unknown.
   run_direct_merge "$case_dir" task-unknown https://github.com/example/repo/pull/49
   expect_code 1 "$RC" "direct-no-fallback: an unknown task must still be refused"

@@ -1009,7 +1009,7 @@ CODE_REVIEW_CARRY_COUNT=
 # from the last full record to <head> is one a carry covers; returns 1 with
 # the reason on stderr when it is not, and 2 when it cannot be read.
 code_review_carry_check() {  # <head>
-  local head=$1 from listing state count path previous changes patch lines=0
+  local head=$1 from listing state count path previous changes patch lines=0 table=0
   if ! from=$(code_review_full_record_head); then
     echo "error: could not read the comments of $FM_PR_URL" >&2
     return 2
@@ -1043,6 +1043,14 @@ code_review_carry_check() {  # <head>
     echo "error: the follow-up since $from reaches GitHub's 300-file compare cap, so it cannot be measured; run /code-review again" >&2
     return 1
   fi
+  code_review_has_table || table=$?
+  case "$table" in
+    0|1) CODE_REVIEW_HAS_TABLE=$table ;;
+    *)
+      echo "error: could not read whether $FM_PR_OWNER/$FM_PR_REPO keeps a risk-tiers.toml on main, which decides the paths a carry counts" >&2
+      return 2
+      ;;
+  esac
   # The optional previous name comes last: read collapses adjacent tabs, so an
   # empty field anywhere else would shift the ones after it.
   while IFS=$'\t' read -r changes patch path previous; do
@@ -1080,7 +1088,7 @@ CODE_REVIEW_HAS_TABLE=
 # Sets CODE_REVIEW_LINE to the status line and returns 0 exempt or reviewed, 1
 # unreviewed, 2 unreadable; sets CODE_REVIEW_DIFF_ID for a code-changing PR.
 code_review_status() {
-  local ids status=0 changes gate=0 gate_why
+  local ids changes gate=0 gate_why
   CODE_REVIEW_DIFF_ID=
   CODE_REVIEW_LINE=
   CODE_REVIEW_FILES_READ=0
@@ -1092,16 +1100,7 @@ code_review_status() {
     return 0
   fi
   # Every other pull request is reviewed, whatever it changes; the table only
-  # decides which paths a carry counts.
-  code_review_has_table || status=$?
-  CODE_REVIEW_HAS_TABLE=$status
-  case "$status" in
-    0|1) ;;
-    *)
-      echo "error: could not read whether $FM_PR_OWNER/$FM_PR_REPO keeps a risk-tiers.toml on main" >&2
-      return 2
-      ;;
-  esac
+  # decides which paths a carry counts, so only a carry reads it.
   changes="is not an Infinitary pull request, so it is reviewed whatever it changes,"
   code_review_gate_check || return 2
   # Enforce mode holds a pull request that edits its own gate until a record
