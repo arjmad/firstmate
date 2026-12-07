@@ -681,13 +681,12 @@ hold_stamp() {
 # the row records is one a routine reopen lifted. A hold set since then, by
 # any route, rewrote the stamp; a note with no stamp proves nothing.
 lift_cleared() {
-  local stamp rest
+  local stamp
   stamp=$(hold_stamp "$1")
   [ -n "$stamp" ] || return 1
-  case "$1" in *"$LIFTED_HEAD"*) ;; *) return 1 ;; esac
-  rest=${1##*"$LIFTED_HEAD"}
-  case "$rest" in ", set $stamp, $LIFTED_TAIL"*) ;; *) return 1 ;; esac
-  case "$rest" in *"Held for the captain"*) return 1 ;; esac
+  case "$1" in *" $LIFTED_TAIL"*) ;; *) return 1 ;; esac
+  case "${1%" $LIFTED_TAIL"*}" in *"$LIFTED_HEAD, set $stamp,") ;; *) return 1 ;; esac
+  case "${1##*" $LIFTED_TAIL"}" in *"Held for the captain"*) return 1 ;; esac
   return 0
 }
 

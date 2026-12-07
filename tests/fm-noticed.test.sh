@@ -715,6 +715,8 @@ test_a_call_refile_holds_only_a_row_never_held() {
   noticed "$home" close noticed-lifted --evidence "settled" >/dev/null
   noticed "$home" file noticed lifted --title "Lifted call" --why "back" --from t2 >/dev/null \
     || fail "could not reopen the lifted fixture as routine"
+  noticed "$home" file noticed lifted --title "Lifted call" --why "Its earlier captain hold came up again" --from t3 >/dev/null \
+    || fail "could not add evidence to the lifted fixture"
   out=$(noticed "$home" file noticed lifted --title "Lifted call" --why "needs him again" --from t3 --call ruling) \
     || fail "a --call refile after a lifted hold failed: $out"
   assert_equals "matched: noticed-lifted" "$out" "a --call refile after a lifted hold was not matched"
