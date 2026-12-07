@@ -758,6 +758,10 @@
       "audience": "agent-runtime"
     },
     {
+      "path": ".agents/skills/noticed-queue/references/feedback-loop.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": ".agents/skills/lavish-url/SKILL.md",
       "audience": "agent-runtime"
     },

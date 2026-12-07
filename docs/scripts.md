@@ -24,7 +24,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-atlas.sh` | Hand an `/atlas` build's ideas (up to seven) to bearings as captain holds, record the captain's picks and their measured results, and print the Atlas keep test |
 | `fm-audit-ids.py` | Print each audit-id prefix's next free number past every earlier audit's records, and refuse an audit record whose ids an earlier audit already used, so audit ids stay unique |
 | `fm-audit-landed-by.py` | Stamp each audit id a merged PR names into the audit's `decisions.json` (`landed_by` and a `landed` status), and write the next audit's prior-status table from the same search |
-| `fm-noticed.sh` | File what an agent noticed outside its task, and its ideas, as captain holds or, for a routine fix, as fleet work; file the closing lines a finished task left, record what firstmate fixed or dropped on its own, list the calls waiting two weeks, and keep the not-yet-shown list the Monday triage reads, whose urgent (`--now`) rows the wake drain prints |
+| `fm-noticed.sh` | File what an agent noticed outside its task, and its ideas, as captain holds or, for a routine fix, as fleet work; file the closing idea line a finished task left and its noticed line on a second sighting, record what firstmate fixed or dropped on its own, list the calls waiting two weeks, and keep the not-yet-shown list the Monday triage reads, whose urgent (`--now`) rows the wake drain prints |
 | `fm-backlog-prune.sh` | The weekly backlog prune: its Monday slot, the list each board card offered, and the drops (dated reopenable closes) or one-week snooze its answer orders |
 | `fm-lavish-link.sh`      | Print a Lavish session URL in its phone-openable form: the tailnet HTTPS origin `tailscale serve` publishes for its port |
 | `fm-lavish-url.sh`       | Capture a website into an armed Lavish review and route its feedback to a project backlog |
@@ -207,6 +207,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-pr-revert-lib.sh` | Decide, through GitHub's REST API, whether a merge or a merged commit undoes a commit its base branch already holds |
 | `fm-pr-class-lib.sh` | Single owner of a ship PR body's `Class: <word>` effort line: its words and what each covers, its reading, and the brief marker that makes the merge require it |
 | `fm-effort-split.sh` | Read one ISO week's merged PRs across the registered projects by `Class:` line, by count and capped lines against the effort target, and print the Monday sweep's one line |
+| `fm-scorecard.sh` | Read-only: print the audit feedback loop's scorecard line from this home's backlog, first sightings and newest audit board, with the queued backlog against the deep-sweep cap |
 | `fm-merge-authority-lib.sh` | Resolve merge authority at the gate, persist it against the accepted canonical PR, and identity-check its later poll consumption |
 | `fm-parent-channel-lib.sh` | Resolve a secondmate home's parent channel and append a captain-facing outcome line to it at most once |
 | `fm-promote.sh`          | Promote a scout task in place to a protected ship task with an explicit delivery mode, write the ship instructions carrying that mode's definition of done, and supersede the task's brief so a later relaunch cannot revive stale scout delivery text |

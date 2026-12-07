@@ -3346,9 +3346,10 @@ test_teardown_applies_a_merged_ships_home_patch() {
   pass "teardown applies the merged ship's home patch the helm was shown, files a revised, unshown or unmerged one, skips one applied by hand, and leaves a forced one alone"
 }
 
-# What a finished task noticed outside its work, and its idea, become backlog
-# rows at teardown, the one step every ending passes, whoever runs it: a
-# supervision branch or a detached park cleanup reads none of its output.
+# What a finished task noticed outside its work is recorded as a first sighting
+# and its idea becomes a backlog row at teardown, the one step every ending
+# passes, whoever runs it: a supervision branch or a detached park cleanup
+# reads none of its output.
 test_scout_teardown_files_what_it_noticed() {
   local case_dir rc row
   case_dir=$(make_case scout-noticed)
@@ -3360,18 +3361,17 @@ test_scout_teardown_files_what_it_noticed() {
   rc=0
   FM_SUPERVISION_ACTOR=branch run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
   expect_code 0 "$rc" "scout-noticed: teardown failed: $(cat "$case_dir/stderr")"
-  row=$(FM_HOME="$case_dir" "$ROOT/bin/fm-tasks-axi.sh" show noticed-left-by-task-x1 --full 2>&1) \
-    || fail "scout-noticed: the noticed line is not a backlog row: $row"
+  FM_HOME="$case_dir" "$ROOT/bin/fm-tasks-axi.sh" show noticed-left-by-task-x1 >/dev/null 2>&1 \
+    && fail "scout-noticed: a first sighting became a backlog row"
+  row=$(FM_HOME="$case_dir" FM_STATE_OVERRIDE="$case_dir/state" FM_DATA_OVERRIDE="$case_dir/data" \
+    "$ROOT/bin/fm-noticed.sh" sightings 2>&1)
   case "$row" in
-    *"the packet canary is red twice"*) ;;
-    *) fail "scout-noticed: the noticed row does not carry the line: $row" ;;
+    "noticed-left-by-task-x1"*"the packet canary is red twice"$'\t'"project") ;;
+    *) fail "scout-noticed: the noticed line was not recorded as a first sighting with the task's project as its repo: $row" ;;
   esac
-  case "$row" in
+  case "$(FM_HOME="$case_dir" "$ROOT/bin/fm-tasks-axi.sh" show idea-left-by-task-x1 --full 2>&1)" in
     *"repo: project"*) ;;
-    *) fail "scout-noticed: the noticed row does not carry the task's project as its repo: $row" ;;
-  esac
-  case "$row" in
-    *"held: yes"*) fail "scout-noticed: the noticed row is held for the captain instead of routine: $row" ;;
+    *) fail "scout-noticed: the idea row does not carry the task's project as its repo" ;;
   esac
   row=$(FM_HOME="$case_dir" "$ROOT/bin/fm-tasks-axi.sh" show idea-left-by-task-x1 --full 2>&1) \
     || fail "scout-noticed: the idea line is not a backlog row: $row"
@@ -3379,13 +3379,13 @@ test_scout_teardown_files_what_it_noticed() {
     *"cache the fee table weekly"*) ;;
     *) fail "scout-noticed: the idea row does not carry the line: $row" ;;
   esac
-  assert_grep "noticed-queue: filed: noticed-left-by-task-x1 (the Noticed line in task-x1/report.md)" \
-    "$case_dir/stdout" "scout-noticed: teardown did not name the noticed row it filed"
+  assert_grep "noticed-queue: recorded: noticed-left-by-task-x1 (the Noticed line in task-x1/report.md)" \
+    "$case_dir/stdout" "scout-noticed: teardown did not name the sighting it recorded"
   assert_grep "noticed-queue: filed: idea-left-by-task-x1 (the Idea line in task-x1/report.md)" \
     "$case_dir/stdout" "scout-noticed: teardown did not name the idea row it filed"
   assert_no_grep "kept-checkout" "$case_dir/stdout" \
     "scout-noticed: a teardown that kept no checkout filed a kept-checkout row"
-  pass "scout teardown files the one noticed and one idea line the task left as backlog rows"
+  pass "scout teardown records the noticed line the task left as a first sighting and files its idea line as a backlog row"
 }
 
 # A line teardown cannot file stays in its output, marked unfiled, and the
@@ -3397,8 +3397,11 @@ test_scout_teardown_names_a_line_it_could_not_file() {
   prepare_scout_teardown "$case_dir"
   printf '%s\n' 'Noticed: the packet canary is red twice' >> "$case_dir/data/task-x1/report.md"
   # A home with no backlog yet, whose data directory cannot take one, refuses
-  # every new row; teardown has no row of its own to close there.
-  chmod a-w "$case_dir/data"
+  # every new row; teardown has no row of its own to close there. A sightings
+  # list that cannot be written refuses the first sighting the same way.
+  mkdir -p "$case_dir/state/noticed"
+  : > "$case_dir/state/noticed/sightings.tsv"
+  chmod a-w "$case_dir/data" "$case_dir/state/noticed/sightings.tsv"
 
   rc=0
   run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?

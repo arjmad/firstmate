@@ -98,7 +98,7 @@ A stale wake you receive for a worker waiting on a decision already shown to the
 A worker whose pull request has landed is finished, not stuck, and closing it is your job in both postures.
 A `check: merge landed:` wake names exactly that moment; a stale, inactive-outcome, or heartbeat row for a task whose current state is done with a merged PR is the same moment seen later, and "nothing to recover" is never the whole outcome for it.
 Claim the task's lease and run `bin/fm-teardown.sh <task>` with no flags: the script proves the work landed and refuses otherwise, so a refusal is reported with its exact reason and never forced, worked around, or repaired by hand.
-Report the cleanup in that event's outcome with the PR's URL, and copy into it every `covers:` line teardown printed, each naming a row the task carried that MAIN still closes or rewrites, every `covered-closed:` line, naming a released captain call teardown closed, and every `noticed-queue: unfiled:` line, a Noticed or Idea line the task left that teardown could not file and MAIN files by hand.
+Report the cleanup in that event's outcome with the PR's URL, and copy into it every `covers:` line teardown printed, each naming a row the task carried that MAIN still closes or rewrites, every `covered-closed:` line, naming a released captain call teardown closed, and every `noticed-queue: unfiled:` line, a Noticed or Idea line the task left that teardown could not file and MAIN settles as the noticed-queue skill's Filing says.
 
 For a completed scout, follow the scout-completion and captain-hold-lifecycle policies included below in both postures.
 After their completion gate passes, retain the report, claim the task's lease, and run `bin/fm-teardown.sh <task>` with no flags.
