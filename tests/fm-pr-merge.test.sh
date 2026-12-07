@@ -457,6 +457,12 @@ test_direct_merge_reports_the_forge_read_back() {
   pass "fm-pr-merge reports a GitHub direct merge from the forge's read-back: merged, queued, armed, or unknown"
 }
 
+# The last word of a command line as a shell reads it.
+direct_last_word() {
+  while [ "$#" -gt 1 ]; do shift; done
+  printf '%s\n' "${1:-}"
+}
+
 test_direct_merge_says_how_the_change_goes_live() {
   local case_dir head=d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6 url=https://github.com/example/repo/pull/62 fork sync
   case_dir=$(make_direct_case direct-live "$head")
@@ -499,9 +505,7 @@ live: firstmate's scheduled sync, when its watcher is running, every 600s as con
     || fail "direct-live: the last lines did not say what landed and how it goes live: $(cat "$case_dir/stdout")"
   # The printed command is one a shell can run as it stands: its last word is
   # the clone's own directory, spaces and all.
-  ( eval "set -- $(sed -n 's/^live: .* or now: //p' "$case_dir/stdout" | sed -n 1p)"
-    while [ "$#" -gt 1 ]; do shift; done
-    [ "$1" = "$case_dir/home/projects/my svc" ] ) \
+  [ "$(eval "direct_last_word $(sed -n 's/^live: .* or now: //p' "$case_dir/stdout" | sed -n 1p)")" = "$case_dir/home/projects/my svc" ] \
     || fail "direct-live: the printed command does not name the clone's directory when read by a shell"
   assert_absent "$case_dir/svc-deployed" "direct-live: the merge ran a post-update command"
   assert_absent "$case_dir/state/live-checkouts" "direct-live: the merge ran a sync"
