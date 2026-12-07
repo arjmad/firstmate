@@ -189,6 +189,12 @@ case "${1:-} ${2:-}" in
     ;;
 esac
 case " $* " in
+  # The review records bin/fm-code-review.sh reads, already through its --jq
+  # filter: an owner's record for the head, which keys the empty fixture diff.
+  *" api --paginate repos/"*"/issues/"*"/comments --jq "*)
+    head=${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}
+    printf '<!-- fm-code-review v1 diff=%s head=%s -->\n' "$head" "$head"
+    ;;
   *" api repos/"*"/issues/"*"/comments?per_page=100 "*|*" api repos/"*"/pulls/"*"/reviews?per_page=100 "*|*" api repos/"*"/pulls/"*"/comments?per_page=100 "*)
     printf '%s\n' '[[]]'
     ;;

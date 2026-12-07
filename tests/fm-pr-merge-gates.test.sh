@@ -1822,6 +1822,7 @@ test_code_changing_pr_needs_a_trusted_review_record_for_its_diff() {
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" "$head"
   write_github_pr_files "$case_dir" docs/records/a.json bin/tool.sh
+  clear_github_pr_review "$case_dir"
   run_review_case "$case_dir" 90
   expect_code 1 "$RC" "review-missing: an unreviewed code-changing PR must be refused"
   assert_grep 'unreviewed: diff' "$case_dir/stderr" "review-missing: refusal did not name the unreviewed diff"
@@ -1893,7 +1894,17 @@ test_gate_self_edit_observe_logs_and_enforce_refuses() {
   expect_code 1 "$RC" "gate-enforce: a gate edit without a statement must be refused"
   assert_grep 'edits its own gate files (.github/workflows/ci.yml)' "$case_dir/stderr" "gate-enforce: the refusal did not name the gate files"
   assert_grep 'record https://github.com/example/repo/pull/94 --gate <statement>' "$case_dir/stderr" "gate-enforce: the refusal did not name the gate remedy"
+  assert_grep "with $ROOT/bin/fm-code-review.sh record https://github.com/example/repo/pull/94 --gate '<statement>';" "$case_dir/stderr" "gate-enforce: the gate remedy did not name this home's script"
   assert_no_grep 'pr merge' "$case_dir/gh.log" "gate-enforce: gh pr merge ran"
+
+  # With no review yet, the record command the refusal names carries --gate,
+  # which enforce mode refuses a record of a gate edit without.
+  printf '[]\n' > "$case_dir/github-pr-comments.json"
+  run_review_case "$case_dir" 94
+  expect_code 1 "$RC" "gate-enforce-unreviewed: an unreviewed gate edit must be refused"
+  assert_grep "run $ROOT/bin/fm-code-review.sh review https://github.com/example/repo/pull/94 --model " "$case_dir/stderr" "gate-enforce-unreviewed: the refusal did not name the review command"
+  assert_grep "then run $ROOT/bin/fm-code-review.sh record https://github.com/example/repo/pull/94 --gate '<what the gate change loosens or tightens, or nothing loosened>'," "$case_dir/stderr" "gate-enforce-unreviewed: the record command lacked --gate"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "gate-enforce-unreviewed: gh pr merge ran"
 
   { printf '['; github_pr_comment OWNER "<!-- fm-code-review v1 diff=$id head=$head -->
 Gate change: tightens the lint job; nothing loosened"; printf ']\n'; } > "$case_dir/github-pr-comments.json"
@@ -1904,54 +1915,40 @@ Gate change: tightens the lint job; nothing loosened"; printf ']\n'; } > "$case_
   pass "fm-pr-merge logs an observed gate self-edit after it lands and refuses an unstated one in enforce mode"
 }
 
-# Gives a case's repository a risk-tiers.toml on main and a pull request head
-# in a local remote that the code review's clone fetches, with a stub classifier
-# that prints the tier line given; the head is left in tier-head for
-# add_gh_mocks. Args: case_dir pr_number tier_line
+# Gives a case's repository a risk-tiers.toml on main, which the gh mock
+# reports while the case keeps tier-remote.git. Args: case_dir
 add_tier_remote() {
-  local case_dir=$1 number=$2 work="$1/tier-work"
-  git init -q --bare "$case_dir/tier-remote.git"
-  git init -q -b main "$work"
-  printf 'default = "shared"\n' > "$work/risk-tiers.toml"
-  git -C "$work" add -A
-  git -C "$work" -c user.name=t -c user.email=t@example.com commit -q -m main
-  git -C "$work" push -q "$case_dir/tier-remote.git" HEAD:refs/heads/main "HEAD:refs/pull/$number/head"
-  git -C "$work" rev-parse HEAD > "$case_dir/tier-head"
-  printf '#!/usr/bin/env bash\nprintf "%%s\\n" %q\n' "$3" > "$case_dir/fakebin/risk-tier"
-  chmod +x "$case_dir/fakebin/risk-tier"
+  git init -q --bare "$1/tier-remote.git"
 }
 
-# Runs run_review_case with the case's tier remote and stub classifier.
-run_tier_review_case() {
-  local case_dir=$1
-  FM_RISK_TIER="$case_dir/fakebin/risk-tier" GIT_CONFIG_COUNT=1 \
-    GIT_CONFIG_KEY_0="url.$case_dir/tier-remote.git.insteadOf" \
-    GIT_CONFIG_VALUE_0=https://github.com/example/repo.git \
-    run_review_case "$@"
-}
-
-test_tier_table_decides_whether_a_merge_needs_review() {
+# Arjun's 2026-11-10 ruling: no tier exempts a pull request, so under a table
+# every merge needs its review, a path the table calls tinker and a record
+# included, and the refusal names the exact commands that give it one.
+test_tier_table_never_exempts_a_merge_from_review() {
   local case_dir
   case_dir=$(make_case review-tinker)
   mkdir -p "$case_dir/wt"
-  add_tier_remote "$case_dir" 86 'tinker: every change against origin/main is tinker for thor: hosts/thor/homebrew.nix'
-  add_gh_mocks "$case_dir" "$(cat "$case_dir/tier-head")"
+  add_tier_remote "$case_dir"
+  add_gh_mocks "$case_dir" cccccccccccccccccccccccccccccccccccccccc
   write_github_pr_files "$case_dir" hosts/thor/homebrew.nix
-  run_tier_review_case "$case_dir" 86
-  expect_code 0 "$RC" "review-tinker: a tinker PR must merge without a review"
-  assert_grep 'is tinker under its risk-tiers.toml' "$case_dir/stderr" "review-tinker: the tier exemption was not reported"
-  assert_logged_gh_merge "$case_dir" 86 example/repo --squash
+  clear_github_pr_review "$case_dir"
+  run_review_case "$case_dir" 86
+  expect_code 1 "$RC" "review-tinker: a PR the table calls tinker must be refused without a review"
+  assert_grep "is not an Infinitary pull request, so it is reviewed whatever it changes" "$case_dir/stderr" "review-tinker: refusal did not say why"
+  assert_grep "run $ROOT/bin/fm-code-review.sh review https://github.com/example/repo/pull/86 --model claude-opus-5-5," "$case_dir/stderr" "review-tinker: refusal did not name the resolved review command"
+  assert_grep "then run $ROOT/bin/fm-code-review.sh record https://github.com/example/repo/pull/86," "$case_dir/stderr" "review-tinker: refusal did not name the record command"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "review-tinker: gh pr merge ran without a review"
 
-  # Under a table the record exemption no longer applies.
-  case_dir=$(make_case review-table-shared)
+  case_dir=$(make_case review-table-records)
   mkdir -p "$case_dir/wt"
-  add_tier_remote "$case_dir" 87 'shared: docs/records/2026-10-17.json matches no rule (default shared)'
-  add_gh_mocks "$case_dir" "$(cat "$case_dir/tier-head")"
-  run_tier_review_case "$case_dir" 87
-  expect_code 1 "$RC" "review-table-shared: a shared PR must be refused without a review"
-  assert_grep 'is shared under its risk-tiers.toml' "$case_dir/stderr" "review-table-shared: refusal did not name the tier"
-  assert_no_grep 'pr merge' "$case_dir/gh.log" "review-table-shared: gh pr merge ran without a review"
-  pass "fm-pr-merge lets the repository's tier table decide which PRs need a review"
+  add_tier_remote "$case_dir"
+  add_gh_mocks "$case_dir" cccccccccccccccccccccccccccccccccccccccc
+  write_github_pr_files "$case_dir" docs/records/a.json
+  clear_github_pr_review "$case_dir"
+  run_review_case "$case_dir" 87
+  expect_code 1 "$RC" "review-table-records: a records-only PR under a table must be refused without a review"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "review-table-records: gh pr merge ran without a review"
+  pass "fm-pr-merge needs a review for every PR of a tabled repository and names the exact review commands"
 }
 
 test_review_state_unreadable_refuses() {
@@ -1959,9 +1956,9 @@ test_review_state_unreadable_refuses() {
   case_dir=$(make_case review-unreadable)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" dededededededededededededededededededede
-  : > "$case_dir/github-pr-files-fail"
+  : > "$case_dir/github-pr-comments-fail"
   run_review_case "$case_dir" 93
-  expect_code 1 "$RC" "review-unreadable: an unreadable file list must refuse"
+  expect_code 1 "$RC" "review-unreadable: unreadable review records must refuse"
   assert_grep 'code review state could not be read' "$case_dir/stderr" "review-unreadable: refusal did not say why"
   assert_no_grep 'pr merge' "$case_dir/gh.log" "review-unreadable: gh pr merge ran"
   pass "fm-pr-merge refuses when the code review state cannot be read"
@@ -1973,6 +1970,7 @@ test_waive_review_merges_once_and_is_logged() {
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" "$head"
   write_github_pr_files "$case_dir" bin/tool.sh
+  clear_github_pr_review "$case_dir"
   run_review_case "$case_dir" 94 --waive-review 'hotfix, captain said ship it'
   expect_code 0 "$RC" "review-waived: an attended waiver must let the merge proceed"
   assert_logged_gh_merge "$case_dir" 94 example/repo --squash
@@ -1986,13 +1984,14 @@ test_waive_review_merges_once_and_is_logged() {
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" "$head"
   run_review_case "$case_dir" 95 --waive-review 'not needed'
-  expect_code 0 "$RC" "review-waiver-unneeded: an exempt PR must merge"
+  expect_code 0 "$RC" "review-waiver-unneeded: a reviewed PR must merge"
   assert_grep 'was not needed' "$case_dir/stderr" "review-waiver-unneeded: the unused waiver was not reported"
   [ ! -e "$case_dir/state/code-review-waivers.log" ] || fail "review-waiver-unneeded: an unused waiver was logged"
   case_dir=$(make_case review-waiver-merge-fails)
   mkdir -p "$case_dir/wt"
   add_gh_mocks_merge_fails "$case_dir" "$head"
   write_github_pr_files "$case_dir" bin/tool.sh
+  clear_github_pr_review "$case_dir"
   run_review_case "$case_dir" 98 --waive-review 'merge will fail'
   [ "$RC" -ne 0 ] || fail "review-waiver-merge-fails: a failed merge must fail"
   [ ! -e "$case_dir/state/code-review-waivers.log" ] || fail "review-waiver-merge-fails: a waiver was logged for a merge the forge refused"
@@ -2005,6 +2004,7 @@ test_waive_review_is_attended_github_only_and_well_formed() {
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" "$head"
   write_github_pr_files "$case_dir" bin/tool.sh
+  clear_github_pr_review "$case_dir"
   write_away_record "$case_dir" --words 'merge task-x1 when green'
   run_review_case "$case_dir" 96 --waive-review 'away'
   expect_code 2 "$RC" "review-waiver-away: --waive-review must be refused while away"
@@ -2205,7 +2205,7 @@ test_allow_red_refused_on_forgejo
 test_allow_missing_refused_on_forgejo
 test_code_changing_pr_needs_a_trusted_review_record_for_its_diff
 test_gate_self_edit_observe_logs_and_enforce_refuses
-test_tier_table_decides_whether_a_merge_needs_review
+test_tier_table_never_exempts_a_merge_from_review
 test_review_state_unreadable_refuses
 test_waive_review_merges_once_and_is_logged
 test_waive_review_is_attended_github_only_and_well_formed

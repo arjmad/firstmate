@@ -145,13 +145,19 @@ assert_logged_gh_merge() {
 
 # The pull request's changed files, diff, and comments that
 # bin/fm-code-review.sh reads. By default the base branch keeps no
-# risk-tiers.toml and the one changed file is a record, so the code review
-# gate passes as exempt and every other case is untouched.
+# risk-tiers.toml and an owner's record covers the fixture diff, so the code
+# review gate passes as reviewed and every other case is untouched; a case
+# that needs an unreviewed pull request writes its own comments.
 # Args: case_dir path...
 write_github_pr_files() {
   local case_dir=$1
   shift
   printf '%s\n' "$@" | jq -R . | jq -sc 'map({filename: .})' > "$case_dir/github-pr-files.json"
+}
+
+# No review record: the pull request's comments are empty.
+clear_github_pr_review() {  # <case_dir>
+  printf '%s\n' '[]' > "$1/github-pr-comments.json"
 }
 
 # One PR comment as GitHub's issue-comments API reports it. Args: author_association body
@@ -167,8 +173,7 @@ github_pr_diff_id() {
 add_gh_mocks() {
   local case_dir=$1 head=$2
   write_github_live_json "$case_dir" "$head"
-  write_github_pr_files "$case_dir" docs/records/2026-10-17.json
-  printf '%s\n' '[]' > "$case_dir/github-pr-comments.json"
+  write_github_pr_files "$case_dir" bin/tool.sh
   cat > "$case_dir/github-pr-diff" <<'DIFF'
 diff --git a/bin/tool.sh b/bin/tool.sh
 index 1111111..2222222 100755
@@ -179,6 +184,8 @@ index 1111111..2222222 100755
 -echo old
 +echo new
 DIFF
+  printf '[%s]\n' "$(github_pr_comment OWNER "<!-- fm-code-review v1 diff=$(github_pr_diff_id "$case_dir") head=$head -->")" \
+    > "$case_dir/github-pr-comments.json"
   cat > "$case_dir/fakebin/gh-axi" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FM_TEST_GH_AXI_LOG"
@@ -340,6 +347,12 @@ case "${1:-} ${2:-}" in
         jq -r .baseRefName "$FM_TEST_GH_VIEW_JSON"
         exit 0
         ;;
+      *" headRefName,isCrossRepository "*)
+        # The head branch bin/fm-code-review.sh reads, already through its
+        # --jq filter; a case with no fixture reads as a task branch.
+        cat "$fixtures/github-head-ref" 2>/dev/null || printf 'false\tfm/task-x1\n'
+        exit 0
+        ;;
       *headRefOid*)
         cat "$FM_TEST_GH_HEAD"
         exit 0
@@ -457,6 +470,47 @@ case "${1:-} ${2:-}" in
     # reads: the branch itself, and its rules read without the merge-queue
     # filter the queue reader below applies.
     case " $* " in
+      *" repos/"*"/commits/"*"/status "*)
+        # The head's combined status: the review status this case last posted
+        # at that head, since GitHub keeps statuses per commit.
+        sha=" $* "
+        sha=${sha#*/commits/}
+        sha=${sha%%/status *}
+        state=$(grep -F "/statuses/$sha " "$fixtures/github-statuses.log" 2>/dev/null \
+          | sed -n 's/.* state=\([a-z]*\) context=review$/\1/p' | tail -n 1)
+        jq -nc --arg s "$state" '{statuses: (if $s == "" then [] else [{context: "review", state: $s}] end)}' \
+          > "$fixtures/github-commit-status.json"
+        gh_jq "$fixtures/github-commit-status.json" "$@"
+        exit $?
+        ;;
+      *" repos/"*"/statuses/"*)
+        # The review commit status (bin/fm-code-review.sh publish): logged,
+        # and reported in the live view's rollup as GitHub would report it.
+        line=
+        for arg in "$@"; do
+          case "$arg" in repos/*|state=*|context=*) line="${line:+$line }$arg" ;; esac
+        done
+        # A case's github-statuses-fail-once names one head whose first post
+        # GitHub refuses.
+        if [ -f "$fixtures/github-statuses-fail-once" ] \
+          && [ "${line%% *}" = "repos/example/repo/statuses/$(cat "$fixtures/github-statuses-fail-once")" ]; then
+          rm -f "$fixtures/github-statuses-fail-once"
+          echo 'gh: Server Error (HTTP 502)' >&2
+          exit 1
+        fi
+        printf '%s\n' "$line" >> "$fixtures/github-statuses.log"
+        state=${line#* state=}
+        state=${state%% *}
+        sha=${line%% *}
+        sha=${sha##*/}
+        jq -c --arg s "$(printf '%s' "$state" | tr '[:lower:]' '[:upper:]')" --arg h "$sha" \
+          'if .headRefOid != $h then . else
+            .statusCheckRollup = ([.statusCheckRollup[] | select(.context != "review")]
+            + [{__typename: "StatusContext", context: "review", state: $s}]) end' \
+          "$FM_TEST_GH_VIEW_JSON" > "$FM_TEST_GH_VIEW_JSON.tmp" \
+          && mv "$FM_TEST_GH_VIEW_JSON.tmp" "$FM_TEST_GH_VIEW_JSON"
+        exit 0
+        ;;
       *" repos/"*"/pulls/"*"/update-branch "*)
         # Two callers share this endpoint: the fork's automatic behind-base
         # update (gh api -X PUT, driven by the case's after-update fixtures)
@@ -493,6 +547,8 @@ case "${1:-} ${2:-}" in
         fi
         cp "$FM_TEST_GH_UPDATE_HEAD" "$FM_TEST_GH_HEAD"
         cp "$FM_TEST_GH_UPDATE_HEAD" "$server_head"
+        [ ! -f "$fixtures/github-pr-diff-after-update" ] \
+          || cp "$fixtures/github-pr-diff-after-update" "$fixtures/github-pr-diff"
         : > "$FM_TEST_GH_UPDATE_DONE"
         printf '{"message":"Updating pull request branch."}\n'
         exit 0
@@ -503,6 +559,7 @@ case "${1:-} ${2:-}" in
         exit $?
         ;;
       *" repos/"*"/issues/"*"/comments "*)
+        [ ! -f "$fixtures/github-pr-comments-fail" ] || exit 1
         gh_jq "$fixtures/github-pr-comments.json" "$@"
         exit $?
         ;;
