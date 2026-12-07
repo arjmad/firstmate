@@ -1012,9 +1012,13 @@ test_teardown_names_open_rows_its_row_covers() {
   tasks-axi add noticed-closed "a covered row already closed" --kind noticed --file "$backlog" >/dev/null
   tasks-axi "done" noticed-closed --note fixed --no-prune --file "$backlog" >/dev/null
   tasks-axi add noticed-mentioned "a row only mentioned mid-line" --kind noticed --file "$backlog" >/dev/null
+  # Prose after the ids ends at the first sentence end, so an open row named
+  # there is not carried.
+  tasks-axi add noticed-after-stop "a row named after a sentence end" --kind noticed --file "$backlog" >/dev/null
   tasks-axi add task-x1 "teardown fixture task" --kind ship --start --file "$backlog" \
     --body "$(printf '%s\n' 'The plan names a "Covers: noticed-mentioned" line mid-sentence.' \
-      'Covers: noticed-open-a, noticed-closed noticed-gone, task-x1' 'Covers: noticed-open-b.')" >/dev/null
+      'Covers: noticed-open-a, noticed-closed noticed-gone, task-x1' \
+      'Covers: noticed-open-b. method=poteto-mode. Part of noticed-after-stop.')" >/dev/null
 
   out=$(run_teardown "$case_dir") || fail "covers: teardown failed: $out"
   assert_grep '- [x] task-x1 ' "$case_dir/data/done-archive.md" \
@@ -4609,13 +4613,14 @@ EOF
 
 # A secondmate's ship whose PR another home merged (the main home adopted and
 # landed it), torn down before the mate's merge poll saw the merge: teardown
-# publishes the merged line on the parent channel, with the rows the ship
-# covers, because the main home closes its forwarding row only from that line
-# (bin/fm-inbox.sh close-handed-off). A merge already reported is not
+# publishes the merged line on the parent channel, so no merge goes unreported.
+# When the parent handed the row to the mate (its handed-in record), the
+# teardown's close also reports the row's close with the PR, which closes the
+# parent's forwarding row (bin/fm-inbox.sh). A merge already reported is not
 # published twice, and a main home's teardown queues no merge wake.
 test_secondmate_teardown_publishes_a_merge_no_poll_reported() {
   local case_dir rc channel url=https://github.com/example/repo/pull/7 line
-  line="done [key=merged-task-x1]: merged task-x1 $url external covers=noticed-handed-a"
+  line="done [key=merged-task-x1]: merged task-x1 $url external"
 
   case_dir=$(make_case mate-merged-elsewhere)
   configure_secondmate_home "$case_dir" local "$case_dir/parent"
@@ -4627,6 +4632,8 @@ test_secondmate_teardown_publishes_a_merge_no_poll_reported() {
   append_pr_meta_for_current_head "$case_dir"
   add_gh_pr_merged_for_head "$case_dir" "$(git -C "$case_dir/wt" rev-parse HEAD)"
   seed_backlog_covering_ship "$case_dir"
+  mkdir -p "$case_dir/state/inbox/.handed-in"
+  printf 'task-x1\n' > "$case_dir/state/inbox/.handed-in/task-x1"
   set +e
   FM_HOME="$case_dir/home" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
@@ -4634,6 +4641,10 @@ test_secondmate_teardown_publishes_a_merge_no_poll_reported() {
   expect_code 0 "$rc" "mate-merged-elsewhere: teardown should succeed: $(cat "$case_dir/stderr")"
   sed -E 's/ \[at=[0-9]+\]//' "$channel" | grep -qFx "$line" \
     || fail "mate-merged-elsewhere: teardown did not publish the merged line: $(cat "$channel" 2>/dev/null)"
+  grep -E '^done \[key=task-x1\] \[at=[0-9]+\]: handoff task-x1 done' "$channel" | grep -qF " pr=$url" \
+    || fail "mate-merged-elsewhere: teardown's close did not report the handed-in row with its PR: $(cat "$channel" 2>/dev/null)"
+  [ ! -e "$case_dir/state/inbox/.handed-in/task-x1" ] \
+    || fail "mate-merged-elsewhere: the handed-in record outlived its report"
   [ "$(grep -c 'key=merged-task-x1' "$channel")" -eq 1 ] \
     || fail "mate-merged-elsewhere: teardown published more than one merged line"
   [ "$(backlog_row_state "$case_dir")" = "done" ] || fail "mate-merged-elsewhere: the backlog item was not closed"

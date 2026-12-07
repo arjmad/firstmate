@@ -95,9 +95,13 @@
 # is reported as already handed off, even after the mate's copy has left its
 # backlog; one naming another secondmate refuses, so a forwarding row is never
 # moved or handed on. Each handed-off key is also recorded under
-# state/inbox/.handed-off/ (mark_handed_off), and bin/fm-inbox.sh
-# close-handed-off closes the forwarding row from the secondmate's terminal
-# line, with its PR link.
+# state/inbox/.handed-off/ (mark_handed_off) and as handed in to the mate
+# (bin/fm-inbox.sh handed-in), so the mate's own close of its copy reports the
+# outcome on its parent channel, and bin/fm-inbox.sh close-handed-off closes
+# the forwarding row from that report, with its PR link.
+# --resume-pending also records, local or remote, each row this home still
+# watches that a mate holds from a handoff made before the mate recorded
+# handed-in rows (adopt_handed_off_rows).
 # Usage: fm-backlog-handoff.sh <secondmate-id> <item-key>...
 #        fm-backlog-handoff.sh --resume-pending
 set -eu
@@ -113,6 +117,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 REG="$DATA/secondmates.md"
 MAIN_BACKLOG="$DATA/backlog.md"
+# The local route's secondmate home, once resolved (record_handed_in).
+SUB_HOME=
 # shellcheck source=bin/fm-tasks-axi-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
 # shellcheck source=bin/fm-secondmate-registry-lib.sh
@@ -772,10 +778,14 @@ remote_deliver_outbox() { # <secondmate-id> <outbox-path>
 # nor a handoff note (request id handoff:<key>) it answers closes here on its
 # own. Record the move under state/inbox/.handed-off/ so bin/fm-inbox.sh
 # close-handed-off closes the forwarding row and answers the note from the
-# mate's terminal line, and so fm-inbox.sh unread does not report the row as
-# closed with its sender unanswered. The second line is the size of this home's
-# copy of the mate's channel at the move, so a line an earlier task with the
-# same key left there answers nothing. A rerun keeps a record that already
+# report of the mate's close, and so fm-inbox.sh unread does not report the row
+# as closed with its sender unanswered. The second line is the size of this
+# home's copy of the mate's channel at the move, so a line an earlier task with
+# the same key left there answers nothing. A third line, `handed-in`, says the
+# mate home recorded the row (or no longer holds it open), so
+# adopt_handed_off_rows leaves it; a remote move leaves it off, because only
+# the mate's bin/fm-backlog-receive.sh records there, and a mate on older code
+# does not. A rerun keeps a record that already
 # names this secondmate; a new forwarding row passes `new` and always gets a
 # fresh one, so an older task's record with the same key never tracks it.
 # A row handed to a secondmate gets its placement line, so state/placement.log
@@ -794,16 +804,75 @@ log_handoff_placement() { # <secondmate-id> <key> <kind> <repo>
 }
 
 mark_handed_off() { # <secondmate-id> <new|keep> <keys...>
-  local id=$1 mode=$2 key offset=0 marker
+  local id=$1 mode=$2 key offset=0 marker recorded
   shift 2
   [ ! -f "$STATE/$id.status" ] || offset=$(wc -c < "$STATE/$id.status" | tr -d ' ') || offset=0
   for key in "$@"; do
+    # A local route also records the row in the mate home, whose close of it
+    # reports the outcome back here; a remote mate's bin/fm-backlog-receive.sh
+    # records it on receipt.
+    recorded=''
+    if [ -n "${SUB_HOME:-}" ] && record_handed_in "$SUB_HOME" "$key"; then
+      recorded=handed-in
+    fi
     marker="$STATE/inbox/.handed-off/$key"
-    [ "$mode" = new ] || [ ! -f "$marker" ] || [ "$(sed -n 1p "$marker" 2>/dev/null)" != "$id" ] || continue
+    if [ "$mode" != new ] && [ -f "$marker" ] && [ "$(sed -n 1p "$marker" 2>/dev/null)" = "$id" ]; then
+      [ -z "$recorded" ] || [ "$(sed -n 3p "$marker" 2>/dev/null)" = handed-in ] \
+        || printf 'handed-in\n' >> "$marker" 2>/dev/null || true
+      continue
+    fi
     mkdir -p "$STATE/inbox/.handed-off" 2>/dev/null \
-      && printf '%s\n%s\n' "$id" "${offset:-0}" > "$STATE/inbox/.handed-off/$key" 2>/dev/null \
+      && printf '%s\n%s\n%s' "$id" "${offset:-0}" "${recorded:+$recorded$'\n'}" > "$marker" 2>/dev/null \
       || echo "warning: could not record that $key moved to $id; its forwarding row will not close on its own" >&2
   done
+}
+
+# Record <key> as handed in to the local secondmate home <home>
+# (bin/fm-inbox.sh handed-in --if-open), so the mate's close of its copy
+# reports the outcome on its parent channel; a copy no longer open there is
+# not recorded, because the poll would report it removed.
+record_handed_in() { # <home> <key>
+  FM_HOME="$1" FM_STATE_OVERRIDE="$1/state" FM_DATA_OVERRIDE="$1/data" FM_CONFIG_OVERRIDE="$1/config" \
+    "$SCRIPT_DIR/fm-inbox.sh" handed-in --if-open "$2" >/dev/null 2>&1 && return 0
+  echo "warning: could not record $2 as handed in to $1; its forwarding row will not close on its own until --resume-pending records it" >&2
+  return 1
+}
+
+# Adopt the rows a secondmate holds from a handoff made before the mate
+# recorded handed-in rows, or before a remote mate's code did: each key this
+# home still watches (state/inbox/.handed-off) whose marker lacks its
+# `handed-in` line is recorded in the mate home with handed-in --if-open,
+# through bin/fm-on.sh for a remote mate, and the line is added once that
+# succeeds. A mate that cannot be reached, or whose code has no handed-in
+# yet, is tried again on the next run; a copy the mate already closed is left
+# to a person, since no report of its close will come.
+adopt_handed_off_rows() {
+  local marker key mate home rc skip=' '
+  for marker in "$STATE/inbox/.handed-off"/*; do
+    [ -f "$marker" ] && [ ! -L "$marker" ] || continue
+    [ "$(sed -n 3p "$marker" 2>/dev/null)" != handed-in ] || continue
+    key=${marker##*/}
+    mate=$(sed -n 1p "$marker" | tr -d '\r')
+    case "$mate" in '' | .* | *[!A-Za-z0-9._-]*) continue ;; esac
+    case "$skip" in *" $mate "*) continue ;; esac
+    if [ "$(secondmate_registry_field "$REG" "$mate" remote 2>/dev/null || true)" = 1 ]; then
+      rc=0
+      "$SCRIPT_DIR/fm-on.sh" "$mate" fm-inbox.sh handed-in --if-open "$key" </dev/null >/dev/null 2>&1 || rc=$?
+      if [ "$rc" -ne 0 ]; then
+        # 255 is an unreachable mate; anything else is most likely code
+        # without handed-in. Either way the mate's other keys wait too.
+        skip="$skip$mate "
+        echo "warning: could not record $key as handed in to remote secondmate $mate (exit $rc); --resume-pending retries it" >&2
+        continue
+      fi
+    else
+      home=$(secondmate_home "$mate" 2>/dev/null) || continue
+      home=$(validate_secondmate_home "$mate" "$home" 2>/dev/null) || continue
+      record_handed_in "$home" "$key" || continue
+    fi
+    printf 'handed-in\n' >> "$marker" 2>/dev/null || true
+  done
+  return 0
 }
 
 # One `<field>: <value>` from `tasks-axi show` output, with a quoted value
@@ -1111,6 +1180,7 @@ if [ "$RESUME_PENDING" -eq 1 ]; then
   FAILED=0
   resume_pending_wakes || FAILED=1
   resume_pending_outboxes || FAILED=1
+  adopt_handed_off_rows
   exit "$FAILED"
 fi
 

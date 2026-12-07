@@ -27,13 +27,6 @@
 # is committed, so a failed commit stays eligible for at-least-once retry and
 # may rarely duplicate rather than leave a merge silent.
 #
-# A secondmate's merged line also ends in ` covers=<id>[,<id>...]` when the
-# task's own backlog row names other rows on its `Covers:` line
-# (bin/fm-backlog-row-lib.sh): a mate often works a row the main home handed it
-# under a ship of its own, and the main home closes the forwarding row it left
-# for that row from this field (bin/fm-inbox.sh close-handed-off). A row that
-# cannot be read only leaves the field off.
-#
 # Sourced by bin/fm-pr-merge.sh, bin/fm-watch.sh, bin/fm-teardown.sh, and
 # tests. No side effects on source beyond its sourced libraries.
 
@@ -44,8 +37,6 @@ _FM_MERGE_OUTCOME_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$_FM_MERGE_OUTCOME_LIB_DIR/fm-parent-channel-lib.sh"
 # shellcheck source=bin/fm-lease-lib.sh
 . "$_FM_MERGE_OUTCOME_LIB_DIR/fm-lease-lib.sh"
-# shellcheck source=bin/fm-backlog-row-lib.sh
-. "$_FM_MERGE_OUTCOME_LIB_DIR/fm-backlog-row-lib.sh"
 
 # shellcheck disable=SC2034 # Public result consumed by sourcing callers.
 FM_MERGE_OUTCOME_ALREADY_RECORDED=false
@@ -68,10 +59,8 @@ FM_MERGE_OUTCOME_ALREADY_RECORDED=false
 #   teardown - this home's teardown (bin/fm-teardown.sh) proved the task's PR
 #          merged, and removes the merge poll that would otherwise report it:
 #          another home merged it, and the teardown ran before the poll. A
-#          secondmate home reports upward as for self, which is how the main
-#          home closes a forwarding row it left for the task
-#          (bin/fm-inbox.sh close-handed-off). A main home records nothing,
-#          because its own teardown is already closing the task.
+#          secondmate home reports upward as for self. A main home records
+#          nothing, because its own teardown is already closing the task.
 # Optional <authority> is away, attended, branch, or external (the retired yolo and
 # away-grant values are still accepted for a persisted authority written before
 # the words model landed). Away, branch, external, and the retired tags are appended to
@@ -88,7 +77,7 @@ FM_MERGE_OUTCOME_ALREADY_RECORDED=false
 fm_merge_outcome_report() {  # <home> <state> <task-id> <pr-url> <origin> [authority]
   local home=$1 state=$2 id=$3 url=$4 origin=$5
   local authority=${6-} suffix=
-  local self_rc=0 destination='' line note covers lock status=0 wake=true
+  local self_rc=0 destination='' line note lock status=0 wake=true
   local provider host path number
   # shellcheck disable=SC2034 # Sourced wake helpers consume these scoped globals.
   local STATE FM_WAKE_QUEUE FM_WAKE_QUEUE_LOCK
@@ -111,8 +100,6 @@ fm_merge_outcome_report() {  # <home> <state> <task-id> <pr-url> <origin> [autho
     # The line answers every request the mate tied to this task, so a merge
     # the supervision host lands needs no hand-written correlated done line.
     note="merged $id $FM_PR_URL$suffix"
-    covers=$(fm_backlog_row_covers "${FM_DATA_OVERRIDE:-$home/data}/backlog.md" "$id" 2>/dev/null | paste -sd, - 2>/dev/null) || covers=''
-    [ -z "$covers" ] || note="$note covers=$covers"
     line="done [key=merged-$id]$(fm_parent_channel_task_corrs "$destination" "$id"): $note"
   else
     self_rc=$?

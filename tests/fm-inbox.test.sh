@@ -840,7 +840,7 @@ assert_contains "$out" "2 acknowledged handoff note(s) with no reply and no open
   "a backlog lookup that reads stdin must not end the handoff scan early: $out"
 pass "unread's handoff scan keeps every handoff when a backlog lookup reads stdin"
 
-# --- close-handed-off answers a moved row from the secondmate's terminal line ----
+# --- close-handed-off answers a moved row from the secondmate's handed-in report
 
 # A row fm-backlog-handoff.sh moved to secondmate sm-1, with its handoff note.
 hand_off() {  # <home> <item> -> note id
@@ -862,60 +862,54 @@ lone=$(hand_off "$home" hf-10)
 printf '%s\n' \
   "working [at=1794600000]: dispatched hf-1" \
   "done [key=child-outcome-hf-1-done-0a1b2c3d] [at=1794600100]: child hf-1 done: PR https://github.com/o/r/pull/7 checks green pr=https://github.com/o/r/pull/7 mode=direct-PR yolo=on" \
-  "done [key=child-outcome-hf-1-done-1b2c3d4e] [at=1794600110]: child hf-1 done: handed to validation mode=no-mistakes yolo=on" \
-  "done [key=inactive-outcome-2c3d4e5f] [at=1794600120]: inactive terminal child=hf-1 fingerprint=abc" \
+  "done [key=merged-hf-1] [at=1794600110]: merged hf-1 https://github.com/o/r/pull/7 yolo" \
+  "done [key=hf-1] [at=1794600120]: scouted; nothing to change" \
   >"$home/state/sm-1.status"
-assert_equals "" "$(run_inbox "$home" close-handed-off)" "a ship child's done, with or without a PR, waits for its merge"
-assert_equals "0" "$(reply_count "$home")" "no reply is written before the PR merges"
-printf '%s\n' "done [key=merged-hf-1] [at=1794600200]: merged hf-1 https://github.com/o/r/pull/7 yolo" \
-  "done [key=child-outcome-hf-1-done-3d4e5f6a] [at=1794600210]: child hf-1 done: PR https://github.com/o/r/pull/7 checks green pr=https://github.com/o/r/pull/7 mode=direct-PR" \
+assert_equals "" "$(run_inbox "$home" close-handed-off)" "a child, merged or hand-written line is not the row's close"
+assert_equals "0" "$(reply_count "$home")" "no reply is written before the mate closes its row"
+printf '%s\n' "done [key=hf-1] [at=1794600200]: handoff hf-1 done: shipped pr=https://github.com/o/r/pull/7" \
   >>"$home/state/sm-1.status"
 assert_equals "replied $nid (handoff hf-1 done)" "$(run_inbox "$home" close-handed-off)" \
-  "the merged line answers the handoff as done, even before a later ship done line"
+  "the mate's close report answers the handoff as done"
 body=$(run_inbox "$home" receipts --all-replies | json_get replies 0 body)
 assert_contains "$body" "Done: firstmate closed backlog item hf-1" "the reply says the item is done"
-assert_contains "$body" "PR: https://github.com/o/r/pull/7" "the reply carries the merged PR"
-assert_contains "$body" "secondmate sm-1 reported it done" "the reply names the secondmate"
+assert_contains "$body" "PR: https://github.com/o/r/pull/7" "the reply carries the PR"
+assert_contains "$body" "secondmate sm-1 reported it done: shipped" "the reply names the secondmate and its note"
 [ ! -e "$home/state/inbox/.handed-off/hf-1" ] || fail "an answered handoff keeps its handed-off marker"
 [ -e "$home/state/inbox/.handed-off/hf-10" ] || fail "an item whose id only starts like the answered one lost its marker"
 [ ! -e "$home/state/inbox/.replies/$lone" ] || fail "an item whose id only starts like the answered one got a reply"
-pass "close-handed-off answers a moved row's handoff once its PR merges"
+pass "close-handed-off answers a moved row's handoff from the mate's close of it"
 
-home=$(make_home handed-off-failed)
+home=$(make_home handed-off-removed)
 fid=$(hand_off "$home" hf-2)
 sid=$(hand_off "$home" hf-3)
-iid=$(hand_off "$home" hf-4)
-cid=$(hand_off "$home" hf-7)
+uid=$(hand_off "$home" hf-4)
 printf '%s\n' \
-  "failed [key=child-outcome-hf-2-failed-1a2b3c4d] [at=1794600100]: child hf-2 failed: the API refused the token mode=direct-PR" \
-  "done [key=hf-3] [at=1794600150]: scouted; nothing to change" \
-  "done [key=child-outcome-hf-7-done-4e5f6a7b] [at=1794600155]: child hf-7 done: findings ready report=data/hf-7/report.md" \
-  "failed [key=inactive-outcome-9f8e7d6c] [at=1794600160]: inactive terminal child=hf-4 fingerprint=abc" \
+  "done [key=hf-2] [at=1794600100]: handoff hf-2 removed: the API refused the token" \
+  "done [key=hf-3] [at=1794600150]: handoff hf-3 done as ship-x: findings ready report=data/ship-x/report.md" \
+  "done [key=hf-4] [at=1794600160]: handoff hf-4 superseded by ship-y" \
   >"$home/state/sm-1.status"
 out=$(run_inbox "$home" close-handed-off)
-assert_contains "$out" "replied $fid (handoff hf-2 removed)" "a failed child line answers as removed"
-assert_contains "$out" "replied $sid (handoff hf-3 done)" "the mate's own done line keyed by the item answers as done"
-assert_contains "$out" "replied $iid (handoff hf-4 removed)" "a failed inactive-outcome line answers as removed"
-assert_contains "$out" "replied $cid (handoff hf-7 done)" "a scout child's done line answers as done"
+assert_contains "$out" "replied $fid (handoff hf-2 removed)" "a removed report answers as removed"
+assert_contains "$out" "replied $sid (handoff hf-3 done)" "a report from the row that carried it on answers as done"
+assert_not_contains "$out" "$uid" "a superseded report is progress, not an outcome"
 receipts=$(run_inbox "$home" receipts --all-replies)
-assert_contains "$receipts" "Reason: secondmate sm-1 reported it failed: the API refused the token" \
-  "the removed reply carries the failure note without the scripted fields"
-assert_not_contains "$receipts" "mode=direct-PR" "the scripted fields stay out of the reply"
-assert_contains "$receipts" "Note: secondmate sm-1 reported it done: scouted; nothing to change" \
-  "the done reply carries the mate's note"
-assert_contains "$receipts" "Reason: secondmate sm-1 reported it failed: its task ended without a final status line" \
-  "the inactive failure says why it carries no note"
-assert_contains "$receipts" "Report: data/hf-7/report.md (as secondmate sm-1 reported it)" \
-  "the scout's done reply carries its report, named as the mate's"
-pass "close-handed-off answers failed and keyed done lines"
+assert_contains "$receipts" "Reason: secondmate sm-1 removed it: the API refused the token" \
+  "the removed reply carries the mate's reason"
+assert_contains "$receipts" "Note: secondmate sm-1 reported it done: closed there as ship-x: findings ready" \
+  "the done reply names the row that carried the work on"
+assert_contains "$receipts" "Report: data/ship-x/report.md (as secondmate sm-1 reported it)" \
+  "the done reply carries the report, named as the mate's"
+[ -e "$home/state/inbox/.handed-off/hf-4" ] || fail "a superseded row stopped being watched"
+pass "close-handed-off answers removed and carried-on reports, and waits past a supersede"
 
 home=$(make_home handed-off-duplicate)
 did=$(hand_off "$home" hf-5)
-merged="done [key=merged-hf-5] [at=1794600200]: merged hf-5 https://github.com/o/r/pull/9"
-printf '%s\n' "$merged" "$merged" >"$home/state/sm-1.status"
+closed="done [key=hf-5] [at=1794600200]: handoff hf-5 done pr=https://github.com/o/r/pull/9"
+printf '%s\n' "$closed" "$closed" >"$home/state/sm-1.status"
 assert_equals "replied $did (handoff hf-5 done)" "$(run_inbox "$home" close-handed-off)" \
   "duplicate mirrored lines write one reply"
-printf '%s\n' "$merged" >>"$home/state/sm-1.status"
+printf '%s\n' "$closed" >>"$home/state/sm-1.status"
 printf 'sm-1\n' >"$home/state/inbox/.handed-off/hf-5"
 assert_equals "" "$(run_inbox "$home" close-handed-off)" "a re-read after the reply writes nothing"
 [ ! -e "$home/state/inbox/.handed-off/hf-5" ] || fail "a re-read leaves the answered marker behind"
@@ -923,19 +917,19 @@ assert_equals "1" "$(reply_count "$home")" "the note keeps exactly one reply"
 pass "close-handed-off answers a handoff once across duplicate lines and re-reads"
 
 home=$(make_home handed-off-boundaries)
-printf '%s\n' "failed [key=child-outcome-hf-8-failed-5f6a7b8c] [at=1794500000]: child hf-8 failed: an earlier run" \
+printf '%s\n' "done [key=hf-8] [at=1794500000]: handoff hf-8 removed: an earlier run" \
   >"$home/state/sm-1.status"
 eid=$(hand_off "$home" hf-8)
 printf 'sm-1\n%s\n' "$(wc -c <"$home/state/sm-1.status" | tr -d ' ')" >"$home/state/inbox/.handed-off/hf-8"
 kid=$(hand_off "$home" hf-9)
 printf 'sm-1\n%s\n' "$(wc -c <"$home/state/sm-1.status" | tr -d ' ')" >"$home/state/inbox/.handed-off/hf-9"
 printf '%s\n' "done [key=hf-9] [at=1794600100]: PR ready https://github.com/o/r/pull/12" >>"$home/state/sm-1.status"
-printf '%s' "done [key=merged-hf-8] [at=1794600200]: merged hf-8 https://github.com/o/r/pull/1" >>"$home/state/sm-1.status"
+printf '%s' "done [key=hf-8] [at=1794600200]: handoff hf-8 done pr=https://github.com/o/r/pull/1" >>"$home/state/sm-1.status"
 assert_equals "" "$(run_inbox "$home" close-handed-off)" \
   "a line from before the move, a keyed ready report, and an unfinished line answer nothing"
 printf '3\n' >>"$home/state/sm-1.status"
 assert_equals "replied $eid (handoff hf-8 done)" "$(run_inbox "$home" close-handed-off)" \
-  "the merged line answers once it is complete"
+  "the report answers once it is complete"
 assert_contains "$(run_inbox "$home" receipts --all-replies)" "PR: https://github.com/o/r/pull/13" \
   "the reply carries the complete PR link"
 [ -e "$home/state/inbox/.handed-off/hf-9" ] || fail "a keyed ready report answered the handoff ($kid)"
@@ -944,13 +938,59 @@ pass "close-handed-off reads only complete lines written after the move, and not
 home=$(make_home handed-off-no-note)
 mkdir -p "$home/state/inbox/.handed-off"
 printf 'sm-1\n' >"$home/state/inbox/.handed-off/hf-6"
-printf '%s\n' "done [key=merged-hf-6] [at=1794600200]: merged hf-6 https://github.com/o/r/pull/11" \
+printf '%s\n' "done [key=hf-6] [at=1794600200]: handoff hf-6 done pr=https://github.com/o/r/pull/11" \
   >"$home/state/sm-1.status"
 assert_equals "" "$(run_inbox "$home" close-handed-off)" "a moved row with no handoff note is a silent no-op"
 assert_equals "0" "$(reply_count "$home")" "a moved row with no handoff note gets no reply"
 home=$(make_home handed-off-none)
 assert_equals "" "$(run_inbox "$home" close-handed-off)" "a home with nothing handed off is a silent no-op"
 pass "close-handed-off ignores a moved row with no handoff note"
+
+# A handed-in row in a home with no parent (a main home) reports nothing and
+# keeps no error, and a bad row id is refused.
+home=$(make_home handed-in-main)
+run_inbox "$home" handed-in hi-1 >/dev/null || fail "handed-in refused a valid row id"
+assert_equals "" "$(run_inbox "$home" close-reply hi-1 "done" --pr https://github.com/o/r/pull/2)" \
+  "a main home's close of a handed-in row reports nothing"
+if run_inbox "$home" handed-in ../escape >/dev/null 2>&1; then
+  fail "handed-in accepted a path as a row id"
+fi
+pass "handed-in reports nothing from a main home and refuses a path"
+
+# A mate's forced close (reply=skip) closes the parent's watch on the row but
+# leaves its handoff note to a person, as the forced close left it there.
+home=$(make_home handed-off-skip)
+kid=$(hand_off "$home" hf-11)
+printf '%s\n' "done [key=hf-11] [at=1794600200]: handoff hf-11 done: closed with no handoff reply, so its work may not have landed reply=skip" \
+  >"$home/state/sm-1.status"
+assert_equals "" "$(run_inbox "$home" close-handed-off)" "a reply=skip report writes no reply"
+[ ! -e "$home/state/inbox/.replies/$kid" ] || fail "a reply=skip report answered the handoff note"
+[ ! -e "$home/state/inbox/.handed-off/hf-11" ] || fail "a reply=skip report left the row watched"
+pass "close-handed-off leaves a forced close's handoff note to a person"
+
+# In a mate home: --if-open records only a row still open in its backlog, and a
+# superseded row's ids move to the new row even when the report line cannot
+# be written, so the poll never reports the old row as removed.
+parent=$(make_home handed-in-parent)
+mate=$(make_home handed-in-mate)
+printf 'sm-1\n' >"$mate/.fm-secondmate-home"
+printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent" >"$mate/.fm-secondmate-parent"
+fm_test_tasks_toml "$mate/.tasks.toml"
+printf '## In flight\n\n## Queued\n- [ ] hi-open - an open row\n- [ ] hi-new - the row that carries it on\n\n## Done\n- [x] hi-closed - a closed row (done 2026-12-01)\n' \
+  >"$mate/data/backlog.md"
+assert_equals "not-open hi-closed" "$(run_inbox "$mate" handed-in --if-open hi-closed)" "--if-open names a closed row"
+assert_equals "not-open hi-gone" "$(run_inbox "$mate" handed-in --if-open hi-gone)" "--if-open names a missing row"
+[ ! -e "$mate/state/inbox/.handed-in/hi-closed" ] && [ ! -e "$mate/state/inbox/.handed-in/hi-gone" ] \
+  || fail "--if-open recorded a row that is not open"
+run_inbox "$mate" handed-in --if-open hi-open >/dev/null || fail "--if-open refused an open row"
+assert_equals "hi-open" "$(cat "$mate/state/inbox/.handed-in/hi-open")" "--if-open recorded an open row"
+mkdir -p "$parent/state/sm-1.status"
+if run_inbox "$mate" close-reply hi-open removed --superseded-by hi-new >/dev/null 2>&1; then
+  fail "close-reply reported success when its report line could not be written"
+fi
+[ ! -e "$mate/state/inbox/.handed-in/hi-open" ] || fail "a superseded row kept its record after its ids moved"
+assert_equals "hi-open" "$(cat "$mate/state/inbox/.handed-in/hi-new")" "the superseding row did not take the ids"
+pass "handed-in --if-open records only open rows, and a supersede moves the ids before its report"
 
 # --- no-action notes and repeat alerts ----------------------------------------
 # A fake harness (bash under the name "claude") holds each home's session lock,

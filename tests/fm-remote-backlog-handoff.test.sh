@@ -53,7 +53,9 @@ printf 'fixture\n' > "$REMOTE_ROOT/AGENTS.md"
 cp "$ROOT/bin/fm-remote-entrypoint.sh" "$ROOT/bin/fm-remote-job-lib.sh" \
   "$ROOT/bin/fm-remote-job-worker.sh" "$ROOT/bin/fm-remote-file.sh" \
   "$ROOT/bin/fm-backlog-receive.sh" "$ROOT/bin/fm-tasks-axi-lib.sh" \
-  "$ROOT/bin/fm-wake-lib.sh" "$ROOT/bin/fm-path-lib.sh" "$REMOTE_ROOT/bin/"
+  "$ROOT/bin/fm-wake-lib.sh" "$ROOT/bin/fm-path-lib.sh" "$ROOT/bin/fm-inbox.sh" \
+  "$ROOT/bin/fm-tasks-axi.sh" "$ROOT/bin/fm-backlog-transition-lib.sh" "$ROOT/bin/fm-hold-reason-lib.sh" \
+  "$ROOT/bin/fm-backlog-owner-lib.sh" "$ROOT/bin/fm-backlog-row-lib.sh" "$REMOTE_ROOT/bin/"
 ln -s "$(command -v tasks-axi)" "$REMOTE_ROOT/bin/tasks-axi"
 ln -s "$(command -v node)" "$REMOTE_ROOT/bin/node"
 chmod +x "$REMOTE_ROOT/bin"/*.sh
@@ -336,16 +338,51 @@ assert_contains "$out" 'already handed off to ios' "a repeat remote handoff did 
 [ ! -s "$SSH_COUNT" ] || fail "a repeat remote handoff of a delivered row reached the remote host"
 [ "$(grep -cF -- '- [ ] jade-remote - ' "$REMOTE/data/backlog.md")" -eq 1 ] \
   || fail "a repeat remote handoff duplicated the remote row"
-printf 'done [key=merged-jade-remote] [at=1794600200]: merged jade-remote https://github.com/o/business/pull/1002\n' \
-  >> "$PARENT/state/ios.status"
+# The remote mate closes its copy; its report lands on its own parent channel,
+# which the parent's remote reply adapter mirrors into state/ios.status.
+printf 'schema=fm-secondmate-parent.v1\nroute=remote\nparent_host=parent-host\n' > "$REMOTE/.fm-secondmate-parent"
+fm_test_tasks_toml "$REMOTE/.tasks.toml"
+FM_HOME="$REMOTE" FM_STATE_OVERRIDE="$REMOTE/state" FM_DATA_OVERRIDE="$REMOTE/data" FM_CONFIG_OVERRIDE="$REMOTE/config" \
+  "$ROOT/bin/fm-tasks-axi.sh" "done" jade-remote --pr https://github.com/o/business/pull/1002 > "$TMP_ROOT/jade-remote-done.out" 2>&1 \
+  || fail "the remote mate's close failed: $(cat "$TMP_ROOT/jade-remote-done.out")"
+assert_grep 'handoff jade-remote done pr=https://github.com/o/business/pull/1002' "$REMOTE/state/parent-replies.status" \
+  "the remote mate's close of a received row did not report it on its parent channel"
+cat "$REMOTE/state/parent-replies.status" >> "$PARENT/state/ios.status"
 FM_HOME="$PARENT" FM_STATE_OVERRIDE="$PARENT/state" FM_DATA_OVERRIDE="$PARENT/data" \
   "$ROOT/bin/fm-inbox.sh" close-handed-off > "$TMP_ROOT/jade-remote-close.out" 2>&1 \
   || fail "close-handed-off failed: $(cat "$TMP_ROOT/jade-remote-close.out")"
 grep -Eq '^- \[x\] jade-remote - Handed off to secondmate ios: .*https://github\.com/o/business/pull/1002.* \(merged [0-9-]+\)$' \
   "$PARENT/data/backlog.md" \
-  || fail "the merged line did not close the forwarding row with its PR and a trailing verdict: $(grep -F jade-remote "$PARENT/data/backlog.md")"
+  || fail "the mate's close report did not close the forwarding row with its PR and a trailing verdict: $(grep -F jade-remote "$PARENT/data/backlog.md")"
 assert_absent "$PARENT/state/inbox/.handed-off/jade-remote" "a closed forwarding row kept its handed-off record"
-pass "a remote handoff keeps a forwarding row that closes with the mate's merged PR"
+pass "a remote handoff keeps a forwarding row that closes when the remote mate closes its copy"
+
+# A row handed to a remote mate before its code recorded handed-in rows is
+# adopted by --resume-pending (run at bootstrap) through bin/fm-on.sh, once the
+# mate can be reached, and then never again.
+write_backlog '- [ ] remote-old - an older remote handoff (repo: business)'
+handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios remote-old > "$TMP_ROOT/remote-old.out" 2>&1 \
+  || fail "remote handoff of remote-old failed: $(cat "$TMP_ROOT/remote-old.out")"
+[ "$(sed -n 3p "$PARENT/state/inbox/.handed-off/remote-old")" != handed-in ] \
+  || fail "a remote move marked its row recorded before the mate confirmed it"
+rm -f "$REMOTE/state/inbox/.handed-in/remote-old"
+FM_FAKE_SSH_MODE=unreachable handoff_env "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending \
+  > "$TMP_ROOT/remote-adopt-offline.out" 2>&1 || true
+assert_grep 'could not record remote-old as handed in to remote secondmate ios' "$TMP_ROOT/remote-adopt-offline.out" \
+  "an unreachable mate's adoption failed silently"
+[ "$(sed -n 3p "$PARENT/state/inbox/.handed-off/remote-old")" != handed-in ] \
+  || fail "an unreachable mate's row was marked recorded"
+handoff_env "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending > "$TMP_ROOT/remote-adopt.out" 2>&1 \
+  || fail "--resume-pending failed: $(cat "$TMP_ROOT/remote-adopt.out")"
+assert_grep 'remote-old' "$REMOTE/state/inbox/.handed-in/remote-old" \
+  "--resume-pending did not record the older row in the remote mate home: $(cat "$TMP_ROOT/remote-adopt.out")"
+[ "$(sed -n 3p "$PARENT/state/inbox/.handed-off/remote-old")" = handed-in ] \
+  || fail "--resume-pending did not mark the adopted row as recorded"
+rm -f "$REMOTE/state/inbox/.handed-in/remote-old"
+handoff_env "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending >/dev/null 2>&1 \
+  || fail "a second --resume-pending failed"
+assert_absent "$REMOTE/state/inbox/.handed-in/remote-old" "a second --resume-pending adopted an adopted row again"
+pass "--resume-pending adopts a remote mate's older rows once it can reach the mate"
 
 # A stale tasks-axi lock is removed only on the destination host after the first
 # move refusal proves a retry is needed. The dead pid and age satisfy the same

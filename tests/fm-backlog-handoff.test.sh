@@ -184,7 +184,7 @@ bind_mate_to_parent() { # <mate-home> <parent-home>
 # close through the entry point the mate uses for it; only the main home's
 # rows are asserted. Each route that leaves its main row open is named.
 test_forwarding_row_closes_by_every_route_the_mate_closes_its_copy() {
-  local home="$TMP_ROOT/routes-main" sub="$TMP_ROOT/routes-sub" out route open=''
+  local home="$TMP_ROOT/routes-main" sub="$TMP_ROOT/routes-sub" out route open='' forced_nid
   setup_homes "$home" "$sub"
   bind_mate_to_parent "$sub" "$home"
   fm_test_tasks_toml "$home/.tasks.toml"
@@ -196,6 +196,11 @@ test_forwarding_row_closes_by_every_route_the_mate_closes_its_copy() {
     done
     printf '\n## Done\n'
   } > "$home/data/backlog.md"
+  # The forced route's row answers a handoff note, which its close must leave
+  # to a person in the main home too.
+  forced_nid=$(run_home_inbox "$home" note --request-id handoff:r-forced --json "[claude] handoff r-forced: the forced route" \
+    | jq -r .id)
+  run_home_inbox "$home" drain --ack "$forced_nid" >/dev/null
   out=$(FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design \
     r-merge r-cover r-teardown r-forced r-refile r-remove r-raw 2>&1) || fail "handoff failed: $out"
   for route in merge cover teardown forced refile remove raw; do
@@ -212,7 +217,7 @@ test_forwarding_row_closes_by_every_route_the_mate_closes_its_copy() {
     --body 'Covers: r-cover' >/dev/null 2>&1 || true
   run_home_merge_outcome "$sub" ship-cover https://github.com/o/alpha/pull/102 self >/dev/null 2>&1 || true
   run_home_close_transition "$sub" ship-cover --pr https://github.com/o/alpha/pull/102 >/dev/null 2>&1 || true
-  run_home_tasks "$sub" done r-cover --pr https://github.com/o/alpha/pull/102 >/dev/null 2>&1 || true
+  run_home_tasks "$sub" "done" r-cover --pr https://github.com/o/alpha/pull/102 >/dev/null 2>&1 || true
   # teardown: another home merged the PR, and the mate's teardown proved the
   # merge before any poll saw it.
   run_home_merge_outcome "$sub" r-teardown https://github.com/o/alpha/pull/103 teardown >/dev/null 2>&1 || true
@@ -226,9 +231,10 @@ test_forwarding_row_closes_by_every_route_the_mate_closes_its_copy() {
   run_home_close_transition "$sub" ship-refile --pr https://github.com/o/alpha/pull/104 >/dev/null 2>&1 || true
   # remove: the mate took the row off its backlog without doing it.
   run_home_tasks "$sub" rm r-remove --reason 'the API it needs is gone' >/dev/null 2>&1 || true
-  # raw: a close that runs neither hook (bare tasks-axi), seen by the mate's
-  # own watcher poll.
-  tasks-axi done r-raw --pr https://github.com/o/alpha/pull/105 --file "$sub/data/backlog.md" --backend markdown >/dev/null 2>&1 || true
+  # raw: a close that runs neither hook (bare tasks-axi), reported by the
+  # mate's own watcher poll on the second poll that finds it closed.
+  tasks-axi "done" r-raw --pr https://github.com/o/alpha/pull/105 --file "$sub/data/backlog.md" --backend markdown >/dev/null 2>&1 || true
+  run_home_inbox "$sub" close-handed-off >/dev/null 2>&1 || true
   run_home_inbox "$sub" close-handed-off >/dev/null 2>&1 || true
 
   out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "the main home's close-handed-off failed: $out"
@@ -236,8 +242,13 @@ test_forwarding_row_closes_by_every_route_the_mate_closes_its_copy() {
     grep -Eq "^- \[x\] r-${route%%:*} - Handed off to secondmate design: .*https://github\.com/o/alpha/pull/${route#*:}.* \(merged [0-9-]+\)\$" \
       "$home/data/backlog.md" || open="$open ${route%%:*}"
   done
-  grep -Eq '^- \[x\] r-forced - Handed off to secondmate design: .*\(done [0-9-]+\)$' "$home/data/backlog.md" \
-    || open="$open forced"
+  # A forced close leaves the handoff reply to a person, so its row closes
+  # unanswered and stops being watched.
+  if ! grep -Eq '^- \[x\] r-forced - Handed off to secondmate design: .*\(done [0-9-]+\)$' "$home/data/backlog.md"; then
+    open="$open forced"
+  elif [ -e "$home/state/inbox/.replies/$forced_nid" ] || [ -e "$home/state/inbox/.handed-off/r-forced" ]; then
+    open="$open forced(answered-or-watched)"
+  fi
   if grep -Eq '^- \[x\] r-remove - Failed at secondmate design: ' "$home/data/backlog.md"; then
     assert_contains "$(run_home_tasks "$home" handoff-failed r-remove 2>/dev/null)" 'the API it needs is gone' \
       "the removed row lost the mate's reason"
@@ -249,11 +260,68 @@ $(grep -E '^- \[.\] r-' "$home/data/backlog.md")"
   pass "a forwarding row closes however the secondmate closes its copy"
 }
 
+# A close whose report could not reach the parent channel is reported by the
+# mate's next watcher poll, from the closed row itself.
+test_a_report_the_close_could_not_write_is_retried_by_the_poll() {
+  local home="$TMP_ROOT/retry-main" sub="$TMP_ROOT/retry-sub" out
+  setup_homes "$home" "$sub"
+  bind_mate_to_parent "$sub" "$home"
+  fm_test_tasks_toml "$home/.tasks.toml"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$sub/data/backlog.md"
+  printf '## In flight\n\n## Queued\n- [ ] r-retry - the retry route (repo: alpha)\n\n## Done\n' > "$home/data/backlog.md"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design r-retry 2>&1) || fail "handoff failed: $out"
+  printf 'working [at=1794600000]: started r-retry\n' >> "$home/state/design.status"
+  mv "$home/state/design.status" "$home/state/design.status.kept"
+  mkdir "$home/state/design.status"
+  run_home_tasks "$sub" "done" r-retry --pr https://github.com/o/alpha/pull/106 >/dev/null 2>&1 \
+    || fail "the mate's close failed when only its report could not be written"
+  rmdir "$home/state/design.status"
+  mv "$home/state/design.status.kept" "$home/state/design.status"
+  run_home_inbox "$home" close-handed-off >/dev/null 2>&1 || fail "the main home's poll failed"
+  grep -Eq '^- \[ \] r-retry - ' "$home/data/backlog.md" || fail "the row closed with no report written"
+  run_home_inbox "$sub" close-handed-off >/dev/null 2>&1 || fail "the mate's poll failed"
+  run_home_inbox "$home" close-handed-off >/dev/null 2>&1 || fail "the main home's second poll failed"
+  # The first poll that finds the row closed leaves the report to the close
+  # step that may still be running; the second one writes it.
+  grep -Eq '^- \[ \] r-retry - ' "$home/data/backlog.md" || fail "the mate's first poll reported a close it saw once"
+  run_home_inbox "$sub" close-handed-off >/dev/null 2>&1 || fail "the mate's second poll failed"
+  run_home_inbox "$home" close-handed-off >/dev/null 2>&1 || fail "the main home's third poll failed"
+  grep -Eq '^- \[x\] r-retry - Handed off to secondmate design: .*https://github\.com/o/alpha/pull/106.* \(merged [0-9-]+\)$' \
+    "$home/data/backlog.md" || fail "the mate's poll did not report the close: $(grep -F r-retry "$home/data/backlog.md")"
+  pass "a report the close could not write is retried by the mate's poll"
+}
+
+# A row handed off before the mate recorded handed-in rows is adopted by the
+# parent's --resume-pending (run at bootstrap), so its close still reports back.
+test_resume_pending_adopts_a_row_handed_off_before_the_record() {
+  local home="$TMP_ROOT/adopt-main" sub="$TMP_ROOT/adopt-sub" out
+  setup_homes "$home" "$sub"
+  bind_mate_to_parent "$sub" "$home"
+  fm_test_tasks_toml "$home/.tasks.toml"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$sub/data/backlog.md"
+  printf '## In flight\n\n## Queued\n- [ ] r-old - an older handoff (repo: alpha)\n\n## Done\n' > "$home/data/backlog.md"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design r-old 2>&1) || fail "handoff failed: $out"
+  # The state an older handoff left: no handed-in record in the mate home,
+  # and a two-line marker here.
+  rm -rf "$sub/state/inbox/.handed-in"
+  sed -n 1,2p "$home/state/inbox/.handed-off/r-old" > "$TMP_ROOT/adopt-marker" \
+    && cat "$TMP_ROOT/adopt-marker" > "$home/state/inbox/.handed-off/r-old"
+  FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending >/dev/null 2>&1 || fail "--resume-pending failed"
+  [ -f "$sub/state/inbox/.handed-in/r-old" ] || fail "--resume-pending did not record the older row in the mate home"
+  [ "$(sed -n 3p "$home/state/inbox/.handed-off/r-old")" = handed-in ] \
+    || fail "--resume-pending did not mark the row as recorded, so every run would record it again"
+  run_home_tasks "$sub" rm r-old --reason 'done by hand elsewhere' >/dev/null 2>&1 || fail "the mate's removal failed"
+  run_home_inbox "$home" close-handed-off >/dev/null 2>&1 || fail "the main home's poll failed"
+  grep -Eq '^- \[x\] r-old - Failed at secondmate design: ' "$home/data/backlog.md" \
+    || fail "an adopted row's close did not reach the main home: $(grep -F r-old "$home/data/backlog.md")"
+  pass "--resume-pending adopts a row handed off before the handed-in record"
+}
+
 # A Jade row: she follows it by its `jade-request:` line, and her one reply was
 # spent at filing, so no handoff:<key> note is owed. Handing it to a secondmate
-# keeps a forwarding row she still finds, and the mate's merged line closes it
-# with the PR, its header ending in the verdict her reader parses.
-test_forwarding_row_closes_with_the_mates_merged_pr() {
+# keeps a forwarding row she still finds, and the mate's close of its copy
+# closes it with the PR, its header ending in the verdict her reader parses.
+test_forwarding_row_closes_with_the_mates_pr() {
   local home="$TMP_ROOT/fwd-done-main" sub="$TMP_ROOT/fwd-done-sub" out show before
   setup_homes "$home" "$sub"
   fm_test_tasks_toml "$home/.tasks.toml"
@@ -298,117 +366,28 @@ EOF
   run_home_inbox "$home" close-handed-off >/dev/null 2>&1 || fail "close-handed-off failed with no outcome yet"
   [ "$before" = "$(cat "$home/data/backlog.md")" ] || fail "a nonterminal line changed the forwarding row"
 
-  printf 'done [key=merged-jade-item] [at=1794600200]: merged jade-item https://github.com/o/business/pull/1002\n' \
+  printf 'done [key=jade-item] [at=1794600200]: handoff jade-item done pr=https://github.com/o/business/pull/1002\n' \
     >> "$home/state/design.status"
   out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed: $out"
   grep -Eq '^- \[x\] jade-item - Handed off to secondmate design: .*https://github\.com/o/business/pull/1002.* \(merged [0-9-]+\)$' \
     "$home/data/backlog.md" \
-    || fail "the merged line did not close the forwarding row with its PR and a trailing verdict: $(grep -F jade-item "$home/data/backlog.md")"
+    || fail "the mate's close report did not close the forwarding row with its PR and a trailing verdict: $(grep -F jade-item "$home/data/backlog.md")"
   assert_contains "$(tasks-axi show jade-item --file "$home/data/backlog.md" --backend markdown)" \
     'secondmate design reported it done' "the closed row does not say who reported it"
   [ ! -e "$home/state/inbox/.handed-off/jade-item" ] || fail "a closed forwarding row kept its handed-off record"
   before=$(cat "$home/data/backlog.md")
-  printf 'done [key=merged-jade-item] [at=1794600300]: merged jade-item https://github.com/o/business/pull/1002\n' \
+  printf 'done [key=jade-item] [at=1794600300]: handoff jade-item done pr=https://github.com/o/business/pull/1002\n' \
     >> "$home/state/design.status"
   run_home_inbox "$home" close-handed-off >/dev/null 2>&1 || fail "a re-read failed"
-  [ "$before" = "$(cat "$home/data/backlog.md")" ] || fail "a duplicate merged line changed the closed row"
-  pass "a forwarding row closes with the secondmate's merged PR"
+  [ "$before" = "$(cat "$home/data/backlog.md")" ] || fail "a duplicate close report changed the closed row"
+  pass "a forwarding row closes with the PR the secondmate's close of its copy reports"
 }
 
-# The secondmate often works a handed-off row under a ship of its own that
-# names the row on its `Covers:` line, so the only merged line names the ship.
-# That line's covers= field names the row, which closes the forwarding row
-# with the ship's PR; a row it does not name exactly (one whose id only
-# extends this one) stays open.
-test_forwarding_row_closes_with_a_covering_ships_merge() {
-  local home="$TMP_ROOT/fwd-covers-main" sub="$TMP_ROOT/fwd-covers-sub" out before
-  setup_homes "$home" "$sub"
-  fm_test_tasks_toml "$home/.tasks.toml"
-  cat > "$home/data/backlog.md" <<'EOF'
-## In flight
-
-## Queued
-- [ ] noticed-gate-cpus - the gate sizes its workers by the processor count (repo: business) (kind: noticed)
-  The detail.
-
-  Owner: fleet
-- [ ] noticed-gate-cpus-docs - the gate's docs name the processor count (repo: business) (kind: noticed)
-  The detail.
-
-  Owner: fleet
-
-## Done
-EOF
-  out=$(FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design noticed-gate-cpus noticed-gate-cpus-docs 2>&1) \
-    || fail "handoff failed: $out"
-  assert_forwarding_row "$home/data/backlog.md" noticed-gate-cpus design "the handoff left no forwarding row"
-  {
-    printf 'working [key=gate-cpus-1203] [at=1794600000]: dispatched noticed-gate-cpus\n'
-    printf 'done [key=child-outcome-gate-cpus-1203-done-aa1161c3] [at=1794600100]: child gate-cpus-1203 done: PR https://github.com/o/business/pull/1088 checks green pr=https://github.com/o/business/pull/1088 mode=direct-PR yolo=on\n'
-  } >> "$home/state/design.status"
-  before=$(cat "$home/data/backlog.md")
-  run_home_inbox "$home" close-handed-off >/dev/null 2>&1 || fail "close-handed-off failed before the merge"
-  [ "$before" = "$(cat "$home/data/backlog.md")" ] || fail "a ship's done line, not its merge, changed a forwarding row"
-
-  printf 'done [key=merged-gate-cpus-1203] [at=1794600200]: merged gate-cpus-1203 https://github.com/o/business/pull/1088 branch covers=noticed-gate-cpus,noticed-other\n' \
-    >> "$home/state/design.status"
-  out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed: $out"
-  grep -Eq '^- \[x\] noticed-gate-cpus - Handed off to secondmate design: .*https://github\.com/o/business/pull/1088.* \(merged [0-9-]+\)$' \
-    "$home/data/backlog.md" \
-    || fail "a covering ship's merge did not close the forwarding row with its PR: $(grep -F 'noticed-gate-cpus ' "$home/data/backlog.md")"
-  assert_contains "$(tasks-axi show noticed-gate-cpus --file "$home/data/backlog.md" --backend markdown)" \
-    'secondmate design reported it done: merged as gate-cpus-1203, which covered it' \
-    "the closed row does not name the ship that carried it"
-  [ ! -e "$home/state/inbox/.handed-off/noticed-gate-cpus" ] || fail "a closed forwarding row kept its handed-off record"
-  grep -Eq '^- \[ \] noticed-gate-cpus-docs - ' "$home/data/backlog.md" \
-    || fail "a merge whose covers= names only a prefix of the row closed it: $(grep -F noticed-gate-cpus-docs "$home/data/backlog.md")"
-  [ -e "$home/state/inbox/.handed-off/noticed-gate-cpus-docs" ] || fail "an uncovered row stopped being watched"
-  pass "a forwarding row closes when the secondmate's covering ship merges"
-}
-
-# The main home adopts and merges the secondmate's PR for a handed-off row,
-# and the mate tears the task down before its merge poll runs
-# (audit-1201-sites-1). The mate's own done line keyed by the row carries the
-# PR, which reads as a ready report, so it closes nothing; the merged line its
-# teardown publishes (bin/fm-teardown.sh, merge suffix external) closes the row.
-test_forwarding_row_closes_with_a_merge_its_teardown_published() {
-  local home="$TMP_ROOT/fwd-adopted-main" sub="$TMP_ROOT/fwd-adopted-sub" out before
-  setup_homes "$home" "$sub"
-  fm_test_tasks_toml "$home/.tasks.toml"
-  cat > "$home/data/backlog.md" <<'EOF'
-## In flight
-
-## Queued
-- [ ] audit-sites-gate - the sites gate runs on Fafnir (repo: sites) (kind: ship)
-  The detail.
-
-  Owner: fleet
-
-## Done
-EOF
-  out=$(FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design audit-sites-gate 2>&1) \
-    || fail "handoff failed: $out"
-  assert_forwarding_row "$home/data/backlog.md" audit-sites-gate design "the handoff left no forwarding row"
-  printf 'done [key=audit-sites-gate] [at=1794600100]: https://github.com/o/sites/pull/157 merged with fleet-gate success; worker torn down.\n' \
-    >> "$home/state/design.status"
-  before=$(cat "$home/data/backlog.md")
-  run_home_inbox "$home" close-handed-off >/dev/null 2>&1 || fail "close-handed-off failed before the merged line"
-  [ "$before" = "$(cat "$home/data/backlog.md")" ] || fail "the mate's own done line with a URL changed the forwarding row"
-
-  printf 'done [key=merged-audit-sites-gate] [at=1794600100]: merged audit-sites-gate https://github.com/o/sites/pull/157 external\n' \
-    >> "$home/state/design.status"
-  out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed: $out"
-  grep -Eq '^- \[x\] audit-sites-gate - Handed off to secondmate design: .*https://github\.com/o/sites/pull/157.* \(merged [0-9-]+\)$' \
-    "$home/data/backlog.md" \
-    || fail "the teardown's merged line did not close the forwarding row with its PR: $(grep -F audit-sites-gate "$home/data/backlog.md")"
-  [ ! -e "$home/state/inbox/.handed-off/audit-sites-gate" ] || fail "a closed forwarding row kept its handed-off record"
-  pass "a forwarding row closes with the merged line the secondmate's teardown published"
-}
-
-# A failed outcome closes the forwarding row as failed, not as delivered work,
-# and the owed handoff note still gets its one reply through the close.
+# A removed outcome closes the forwarding row as failed, not as delivered work,
+# and the owed handoff note still gets its one reply through the close. The
+# mate's close is final, so the row is no longer watched.
 test_forwarding_row_closes_as_failed() {
-  local home="$TMP_ROOT/fwd-failed-main" sub="$TMP_ROOT/fwd-failed-sub" out nid receipts before stub
+  local home="$TMP_ROOT/fwd-failed-main" sub="$TMP_ROOT/fwd-failed-sub" out nid receipts before
   setup_homes "$home" "$sub"
   fm_test_tasks_toml "$home/.tasks.toml"
   cat > "$home/data/backlog.md" <<'EOF'
@@ -426,54 +405,29 @@ EOF
   out=$(FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design fail-item 2>&1) \
     || fail "handoff failed: $out"
   assert_forwarding_row "$home/data/backlog.md" fail-item design "the handoff left no forwarding row"
-  printf 'failed [key=fail-item] [at=1794600200]: the API refused the token\n' >> "$home/state/design.status"
+  printf 'done [key=fail-item] [at=1794600200]: handoff fail-item removed: the API refused the token\n' >> "$home/state/design.status"
   out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed: $out"
   grep -Eq '^- \[x\] fail-item - Failed at secondmate design: try the risky fix on the long-titled path that runs well past eighty characters of title text .*\(done [0-9-]+\)$' \
     "$home/data/backlog.md" \
-    || fail "the failed line did not close the row as failed: $(grep -F fail-item "$home/data/backlog.md")"
+    || fail "the removed report did not close the row as failed: $(grep -F fail-item "$home/data/backlog.md")"
   receipts=$(run_home_inbox "$home" receipts --all-replies)
-  assert_contains "$receipts" 'Reason: secondmate design reported it failed: the API refused the token' \
-    "the owed handoff note was not answered as removed with the failure"
-  [ -e "$home/state/inbox/.handed-off/fail-item" ] || fail "a failed row stopped being watched"
+  assert_contains "$receipts" 'Reason: secondmate design removed it: the API refused the token' \
+    "the owed handoff note was not answered as removed with the mate's reason"
+  [ ! -e "$home/state/inbox/.handed-off/fail-item" ] || fail "a closed, answered handoff kept its record"
   before=$(cat "$home/data/backlog.md")
-  run_home_inbox "$home" close-handed-off >/dev/null 2>&1 || fail "a re-read of the failure failed"
-  [ "$before" = "$(cat "$home/data/backlog.md")" ] || fail "a re-read of the failed line changed the row"
-
-  # The mate recovers the child, and its PR merges after all.
-  printf 'done [key=merged-fail-item] [at=1794600400]: merged fail-item https://github.com/o/r/pull/11\n' \
-    >> "$home/state/design.status"
-  # The title restore fails once: the merge still lands, the row stays watched,
-  # and the retry restores the title without closing it twice.
-  stub="$TMP_ROOT/fwd-failed-stub"
-  mkdir -p "$stub"
-  # shellcheck disable=SC2016 # the stub's own shell expands these
-  printf '#!/usr/bin/env bash\n[ "${1:-}" != update ] || exit 1\nexec %q "$@"\n' "$(command -v tasks-axi)" > "$stub/tasks-axi"
-  chmod +x "$stub/tasks-axi"
-  if PATH="$stub:$PATH" run_home_inbox "$home" close-handed-off >/dev/null 2>&1; then
-    fail "a failed title restore was not reported"
-  fi
-  grep -Eq '^- \[x\] fail-item - Failed at secondmate design: .*https://github\.com/o/r/pull/11.* \(merged [0-9-]+\)$' \
-    "$home/data/backlog.md" \
-    || fail "the merge did not land before the title restore: $(grep -F fail-item "$home/data/backlog.md")"
-  [ -e "$home/state/inbox/.handed-off/fail-item" ] || fail "a failed title restore stopped the watch"
-  out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed on the later merge: $out"
-  [ "$(grep -c 'secondmate design reported it done' "$home/data/backlog.md")" -eq 1 ] \
-    || fail "the retry closed the merged row twice"
-  grep -Eq '^- \[x\] fail-item - Handed off to secondmate design: try the risky fix .*https://github\.com/o/r/pull/11.* \(merged [0-9-]+\)$' \
-    "$home/data/backlog.md" \
-    || fail "a merge after the failure did not update the row: $(grep -F fail-item "$home/data/backlog.md")"
-  [ "$(run_home_inbox "$home" receipts --all-replies | grep -c 'Reason: secondmate design reported it failed')" -eq 1 ] \
+  printf 'done [key=fail-item] [at=1794600300]: handoff fail-item removed: the API refused the token\n' >> "$home/state/design.status"
+  run_home_inbox "$home" close-handed-off >/dev/null 2>&1 || fail "a re-read of the removal failed"
+  [ "$before" = "$(cat "$home/data/backlog.md")" ] || fail "a duplicate removed report changed the row"
+  [ "$(run_home_inbox "$home" receipts --all-replies | grep -c 'Reason: secondmate design removed it')" -eq 1 ] \
     || fail "the note's one reply changed"
-  [ ! -e "$home/state/inbox/.handed-off/fail-item" ] || fail "a merged, answered handoff kept its record"
-  pass "a failed outcome closes the row as failed, answers the note once, and a later merge still lands"
+  pass "a removed outcome closes the row as failed and answers the note once"
 }
 
 # A requester that follows the forwarding row (Jade reads its request line)
-# reads the failure and the mate's note from the row itself, since every close
-# reads as done in the header; a recovered child's merge clears the failure and
-# leaves the row merged with its PR.
-test_failed_forwarding_row_carries_the_failure_until_a_merge() {
-  local home="$TMP_ROOT/fwd-fail-line-main" sub="$TMP_ROOT/fwd-fail-line-sub" out show before
+# reads the failure and the mate's reason from the row itself, since every
+# close reads as done in the header, and a body update keeps it.
+test_failed_forwarding_row_carries_the_failure() {
+  local home="$TMP_ROOT/fwd-fail-line-main" sub="$TMP_ROOT/fwd-fail-line-sub" out show
   setup_homes "$home" "$sub"
   fm_test_tasks_toml "$home/.tasks.toml"
   cat > "$home/data/backlog.md" <<'EOF'
@@ -489,11 +443,11 @@ test_failed_forwarding_row_carries_the_failure_until_a_merge() {
 ## Done
 EOF
   out=$(FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design jade-fail 2>&1) || fail "handoff failed: $out"
-  printf 'failed [key=jade-fail] [at=1794600200]: the API refused the token\n' >> "$home/state/design.status"
+  printf 'done [key=jade-fail] [at=1794600200]: handoff jade-fail removed: the API refused the token\n' >> "$home/state/design.status"
   out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed: $out"
   show=$(tasks-axi show jade-fail --full --file "$home/data/backlog.md" --backend markdown)
   assert_contains "$show" 'Handoff failed: the API refused the token' \
-    "the failed row does not say it failed, with the mate's note, where its follower reads it"
+    "the failed row does not say it failed, with the mate's reason, where its follower reads it"
   assert_contains "$show" 'jade-request: handoff-R-1201-02' "the failed row lost its request line"
   printf 'Handed off to: design\njade-request: handoff-R-1201-02\n\nOwner: fleet\n' > "$TMP_ROOT/fwd-fail-line-body"
   out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
@@ -501,33 +455,19 @@ EOF
     || fail "a body update of the failed row failed: $out"
   assert_contains "$(tasks-axi show jade-fail --full --file "$home/data/backlog.md" --backend markdown)" \
     'Handoff failed: the API refused the token' "a body update dropped the failure line"
-  before=$(cat "$home/data/backlog.md")
-  run_home_inbox "$home" close-handed-off >/dev/null 2>&1 || fail "a re-read of the failure failed"
-  [ "$before" = "$(cat "$home/data/backlog.md")" ] || fail "a re-read of the failed line changed the row"
-
-  printf 'done [key=merged-jade-fail] [at=1794600400]: merged jade-fail https://github.com/o/business/pull/1003\n' \
-    >> "$home/state/design.status"
-  out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed on the later merge: $out"
-  grep -Eq '^- \[x\] jade-fail - Handed off to secondmate design: build the Jade ask .*https://github\.com/o/business/pull/1003.* \(merged [0-9-]+\)$' \
-    "$home/data/backlog.md" \
-    || fail "a merge after the failure did not leave the row merged with its PR: $(grep -F jade-fail "$home/data/backlog.md")"
-  assert_not_contains "$(tasks-axi show jade-fail --full --file "$home/data/backlog.md" --backend markdown)" \
-    'Handoff failed:' "a merge after the failure left the row reading as failed"
-  [ ! -e "$home/state/inbox/.handed-off/jade-fail" ] || fail "a merged forwarding row kept its handed-off record"
-  pass "a failed forwarding row carries the failure and the mate's note until a later merge clears it"
+  pass "a failed forwarding row carries the failure and the mate's reason"
 }
 
-# A failed close interrupted after the failure line was written leaves the row
-# open; a merge that arrives then still closes it merged with its PR and clears
-# the failure, rather than leaving a merged row that reads as failed.
-test_merge_after_an_interrupted_failed_close_clears_the_failure() {
+# A removed close interrupted after the failure line was written leaves the
+# row open; the next poll finishes the close without stacking a second prefix.
+test_interrupted_failed_close_finishes_on_the_next_poll() {
   local home="$TMP_ROOT/fwd-fail-cut-main" sub="$TMP_ROOT/fwd-fail-cut-sub" out stub show
   setup_homes "$home" "$sub"
   fm_test_tasks_toml "$home/.tasks.toml"
   printf '## In flight\n\n## Queued\n- [ ] cut-item - try the fix (repo: alpha) (kind: ship)\n\n## Done\n' \
     > "$home/data/backlog.md"
   FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design cut-item >/dev/null 2>&1 || fail "handoff failed"
-  printf 'failed [key=cut-item] [at=1794600200]: the API refused the token\n' >> "$home/state/design.status"
+  printf 'done [key=cut-item] [at=1794600200]: handoff cut-item removed: the API refused the token\n' >> "$home/state/design.status"
   stub="$TMP_ROOT/fwd-fail-cut-stub"
   mkdir -p "$stub"
   # shellcheck disable=SC2016 # the stub's own shell expands these
@@ -539,50 +479,19 @@ test_merge_after_an_interrupted_failed_close_clears_the_failure() {
   assert_grep 'Handoff failed: the API refused the token' "$home/data/backlog.md" \
     "the interrupted close did not write the failure before the close"
   assert_grep '- [ ] cut-item - ' "$home/data/backlog.md" "the interrupted close closed the row"
+  [ -e "$home/state/inbox/.handed-off/cut-item" ] || fail "an interrupted close stopped the watch"
 
-  printf 'done [key=merged-cut-item] [at=1794600400]: merged cut-item https://github.com/o/r/pull/13\n' \
-    >> "$home/state/design.status"
-  out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed on the merge: $out"
-  grep -Eq '^- \[x\] cut-item - Handed off to secondmate design: try the fix .*https://github\.com/o/r/pull/13.* \(merged [0-9-]+\)$' \
-    "$home/data/backlog.md" \
-    || fail "the merge did not close the row merged with its PR: $(grep -F cut-item "$home/data/backlog.md")"
+  out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "the next poll did not finish the close: $out"
+  grep -Eq '^- \[x\] cut-item - Failed at secondmate design: try the fix .*\(done [0-9-]+\)$' "$home/data/backlog.md" \
+    || fail "the next poll did not close the row as failed once: $(grep -F cut-item "$home/data/backlog.md")"
   show=$(tasks-axi show cut-item --full --file "$home/data/backlog.md" --backend markdown)
-  assert_not_contains "$show" 'Handoff failed:' "a merged row still reads as failed"
-  assert_contains "$show" 'held: no' "the merged row kept its hold"
-  [ ! -e "$home/state/inbox/.handed-off/cut-item" ] || fail "a merged forwarding row kept its handed-off record"
-  pass "a merge after an interrupted failed close leaves the row merged and clears the failure"
+  assert_contains "$show" 'held: no' "the closed row kept its hold"
+  [ ! -e "$home/state/inbox/.handed-off/cut-item" ] || fail "a closed forwarding row kept its handed-off record"
+  pass "an interrupted failed close finishes on the next poll"
 }
 
-# A row closed as failed before the failure line existed carries only its
-# `Failed at secondmate` title; it stays watched, and a later merge still
-# lands its PR and restores the handoff title.
-test_merge_after_a_title_only_failed_row_still_lands() {
-  local home="$TMP_ROOT/fwd-fail-old-main" sub="$TMP_ROOT/fwd-fail-old-sub" out
-  setup_homes "$home" "$sub"
-  fm_test_tasks_toml "$home/.tasks.toml"
-  printf '## In flight\n\n## Queued\n- [ ] old-item - try the old fix (repo: alpha) (kind: ship)\n\n## Done\n' \
-    > "$home/data/backlog.md"
-  FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design old-item >/dev/null 2>&1 || fail "handoff failed"
-  printf 'failed [key=old-item] [at=1794600200]: the API refused the token\n' >> "$home/state/design.status"
-  out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed: $out"
-  # The row as an older close left it: the failed title and no failure line.
-  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
-    "$ROOT/bin/fm-tasks-axi.sh" handoff-failed old-item - >/dev/null || fail "could not clear the failure line"
-  assert_grep '- [x] old-item - Failed at secondmate design: ' "$home/data/backlog.md" "the row lost its failed title"
-  run_home_inbox "$home" close-handed-off >/dev/null 2>&1 || fail "a re-read of a title-only failed row failed"
-  [ -e "$home/state/inbox/.handed-off/old-item" ] || fail "a title-only failed row stopped being watched"
-  printf 'done [key=merged-old-item] [at=1794600400]: merged old-item https://github.com/o/r/pull/14\n' \
-    >> "$home/state/design.status"
-  out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed on the merge: $out"
-  grep -Eq '^- \[x\] old-item - Handed off to secondmate design: try the old fix .*https://github\.com/o/r/pull/14.* \(merged [0-9-]+\)$' \
-    "$home/data/backlog.md" \
-    || fail "a merge after a title-only failed row did not land: $(grep -F old-item "$home/data/backlog.md")"
-  [ ! -e "$home/state/inbox/.handed-off/old-item" ] || fail "a merged forwarding row kept its handed-off record"
-  pass "a merge after a title-only failed row still lands its PR"
-}
-
-# A GitLab merge request is a URL tasks-axi will not link, so the merged line
-# still closes the forwarding row, with the URL on its note.
+# A GitLab merge request is a URL tasks-axi will not link, so the mate's close
+# report still closes the forwarding row, with the URL on its note.
 test_forwarding_row_closes_with_a_gitlab_merge_request() {
   local home="$TMP_ROOT/fwd-gitlab-main" sub="$TMP_ROOT/fwd-gitlab-sub" out
   setup_homes "$home" "$sub"
@@ -590,7 +499,7 @@ test_forwarding_row_closes_with_a_gitlab_merge_request() {
   printf '## In flight\n\n## Queued\n- [ ] lab-item - ship on GitLab (repo: alpha)\n\n## Done\n' \
     > "$home/data/backlog.md"
   FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design lab-item >/dev/null 2>&1 || fail "handoff failed"
-  printf 'done [key=merged-lab-item] [at=1794600200]: merged lab-item https://gitlab.com/o/r/-/merge_requests/3\n' \
+  printf 'done [key=lab-item] [at=1794600200]: handoff lab-item done pr=https://gitlab.com/o/r/-/merge_requests/3\n' \
     >> "$home/state/design.status"
   out=$(run_home_inbox "$home" close-handed-off 2>&1) || fail "close-handed-off failed: $out"
   grep -Eq '^- \[x\] lab-item - .*\(done [0-9-]+\)$' "$home/data/backlog.md" \
@@ -644,9 +553,9 @@ EOF
   [ ! -f "$other/data/backlog.md" ] \
     || assert_no_grep 'again-item' "$other/data/backlog.md" "a refused handoff reached the other secondmate"
 
-  printf 'done [key=again-item] [at=1794600200]: answered\n' >> "$home/state/design.status"
+  printf 'done [key=again-item] [at=1794600200]: handoff again-item done: answered\n' >> "$home/state/design.status"
   run_home_inbox "$home" close-handed-off >/dev/null 2>&1 || fail "close-handed-off failed"
-  grep -Eq '^- \[x\] again-item - ' "$home/data/backlog.md" || fail "the done line did not close the forwarding row"
+  grep -Eq '^- \[x\] again-item - ' "$home/data/backlog.md" || fail "the close report did not close the forwarding row"
   before=$(cat "$home/data/backlog.md")
   out=$(FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" design again-item 2>&1) \
     || fail "a repeat handoff of a closed forwarding row failed: $out"
@@ -1945,13 +1854,12 @@ EOF
 
 test_handoff_wakes_live_local_receiver
 test_forwarding_row_closes_by_every_route_the_mate_closes_its_copy
-test_forwarding_row_closes_with_the_mates_merged_pr
-test_forwarding_row_closes_with_a_covering_ships_merge
-test_forwarding_row_closes_with_a_merge_its_teardown_published
+test_a_report_the_close_could_not_write_is_retried_by_the_poll
+test_resume_pending_adopts_a_row_handed_off_before_the_record
+test_forwarding_row_closes_with_the_mates_pr
 test_forwarding_row_closes_as_failed
-test_failed_forwarding_row_carries_the_failure_until_a_merge
-test_merge_after_an_interrupted_failed_close_clears_the_failure
-test_merge_after_a_title_only_failed_row_still_lands
+test_failed_forwarding_row_carries_the_failure
+test_interrupted_failed_close_finishes_on_the_next_poll
 test_forwarding_row_closes_with_a_gitlab_merge_request
 test_rehandoff_of_a_forwarded_row_is_idempotent
 test_cwd_tasks_toml_does_not_redirect_handoff

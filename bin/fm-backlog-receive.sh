@@ -9,6 +9,8 @@
 # data/backlog.md are skipped; every remaining key moves in one dependency-closed
 # `tasks-axi mv` transaction under tasks-axi's own locks. On an ambiguous caller
 # retry, destination-present classification makes this operation idempotent.
+# Every received key is recorded as handed in (bin/fm-inbox.sh handed-in), so
+# this home's close of it reports the outcome to the parent.
 #
 # If tasks-axi reports a lock failure, this host may remove and retry once only
 # for its own backlog or delivered lock whose pid is dead and whose mtime is at
@@ -16,7 +18,7 @@
 # receipt the delivered scratch file is removed; no other path is deletable.
 set -eu
 
-usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+usage() { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
 
 case "${1:-}" in
   -h|--help) usage 0 ;;
@@ -186,6 +188,12 @@ fi
 for key in "${KEYS[@]}"; do
   backlog_key_section "$DEST" "$key" >/dev/null 2>&1 \
     || die "receipt verification failed for $key; delivered outbox is preserved"
+done
+# Each received row came from the parent home, so its close here reports back
+# (bin/fm-inbox.sh handed-in); a retry records it again, idempotently.
+for key in "${KEYS[@]}"; do
+  FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-inbox.sh" handed-in "$key" >/dev/null 2>&1 \
+    || die "could not record $key as handed in; delivered outbox is preserved for retry"
 done
 rm -f -- "$DELIVERED" || die "receipt succeeded but delivered scratch cleanup failed"
 fm_lock_release "$TRANSFER_LOCK" || die "receipt succeeded but transfer lock cleanup failed"

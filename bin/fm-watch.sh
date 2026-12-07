@@ -4337,13 +4337,15 @@ inbox_rewake_tick() {
   wake "check: captain inbox: $count note(s) still unacknowledged (bin/fm-inbox.sh unread)"
 }
 
-# A row moved to a secondmate closes in that home, so the mate's terminal line
-# on its parent channel closes the row's forwarding row and answers its handoff
-# note here (fm-inbox.sh close-handed-off). Both belong to the handoff's sender,
-# so this wakes nobody; it costs one directory read while nothing is handed off.
+# A row moved to a secondmate closes in that home, so the report the mate's
+# close of it puts on its parent channel closes the row's forwarding row and
+# answers its handoff note here; in the mate home the same command reports a
+# handed-in row closed by a path that ran no close step (fm-inbox.sh
+# close-handed-off). Both belong to the handoff's sender, so this wakes nobody;
+# it costs two directory reads while nothing is handed off or in.
 handed_off_reply_tick() {
   local marker
-  for marker in "$STATE/inbox/.handed-off"/*; do
+  for marker in "$STATE/inbox/.handed-off"/* "$STATE/inbox/.handed-in"/*; do
     [ -f "$marker" ] || continue
     FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-inbox.sh" close-handed-off >/dev/null 2>&1 \
       || triage_log "handed-off reply scan failed; the next poll retries"
