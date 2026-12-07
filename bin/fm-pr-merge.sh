@@ -1995,7 +1995,7 @@ github_update_branch_from_base() {
 }
 
 github_update_behind_branch() {
-  local old_head=$FM_PR_MERGE_HEAD new_head='' attempt_error status
+  local old_head=$FM_PR_MERGE_HEAD new_head='' attempt_error status refusal
   local poll=${mergeable_retry_delay:-3} deadline
   deadline=$((SECONDS + poll * 5))
   attempt_error=$(mktemp "${TMPDIR:-/tmp}/fm-pr-merge-update.XXXXXX") || return 1
@@ -2014,13 +2014,17 @@ github_update_behind_branch() {
     fi
     if [ -z "$new_head" ] && [ "$FM_PR_GITHUB_LIVE_HEAD" != "$old_head" ]; then
       new_head=$FM_PR_GITHUB_LIVE_HEAD
-      github_publish_review_status
-      if review_update_needs_review; then
+      if [ "$DIRECT" = false ] && { ! record_pr_metadata || ! grep -qxF "pr_head=$new_head" "$META"; }; then
+        echo "error: could not record the updated GitHub head $new_head" >&2
         rm -f "$attempt_error"
         return 1
       fi
-      if [ "$DIRECT" = false ] && { ! record_pr_metadata || ! grep -qxF "pr_head=$new_head" "$META"; }; then
-        echo "error: could not record the updated GitHub head $new_head" >&2
+      github_publish_review_status
+      # The verify's own refusals, such as a pinned head that no longer
+      # matches, come first, then the review this new head needs.
+      if refusal=$(review_update_needs_review 2>&1); then
+        cat "$attempt_error" >&2
+        printf '%s\n' "$refusal" >&2
         rm -f "$attempt_error"
         return 1
       fi
@@ -2874,24 +2878,27 @@ require_code_review() {
       echo "error: the pull request edits the gate that judges it, so its worker states what that change loosens or tightens against the base branch's gate, or nothing loosened, with $SCRIPT_DIR/fm-code-review.sh record $URL --gate '<statement>'; only an explicit captain instruction may pass --waive-review <reason>" >&2
       return 1
       ;;
-    *" edits its own gate files "*" the record needs --gate "*)
-      print_code_review_commands gate
-      echo "error: only an explicit captain instruction may pass --waive-review <reason>" >&2
-      return 1
-      ;;
   esac
-  print_code_review_commands
+  print_code_review_commands "$line"
   echo "error: only an explicit captain instruction may pass --waive-review <reason>" >&2
   return 1
 }
 
 # The exact commands that give this pull request its code review, with this
 # home's script path and pinned model resolved, so any session can run them
-# (docs/task-lifecycle.md owns the review step). With `gate`, the record also
-# states the gate change, which enforce mode requires of a gate edit.
-print_code_review_commands() {
+# (docs/task-lifecycle.md owns the review step). Given the status line, the
+# record of a gate edit also states its gate change, which enforce mode
+# requires, and a reviewed gate edit needs only that statement.
+print_code_review_commands() {  # [<fm-code-review status line>]
   local model gate=
-  [ "${1:-}" != gate ] || gate=" --gate '<what the gate change loosens or tightens, or nothing loosened>'"
+  case ${1:-} in
+    *" edits its own gate files "*" stating what the gate change "*)
+      printf "error: state its gate change: run %s record %s --gate '<what the gate change loosens or tightens, or nothing loosened>'; then merge again\n" \
+        "$SCRIPT_DIR/fm-code-review.sh" "$URL" >&2
+      return 0
+      ;;
+    *" the record needs --gate "*) gate=" --gate '<what the gate change loosens or tightens, or nothing loosened>'" ;;
+  esac
   model=$(FM_CONFIG_OVERRIDE="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
     bash -c '. "$1/fm-dod-lib.sh" && fm_dod_code_review_model' _ "$SCRIPT_DIR" 2>/dev/null) \
     || model=claude-opus-5-5
@@ -2929,7 +2936,7 @@ review_update_needs_review() {
     '[.[].context] - [$waived] | index("review") != null' >/dev/null 2>&1 || return 1
   printf 'error: not merged: %s was updated from %s, and its required review status cannot pass at the new head without a fresh review: %s\n' \
     "$URL" "$FM_PR_GITHUB_BASE" "$REVIEW_PUBLISH_LINE" >&2
-  print_code_review_commands
+  print_code_review_commands "$REVIEW_PUBLISH_LINE"
 }
 
 # The pre-merge landed-work check (see the header) at the verified head.
@@ -3452,7 +3459,7 @@ case "$PROVIDER" in
         fi
         if [ "$REVIEW_PUBLISH_STATUS" = 1 ] && [ -z "$WAIVE_REVIEW" ]; then
           printf 'error: it has no code review record for its diff: %s\n' "$REVIEW_PUBLISH_LINE" >&2
-          print_code_review_commands
+          print_code_review_commands "$REVIEW_PUBLISH_LINE"
         fi
         exit 1
       fi

@@ -539,6 +539,8 @@ case "${1:-} ${2:-}" in
         fi
         cp "$FM_TEST_GH_UPDATE_HEAD" "$FM_TEST_GH_HEAD"
         cp "$FM_TEST_GH_UPDATE_HEAD" "$server_head"
+        [ ! -f "$fixtures/github-pr-diff-after-update" ] \
+          || cp "$fixtures/github-pr-diff-after-update" "$fixtures/github-pr-diff"
         : > "$FM_TEST_GH_UPDATE_DONE"
         printf '{"message":"Updating pull request branch."}\n'
         exit 0

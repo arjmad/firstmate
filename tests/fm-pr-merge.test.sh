@@ -173,6 +173,25 @@ test_direct_session_keeps_the_head_check_and_review_guards() {
     "$case_dir/stderr" "direct-unreviewed: the record command was not named"
   assert_no_grep 'pr merge' "$case_dir/gh.log" "direct-unreviewed: gh pr merge ran"
 
+  # A gate edit under enforce mode: unreviewed, the named record carries
+  # --gate; reviewed without the statement, only the statement is asked for.
+  case_dir=$(make_direct_case direct-gate "$head")
+  mkdir -p "$case_dir/home/config"
+  printf 'enforce\n' > "$case_dir/home/config/gate-self-edit"
+  write_github_pr_files "$case_dir" .github/workflows/ci.yml
+  run_direct_merge "$case_dir" https://github.com/example/repo/pull/52
+  expect_code 1 "$RC" "direct-gate-unreviewed: an unreviewed gate edit must be refused"
+  assert_grep "then run $ROOT/bin/fm-code-review.sh record https://github.com/example/repo/pull/52 --gate '<what the gate change loosens or tightens, or nothing loosened>'," \
+    "$case_dir/stderr" "direct-gate-unreviewed: the record command lacked --gate"
+  record_direct_review "$case_dir" "$head"
+  run_direct_merge "$case_dir" https://github.com/example/repo/pull/52
+  expect_code 1 "$RC" "direct-gate-unstated: a gate edit without its statement must be refused"
+  assert_grep "state its gate change: run $ROOT/bin/fm-code-review.sh record https://github.com/example/repo/pull/52 --gate '" \
+    "$case_dir/stderr" "direct-gate-unstated: the refusal did not ask for only the statement"
+  assert_no_grep 'review https://github.com/example/repo/pull/52 --model' "$case_dir/stderr" \
+    "direct-gate-unstated: a reviewed PR was sent to a fresh review"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "direct-gate: gh pr merge ran"
+
   # An attended override still needs the captain's word in its own flag.
   case_dir=$(make_direct_case direct-admin "$head")
   record_direct_review "$case_dir" "$head"
