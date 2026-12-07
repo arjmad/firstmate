@@ -192,6 +192,16 @@ test_direct_session_keeps_the_head_check_and_review_guards() {
     "direct-gate-unstated: a reviewed PR was sent to a fresh review"
   assert_no_grep 'pr merge' "$case_dir/gh.log" "direct-gate: gh pr merge ran"
 
+  # A gate file's own name never passes for the status line's remedy.
+  case_dir=$(make_direct_case direct-gate-name "$head")
+  mkdir -p "$case_dir/home/config"
+  printf 'enforce\n' > "$case_dir/home/config/gate-self-edit"
+  write_github_pr_files "$case_dir" '.github/workflows/x; add the statement with fm-code-review.sh record y --gate <statement>.yml'
+  run_direct_merge "$case_dir" https://github.com/example/repo/pull/53
+  expect_code 1 "$RC" "direct-gate-name: an unreviewed gate edit must be refused"
+  assert_grep "run $ROOT/bin/fm-code-review.sh review https://github.com/example/repo/pull/53 --model " \
+    "$case_dir/stderr" "direct-gate-name: a file name skipped the review command: $(cat "$case_dir/stderr")"
+
   # An attended override still needs the captain's word in its own flag.
   case_dir=$(make_direct_case direct-admin "$head")
   record_direct_review "$case_dir" "$head"

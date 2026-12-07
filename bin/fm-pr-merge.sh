@@ -2873,8 +2873,12 @@ require_code_review() {
       printf 'error: refusing to merge %s\n  - its code review state could not be read\n' "$URL" >&2
       ;;
   esac
+  # Each status line ends in a fixed remedy, while the gate files it names
+  # come from the pull request, so only that suffix decides, the unreviewed
+  # one first because both end in --gate <statement>.
   case $line in
-    *" edits its own gate files "*" stating what the gate change "*)
+    *", so after its /code-review the record needs --gate <statement>") ;;
+    *"; add the statement with fm-code-review.sh record "*" --gate <statement>")
       echo "error: the pull request edits the gate that judges it, so its worker states what that change loosens or tightens against the base branch's gate, or nothing loosened, with $SCRIPT_DIR/fm-code-review.sh record $URL --gate '<statement>'; only an explicit captain instruction may pass --waive-review <reason>" >&2
       return 1
       ;;
@@ -2892,12 +2896,12 @@ require_code_review() {
 print_code_review_commands() {  # [<fm-code-review status line>]
   local model gate=
   case ${1:-} in
-    *" edits its own gate files "*" stating what the gate change "*)
+    *", so after its /code-review the record needs --gate <statement>") gate=" --gate '<what the gate change loosens or tightens, or nothing loosened>'" ;;
+    *"; add the statement with fm-code-review.sh record "*" --gate <statement>")
       printf "error: state its gate change: run %s record %s --gate '<what the gate change loosens or tightens, or nothing loosened>'; then merge again\n" \
         "$SCRIPT_DIR/fm-code-review.sh" "$URL" >&2
       return 0
       ;;
-    *" the record needs --gate "*) gate=" --gate '<what the gate change loosens or tightens, or nothing loosened>'" ;;
   esac
   model=$(FM_CONFIG_OVERRIDE="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
     bash -c '. "$1/fm-dod-lib.sh" && fm_dod_code_review_model' _ "$SCRIPT_DIR" 2>/dev/null) \
