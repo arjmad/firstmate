@@ -2578,22 +2578,33 @@ finished_parked_refusal_logged() {  # <case-state> <reason>
     || fail "a refused exemption did not log '$2': $(cat "$1/.watch-triage.log" 2>/dev/null)"
 }
 
+# The fork's open-decision bound absorbed the redraw before the
+# finished-and-parked bound ran, so that bound logged no refusal.
+finished_parked_open_decision_absorbed() {  # <case-state>
+  grep -F "absorbed stale (open decision already surfaced for this status)" "$1/.watch-triage.log" >/dev/null \
+    || fail "the open-decision bound did not absorb the redraw: $(cat "$1/.watch-triage.log" 2>/dev/null)"
+  ! grep -F "finished-and-parked exemption refused" "$1/.watch-triage.log" >/dev/null \
+    || fail "the finished-and-parked bound ran after the open-decision bound absorbed the redraw"
+}
+
 test_finished_parked_refusals_name_their_signal() {
   local redraw picker
   redraw="$TMP_ROOT/finished-parked-refusal-redraw.txt"
   printf 'finished, sitting at the prompt (redrawn)' > "$redraw"
-  # A decision the worker is waiting on is not a terminal verdict.
-  finished_parked_redraw_alarms refuse-needs-decision 'needs-decision: pick option A or B' \
+  # A decision the worker is waiting on is not a terminal verdict. In the fork
+  # the open-decision bound (open_decision_stale_bound) runs first and absorbs
+  # the redraw inside its window, so the finished-and-parked bound is never asked.
+  ! finished_parked_redraw_alarms refuse-needs-decision 'needs-decision: pick option A or B' \
     'state: done · source: run-step · checks green: PR ready for review' "$redraw" claude \
-    || fail "a lane whose last record is an open decision stopped alarming on a redraw"
-  finished_parked_refusal_logged "$FINISHED_PARKED_CASE_STATE" 'terminal record: last record is needs-decision'
+    || fail "a lane whose last record is an open decision alarmed again inside the open-decision window"
+  finished_parked_open_decision_absorbed "$FINISHED_PARKED_CASE_STATE"
   # A lane kind whose done line does not close its decisions still holds the
-  # blocker it reported before that line.
-  FINISHED_PARKED_KIND=custom finished_parked_redraw_alarms refuse-open-blocker \
+  # blocker it reported before that line, which the same bound absorbs.
+  ! FINISHED_PARKED_KIND=custom finished_parked_redraw_alarms refuse-open-blocker \
     "$(printf 'blocked: waiting on credentials\ndone: ready in branch fm/parked')" \
     'state: done · source: status-log · ready in branch fm/parked' "$redraw" claude \
-    || fail "a done lane with a blocker still open stopped alarming on a redraw"
-  finished_parked_refusal_logged "$FINISHED_PARKED_CASE_STATE" 'no open decision or blocker: the status log still holds one open'
+    || fail "a done lane with a blocker still open alarmed again inside the open-decision window"
+  finished_parked_open_decision_absorbed "$FINISHED_PARKED_CASE_STATE"
   # Claude's Stop hook settles the turn while a background shell keeps
   # running; the pane's background-work dialog is what says so.
   picker="$TMP_ROOT/finished-parked-picker.txt"
@@ -2615,7 +2626,7 @@ test_finished_parked_refusals_name_their_signal() {
     'state: done · source: status-log · ready in branch fm/parked' "$redraw" '' \
     || fail "a done lane with no recognised idle verdict stopped alarming on a redraw"
   finished_parked_refusal_logged "$FINISHED_PARKED_CASE_STATE" 'idle pane: busy-state verdict is unknown missing'
-  pass "finished-and-parked exemption is refused, with the refusing signal logged, for open decisions, blockers, background work, and unrecognised verdicts"
+  pass "finished-and-parked exemption is refused, with the refusing signal logged, for background work and unrecognised verdicts; the fork's open-decision bound takes open decisions and blockers first"
 }
 
 # --- stale pane, STALE terminal status overridden by an active run: absorbed ---
