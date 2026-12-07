@@ -230,7 +230,9 @@ test_forwarding_row_closes_by_every_route_the_mate_closes_its_copy() {
   run_home_tasks "$sub" rm r-refile --superseded-by ship-refile >/dev/null 2>&1 || true
   run_home_close_transition "$sub" ship-refile --pr https://github.com/o/alpha/pull/104 >/dev/null 2>&1 || true
   # remove: the mate took the row off its backlog without doing it.
-  run_home_tasks "$sub" rm r-remove --reason 'the API it needs is gone' >/dev/null 2>&1 || true
+  run_home_tasks "$sub" rm r-remove --reason 'the API it needs is gone' >/dev/null 2>"$TMP_ROOT/routes-remove.err" || true
+  grep -qF -- 'remove it with --superseded-by <new-id> instead' "$TMP_ROOT/routes-remove.err" \
+    || fail "a plain removal of a handed-in row did not name the refile form: $(cat "$TMP_ROOT/routes-remove.err")"
   # raw: a close that runs neither hook (bare tasks-axi), reported by the
   # mate's own watcher poll on the second poll that finds it closed.
   tasks-axi "done" r-raw --pr https://github.com/o/alpha/pull/105 --file "$sub/data/backlog.md" --backend markdown >/dev/null 2>&1 || true
