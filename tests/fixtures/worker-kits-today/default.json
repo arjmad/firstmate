@@ -1,0 +1,44 @@
+{
+  "allowedMcpServers": [
+    {
+      "serverName": "exa"
+    },
+    {
+      "serverName": "firecrawl"
+    },
+    {
+      "serverName": "gbrain"
+    }
+  ],
+  "skillOverrides": {
+    "ads-management": "off",
+    "atlas": "off",
+    "fafnirshot": "off",
+    "fba-shipment": "off",
+    "fenrirshot": "off",
+    "fps-log": "off",
+    "fulfillment-packet": "off",
+    "hyperframes": "off",
+    "hyperframes-cli": "off",
+    "hyperframes-registry": "off",
+    "inventory": "off",
+    "listing-management": "off",
+    "mail-triage": "off",
+    "media-generation": "off",
+    "media-use": "off",
+    "office-print": "off",
+    "omarchy-contribute": "off",
+    "omarchy-diagnose-crash": "off",
+    "omarchy-make-app": "off",
+    "omarchy-make-game": "off",
+    "omarchy-make-plugin": "off",
+    "omarchy-make-theme": "off",
+    "order-issue": "off",
+    "out-of-stock": "off",
+    "product-management": "off",
+    "product-verification": "off",
+    "sales-reporting": "off",
+    "shipping-labels": "off",
+    "thorshot": "off"
+  }
+}

@@ -2,9 +2,9 @@
 # fm-exclude-tools-lib.sh - shared parsing and runtime-support checks for the
 # worker launch inputs of this home's ship and scout workers: the lists that
 # keep tools out of them, config/crew-exclude-tools and the fleet-rendered
-# worker-denied MCP server and MCP tool lists, the fleet-rendered worker kit
-# that narrows a Claude worker's MCP servers and skills, and the content MCP
-# config a --content worker loads. Sourced by bin/fm-spawn.sh and
+# worker-denied MCP server and MCP tool lists, the worker kit from the fleet
+# manifest that narrows a Claude worker's MCP servers and skills, and the
+# content MCP config a --content worker loads. Sourced by bin/fm-spawn.sh and
 # bin/fm-control.sh.
 #
 # docs/configuration.md "Worker tool exclusions", "Worker-denied MCP
@@ -228,23 +228,112 @@ fm_worker_kit_file() {
   fi
 }
 
-# fm_worker_kit_check <harness> <raw-launch 0|1> <backend> <project> [<domain>]: for a
-# Claude ship or scout launch (the fm_worker_denied_mcp_servers_check gate),
-# print the worker kit fm_worker_kit_file names as compact JSON holding only
-# its allowedMcpServers and skillOverrides keys, the two keys the launch adds
-# to its inline --settings. Prints nothing when no kit applies. A kit must be
-# one JSON object whose keys are only allowedMcpServers (required: a list of
-# {"serverName": <letters, digits, _ and ->}) and skillOverrides (optional:
-# a skill name of those characters, : and . to "off", "user-invocable-only"
-# or "name-only"); one that is missing, unreadable, or of any other shape prints
-# {"allowedMcpServers":[]} with a warning naming the file, so the worker is
-# denied every MCP server. Refuses any raw command and backend=t3code when a
-# kit applies, as the deny list does, since neither can carry it. The caller
-# skips this for --content and --full-kit launches.
+# fm_worker_kit_farm_tags <farm>: print, as one compact JSON object, the kit
+# each skill in the skills farm <farm> names in its SKILL.md frontmatter as
+# metadata.fleet-kit, or null for a skill that names none, as the fleet's
+# bin/fleet-manifest worker-kits reads them: a skill is an entry holding a
+# SKILL.md file whose name uses only letters, digits, _ and -, and only an
+# indented fleet-kit line under a top-level metadata: line counts. Prints {}
+# for a missing or empty farm; non-zero when a SKILL.md cannot be read.
+fm_worker_kit_farm_tags() {
+  local farm=$1 entry name names=''
+  local -a files=()
+  for entry in "$farm"/*; do
+    name=${entry##*/}
+    [[ "$name" =~ ^[A-Za-z0-9_-]+$ ]] && [ -f "$entry/SKILL.md" ] || continue
+    names="$names$name"$'\n'
+    files+=("$entry/SKILL.md")
+  done
+  [ "${#files[@]}" -gt 0 ] || { printf '{}'; return 0; }
+  jq -cnR --arg names "$names" '
+    def strip: sub("\\A\\s+"; "") | sub("\\s+\\z"; "");
+    def kitline: "\\A[ \\t]+fleet-kit:[ \\t]*[\"'"'"']?(?<k>[^\"'"'"'\\s#]*)[\"'"'"']?[ \\t]*(?:#.*)?\\z";
+    (reduce inputs as $raw ({};
+      (input_filename | split("/") | .[-2]) as $n
+      | ($raw | rtrimstr("\r")) as $l
+      | if .[$n].done then . else
+          .[$n] |= ((. // {first: true, meta: false}) as $s
+            | if $s.first then
+                if ($l | strip) == "---" then $s + {first: false} else $s + {done: true} end
+              elif ($l | strip) == "---" then $s + {done: true}
+              elif $l != "" and ($l | test("\\A\\s") | not) then $s + {meta: (($l | sub("\\s+\\z"; "")) == "metadata:")}
+              elif $s.meta and ($l | test(kitline)) then
+                $s + {done: true, tag: ($l | capture(kitline).k | if . == "" then null else . end)}
+              else $s end)
+        end)) as $read
+    | reduce ($names | split("\n")[] | select(. != "")) as $n ({}; .[$n] = $read[$n].tag)' "${files[@]}"
+}
+
+# fm_worker_kit_from_manifest <manifest> <project> <tags> [<domain>]: print the
+# worker kit for <project> from the fleet manifest's published JSON <manifest>
+# and the farm tags <tags> (fm_worker_kit_farm_tags), in fm_worker_kit_check's
+# compact form and the order bin/fleet-manifest worker-kits renders: the kit
+# whose project is <domain>, else <project> (each a name of letters, digits, _
+# and -), else the one whose project is "default", as fm_worker_kit_file picks a
+# rendered file; its servers, in manifest order, as allowedMcpServers; and each farm
+# skill whose tag is not in its skills, an untagged one included, as "off" in
+# skillOverrides sorted by name, the key left out when none is. Non-zero when the
+# manifest is not version 1 with a kits object whose kits with a project each
+# have a distinct project name and lists of server and skill names, or when no
+# kit matches and none is "default".
+fm_worker_kit_from_manifest() {
+  local manifest=$1 project=$2 tags=$3 domain=${4:-}
+  [[ "$project" =~ ^[A-Za-z0-9_-]+$ ]] || project=default
+  [[ "$domain" =~ ^[A-Za-z0-9_-]+$ ]] || domain=default
+  jq -ce --arg project "$project" --arg domain "$domain" --argjson tags "$tags" '
+    def name: type == "string" and test("\\A[A-Za-z0-9_-]+\\z");
+    if type == "object" and .version == 1 and (.kits | type == "object") then . else error("malformed") end
+    | [.kits[] | select(type == "object" and has("project"))] as $kits
+    | if all($kits[]; (.project | name)
+          and (.servers | type == "array" and all(.[]; name))
+          and (.skills | type == "array" and all(.[]; type == "string")))
+        and ($kits | map(.project) | length == (unique | length))
+      then . else error("malformed") end
+    | (first($kits[] | select(.project == $domain)) // first($kits[] | select(.project == $project))
+      // first($kits[] | select(.project == "default")) // error("no kit"))
+    | .skills as $carried
+    | ([$tags | to_entries[] | select(.value as $t | $carried | any(. == $t) | not) | {key, value: "off"}] | sort_by(.key)) as $off
+    | {allowedMcpServers: [.servers[] | {serverName: .}]}
+      + (if $off == [] then {} else {skillOverrides: ($off | from_entries)} end)' "$manifest" 2>/dev/null
+}
+
+# fm_worker_kit_check <harness> <raw-launch 0|1> <backend> <project> [<domain>]:
+# for a Claude ship or scout launch (the fm_worker_denied_mcp_servers_check gate),
+# print the worker kit as compact JSON holding only its allowedMcpServers and
+# skillOverrides keys, the two keys the launch adds to its inline --settings.
+# Prints nothing when no kit applies. The kit comes from the fleet manifest's
+# published JSON, ~/.config/fleet/manifest.json that FLEET_MANIFEST overrides,
+# and the skills farm ~/.claude/skills that FM_WORKER_SKILLS_DIR overrides
+# (fm_worker_kit_from_manifest), when that manifest path exists and some farm
+# skill names a kit; a manifest that cannot be read or has no kit for
+# <domain>, <project>, or default prints {"allowedMcpServers":[]} with a warning naming it. Without
+# the manifest, or with a farm whose skills name no kit (with a warning when
+# the manifest exists), it comes from the rendered kit fm_worker_kit_file
+# names, which must be one JSON object whose keys are only allowedMcpServers
+# (required: a list of {"serverName": <letters, digits, _ and ->}) and
+# skillOverrides (optional: a skill name of those characters, : and . to
+# "off", "user-invocable-only" or "name-only"); one that is missing,
+# unreadable, or of any other shape prints {"allowedMcpServers":[]} with a
+# warning naming the file. Either fallback denies the worker every MCP server.
+# Refuses any raw command and backend=t3code when a kit applies, as the deny
+# list does, since neither can carry it. The caller skips this for --content
+# and --full-kit launches.
 fm_worker_kit_check() {
-  local harness=$1 raw=$2 backend=$3 project=$4 domain=${5:-} file kit
+  local harness=$1 raw=$2 backend=$3 project=$4 domain=${5:-} file='' kit tags
+  local manifest=${FLEET_MANIFEST:-$HOME/.config/fleet/manifest.json}
+  local farm=${FM_WORKER_SKILLS_DIR:-$HOME/.claude/skills}
   [ "$raw" = 1 ] || [ "$harness" = claude ] || return 0
-  file=$(fm_worker_kit_file "$project" "$domain")
+  if [ -e "$manifest" ] || [ -L "$manifest" ]; then
+    if ! tags=$(fm_worker_kit_farm_tags "$farm" 2>/dev/null); then
+      tags=
+      file=$manifest
+    elif printf '%s' "$tags" | jq -e 'any(.[]; . != null)' >/dev/null; then
+      file=$manifest
+    else
+      echo "warning: no skill in $farm names a kit (metadata.fleet-kit), so this Claude worker's kit comes from the rendered worker kits instead of $manifest; deploy the tagged skills store or set FM_WORKER_SKILLS_DIR" >&2
+    fi
+  fi
+  [ -n "$file" ] || file=$(fm_worker_kit_file "$project" "$domain")
   [ -n "$file" ] || return 0
   if [ "$raw" = 1 ]; then
     echo "error: the worker kit $file applies to this Claude worker, but a raw launch command cannot carry it; launch with a harness name instead" >&2
@@ -253,6 +342,16 @@ fm_worker_kit_check() {
   if [ "$backend" = t3code ]; then
     echo "error: the worker kit $file applies to this Claude worker, but backend=t3code builds its own claude command and cannot carry it; choose another backend" >&2
     return 1
+  fi
+  if [ "$file" = "$manifest" ]; then
+    if [ -n "$tags" ] && [ -f "$manifest" ] && [ -r "$manifest" ] \
+      && kit=$(fm_worker_kit_from_manifest "$manifest" "$project" "$tags" "$domain") && [ -n "$kit" ]; then
+      printf '%s' "$kit"
+      return 0
+    fi
+    echo "warning: the fleet manifest $manifest, or a SKILL.md in $farm, cannot be read, or the manifest has no worker kit for project '$project' and no default one, so this Claude worker is denied every MCP server; publish the fleet manifest or set FLEET_MANIFEST" >&2
+    printf '%s' '{"allowedMcpServers":[]}'
+    return 0
   fi
   if [ -f "$file" ] && [ -r "$file" ] && kit=$(jq -cs '
       def name($more): type == "string" and test("\\A[A-Za-z0-9_" + $more + "-]+\\z");

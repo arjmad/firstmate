@@ -1,0 +1,21 @@
+{
+  "allowedMcpServers": [
+    {
+      "serverName": "exa"
+    },
+    {
+      "serverName": "firecrawl"
+    },
+    {
+      "serverName": "gbrain"
+    }
+  ],
+  "skillOverrides": {
+    "omarchy-contribute": "off",
+    "omarchy-diagnose-crash": "off",
+    "omarchy-make-app": "off",
+    "omarchy-make-game": "off",
+    "omarchy-make-plugin": "off",
+    "omarchy-make-theme": "off"
+  }
+}
