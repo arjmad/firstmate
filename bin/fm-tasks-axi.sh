@@ -1472,15 +1472,12 @@ case "${1:-}" in
     fi
     read_close_asked
     handed_in=''
-    if [ -z "$SUPERSEDED_BY" ] && close_args && [ -n "$CLOSE_ID" ] && [ -f "$STATE/inbox/.handed-in/$CLOSE_ID" ]; then
-      handed_in=$CLOSE_ID
-    fi
+    [ -n "$SUPERSEDED_BY" ] || ! close_args || [ ! -f "$STATE/inbox/.handed-in/${CLOSE_ID:-.}" ] || handed_in=$CLOSE_ID
     status=0
     tasks-axi ${ARGS[@]+"${ARGS[@]}"} || status=$?
     [ "$status" -eq 0 ] && close_reply "$1" && settle_close_ask "$1"
     # A refile written as a plain removal reads as failed in the parent home.
-    [ "$status" -ne 0 ] || [ -z "$handed_in" ] \
-      || printf 'fm-tasks-axi: %s came from the parent home, which now shows it removed undone; when a row carries its work on, remove it with --superseded-by <new-id> instead\n' "$handed_in" >&2
+    [ "$status" -ne 0 ] || [ -z "$handed_in" ] || printf 'fm-tasks-axi: %s came from the parent home, which now shows it removed undone; when a row carries its work on, remove it with --superseded-by <new-id> instead\n' "$handed_in" >&2
     exit "$status"
     ;;
 esac
