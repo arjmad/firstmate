@@ -496,17 +496,19 @@ test_behind_pr_is_updated_from_base_then_merged_at_the_new_head() {
   assert_logged_gh_merge "$case_dir" 95 example/repo --squash
 
   # The task's control lock is released for the wait, so the watcher and
-  # other task controls are not blocked behind it.
+  # other task controls are not blocked behind it. The wait really sleeps and
+  # its timeout leaves room for the first poll's review publish on a slow
+  # runner, so it always reaches a sleep before it times out.
   case_dir=$(make_case behind-lock-released)
   mkdir -p "$case_dir/wt"
   add_behind_case "$case_dir" "$head" "$updated" "$(check_run ci IN_PROGRESS -)"
   cat > "$case_dir/fakebin/sleep" <<SH
 #!/usr/bin/env bash
 { [ -e "$case_dir/state/.control-task-x1.lock" ] || [ -L "$case_dir/state/.control-task-x1.lock" ]; } && echo held >> "$case_dir/lock-at-wait" || echo free >> "$case_dir/lock-at-wait"
-exit 0
+exec $(type -P sleep) "\$@"
 SH
   chmod +x "$case_dir/fakebin/sleep"
-  FM_PR_GITHUB_UPDATE_TIMEOUT=1 run_behind_case "$case_dir"
+  FM_PR_GITHUB_UPDATE_TIMEOUT=5 run_behind_case "$case_dir"
   expect_code 1 "$RC" "behind-lock-released: a check still running must time out"
   assert_no_grep held "$case_dir/lock-at-wait" "behind-lock-released: the task's control lock was held through the wait"
   assert_grep free "$case_dir/lock-at-wait" "behind-lock-released: the wait did not run"
