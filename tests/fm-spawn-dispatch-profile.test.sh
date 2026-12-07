@@ -3464,7 +3464,7 @@ test_claude_worker_kit_from_fleet_manifest_matches_rendered_kits() {
   make_kit_farm "$farm" < "$ROOT/tests/fixtures/worker-kit-farm-tags"
   # firstmate:business is a business-domain row on firstmate, which takes the
   # business kit; firstmate:ecomills names a domain no kit carries.
-  for project in default business skills firstmate firstmate:business firstmate:ecomills; do
+  for project in default: business: skills: firstmate: firstmate:business firstmate:ecomills; do
     from_manifest=$(FLEET_MANIFEST="$manifest" FM_WORKER_SKILLS_DIR="$farm" FM_WORKER_KITS_DIR="$TMP_ROOT/absent" worker_kit_for "${project%%:*}" "${project#*:}")
     from_rendered=$(FM_WORKER_KITS_DIR="$today" worker_kit_for "${project%%:*}" "${project#*:}")
     printf '%s' "$from_rendered" | jq -e '.allowedMcpServers | length > 0' >/dev/null \

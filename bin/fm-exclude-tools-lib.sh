@@ -279,7 +279,7 @@ fm_worker_kit_farm_tags() {
 fm_worker_kit_from_manifest() {
   local manifest=$1 project=$2 tags=$3 domain=${4:-}
   [[ "$project" =~ ^[A-Za-z0-9_-]+$ ]] || project=default
-  [[ "$domain" =~ ^[A-Za-z0-9_-]+$ ]] || domain=default
+  [[ "$domain" =~ ^[A-Za-z0-9_-]+$ ]] || domain=''
   jq -ce --arg project "$project" --arg domain "$domain" --argjson tags "$tags" '
     def name: type == "string" and test("\\A[A-Za-z0-9_-]+\\z");
     if type == "object" and .version == 1 and (.kits | type == "object") then . else error("malformed") end
