@@ -125,9 +125,11 @@ seed_oct31() {  # <home>
 seed_quiet() {  # <home>
   add_inflight "$1" waiting %93 "paused [at=$OLD]: upstream CI queued for runners"
   add_inflight "$1" held %94 "needs-decision [at=$OLD]: which route"
-  axi "$1" hold held --kind captain --reason "route choice is the captain's"
+  # The fork's tasks-axi takes a hold only with its back-on date (a dateless
+  # captain call goes through fm-captain-hold.sh); the date keeps the kind.
+  axi "$1" hold held --kind captain --until 2099-01-01 --reason "route choice is the captain's"
   axi "$1" add gate "Gate the blocked row" --repo demo
-  axi "$1" hold gate --kind external --reason "upstream release"
+  axi "$1" hold gate --kind external --until 2099-01-01 --reason "upstream release"
   add_inflight "$1" blocked %95 "blocked [at=$OLD]: needs the gate first"
   axi "$1" block blocked --by gate
 }
@@ -298,7 +300,7 @@ test_sweep_queued_and_out_of_scope_rows() {
   home=$(make_home pred-queued)
   axi "$home" add next-unit "Next unit" --repo demo
   axi "$home" add later-unit "Later" --repo demo
-  axi "$home" hold later-unit --kind future --reason "after the release"
+  axi "$home" hold later-unit --kind future --until 2099-01-01 --reason "after the release"
   axi "$home" add mate-row "A secondmate" --kind secondmate --repo demo
   axi "$home" start mate-row
   axi "$home" add missing "No record" --kind ship --repo demo

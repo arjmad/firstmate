@@ -15,7 +15,8 @@ run_spawn() {
   local name=$1 flag=$2 case_dir home proj wt fakebin out
   case_dir="$TMP_ROOT/$name"
   home="$case_dir/home"
-  proj="$case_dir/project"
+  # The fork takes a worktree only from a registered clone under projects/.
+  proj="$home/projects/project"
   wt="$case_dir/wt"
   fakebin=$(fm_test_make_spawn_fakebin "$case_dir/fake")
   fm_test_spawn_home "$home" codex
