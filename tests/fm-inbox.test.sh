@@ -867,7 +867,7 @@ printf '%s\n' \
   >"$home/state/sm-1.status"
 assert_equals "" "$(run_inbox "$home" close-handed-off)" "a child, merged or hand-written line is not the row's close"
 assert_equals "0" "$(reply_count "$home")" "no reply is written before the mate closes its row"
-printf '%s\n' "done [key=hf-1] [at=1794600200]: handoff hf-1 done: shipped pr=https://github.com/o/r/pull/7" \
+printf '%s\n' "done [key=hf-1] [at=1794600200]: handoff hf-1 done pr=https://github.com/o/r/pull/7: shipped" \
   >>"$home/state/sm-1.status"
 assert_equals "replied $nid (handoff hf-1 done)" "$(run_inbox "$home" close-handed-off)" \
   "the mate's close report answers the handoff as done"
@@ -886,7 +886,7 @@ sid=$(hand_off "$home" hf-3)
 uid=$(hand_off "$home" hf-4)
 printf '%s\n' \
   "done [key=hf-2] [at=1794600100]: handoff hf-2 removed: the API refused the token" \
-  "done [key=hf-3] [at=1794600150]: handoff hf-3 done as ship-x: findings ready report=data/ship-x/report.md" \
+  "done [key=hf-3] [at=1794600150]: handoff hf-3 done as ship-x report=data/ship-x/report.md: findings ready" \
   "done [key=hf-4] [at=1794600160]: handoff hf-4 superseded by ship-y" \
   >"$home/state/sm-1.status"
 out=$(run_inbox "$home" close-handed-off)
@@ -961,16 +961,29 @@ pass "handed-in reports nothing from a main home and refuses a path"
 # leaves its handoff note to a person, as the forced close left it there.
 home=$(make_home handed-off-skip)
 kid=$(hand_off "$home" hf-11)
-printf '%s\n' "done [key=hf-11] [at=1794600200]: handoff hf-11 done: closed with no handoff reply, so its work may not have landed reply=skip" \
+printf '%s\n' "done [key=hf-11] [at=1794600200]: handoff hf-11 done reply=skip: closed with no handoff reply, so its work may not have landed" \
   >"$home/state/sm-1.status"
 assert_equals "" "$(run_inbox "$home" close-handed-off)" "a reply=skip report writes no reply"
 [ ! -e "$home/state/inbox/.replies/$kid" ] || fail "a reply=skip report answered the handoff note"
 [ ! -e "$home/state/inbox/.handed-off/hf-11" ] || fail "a reply=skip report left the row watched"
 pass "close-handed-off leaves a forced close's handoff note to a person"
 
-# In a mate home: --if-open records only a row still open in its backlog, and a
-# superseded row's ids move to the new row even when the report line cannot
-# be written, so the poll never reports the old row as removed.
+# Fields come only before the note, so a note that reads like one supplies none.
+home=$(make_home handed-off-note-fields)
+nid=$(hand_off "$home" hf-12)
+printf '%s\n' "done [key=hf-12] [at=1794600200]: handoff hf-12 done: kept pr=none and reply=skip in prose" \
+  >"$home/state/sm-1.status"
+assert_equals "replied $nid (handoff hf-12 done)" "$(run_inbox "$home" close-handed-off)" \
+  "a note's field-like words changed the outcome"
+body=$(run_inbox "$home" receipts --all-replies | json_get replies 0 body)
+assert_not_contains "$body" "PR: none" "a note's pr= word became the PR"
+assert_contains "$body" "kept pr=none and reply=skip in prose" "the note was not carried whole"
+pass "close-handed-off reads fields only before the note"
+
+# In a mate home: --if-open records only a row still open in its backlog, a
+# superseded row's ids move to the new row with nothing on the channel, even
+# when the channel cannot be written, and a failed report is retried by the
+# poll with the close's own outcome and reply mode.
 parent=$(make_home handed-in-parent)
 mate=$(make_home handed-in-mate)
 printf 'sm-1\n' >"$mate/.fm-secondmate-home"
@@ -985,12 +998,24 @@ assert_equals "not-open hi-gone" "$(run_inbox "$mate" handed-in --if-open hi-gon
 run_inbox "$mate" handed-in --if-open hi-open >/dev/null || fail "--if-open refused an open row"
 assert_equals "hi-open" "$(cat "$mate/state/inbox/.handed-in/hi-open")" "--if-open recorded an open row"
 mkdir -p "$parent/state/sm-1.status"
-if run_inbox "$mate" close-reply hi-open removed --superseded-by hi-new >/dev/null 2>&1; then
-  fail "close-reply reported success when its report line could not be written"
-fi
+run_inbox "$mate" close-reply hi-open removed --superseded-by hi-new >/dev/null 2>&1 \
+  || fail "a supersede failed on the channel it does not write"
 [ ! -e "$mate/state/inbox/.handed-in/hi-open" ] || fail "a superseded row kept its record after its ids moved"
 assert_equals "hi-open" "$(cat "$mate/state/inbox/.handed-in/hi-new")" "the superseding row did not take the ids"
-pass "handed-in --if-open records only open rows, and a supersede moves the ids before its report"
+printf '## In flight\n\n## Queued\n\n## Done\n- [x] hi-new - the row that carries it on (done 2026-12-07)\n' \
+  >"$mate/data/backlog.md"
+if FM_HANDOFF_CLOSE_REPLY=skip run_inbox "$mate" close-reply hi-new "done" --pr https://github.com/o/r/pull/3 >/dev/null 2>&1; then
+  fail "close-reply reported success when its report line could not be written"
+fi
+rmdir "$parent/state/sm-1.status"
+run_inbox "$mate" close-handed-off >/dev/null 2>&1 || fail "the mate's first poll failed"
+run_inbox "$mate" close-handed-off >/dev/null 2>&1 || fail "the mate's second poll failed"
+retried=$(cat "$parent/state/sm-1.status")
+assert_contains "$retried" "handoff hi-open done as hi-new pr=https://github.com/o/r/pull/3 reply=skip" \
+  "the poll's retry lost the close's PR or its reply mode"
+[ ! -e "$mate/state/inbox/.handed-in/hi-new" ] && [ ! -e "$mate/state/inbox/.handed-in/.close-hi-new" ] \
+  || fail "a retried report left its record behind"
+pass "handed-in --if-open records only open rows, a supersede moves the ids, and a failed report retries as closed"
 
 # --- no-action notes and repeat alerts ----------------------------------------
 # A fake harness (bash under the name "claude") holds each home's session lock,
