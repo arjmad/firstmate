@@ -613,7 +613,8 @@ load_decision() {  # <path>; sets DECISION_TEXT and DECISION_DIGEST
 # with a relocated data directory keeps one backlog. The explicit --file file
 # belongs to the markdown backend only; a non-markdown backend is addressed by
 # the root's own tasks-axi configuration, exactly like the transition library's
-# mutate path.
+# mutate path. A write that meets another writer's backlog lock is retried
+# (fm_tasks_axi_retry_locked), so a recorded answer is not lost to a busy lock.
 tasks_axi() {
   local data file root backend
   data=$(fm_backlog_data_absolute "$DATA") || fail "data directory cannot be resolved: $DATA"
@@ -621,9 +622,9 @@ tasks_axi() {
   backend=$(fm_tasks_axi_backend "$root") || return 2
   if [ "$backend" = markdown ]; then
     file=$(fm_backlog_file "$data") || fail "$FM_BACKLOG_TRANSITION_ERROR"
-    (cd "$root" && tasks-axi "$@" --file "$file")
+    (cd "$root" && fm_tasks_axi_retry_locked tasks-axi "$@" --file "$file")
   else
-    (cd "$root" && tasks-axi "$@")
+    (cd "$root" && fm_tasks_axi_retry_locked tasks-axi "$@")
   fi
 }
 

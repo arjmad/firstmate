@@ -29,6 +29,14 @@
 #     batch is the row's `Batch:` tag (bin/fm-backlog-row-lib.sh owns the line
 #     and its pattern), else null; bin/fm-bearings-snapshot.sh derives a captain
 #     call's group from it.
+#     claim is the operator that holds an open row through a live claim
+#     (bin/fm-backlog-row-lib.sh owns the record), as {by, at, generation,
+#     age_hours, stale}, else null; stale is true once the claim is
+#     FM_SNAPSHOT_CLAIM_STALE_HOURS old (default 24). claim_reconcile names an
+#     open row's claim to reconcile (its session, worktree, bound PR and
+#     pending merge), never one to hand out: "stale", "line-without-hold" (a
+#     Claimed-by line whose claim hold is gone), "hold-without-line" (a
+#     `claimed by` hold with no valid line), else null.
 #     Repeated blocker tokens remain ordered; a blocker resolves only when its
 #     structured record is Done, and missing ids stay open.
 #     There is no separate decision type: any captain-held task is the same
@@ -237,6 +245,13 @@ case "$FM_SNAPSHOT_UNDATED_HOLD_AGE_DAYS" in
     exit 2
     ;;
 esac
+FM_SNAPSHOT_CLAIM_STALE_HOURS=${FM_SNAPSHOT_CLAIM_STALE_HOURS:-24}
+case "$FM_SNAPSHOT_CLAIM_STALE_HOURS" in
+  ''|*[!0-9]*)
+    echo "fm-fleet-snapshot: FM_SNAPSHOT_CLAIM_STALE_HOURS must be a non-negative integer" >&2
+    exit 2
+    ;;
+esac
 
 # shellcheck source=bin/fm-backend.sh
 # shellcheck disable=SC1091
@@ -311,7 +326,8 @@ Every captain hold carries hold_bucket, decided only from structured fields and
 never from hold reason or body prose: "blocked", "dated", "aged", or "live".
 Every structured row and every summary queued row carries owned_by: "arjun",
 "fleet", or null when unrecorded; it never changes a captain hold's bucket.
-Each also carries batch, its `Batch:` tag or null.
+Each also carries batch, its `Batch:` tag or null, and claim and
+claim_reconcile (see the header's backlog section).
 An undated hold ages once its hold-set timestamp is at least
 FM_SNAPSHOT_UNDATED_HOLD_AGE_DAYS old (default 14; 0 ages every hold with a
 non-negative computed age); legacy holds without a stamp fall back to their
@@ -430,7 +446,8 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
   set -o pipefail
   # shellcheck disable=SC2094
   jq -Rn --arg path "$backlog" --arg today "$SNAPSHOT_TODAY" --arg now "$SNAPSHOT_NOW" \
-    --argjson age_days "$FM_SNAPSHOT_UNDATED_HOLD_AGE_DAYS" '
+    --argjson age_days "$FM_SNAPSHOT_UNDATED_HOLD_AGE_DAYS" \
+    --argjson claim_stale_hours "$FM_SNAPSHOT_CLAIM_STALE_HOURS" '
     def trim: gsub("^[[:space:]]+|[[:space:]]+$"; "");
     def timestamp_epoch($d):
       if ($d | type) != "string" then null
@@ -583,6 +600,9 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
                   end))
           | .owned_by = ([.body_lines[] | capture("^Owner:[[:space:]]*(?<v>arjun|fleet)[[:space:]]*$")? | .v] | last)
           | .batch = ([.body_lines[] | capture("^Batch:[[:space:]]*(?<v>(place:)?[a-z0-9][a-z0-9-]*|board:[a-z0-9][a-z0-9._-]*|-)[[:space:]]*$")? | .v] | last | if . == "-" then null else . end)
+          | .claim_line = ([.body_lines[] | capture("^Claimed-by:[[:space:]]*(?<v>.*[^[:space:]])[[:space:]]*$")? | .v] | last
+              | if . == null or . == "-" then null
+                else (capture("^(?<by>cade|t3:[A-Za-z0-9][A-Za-z0-9._-]*|claude:[A-Za-z0-9][A-Za-z0-9._-]*) (?<at>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) (?<generation>c[0-9]+[.][0-9a-f]+)$")? // null) end)
           | .body_excerpt = ((.body_lines
               | map(select(test("^Owner:[[:space:]]*(arjun|fleet)[[:space:]]*$") | not))
               | join(" "))[:240])
@@ -614,6 +634,21 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
                     and .hold_age_days >= $age_days then "aged"
                else "live" end)
           | .captain_actionable = (.hold_bucket == "live")
+          | .claim =
+              (if .claim_line != null and .state != "done" and .hold_kind == "external"
+                  and .hold_reason == ("claimed by " + .claim_line.by) then
+                 (timestamp_epoch(.claim_line.at)) as $at
+                 | (timestamp_epoch($now)) as $at_now
+                 | (if $at == null or $at_now == null then null else (($at_now - $at) / 3600 | floor) end) as $age
+                 | .claim_line + {age_hours:$age, stale:($age != null and $age >= $claim_stale_hours)}
+               else null end)
+          | .claim_reconcile =
+              (if .state == "done" then null
+               elif .claim != null then (if .claim.stale then "stale" else null end)
+               elif .claim_line != null then "line-without-hold"
+               elif .hold_kind == "external" and ((.hold_reason // "") | startswith("claimed by ")) then "hold-without-line"
+               else null end)
+          | del(.claim_line)
         else . end)
     | del(.section,.order)
   ' < "$backlog" | fm_hold_reason_decode_stream json
@@ -1211,6 +1246,8 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
           captain_actionable:(.captain_actionable // false),
           owned_by:(.owned_by // null),
           batch:(.batch // null),
+          claim:(.claim // null),
+          claim_reconcile:(.claim_reconcile // null),
           repo:((.repo // null) | if . == null then null else trunc(120) end),
           kind:((.kind // null) | if . == null then null else trunc(40) end),
           since:((.since // null) | if . == null then null else trunc(40) end)}]

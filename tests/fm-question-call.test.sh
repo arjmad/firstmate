@@ -203,7 +203,10 @@ test_answering_on_launchpad_wins_over_the_open_picker() {
   input=$(picker_input "Pick the unheld day?")
   open_picker "$home" toolu_unheld "$input" >/dev/null 2>&1 || fail "picker must be allowed"
   row=$(row_of "$home" toolu_unheld)
-  in_home "$home" "$ROOT/bin/fm-tasks-axi.sh" unhold "$row" >/dev/null 2>&1 || fail "fixture: could not unhold $row"
+  # Lifted the way a script that owns captain holds lifts one; the wrapper
+  # refuses an unsanctioned unhold of a captain-held row.
+  in_home "$home" env FM_TASKS_AXI_CALLER=fm-captain-hold "$ROOT/bin/fm-tasks-axi.sh" unhold "$row" >/dev/null 2>&1 \
+    || fail "fixture: could not unhold $row"
   ctx=$(answer_picker "$home" toolu_unheld "$input" Wait | jq -r '.hookSpecificOutput.additionalContext')
   assert_contains "$ctx" "could not be recorded on held call $row" "an unheld call must be reported as not recorded"
   assert_not_contains "$ctx" "first" "an unheld call must not be reported as answered elsewhere"

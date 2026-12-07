@@ -1464,7 +1464,8 @@ forwarding_row_state() {  # <item> <mate>
 # Run this home's bin/fm-tasks-axi.sh, quietly; stderr comes back on failure.
 forwarding_tasks_axi() {
   local out
-  if out=$(home_tasks_axi "$@" 2>&1); then
+  # This close owns forwarding rows, so the wrapper's refusal of them yields.
+  if out=$(FM_TASKS_AXI_CALLER=fm-inbox home_tasks_axi "$@" 2>&1); then
     return 0
   fi
   printf 'fm-inbox: %s %s: %s\n' "$1" "${2:-}" "$(printf '%s\n' "$out" | head -n 3 | tr '\n' ' ')" >&2

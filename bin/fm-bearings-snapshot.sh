@@ -193,7 +193,9 @@ in_flight waits_on is "captain" only when the worker's still-open blocker or
   {options[], recommended, ask}, or null; bin/fm-captain-hold.sh owns them),
   filed date, blocker ids, owned_by
   (arjun, fleet, or null when the row records no owner), wait (captain, date,
-  outside, work, or none), ready (wait none), batch, and group (a captain
+  claimed, outside, work, or none; claimed is a live claim, which
+  bin/fm-fleet-snapshot.sh tells from an outside wait), ready (wait none),
+  claim (the snapshot's claim, or null), batch, and group (a captain
   row's class as on decision rows, else null), plus each
   structured secondmate home's queued rows as that home's summary projects
   them (bounded, titles as it shortened them), and every in_flight id with its
@@ -839,6 +841,7 @@ MODEL=$(printf '%s' "$SNAP" | jq \
                      elif $blocked then "work"
                      elif $owned_by == "arjun" then "captain"
                      elif .hold_kind == "future" or (.hold_kind == null and .hold_until != null) then "date"
+                     elif .claim != null then "claimed"
                      elif .hold_kind == "external" then "outside"
                      elif .hold_kind != null then "work"
                      elif $owned_by == null and .kind == "captain" then "captain"
@@ -849,6 +852,7 @@ MODEL=$(printf '%s' "$SNAP" | jq \
                      hold_reason:(.hold_reason // null), choices:$choices, filed:(.since // null),
                      blocked_by:(.unresolved_blocker_ids // []), owner, owned_by:$owned_by,
                      wait:$wait, ready:($wait == "none"),
+                     claim:(.claim // null),
                      batch:(.batch // null),
                      group:(if $wait == "captain" then call_class($choices) else null end)} ],
         titles: [ $in_flight_all[] | {id, name:(.full_name // .name)} ],
