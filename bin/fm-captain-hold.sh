@@ -3704,8 +3704,9 @@ command_deliver() {  # <task-id> --key <key> [--release]   (decision on stdin)
 # the row's newest record is the captain's answer (answered, repaired or
 # released), it prints `<mode> <secondmate-id> <key>` and then the recorded
 # decision text, byte for byte as its digest proves; it exits 1 when the row
-# carries no such answer or no `Secondmate call:` line, and 4 when `mate-stale`
-# marked that call's delivery as one that can never land.
+# carries no such answer or no `Secondmate call:` line, 4 when `mate-stale`
+# marked that call's delivery as one that can never land, and 5 when the row
+# closed without his words (a reconciliation), so there is nothing to deliver.
 command_mate_answer() {  # <task-id>
   local id=${1:-} show state hold_kind body decoded binding mode digest text
   [ "$#" -eq 1 ] || { usage >&2; exit 2; }
@@ -3719,11 +3720,15 @@ command_mate_answer() {  # <task-id>
   binding=$(mate_call_binding "$decoded")
   [ -n "$binding" ] || return 1
   ! printf '%s\n' "$decoded" | grep -qF -- "Secondmate call stale: ${binding#* } " || return 4
-  body_has_resolution_record "$body" || return 1
-  mode=$(recorded_resolution_mode "$body" || true)
+  mode=''
+  ! body_has_resolution_record "$body" || mode=$(recorded_resolution_mode "$body" || true)
   case "$mode:$state" in
     answered:done|repaired:done) ;;
     released:*) [ "$state" != "done" ] && [ "$hold_kind" != captain ] || return 1 ;;
+    *:done)
+      printf 'fm-captain-hold: %s closed %s, not with his words, so there is nothing to deliver\n' "$id" "${mode:+as $mode}${mode:-with no recorded answer}" >&2
+      return 5
+      ;;
     *) return 1 ;;
   esac
   digest=$(recorded_decision_digest "$body") || return 1

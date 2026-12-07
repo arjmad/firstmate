@@ -46,6 +46,7 @@ It never reads report bodies, review artifacts, terminal output, or chat.
 | `reconcile-requests` | Internal intake that records a reconcile request from a board selection. | [Reconcile](#reconcile-re-check-reality-never-a-blind-close) |
 | `reconcile close`, `reconcile note`, `reconcile list` | Retire or list pending reconcile requests. | [Verifying and retiring a request](#verifying-and-retiring-a-request) |
 | `diverged` | Read-only report of a call whose two records disagree. | [Record divergence](#record-divergence) |
+| `deliver`, `mate-answer`, `mate-resolved`, `mate-stale` | The record operations `bin/fm-mate-calls.sh` runs to hold a secondmate's call once in the main home and deliver his answer to it. | [Secondmate parent channel](secondmate-parent-channel.md#ideas-and-captain-calls-belong-to-the-main-home) |
 | `pr-policy`, `settle-pr` | Declare and apply opt-in forge settlement. | [PR settlement](#pr-settlement) |
 
 ### Creating a hold (`hold`)
@@ -414,8 +415,8 @@ That scope is all card types, because the captured payload carries no card type.
 
 ### Remote-secondmate cards
 
-Owner-aware routing for remote-secondmate decision cards is tracked separately.
-That follow-up must query landedness and route reconciliation in the authoritative secondmate home while honoring the remote and local consistency principle.
+A secondmate's call that `bin/fm-mate-calls.sh` mirrors is a main-home row under the same task id, so its card passes this check, answers and reconciles as any main-home call, and the answer reaches the secondmate through that script.
+Owner-aware landedness and reconciliation in the authoritative secondmate home remain tracked separately, so a mirror closed by `reconcile close` carries no answer to deliver and firstmate settles the secondmate's row by hand.
 Until then, an absent main-home task passes through this hygiene check unchanged.
 Its Reconcile selection remains announced but cannot create a main-home request, because the main intake refuses an absent task.
 For a main-home call, the reconcile option is the recovery path for whatever still slips through.

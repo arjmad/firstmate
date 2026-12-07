@@ -16,7 +16,7 @@ SYNC="$ROOT/bin/fm-mate-calls.sh"
 command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
 command -v tasks-axi >/dev/null 2>&1 || { echo "skip: tasks-axi not found"; exit 0; }
 
-# shellcheck source=tests/captain-hold-helpers.sh
+# shellcheck source=tests/captain-hold-helpers.sh disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/captain-hold-helpers.sh"
 
 # A main home and a seeded local secondmate home `<name>-mate` registered in it,
@@ -25,7 +25,7 @@ make_pair() {  # <name>; prints "<main> <mate-home>"
   local main mate id=$1-mate
   main=$(make_home "$1-main")
   mate="$TMP_ROOT/$1-mate-home"
-  mkdir -p "$mate/data" "$mate/state" "$mate/config" "$mate/projects"
+  mkdir -p "$mate/data" "$mate/state" "$mate/config" "$mate/projects" "$mate/bin"
   fm_test_tasks_toml "$mate/.tasks.toml"
   printf '# Synthetic secondmate home\n' > "$mate/AGENTS.md"
   printf '%s\n' "$id" > "$mate/.fm-secondmate-home"
@@ -89,7 +89,7 @@ test_a_call_is_mirrored_once_and_answered_once() {
   launchpad_answer "$main" pack-call 'Merge it' >/dev/null || fail "Launchpad's keyed answer was refused"
   out=$(run_sync "$main") || fail "the delivering sync failed: $out"
   assert_equals "delivered: pack-call (secondmate one-mate, captain-hold-pack-call-1)" "$out" "the answer was not delivered"
-  assert_equals done "$(field_of "$(show_in "$mate" pack-call)" state)" "the secondmate's hold did not close"
+  assert_equals "done" "$(field_of "$(show_in "$mate" pack-call)" state)" "the secondmate's hold did not close"
   digest=$(body_of "$main" pack-call | sed -n 's/^Decision digest: //p' | head -n 1)
   assert_contains "$(body_of "$mate" pack-call)" "Decision digest: $digest" "the secondmate recorded other words than his"
   assert_contains "$(body_of "$mate" pack-call)" "Captain answered this call through launchpad." "the words lost their source"
@@ -101,7 +101,7 @@ test_a_call_is_mirrored_once_and_answered_once() {
 
   out=$(run_sync "$main") || fail "a sync after the receipt failed: $out"
   assert_equals "" "$out" "the receipt was not a no-op on the answered mirror: $out"
-  assert_equals done "$(field_of "$(show_in "$main" pack-call)" state)" "the receipt reopened the mirror"
+  assert_equals "done" "$(field_of "$(show_in "$main" pack-call)" state)" "the receipt reopened the mirror"
   pass "a secondmate's call is held once in the main backlog and his Launchpad answer reaches its hold once"
 }
 
@@ -161,6 +161,19 @@ test_stale_state_is_reported_and_settles() {
   out=$(run_sync "$main") || fail "a recorded stale call kept failing the sync: $out"
   assert_equals "" "$out" "a recorded stale call was reported again"
 
+  # The mirror closed here without his words: nothing is delivered, and
+  # firstmate hears of it once.
+  run_captain "$mate" hold closed-call --title "Approve the swap" --reason "swap pending" --repo sample >/dev/null \
+    || fail "the secondmate could not hold closed-call"
+  run_sync "$main" >/dev/null || fail "closed-call was not mirrored"
+  tasks_in "$main" "done" closed-call >/dev/null || fail "could not close the mirror by hand"
+  out=$(run_sync "$main") && fail "a mirror closed without his words converged: $out"
+  assert_contains "$out" "stale: closed-call (secondmate three-mate, captain-hold-closed-call-1): closed-call closed with no recorded answer" \
+    "a mirror closed without his words was not reported"
+  assert_equals captain "$(field_of "$(show_in "$mate" closed-call)" hold_kind)" "a close with no words reached the secondmate"
+  out=$(run_sync "$main") || fail "a reported closed mirror kept failing the sync: $out"
+  assert_equals "" "$out" "a closed mirror was reported again"
+
   # The call moved on: an answer for occurrence 1 never lands on occurrence 2.
   run_captain "$mate" hold moved-call --title "Choose a box size" --reason "box size pending" --repo sample >/dev/null \
     || fail "the secondmate could not hold moved-call"
@@ -200,7 +213,7 @@ test_secondmate_side_settlement_and_new_calls() {
   run_captain "$mate" answer local-call --decision-file "$TMP_ROOT/four-local" >/dev/null || fail "local answer failed"
   out=$(run_sync "$main") || fail "the retiring sync failed: $out"
   assert_equals "retired: local-call (secondmate four-mate, captain-hold-local-call-1)" "$out" "the mirror did not retire"
-  assert_equals done "$(field_of "$(show_in "$main" local-call)" state)" "the retired mirror stays open"
+  assert_equals "done" "$(field_of "$(show_in "$main" local-call)" state)" "the retired mirror stays open"
   assert_contains "$(body_of "$main" local-call)" "Resolution mode: reconciled" "the mirror closed as his answer"
   assert_contains "$(body_of "$main" local-call)" "Reconciliation evidence:" "the mirror's close carries no evidence"
   out=$(launchpad_answer "$main" local-call 'Gloss paper' 2>&1) && fail "a later Launchpad answer was recorded: $out"

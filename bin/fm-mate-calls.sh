@@ -179,10 +179,13 @@ deliver() {  # <mate> <key>
   "$HOLD" mate-answer "$id" > "$WORK/answer" 2>"$WORK/answer.err" || rc=$?
   [ "$rc" -ne 4 ] || return 0
   if [ "$rc" -ne 0 ]; then
-    if [ -s "$WORK/answer.err" ]; then
-      printf 'stale: %s (secondmate %s, %s): %s\n' "$id" "$mate" "$key" "$(tr '\n' ' ' < "$WORK/answer.err")"
-      FAILED=1
-    fi
+    [ -s "$WORK/answer.err" ] || return 0
+    out=$(sed 's/^fm-captain-hold: //' "$WORK/answer.err" | tr '\n' ' ' | sed 's/ *$//')
+    # A mirror closed without his words is final here; record it so it is
+    # reported once.
+    [ "$rc" -ne 5 ] || "$HOLD" mate-stale "$id" --key "$key" --why "$out" >/dev/null 2>&1 || true
+    printf 'stale: %s (secondmate %s, %s): %s\n' "$id" "$mate" "$key" "$out"
+    FAILED=1
     return 0
   fi
   head=$(head -n 1 "$WORK/answer")
