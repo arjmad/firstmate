@@ -1019,7 +1019,12 @@ poll() {
         jq --arg now "$NOW" --arg error "$error" '.checked_at=$now | .error=$error' "$old" > "$TMP/row.json"
       fi
       write_record "$task" "$TMP/row.json"
-      publish_pending "$task" "$url" "$TMP/row.json"
+      # Only a good observation revalidates a saved reminder.
+      if [ "$observed" -eq 0 ]; then
+        publish_pending "$task" "$url" "$TMP/row.json"
+      else
+        publish_pending "$task" "$url" "$TMP/row.json" ordinary
+      fi
       terminal_hold_event "$task" "$url"
     done
   done < "$TMP/known.tsv"
