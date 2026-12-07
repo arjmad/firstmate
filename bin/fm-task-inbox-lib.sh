@@ -430,9 +430,9 @@ fm_task_inbox_doorbell_line() {  # <record-path>
 # A pending composer holding exactly our own doorbell line is a previous ring
 # whose Enter never landed, so on an agent not reported busy it is submitted
 # rather than skipped; skipping it would block every later ring. On both paths
-# a lost first Enter gets one confirmed retry.
+# a lost first Enter gets one confirmed retry. On the held path a composer that
 # cannot be read after an Enter is no proof the doorbell left it, so that ring
-# returns 4, not 0.
+# returns 4, not 0. "Busy" there needs a native busy
 # verdict that the recorded task's shared classifier does not overrule
 # (fm_task_inbox_ring_busy).
 fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
