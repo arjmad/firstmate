@@ -3495,7 +3495,7 @@ test_claude_worker_kit_from_fleet_manifest_matches_rendered_kits() {
 }
 
 test_claude_worker_kit_manifest_reads_tags_and_fails_closed() {
-  local farm out setup manifest rec id launch settings
+  local farm skills out setup manifest rec id launch settings
   farm="$TMP_ROOT/kit-farm-edges"
   mkdir -p "$farm/.hidden" "$farm/bad.name" "$farm/nodoc" "$farm/toplevel" "$farm/othermap" "$farm/afterfront" "$farm/nofront" "$farm/crlf"
   make_kit_farm "$farm" <<'EOF'
@@ -3540,9 +3540,9 @@ EOF
       # valid one to the rendered kits.
       malformed-untagged-farm) printf '{"version":1,"kits":' > "$manifest" ;;
     esac
-    out=$(FLEET_MANIFEST="$manifest" FM_WORKER_SKILLS_DIR="$farm" FM_WORKER_KITS_DIR="$ROOT/tests/fixtures/worker-kits-today" worker_kit_for project)
-    [ "$setup" != malformed-untagged-farm ] || out=$(FLEET_MANIFEST="$manifest" FM_WORKER_SKILLS_DIR="$TMP_ROOT/absent-farm" \
-      FM_WORKER_KITS_DIR="$ROOT/tests/fixtures/worker-kits-today" worker_kit_for project)
+    skills=$farm
+    [ "$setup" != malformed-untagged-farm ] || skills="$TMP_ROOT/absent-farm"
+    out=$(FLEET_MANIFEST="$manifest" FM_WORKER_SKILLS_DIR="$skills" FM_WORKER_KITS_DIR="$ROOT/tests/fixtures/worker-kits-today" worker_kit_for project)
     assert_contains "$out" "fleet manifest $manifest" "the $setup warning must name the manifest"
     assert_contains "$out" "denied every MCP server" "the $setup warning must say every server is denied"
     [ "${out##*$'\n'}" = '{"allowedMcpServers":[]}' ] || fail "a $setup manifest did not deny every MCP server: $out"
