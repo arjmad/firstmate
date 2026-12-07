@@ -328,11 +328,14 @@ drop_sighting() {  # <id>; call under lock_state
 # first_sighting <id> <task> <evidence> <line>: record a collected Noticed
 # line whose id has no row and was never filed, once, and print
 # `recorded: <id>`. Status 1 leaves the line to `file`; status 2 is a record
-# that could not be written. It runs in a subshell, so its lock is released
-# before collect calls `file`.
+# that could not be written, a lock not taken included, so a busy lock never
+# files the row early. It runs in a subshell, so its lock is released before
+# collect calls `file`.
 first_sighting() {
   (
-    lock_state
+    mkdir -p "$DIR" || exit 2
+    fm_lock_acquire_wait_max "$LOCK" 30 || { echo "fm-noticed: $LOCK was not freed within 30s" >&2; exit 2; }
+    trap 'fm_lock_release "$LOCK"' EXIT
     if "$TASKS" show "$1" >/dev/null 2>&1 || grep -Fxq -- "$1" "$FILED" 2>/dev/null; then
       exit 1
     fi

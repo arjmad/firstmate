@@ -68,4 +68,5 @@ On a `recorded:` line, check the open rows and `bin/fm-noticed.sh sightings` for
 - otherwise it stays recorded until a second sighting comes.
 
 The Monday noticed re-check reads the waiting sightings too: it pairs those that repeat each other or an open row as above, and drops one whose problem was fixed or is not an item.
+It is also the match for a `recorded:` line no one read, such as one a supervision branch or a park cleanup printed, which carry only `unfiled:` lines on.
 A secondmate's first sightings stay in its own home, so its pairs are its own to make.
