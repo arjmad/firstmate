@@ -1204,13 +1204,14 @@ fast_forward_clone() {
     fi
   elif [ "$dirty" = yes ]; then
     # On the default branch but with uncommitted changes we must not disturb,
-    # unless the capture command's own settle clears every one of them.
+    # unless the capture command's own settle clears every one of them. A
+    # cut-off fast-forward is reported first, before the settle touches the tree.
+    if ff_target=$(interrupted_ff_target); then
+      report_interrupted_ff "$ff_target"
+      return 0
+    fi
     settle_landed_capture
     if [ -n "$(git -C "$PROJ" status --porcelain 2>/dev/null | head -1)" ]; then
-      if ff_target=$(interrupted_ff_target); then
-        report_interrupted_ff "$ff_target"
-        return 0
-      fi
       capture_or_report_stuck
       return 0
     fi
