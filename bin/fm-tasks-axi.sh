@@ -991,6 +991,8 @@ refuse_claim_mismatch() {  # <verb> <id> <live claim>
   esac
 }
 
+# GUARD_READ is 1 once guard_shared_write has read the row under its lock.
+GUARD_READ=0
 # done, close, hold, unhold, start, rm and delete: take the row's control lock, then
 # refuse what the header lists. A help read and a missing id pass to tasks-axi.
 guard_shared_write() {  # <verb>
@@ -1010,6 +1012,7 @@ guard_shared_write() {  # <verb>
     [ "$SHOWN_NOT_FOUND" = 1 ] && return 0
     fail "could not read $id to check it before $verb, so nothing was written; try again"
   fi
+  GUARD_READ=1
   if claim=$(shown_claim); then
     refuse_claim_mismatch "$verb" "$id" "$claim"
   elif [ "$CLAIM_GIVEN" = 1 ]; then
@@ -1844,8 +1847,8 @@ case "${1:-}" in
     guard_superseded_quote
     # A captain hold with no --until stands on the row's due date; read it
     # again under the lock, so a due date cleared meanwhile is seen.
-    if [ "$1" = hold ] && [ "$(arg_value --kind)" = captain ] && ! arg_value --until >/dev/null \
-      && [ -n "${SHOWN_BODY:-}" ] && [ -z "$(fm_backlog_row_field_of_body due "$SHOWN_BODY")" ]; then
+    if [ "$1" = hold ] && [ "$GUARD_READ" = 1 ] && [ "$(arg_value --kind)" = captain ] && ! arg_value --until >/dev/null \
+      && [ -z "$(fm_backlog_row_field_of_body due "$SHOWN_BODY")" ]; then
       fail "a live captain call goes through bin/fm-captain-hold.sh hold, which needs no date; or pass --until YYYY-MM-DD for when it comes back"
     fi
     status=0

@@ -448,6 +448,28 @@ EOF
   pass "a handoff refuses a row an operator claimed"
 }
 
+# A row whose control lock someone holds (a claim in progress takes it) is
+# not moved out from under that writer: the handoff waits, then refuses.
+test_handoff_waits_on_a_held_row_lock() {
+  local home="$TMP_ROOT/rowlock-main" sub="$TMP_ROOT/rowlock-sub" out holder
+  setup_homes "$home" "$sub"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$sub/data/backlog.md"
+  printf '## In flight\n\n## Queued\n- [ ] busy-item - being claimed (repo: alpha) (kind: ship)\n\n## Done\n' \
+    > "$home/data/backlog.md"
+  sleep 60 &
+  holder=$!
+  mkdir -p "$home/state/.control-busy-item.lock"
+  printf '%s\n' "$holder" > "$home/state/.control-busy-item.lock/pid"
+  out=$(FM_HOME="$home" FM_HANDOFF_ROW_LOCK_SECS=1 "$ROOT/bin/fm-backlog-handoff.sh" design busy-item 2>&1) \
+    && { kill "$holder" 2>/dev/null; fail "a handoff moved a row whose control lock was held: $out"; }
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  assert_contains "$out" "the control lock for busy-item was not freed" "the handoff must wait on the row's lock and say so"
+  grep -q 'busy-item' "$home/data/backlog.md" || fail "the refused handoff moved the row"
+  ! grep -q 'busy-item' "$sub/data/backlog.md" || fail "the row reached the secondmate"
+  pass "a handoff waits on a row's control lock and moves nothing while another writer holds it"
+}
+
 # A requester that follows the forwarding row (Jade reads its request line)
 # reads the failure and the mate's reason from the row itself, since every
 # close reads as done in the header, and a body update keeps it.
@@ -1926,5 +1948,6 @@ test_registry_home_missing_field_fails_cleanly
 test_handoff_warns_when_a_moved_item_still_owes_a_public_reply
 test_handoff_is_silent_about_public_commitments_without_the_relay
 test_handoff_refuses_a_claimed_row
+test_handoff_waits_on_a_held_row_lock
 
 echo "ALL TESTS PASSED"
