@@ -194,6 +194,11 @@
 #                          bin/fm-inbox.sh rewake-due queued one durable check
 #                          row per inbox note still pending a day after its
 #                          capture or last re-wake (inbox_rewake_tick)
+#   check: secondmate calls need you: <lines>
+#                          bin/fm-mate-calls.sh sync could not mirror a
+#                          secondmate's captain call here (conflict) or
+#                          deliver his answer to it (stale), once per
+#                          distinct report (mate_calls_tick)
 #   check: pr-register: <lines>
 #                          with config/pr-register-scan present, a task's done
 #                          line reported a PR that the check sweep's
@@ -4489,6 +4494,39 @@ handed_off_reply_tick() {
   done
 }
 
+# A secondmate's captain calls are held here once and his answers delivered to
+# it (bin/fm-mate-calls.sh sync). It runs when a registered secondmate's
+# channel changed since the last sync, and every FM_MATE_CALLS_RETRY seconds
+# (default 600; `off` disables it) to retry a pending delivery; a home with no
+# secondmate registry does nothing. Mirrors, deliveries and retirements are
+# the sync's own work, so they wake nobody; a call firstmate must settle by
+# hand (`stale:` or `conflict:`) wakes once per distinct report.
+MATE_CALLS_RETRY=${FM_MATE_CALLS_RETRY:-600}
+case "$MATE_CALLS_RETRY" in off) MATE_CALLS_RETRY=0 ;; ''|*[!0-9]*) MATE_CALLS_RETRY=600 ;; esac
+mate_calls_tick() {
+  local id sig='' out hand digest
+  [ "$MATE_CALLS_RETRY" -gt 0 ] || return 0
+  [ -f "$DATA/secondmates.md" ] || return 0
+  while IFS= read -r id; do
+    [ -n "$id" ] && [ -f "$STATE/$id.status" ] || continue
+    sig="$sig$id:$(wc -c < "$STATE/$id.status" | tr -d ' ') "
+  done < <(sed -n 's/^- \([A-Za-z0-9._-]*\) - .*/\1/p' "$DATA/secondmates.md" 2>/dev/null)
+  [ -n "$sig" ] || return 0
+  if [ "$sig" = "$(cat "$STATE/.mate-calls-seen" 2>/dev/null)" ] \
+    && [ "$(age_of "$STATE/.mate-calls-seen")" -lt "$MATE_CALLS_RETRY" ]; then
+    return 0
+  fi
+  printf '%s\n' "$sig" > "$STATE/.mate-calls-seen"
+  out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" "$SCRIPT_DIR/fm-mate-calls.sh" sync 2>/dev/null) \
+    || triage_log "secondmate call sync left work: $(printf '%s' "$out" | grep -E '^(pending|stale|conflict):' | head -n 3 | tr '\n' ' ')"
+  hand=$(printf '%s\n' "$out" | grep -E '^(stale|conflict):' || true)
+  [ -n "$hand" ] || return 0
+  digest=$(printf '%s' "$hand" | cksum | cut -d' ' -f1)
+  [ "$digest" != "$(cat "$STATE/.mate-calls-reported" 2>/dev/null)" ] || return 0
+  printf '%s\n' "$digest" > "$STATE/.mate-calls-reported"
+  wake "check: secondmate calls need you: $(printf '%s\n' "$hand" | head -n 3 | paste -sd ';' - | sed 's/;/; /g') (bin/fm-mate-calls.sh sync)"
+}
+
 # Retired decision sittings (docs/fork-decisions/2026-11-01-remove-decision-sittings.md).
 # A home that ran the removed 12:00/20:00 sittings may still hold their state
 # under state/: the waiting marker a reversible hold set, the last-sitting
@@ -4980,6 +5018,7 @@ while :; do
   backlog_overdue_tick
   inbox_rewake_tick
   handed_off_reply_tick
+  mate_calls_tick
   decision_sittings_retire_tick
 
   # Slow per-task checks (firstmate writes these, e.g. a merged-PR poll).

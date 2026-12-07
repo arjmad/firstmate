@@ -680,9 +680,13 @@ MODEL=$(printf '%s' "$SNAP" | jq \
             summary:hold_summary(.title; .hold_reason),
             question:(.title + ": " + .hold_reason),owner:"(main)",
             batch:(.batch // null), class:call_class(hold_choices)} ]
-     + [ (.secondmate_current.records // [])[] as $m
+     # A secondmate call this backlog holds under the same id (its mirror,
+     # bin/fm-mate-calls.sh, or its forwarding row) shows once, as that row.
+     + ([.backlog.records[]?.id] as $main_ids
+       | [ (.secondmate_current.records // [])[] as $m
          | ([ $m.decisions_open[]?
               | select(.source == "backlog" and .verb == "captain-hold")
+              | select(.id as $id | $main_ids | index($id) | not)
               | live_captain_call as $live
               | ({hold_kind:"captain", hold_reason:(.reason // "")} | hold_choices) as $c
               | {id:($m.id + "/" + .id),key,verb,live:$live,
@@ -694,6 +698,7 @@ MODEL=$(printf '%s' "$SNAP" | jq \
                 # By default a queued row past the home summary bound enters
                 # only to complete its group, and never makes a row live.
                 | select(.hold_kind == "captain" and ($all_decisions == 1 or .batch != null))
+                | select(.id as $id | $main_ids | index($id) | not)
                 | select(.id as $id
                          | [$m.decisions_open[]?
                             | select(.source == "backlog" and .verb == "captain-hold")
@@ -703,7 +708,7 @@ MODEL=$(printf '%s' "$SNAP" | jq \
                    summary:hold_summary((.title // .id);
                                         (.hold_reason // "captain decision pending")),
                    question:(.question // ((.title // .id) + ": " + (.hold_reason // "captain decision pending"))),owner:$m.id,
-                   batch:(.batch // null), class:call_class(hold_choices)} ])[] ]
+                   batch:(.batch // null), class:call_class(hold_choices)} ])[] ])
      | fold_groups
      | map(select(($all_decisions == 1) or .live) | del(.live))) as $decisions_all
   | ([ .backlog.records[]

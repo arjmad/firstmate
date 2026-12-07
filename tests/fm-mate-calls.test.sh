@@ -1,0 +1,286 @@
+#!/usr/bin/env bash
+# bin/fm-mate-calls.sh against a real main home and a real secondmate home:
+# a secondmate's captain call is held once in the main backlog, his answer
+# there reaches the secondmate's own hold exactly once, and every stale,
+# retried or repeated answer leaves both records agreeing.
+set -u
+
+# shellcheck source=tests/lib.sh
+# shellcheck disable=SC1091
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+TMP_ROOT=$(fm_test_tmproot fm-mate-calls)
+TASKS_AXI_BIN=$(command -v tasks-axi || true)
+SYNC="$ROOT/bin/fm-mate-calls.sh"
+
+command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
+command -v tasks-axi >/dev/null 2>&1 || { echo "skip: tasks-axi not found"; exit 0; }
+
+# shellcheck source=tests/captain-hold-helpers.sh
+. "$(dirname "${BASH_SOURCE[0]}")/captain-hold-helpers.sh"
+
+# A main home and a seeded local secondmate home `<name>-mate` registered in it,
+# whose parent channel is the main home's state/<name>-mate.status.
+make_pair() {  # <name>; prints "<main> <mate-home>"
+  local main mate id=$1-mate
+  main=$(make_home "$1-main")
+  mate="$TMP_ROOT/$1-mate-home"
+  mkdir -p "$mate/data" "$mate/state" "$mate/config" "$mate/projects"
+  fm_test_tasks_toml "$mate/.tasks.toml"
+  printf '# Synthetic secondmate home\n' > "$mate/AGENTS.md"
+  printf '%s\n' "$id" > "$mate/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$main" > "$mate/.fm-secondmate-parent"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$mate/data/backlog.md"
+  fm_fake_exit0 "$(fm_fakebin "$mate")" tmux treehouse no-mistakes gh gh-axi
+  printf -- '- %s - synthetic scope (home: %s; scope: sample calls; projects: sample; added 2026-12-01)\n' \
+    "$id" "$mate" > "$main/data/secondmates.md"
+  fm_write_secondmate_meta "$main/state/$id.meta" "$mate" "firstmate:fm-$id" sample
+  printf '%s %s\n' "$main" "$mate"
+}
+
+run_sync() {  # <main> [extra env assignments...]
+  local main=$1
+  shift
+  env PATH="$main/fakebin:$PATH" REAL_TASKS_AXI="$TASKS_AXI_BIN" FM_HOME="$main" \
+    FM_STATE_OVERRIDE="$main/state" FM_DATA_OVERRIDE="$main/data" FM_CONFIG_OVERRIDE="$main/config" \
+    "$@" "$SYNC" sync
+}
+
+show_in() {  # <home> <id>
+  tasks_in "$1" show "$2" --full
+}
+
+field_of() {  # <show-output> <field>
+  printf '%s\n' "$1" | sed -n "s/^  $2: //p" | head -n 1
+}
+
+body_of() {  # <home> <id>
+  local body
+  body=$(field_of "$(show_in "$1" "$2")" body)
+  case "$body" in \"*\") printf '%s' "$body" | jq -r . ;; *) printf '%s' "$body" ;; esac
+}
+
+launchpad_answer() {  # <main> <id> <answer>
+  printf '%s\t%s\t%s\n' "$2" "$3" "$3" | run_captain "$1" answers --source launchpad
+}
+
+test_a_call_is_mirrored_once_and_answered_once() {
+  local pair main mate out body digest show
+  pair=$(make_pair one); main=${pair% *}; mate=${pair#* }
+  run_captain "$mate" hold pack-call --title "Merge the label PR?" --reason "PR needs his word" \
+    --kind reversible --options 'Merge it|Hold it' --recommend 'Merge it' --ask 'Merge the label PR now?' \
+    --repo sample >/dev/null || fail "the secondmate could not hold its call"
+
+  out=$(run_sync "$main") || fail "the first sync did not converge: $out"
+  assert_equals "mirrored: pack-call (secondmate one-mate, captain-hold-pack-call-1)" "$out" "the call was not mirrored"
+  show=$(show_in "$main" pack-call)
+  assert_equals captain "$(field_of "$show" hold_kind)" "the mirror is not held for the captain"
+  assert_contains "$(field_of "$show" title)" "Merge the label PR now?" "the mirror's title is not the call's question"
+  assert_contains "$(fm_hold_reason_decode_stream_for "$show")" \
+    "[reversible; options: Merge it|Hold it; recommended: Merge it; ask: Merge the label PR now?] PR needs his word" \
+    "the mirror lost the call's kind, choices or question"
+  body=$(body_of "$main" pack-call)
+  assert_contains "$body" "Secondmate call: one-mate captain-hold-pack-call-1" "the mirror does not name its secondmate call"
+  assert_contains "$body" "Owner: arjun" "the mirror is not his"
+  out=$(run_sync "$main") || fail "a quiet sync failed: $out"
+  assert_equals "" "$out" "a second sync changed something: $out"
+  assert_equals 1 "$(grep -c '^- \[.\] pack-call ' "$main/data/backlog.md")" "the call was mirrored twice"
+
+  launchpad_answer "$main" pack-call 'Merge it' >/dev/null || fail "Launchpad's keyed answer was refused"
+  out=$(run_sync "$main") || fail "the delivering sync failed: $out"
+  assert_equals "delivered: pack-call (secondmate one-mate, captain-hold-pack-call-1)" "$out" "the answer was not delivered"
+  assert_equals done "$(field_of "$(show_in "$mate" pack-call)" state)" "the secondmate's hold did not close"
+  digest=$(body_of "$main" pack-call | sed -n 's/^Decision digest: //p' | head -n 1)
+  assert_contains "$(body_of "$mate" pack-call)" "Decision digest: $digest" "the secondmate recorded other words than his"
+  assert_contains "$(body_of "$mate" pack-call)" "Captain answered this call through launchpad." "the words lost their source"
+  assert_equals 1 "$(grep -cF 'resolved [key=captain-hold-pack-call-1]' "$main/state/one-mate.status")" \
+    "the secondmate did not report the answer on its channel exactly once"
+  grep -qF 'captain-answer:pack-call:captain-hold-pack-call-1' "$mate/state/.wake-queue" 2>/dev/null \
+    || grep -rqF 'captain-answer:pack-call' "$mate/state" \
+    || fail "the secondmate home was not woken for the answer"
+
+  out=$(run_sync "$main") || fail "a sync after the receipt failed: $out"
+  assert_equals "" "$out" "the receipt was not a no-op on the answered mirror: $out"
+  assert_equals done "$(field_of "$(show_in "$main" pack-call)" state)" "the receipt reopened the mirror"
+  pass "a secondmate's call is held once in the main backlog and his Launchpad answer reaches its hold once"
+}
+
+test_retries_and_second_answers_keep_the_first() {
+  local pair main mate out rc
+  pair=$(make_pair two); main=${pair% *}; mate=${pair#* }
+  run_captain "$mate" hold retry-call --title "Pick a carrier" --reason "carrier choice pending" --repo sample >/dev/null \
+    || fail "the secondmate could not hold its call"
+  run_sync "$main" >/dev/null || fail "the call was not mirrored"
+  launchpad_answer "$main" retry-call 'Use UPS' >/dev/null || fail "the first answer was refused"
+
+  # The secondmate cannot be reached: the answer waits, recorded once here.
+  mv "$mate/.fm-secondmate-home" "$mate/.fm-secondmate-home.away"
+  out=$(run_sync "$main") && fail "an unreachable secondmate converged: $out"
+  assert_contains "$out" "pending: retry-call" "an unreachable secondmate was not reported pending"
+  assert_equals queued "$(field_of "$(show_in "$mate" retry-call)" state)" "the answer landed while unreachable"
+  mv "$mate/.fm-secondmate-home.away" "$mate/.fm-secondmate-home"
+  out=$(run_sync "$main") || fail "the retry did not converge: $out"
+  assert_equals "delivered: retry-call (secondmate two-mate, captain-hold-retry-call-1)" "$out" "the retry did not deliver"
+
+  # The same answer delivered again is a no-op there, and says so.
+  run_captain "$main" mate-answer retry-call | tail -n +2 > "$TMP_ROOT/two-words"
+  out=$(run_captain "$mate" deliver retry-call --key captain-hold-retry-call-1 < "$TMP_ROOT/two-words") \
+    || fail "an exact replay was refused: $out"
+  assert_equals "already: retry-call" "$out" "an exact replay was not a no-op"
+  assert_equals 1 "$(grep -cF 'resolved [key=captain-hold-retry-call-1]' "$main/state/two-mate.status")" \
+    "a replay reported the answer twice"
+
+  # A second, different answer: the first stands on both sides.
+  out=$(launchpad_answer "$main" retry-call 'Use FedEx' 2>&1) && fail "a second answer was recorded here: $out"
+  assert_contains "$out" "skipped: retry-call (already closed)" "the second answer was not refused here"
+  printf 'Captain answered this call through launchpad.\nTask: retry-call\nAnswer: Use FedEx\n' > "$TMP_ROOT/two-other"
+  rc=0
+  out=$(run_captain "$mate" deliver retry-call --key captain-hold-retry-call-1 < "$TMP_ROOT/two-other") || rc=$?
+  assert_equals 3 "$rc" "a different answer to an answered call was not final: $out"
+  assert_contains "$out" "stale: retry-call" "a different answer was not reported stale"
+  assert_contains "$(body_of "$mate" retry-call)" "Answer: Use UPS" "the first answer did not stand"
+  assert_no_grep "Use FedEx" "$mate/data/backlog.md" "the second answer reached the secondmate"
+  pass "a retried answer lands once, a replay is a no-op, and a second answer never replaces the first"
+}
+
+test_stale_state_is_reported_and_settles() {
+  local pair main mate out rc
+  pair=$(make_pair three); main=${pair% *}; mate=${pair#* }
+
+  # The secondmate's hold closed outside its script (its row closed by hand,
+  # no resolved line): the answer here can never land.
+  run_captain "$mate" hold gone-call --title "Approve the refund" --reason "refund pending" --repo sample >/dev/null \
+    || fail "the secondmate could not hold gone-call"
+  run_sync "$main" >/dev/null || fail "gone-call was not mirrored"
+  tasks_in "$mate" unhold gone-call >/dev/null || fail "could not unhold gone-call by hand"
+  launchpad_answer "$main" gone-call 'Approve' >/dev/null || fail "the answer to gone-call was refused"
+  out=$(run_sync "$main") && fail "an undeliverable answer converged: $out"
+  assert_contains "$out" "stale: gone-call (secondmate three-mate, captain-hold-gone-call-1)" "the stale call was not reported"
+  assert_contains "$(body_of "$main" gone-call)" "Secondmate call stale: captain-hold-gone-call-1" \
+    "the stale delivery was not recorded on the mirror"
+  out=$(run_sync "$main") || fail "a recorded stale call kept failing the sync: $out"
+  assert_equals "" "$out" "a recorded stale call was reported again"
+
+  # The call moved on: an answer for occurrence 1 never lands on occurrence 2.
+  run_captain "$mate" hold moved-call --title "Choose a box size" --reason "box size pending" --repo sample >/dev/null \
+    || fail "the secondmate could not hold moved-call"
+  printf 'Small box\n' > "$TMP_ROOT/three-first"
+  run_captain "$mate" answer moved-call --decision-file "$TMP_ROOT/three-first" >/dev/null || fail "moved-call answer failed"
+  tasks_in "$mate" reopen moved-call >/dev/null || fail "could not reopen moved-call"
+  run_captain "$mate" hold moved-call --reason "box size asked again" >/dev/null || fail "moved-call re-hold failed"
+  assert_grep 'needs-decision [key=captain-hold-moved-call-2]' "$main/state/three-mate.status" "the re-hold did not open occurrence 2"
+  printf 'Large box\n' > "$TMP_ROOT/three-late"
+  rc=0
+  out=$(run_captain "$mate" deliver moved-call --key captain-hold-moved-call-1 < "$TMP_ROOT/three-late") || rc=$?
+  assert_equals 3 "$rc" "a late answer for an earlier call was not final: $out"
+  assert_contains "$out" "moved on" "a late answer was not refused as moved on"
+  assert_equals captain "$(field_of "$(show_in "$mate" moved-call)" hold_kind)" "the late answer touched the new call"
+
+  # The owning task torn down: the hold row, not the task, is the record, so
+  # the answer still lands with no task record or status file left.
+  run_captain "$mate" hold torn-call --title "Ship the torn task?" --reason "ship pending" --repo sample >/dev/null \
+    || fail "the secondmate could not hold torn-call"
+  rm -f "$mate/state/torn-call.meta" "$mate/state/torn-call.status"
+  out=$(run_sync "$main") || true
+  launchpad_answer "$main" torn-call 'Ship it' >/dev/null || fail "the answer to torn-call was refused"
+  out=$(run_sync "$main")
+  assert_contains "$out" "delivered: torn-call" "an answer to a torn-down task's call did not land: $out"
+  pass "stale, moved-on and torn-down calls settle without a wrong answer landing"
+}
+
+test_secondmate_side_settlement_and_new_calls() {
+  local pair main mate out
+  pair=$(make_pair four); main=${pair% *}; mate=${pair#* }
+
+  # Answered in the secondmate home first: the mirror retires as evidence, never as his words.
+  run_captain "$mate" hold local-call --title "Pick the paper" --reason "paper choice pending" --repo sample >/dev/null \
+    || fail "the secondmate could not hold local-call"
+  run_sync "$main" >/dev/null || fail "local-call was not mirrored"
+  printf 'Matte paper\n' > "$TMP_ROOT/four-local"
+  run_captain "$mate" answer local-call --decision-file "$TMP_ROOT/four-local" >/dev/null || fail "local answer failed"
+  out=$(run_sync "$main") || fail "the retiring sync failed: $out"
+  assert_equals "retired: local-call (secondmate four-mate, captain-hold-local-call-1)" "$out" "the mirror did not retire"
+  assert_equals done "$(field_of "$(show_in "$main" local-call)" state)" "the retired mirror stays open"
+  assert_contains "$(body_of "$main" local-call)" "Resolution mode: reconciled" "the mirror closed as his answer"
+  assert_contains "$(body_of "$main" local-call)" "Reconciliation evidence:" "the mirror's close carries no evidence"
+  out=$(launchpad_answer "$main" local-call 'Gloss paper' 2>&1) && fail "a later Launchpad answer was recorded: $out"
+  assert_no_grep "Gloss paper" "$mate/data/backlog.md" "a later answer reached the secondmate"
+
+  # A hand-written resolve that hands the call up leaves the mirror standing.
+  run_captain "$mate" hold handed-call --title "Keep the old SKU?" --reason "SKU choice pending" --repo sample >/dev/null \
+    || fail "the secondmate could not hold handed-call"
+  run_sync "$main" >/dev/null || fail "handed-call was not mirrored"
+  printf 'resolved [key=captain-hold-handed-call-1] [at=%s]: moved to your list: the main home holds the call\n' \
+    "$(date +%s)" >> "$main/state/four-mate.status"
+  out=$(run_sync "$main") || fail "the sync after a hand-written resolve failed: $out"
+  assert_equals "" "$out" "a hand-written resolve changed the mirror"
+  assert_equals captain "$(field_of "$(show_in "$main" handed-call)" hold_kind)" "a handed-up call left his list"
+
+  # A new call on a task whose mirror was answered reopens that mirror.
+  run_captain "$mate" hold again-call --title "Restock now?" --reason "restock pending" --repo sample >/dev/null \
+    || fail "the secondmate could not hold again-call"
+  run_sync "$main" >/dev/null || fail "again-call was not mirrored"
+  launchpad_answer "$main" again-call 'Not yet' >/dev/null || fail "the first again-call answer was refused"
+  run_sync "$main" >/dev/null || fail "the first again-call answer was not delivered"
+  tasks_in "$mate" reopen again-call >/dev/null || fail "could not reopen again-call"
+  run_captain "$mate" hold again-call --reason "restock asked again" >/dev/null || fail "again-call re-hold failed"
+  out=$(run_sync "$main") || fail "the new call was not mirrored: $out"
+  assert_equals "mirrored: again-call (secondmate four-mate, captain-hold-again-call-2)" "$out" "the new call did not reuse its mirror"
+  assert_equals captain "$(field_of "$(show_in "$main" again-call)" hold_kind)" "the reopened mirror is not his call"
+  launchpad_answer "$main" again-call 'Restock now' >/dev/null || fail "the second again-call answer was refused"
+  out=$(run_sync "$main") || fail "the second answer was not delivered: $out"
+  assert_equals "delivered: again-call (secondmate four-mate, captain-hold-again-call-2)" "$out" "the second call's answer did not land"
+  assert_contains "$(body_of "$mate" again-call)" "Answer: Restock now" "the second call recorded the wrong words"
+  pass "a call settled in the secondmate home retires its mirror, a handed-up call stays, and a new call reuses its mirror"
+}
+
+test_collisions_and_the_remote_route() {
+  local pair main mate out stub
+  pair=$(make_pair five); main=${pair% *}; mate=${pair#* }
+
+  # A forwarding row for the same row becomes its mirror; any other row under the id is a conflict.
+  tasks_in "$main" add fwd-call "Handed off to secondmate five-mate: label work" --kind ship --repo sample \
+    --body $'Handed off to: five-mate\n\nOwner: fleet' >/dev/null || fail "could not add the forwarding row"
+  tasks_in "$main" hold fwd-call --kind external --reason "handed off to secondmate five-mate" >/dev/null \
+    || fail "could not hold the forwarding row"
+  run_captain "$mate" hold fwd-call --title "Label work" --reason "label choice pending" --repo sample >/dev/null \
+    || fail "the secondmate could not hold fwd-call"
+  tasks_in "$main" add own-call "Main's own work" --kind ship --repo sample >/dev/null || fail "could not add own-call"
+  run_captain "$mate" hold own-call --title "Own call" --reason "own choice pending" --repo sample >/dev/null \
+    || fail "the secondmate could not hold own-call"
+  out=$(run_sync "$main") && fail "an id conflict converged: $out"
+  assert_contains "$out" "mirrored: fwd-call" "the forwarding row did not become the mirror"
+  assert_contains "$out" "conflict: own-call" "an unrelated row under the id was not a conflict"
+  assert_equals captain "$(field_of "$(show_in "$main" fwd-call)" hold_kind)" "the forwarding row is not his call"
+  show_in "$main" own-call > "$TMP_ROOT/five-own"
+  assert_no_grep "Secondmate call:" "$TMP_ROOT/five-own" "the conflicting row was bound to the call"
+  assert_no_grep "captain" "$TMP_ROOT/five-own" "the conflicting row was held for the captain"
+
+  # The remote route: an unreachable host waits, then the answer lands through fm-on.
+  printf -- '- five-mate - synthetic scope (host: five-host; root: /nonexistent/firstmate; home: %s; scope: sample calls; projects: sample; added 2026-12-01)\n' \
+    "$mate" > "$main/data/secondmates.md"
+  launchpad_answer "$main" fwd-call 'Label it' >/dev/null || fail "the fwd-call answer was refused"
+  stub="$TMP_ROOT/five-on"
+  printf '#!/usr/bin/env bash\nexit 255\n' > "$stub"
+  chmod +x "$stub"
+  out=$(run_sync "$main" FM_MATE_CALLS_ON="$stub") && fail "an unreachable remote secondmate converged: $out"
+  assert_contains "$out" "pending: fwd-call" "an unreachable remote was not pending"
+  cat > "$stub" <<SH
+#!/usr/bin/env bash
+# fm-on.sh --stdin <mate> fm-captain-hold.sh <args>: run it in the mate home.
+[ "\$1" = --stdin ] && [ "\$2" = five-mate ] && [ "\$3" = fm-captain-hold.sh ] || exit 64
+shift 3
+PATH="$mate/fakebin:\$PATH" FM_HOME="$mate" FM_STATE_OVERRIDE="$mate/state" FM_DATA_OVERRIDE="$mate/data" \\
+  FM_CONFIG_OVERRIDE="$mate/config" "$ROOT/bin/fm-captain-hold.sh" "\$@"
+SH
+  out=$(run_sync "$main" FM_MATE_CALLS_ON="$stub")
+  assert_contains "$out" "delivered: fwd-call" "the remote route did not deliver: $out"
+  assert_contains "$(body_of "$mate" fwd-call)" "Answer: Label it" "the remote secondmate recorded other words"
+  pass "a forwarding row becomes the mirror, another row is a conflict, and the remote route retries until it lands"
+}
+
+test_a_call_is_mirrored_once_and_answered_once
+test_retries_and_second_answers_keep_the_first
+test_stale_state_is_reported_and_settles
+test_secondmate_side_settlement_and_new_calls
+test_collisions_and_the_remote_route
