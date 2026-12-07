@@ -112,8 +112,9 @@
 #          unheld. The record is the row's whole body: a hold a routine
 #          reopen lifted counts as none, so --call holds that row again,
 #          while a hold set since that reopen (its lift note names the
-#          `Captain hold set:` stamp it lifted, and a new hold rewrites the
-#          stamp) and then lifted with no answer is unclear, as is a lift
+#          `Captain hold set:` stamp it lifted, and a new hold through
+#          bin/fm-captain-hold.sh rewrites the stamp) and then lifted with
+#          no answer is unclear, as is a lift
 #          note that names no stamp; an answer of his from before the row
 #          closed still stands.
 #          --from names who saw it (a
@@ -678,8 +679,10 @@ hold_stamp() {
 
 # lift_cleared <body>: true when the row's last lift note names the hold-set
 # stamp the row carries now and no hold is noted after it, so the only hold
-# the row records is one a routine reopen lifted. A hold set since then, by
-# any route, rewrote the stamp; a note with no stamp proves nothing.
+# the row records is one a routine reopen lifted. A hold bin/fm-captain-hold.sh
+# set since then rewrote the stamp; a note with no stamp proves nothing. A
+# hold made without that script leaves no stamp, so, as on a row never
+# stamped, nothing records it.
 lift_cleared() {
   local stamp
   stamp=$(hold_stamp "$1")
