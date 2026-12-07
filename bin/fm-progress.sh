@@ -12,6 +12,8 @@
 #
 # Sources:
 #   state/.lock                     helm pid (bin/fm-lock.sh)
+#   <data>/backlog.md               the open rows operators beside the helm
+#                                   have claimed (claims below)
 #   state/<id>.meta                 one recorded direct report each: kind,
 #                                   harness, project, account, spawn_gen=s<epoch>
 #   state/<id>.status               latest status event: its verb is the phase,
@@ -70,7 +72,13 @@
 #                   "for_s":<n>|null,"name":<str>|null},
 #    "workers":[{"id","kind","harness","repo","phase","phase_at","in_phase_s",
 #                "text","elapsed_s","busy","busy_source",
-#                "steps":null | {"done","total","current","source":"task-list|status-token"}}]}
+#                "steps":null | {"done","total","current","source":"task-list|status-token"}}],
+#    "claims":[{"id","by","at","generation","title","age_s"}]}
+# claims lists each open row that an operator beside the helm (`cade`,
+# `t3:<thread id>`, `claude:<session id>`) holds through a live claim, read
+# from <data>/backlog.md (FM_DATA_OVERRIDE, else $FM_HOME/data; a home whose
+# backlog is not that markdown file lists none); bin/fm-tasks-axi.sh owns
+# claim and release, and bin/fm-fleet-snapshot.sh flags a claim to reconcile.
 # A kind=secondmate row also carries, without changing what workers[] counts:
 #   "children":null | [{"id","repo","phase","status_age_s","pr","host"}]
 #   "children_from":{"source":"remote-ledger-cache|local-ledger","host",
@@ -358,9 +366,52 @@ done <<EOF
 $TASK_DIRS
 EOF
 
+# Claims: each open row of this home's markdown backlog that an operator
+# beside the helm holds through a live claim, its `claimed by <operator>`
+# external hold and its Claimed-by line agreeing (bin/fm-backlog-row-lib.sh
+# owns the record). Read from the file itself, as every source here is.
+CLAIMS=
+BACKLOG_FILE="${FM_DATA_OVERRIDE:-$FM_HOME/data}/backlog.md"
+if [ -f "$BACKLOG_FILE" ] && [ -r "$BACKLOG_FILE" ]; then
+  CLAIMS=$(awk '
+    function flush() {
+      if (id != "" && held_by != "" && kind_external && claim_by == held_by)
+        printf "%s\t%s\t%s\t%s\t%s\n", id, claim_by, claim_at, claim_gen, title
+      id = ""; held_by = ""; kind_external = 0; claim_by = ""
+    }
+    /^##[[:space:]]/ { flush(); next }
+    /^- \[[ xX]\] / {
+      flush()
+      if ($0 ~ /^- \[[xX]\] /) next
+      rest = $0
+      sub(/^- \[ \] +/, "", rest)
+      id = rest
+      sub(/[ \t].*/, "", id)
+      title = rest
+      sub(/^[^ \t]+[ \t]+-[ \t]+/, "", title)
+      while (title ~ / \([^()]*\)$/) sub(/ \([^()]*\)$/, "", title)
+      gsub(/\t/, " ", title)
+      if (match($0, /\(hold: claimed by [^()]*\)/)) {
+        held_by = substr($0, RSTART + 18, RLENGTH - 19)
+      }
+      kind_external = ($0 ~ /\(hold-kind: external\)/)
+      next
+    }
+    id != "" && /^[[:space:]]+Claimed-by:[[:space:]]/ {
+      line = $0
+      sub(/^[[:space:]]+Claimed-by:[[:space:]]+/, "", line)
+      sub(/[[:space:]]+$/, "", line)
+      if (line == "-") { claim_by = ""; next }
+      n = split(line, f, / /)
+      if (n == 3) { claim_by = f[1]; claim_at = f[2]; claim_gen = f[3] }
+    }
+    END { flush() }
+  ' "$BACKLOG_FILE" 2>/dev/null) || CLAIMS=
+fi
+
 # One jq projects the rows, the helm's session record, and every task file.
 JSON=$(
-  jq -c -n --argjson now "$NOW" --arg home "$FM_HOME" --arg rows "$ROWS" \
+  jq -c -n --argjson now "$NOW" --arg home "$FM_HOME" --arg rows "$ROWS" --arg claims "$CLAIMS" \
     --arg taskdirs "$TASK_DIRS" --arg mates "$MATES" --arg helm_pid "$HELM_PID" --arg helm_file "$HELM_FILE" '
     def num: if . == "" or . == null then null else tonumber end;
     $ARGS.positional as $a
@@ -425,7 +476,11 @@ JSON=$(
                                      generated: ($sum.generated // null), summary_age_s: $sage,
                                      omitted: ([($sum.omitted // [])[]? | select(.surface == "endpoints") | .count // 0] | add // 0),
                                      readable: ($sum != null)}}
-           end]}' --args "${FILE_ARGS[@]+"${FILE_ARGS[@]}"}"
+           end],
+       claims: [$claims | split("\n")[] | select(. != "") | split("\t")
+         | (.[2] | try fromdateiso8601 catch null) as $at
+         | {id: .[0], by: .[1], at: .[2], generation: .[3], title: .[4],
+            age_s: (if $at == null then null else $now - $at end)}]}' --args "${FILE_ARGS[@]+"${FILE_ARGS[@]}"}"
 )
 
 if [ "$MODE" = --json ]; then

@@ -18,7 +18,7 @@
 # Shared writes (fork patch,
 # docs/fork-decisions/2026-12-07-backlog-claim-and-safe-writes.md): operators
 # beside the helm (Cade, a T3 Code thread, a Claude session) write this
-# backlog too, so `done`, `close`, `hold`, `unhold`, `rm`, `delete` and an
+# backlog too, so `done`, `close`, `hold`, `unhold`, `start`, `rm`, `delete` and an
 # `update` with a new body take the row's control lock (the one `owner` takes,
 # bounded the same way) for their read and write, and every write here retries
 # while tasks-axi reports its own backlog lock busy (bin/fm-tasks-axi-lib.sh
@@ -45,18 +45,19 @@
 # that is not queued, held, blocked, already claimed by another operator, or
 # one only the helm may take: one with a task record (state/<id>.meta) or a
 # pending close, one held for the captain (even past its date), a forwarding
-# row, one whose owner is arjun, one whose kind is not ship, scout, task or
-# noticed, a `noticed-kept-checkout-*` row, one carrying a `Helm-only:` body
+# row, one whose owner is arjun, one whose kind is not ship, scout or task (a
+# noticed row closes through bin/fm-noticed.sh, which keeps the queue's books),
+# a `noticed-kept-checkout-*` row, one carrying a `Helm-only:` body
 # line (the marker a filer of a scheduled sweep, an audit helm step, a fleet
 # update round or a self-update row writes), or one whose id matches a glob
 # in this home's optional config/claim-helm-only (one per line, `#` comments).
 # `release <id> --claim <generation>` lifts the claim's hold and drops its
 # line; an operator's close is `done <id> --claim <generation>` with `--pr` or
-# `--report`, which lifts the hold, closes the row with that link and keeps the
-# Claimed-by line as the record of who closed it, because no teardown will.
-# On a claimed row, `done`, `close`, `rm` and `delete` need that generation,
-# and `hold` and `unhold` are refused, so a session whose claim ended cannot
-# act on a newer one. `hold` refuses a reason that opens with `claimed by `,
+# `--report`, which closes the row with that link, then lifts the hold, and
+# keeps the Claimed-by line as the record of who closed it, because no
+# teardown will. On a claimed row, `done`, `close`, `rm` and `delete` need that
+# generation, and `hold`, `unhold` and `start` are refused, so a session whose
+# claim ended cannot act on a newer one. `hold` refuses a reason that opens with `claimed by `,
 # and an `update` body may not write a Claimed-by line of its own; one that
 # names none carries the recorded line. A claim never lapses by date: the fleet
 # snapshot flags an old one for reconciliation.
@@ -954,14 +955,13 @@ sanctioned_caller() {
 # Refuse <verb> on a claimed row unless it names the claim's generation; a
 # claim's own close also needs its PR or report link (see the header).
 CLAIM_CLOSE=
-CLAIM_OPERATOR=
 refuse_claim_mismatch() {  # <verb> <id> <live claim>
   local verb=$1 id=$2 claim=$3 operator at generation
   read -r operator at generation <<<"$claim"
-  CLAIM_OPERATOR=$operator
   case "$verb" in
     unhold) fail "$id is claimed by $operator; its claim ends with: release $id --claim <generation>" ;;
     hold) fail "$id is claimed by $operator; release the claim (release $id --claim <generation>) before holding it" ;;
+    start) fail "$id is claimed by $operator; it is that operator's work, not the helm's to start" ;;
   esac
   [ "$CLAIM_GIVEN" = 1 ] \
     || fail "$id is claimed by $operator since $at; $verb it with --claim <generation> from that claim, or leave it to that operator"
@@ -976,7 +976,7 @@ refuse_claim_mismatch() {  # <verb> <id> <live claim>
   esac
 }
 
-# done, close, hold, unhold, rm and delete: take the row's control lock, then
+# done, close, hold, unhold, start, rm and delete: take the row's control lock, then
 # refuse what the header lists. A help read and a missing id pass to tasks-axi.
 guard_shared_write() {  # <verb>
   local verb=$1 id=${ARGS[1]:-} arg claim
@@ -1815,7 +1815,7 @@ if [ -n "$OWNER_BODY_FILE" ]; then
   exit "$status"
 fi
 case "${1:-}" in
-  hold|unhold)
+  hold|unhold|start)
     guard_shared_write "$1"
     status=0
     axi_write ${ARGS[@]+"${ARGS[@]}"} || status=$?
@@ -1825,17 +1825,14 @@ case "${1:-}" in
   done|close)
     guard_shared_write "$1"
     read_close_asked
-    # A claim's close lifts its hold first, so the row closes unheld; the
-    # hold comes back if the close fails.
-    if [ -n "$CLAIM_CLOSE" ]; then
-      axi_write unhold "$CLAIM_CLOSE" >/dev/null || fail "could not lift the claim hold on $CLAIM_CLOSE to close it"
-    fi
     # Captured, so a refusal of a row retention already archived reads as done.
     status=0
     closed=$(axi_write ${ARGS[@]+"${ARGS[@]}"}) || status=$?
-    if [ "$status" -ne 0 ] && [ -n "$CLAIM_CLOSE" ]; then
-      axi_write hold "$CLAIM_CLOSE" --kind external --reason "$FM_BACKLOG_CLAIM_REASON_PREFIX$CLAIM_OPERATOR" >/dev/null \
-        || printf 'fm-tasks-axi: the close of %s failed and its claim hold did not come back; claim it again or hold it\n' "$CLAIM_CLOSE" >&2
+    # A claim's close lifts its hold once the row is closed, as a forwarding
+    # row's close does, so the row is never open and unheld in between.
+    if [ "$status" -eq 0 ] && [ -n "$CLAIM_CLOSE" ]; then
+      axi_write unhold "$CLAIM_CLOSE" >/dev/null \
+        || printf 'fm-tasks-axi: %s is closed, but its claim hold stayed on the closed row\n' "$CLAIM_CLOSE" >&2
     fi
     task_unlock
     if [ "$status" -ne 0 ] && archived_close "$closed"; then

@@ -352,9 +352,10 @@ fm_backlog_row_field_body_append() {
 # shellcheck disable=SC2034  # read by the scripts that source this file
 FM_BACKLOG_CLAIM_REASON_PREFIX='claimed by '
 # The row kinds a claim may take: work an operator can carry out itself. A
-# captain call, an idea (his pick), ops and public-followup rows stay the helm's.
+# captain call, an idea (his pick), a noticed row (bin/fm-noticed.sh closes
+# it and keeps the queue's books), ops and public-followup rows stay the helm's.
 # shellcheck disable=SC2034  # read by the scripts that source this file
-FM_BACKLOG_CLAIM_KINDS='ship scout task noticed'
+FM_BACKLOG_CLAIM_KINDS='ship scout task'
 
 # fm_backlog_claim_operator_valid <operator>: succeed for `cade`,
 # `t3:<thread id>` or `claude:<session id>`, an id of letters, digits, dots,

@@ -139,7 +139,16 @@ make_claim_shim() {  # <case-dir>
 # --full); SPAWN_PROBE_DIR marks that read, so a test knows the spawn has
 # judged the row ready before the claim writes.
 if [ "${1:-}" = show ] && [ -n "${SPAWN_PROBE_DIR:-}" ]; then
-  case " $* " in *" --full "*) ;; *) : > "$SPAWN_PROBE_DIR/spawn-probed" ;; esac
+  case " $* " in
+    *" --full "*) ;;
+    *)
+      # Read first, then mark, so the mark means the read is done.
+      rc=0
+      "$REAL_TASKS_AXI" "$@" || rc=$?
+      : > "$SPAWN_PROBE_DIR/spawn-probed"
+      exit "$rc"
+      ;;
+  esac
 fi
 if [ "${1:-}" = hold ] && [ -n "${CLAIM_PAUSE_DIR:-}" ] && [ ! -e "$CLAIM_PAUSE_DIR/claim-paused" ]; then
   : > "$CLAIM_PAUSE_DIR/claim-paused"
@@ -225,7 +234,10 @@ test_claim_records_and_release_returns_the_row() {
   row_block "$case_dir" w1 | grep -q 'Claimed-by:' && fail "release left the Claimed-by line"
   assert_contains "$(fta "$case_dir" ready)" "w1" "a released row must be ready work again"
 
+  # A dated hold that has lapsed is ready work; the claim's hold replaces it.
+  fta "$case_dir" hold w1 --kind future --until 2020-01-01 --reason 'back after the sale' >/dev/null || fail "fixture: lapsed hold"
   json=$(fta "$case_dir" claim w1 --by cade --json) || fail "claim --json failed: $json"
+  assert_equals "yes -" "$(field "$case_dir" w1 held) $(field "$case_dir" w1 hold_until)" "a claim over a lapsed hold must hold the row undated"
   assert_equals "cade" "$(printf '%s' "$json" | jq -r .claim.by)" "claim --json must name the operator"
   [[ "$(printf '%s' "$json" | jq -r .claim.generation)" =~ ^c[0-9]+\.[0-9a-f]{8}$ ]] \
     || fail "claim --json must carry the generation: $json"
@@ -371,6 +383,7 @@ test_proof2_stale_generation_refused() {
     out=$(fta "$case_dir" "$verb" s1 2>&1) && fail "$verb without the generation acted on a claimed row: $out"
   done
   out=$(fta "$case_dir" hold s1 --kind future --until 2099-01-01 --reason x 2>&1) && fail "hold replaced a live claim: $out"
+  out=$(fta "$case_dir" start s1 2>&1) && fail "start moved a claimed row in flight: $out"
   out=$(fta "$case_dir" update s1 --body $'new body\n\nClaimed-by: t3:old 2026-01-01T00:00:00Z '"$old" 2>&1) \
     && fail "an update body forged a Claimed-by line: $out"
   assert_equals "claimed by t3:new" "$(field "$case_dir" s1 hold_reason)" "the newer claim must still hold the row"
@@ -396,19 +409,33 @@ test_proof3_answer_survives_concurrent_edits() {
   printf 'Tuesday, after the stock lands.\n' > "$decision"
 
   # Without the retry, one answer meeting a lock busy past tasks-axi's own
-  # wait fails: that is the failure the retry exists for.
+  # wait fails: that is the failure the retry exists for. The lock stays
+  # busy until that run ends.
   : > "$lock"
-  ( sleep 3.5; rm -f "$lock" ) &
   if FM_TASKS_AXI_LOCK_ATTEMPTS=1 run_captain "$case_dir" answer call1 --decision-file "$decision" > "$case_dir/no-retry.out" 2>&1; then
     fail "the answer passed a busy lock without retrying; the repro is void"
   fi
-  wait
+  rm -f "$lock"
   assert_equals "queued" "$(field "$case_dir" call1 state)" "a refused answer must leave the call open"
 
   # With it, the same answer lands while the lock is busy and other writers
-  # edit this row's fields and other rows through the wrapper.
+  # edit this row's fields and other rows through the wrapper. Every
+  # tasks-axi here runs through a shim that marks a LOCKED refusal, and the
+  # lock frees only once a write has met it, so the retry is what lands.
+  mkdir -p "$case_dir/lockbin"
+  cat > "$case_dir/lockbin/tasks-axi" <<'SH'
+#!/usr/bin/env bash
+rc=0
+out=$("$REAL_TASKS_AXI" "$@") || rc=$?
+case "$out" in *"code: LOCKED"*) : > "$LOCK_SEEN_DIR/saw-locked" ;; esac
+[ -z "$out" ] || printf '%s\n' "$out"
+exit "$rc"
+SH
+  chmod +x "$case_dir/lockbin/tasks-axi"
+  export REAL_TASKS_AXI="$TASKS_AXI_BIN" LOCK_SEEN_DIR="$case_dir"
+  PATH="$case_dir/lockbin:$PATH"
   : > "$lock"
-  ( sleep 3.5; rm -f "$lock" ) &
+  ( wait_for "$case_dir/saw-locked" "a write to meet the busy lock"; rm -f "$lock" ) &
   pids=()
   for i in 1 2 3 4; do
     fta "$case_dir" due "other$i" "2099-0$i-01" > "$case_dir/due$i.out" 2>&1 &
@@ -419,6 +446,9 @@ test_proof3_answer_survives_concurrent_edits() {
   run_captain "$case_dir" answer call1 --decision-file "$decision" > "$case_dir/answer.out" 2>&1 || rc=$?
   for i in "${pids[@]}"; do wait "$i" || fail "a concurrent edit failed: $(cat "$case_dir"/*.out)"; done
   wait
+  PATH=${PATH#"$case_dir/lockbin:"}
+  unset REAL_TASKS_AXI LOCK_SEEN_DIR
+  [ -e "$case_dir/saw-locked" ] || fail "no write met the busy lock, so the retry was not exercised"
   [ "$rc" -eq 0 ] || fail "the captain answer failed under concurrent edits: $(cat "$case_dir/answer.out")"
   assert_equals "done" "$(field "$case_dir" call1 state)" "the answer must close the call"
   out=$(row_block "$case_dir" call1)
@@ -483,6 +513,11 @@ test_snapshot_publishes_claim() {
     "the snapshot must publish the claim"
   assert_equals "null null" "$(printf '%s' "$json" | jq -r '.backlog.records[] | select(.id == "o1") | "\(.claim) \(.claim_reconcile)"')" \
     "an outside wait must not read as a claim"
+  json=$(cd "$TMP_ROOT" && FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" "$ROOT/bin/fm-progress.sh" --json) \
+    || fail "the progress projection failed"
+  assert_equals "c1 t3:thread-7 $at $gen Claimed work" \
+    "$(printf '%s' "$json" | jq -r '.claims | map("\(.id) \(.by) \(.at) \(.generation) \(.title)") | join(";")')" \
+    "the progress projection Launchpad's Agents page reads must list the claim, and only it"
   json=$(snapshot "$case_dir" 2099-01-02T00:00:00Z) || fail "the later snapshot failed"
   assert_equals "true stale" "$(printf '%s' "$json" | jq -r '.backlog.records[] | select(.id == "c1") | "\(.claim.stale) \(.claim_reconcile)"')" \
     "an old claim must be flagged stale for reconciliation, and still held"
