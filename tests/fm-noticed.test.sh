@@ -740,6 +740,25 @@ test_a_call_refile_holds_only_a_row_never_held() {
   noticed "$home" file noticed lifted-bare --title "Lifted bare" --why "again" --from t4 --call ruling >/dev/null 2>&1 || rc=$?
   expect_code 1 "$rc" "a row held after its lift and unheld bare was matched quietly"
   assert_contains "$(tasks "$home" show noticed-lifted-bare)" "held: no" "a row unheld bare after its lift was held again"
+  # Held by hand after the lift and then unheld bare: the lift cleared an
+  # older hold, not this one, so it is unclear and refused.
+  noticed "$home" file noticed lifted-hand --title "Lifted hand" --why "first" --from t1 --call retire >/dev/null \
+    || fail "could not file the lifted-hand fixture"
+  noticed "$home" close noticed-lifted-hand --evidence "settled" >/dev/null
+  noticed "$home" file noticed lifted-hand --title "Lifted hand" --why "back" --from t2 >/dev/null \
+    || fail "could not reopen the lifted-hand fixture as routine"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CAPTAIN_HOLD_NOW=2099-01-01T00:00:00Z \
+    "$ROOT/bin/fm-captain-hold.sh" hold noticed-lifted-hand --reason "by hand" >/dev/null \
+    || fail "could not hold the lifted-hand fixture by hand"
+  owner_tasks "$home" unhold noticed-lifted-hand >/dev/null || fail "could not unhold the lifted-hand fixture"
+  rc=0
+  err=$(noticed "$home" file noticed lifted-hand --title "Lifted hand" --why "again" --from t3 --call ruling 2>&1 >/dev/null) || rc=$?
+  expect_code 1 "$rc" "a row held by hand after its lift and unheld bare was matched quietly"
+  assert_contains "$err" "noticed-lifted-hand is open and unheld, and its record cannot tell a failed hold from a release" \
+    "the refusal after a hand hold does not say why"
+  show=$(tasks "$home" show noticed-lifted-hand --full)
+  assert_contains "$show" "held: no" "a row held by hand after its lift and unheld bare was held again"
+  assert_not_contains "$show" "(call: ruling)" "a row held by hand after its lift was re-held with the refile's call"
   pass "a --call refile holds an open row only when no hold or answer of his ever landed on it"
 }
 
