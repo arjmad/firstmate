@@ -1086,15 +1086,20 @@ case "${1:-}" in
     project "$2" "${3:-}"
     ;;
   poll)
-    [ "$POLL_CHILD" -eq 0 ] || { poll; exit 0; }
-    # The hard bound, see the header: the child keeps this run's cutoff.
-    poll_bound=$((LAUNCHED + CHECK_TIMEOUT - 2 - $(date +%s)))
-    [ "$poll_bound" -ge 1 ] || exit 1
-    poll_rc=0
-    FM_CONTRIBUTIONS_POLL_CUTOFF=$CHECK_CUTOFF fm_run_timed "$poll_bound" \
-      bash "$SCRIPT_DIR/fm-contributions.sh" poll || poll_rc=$?
-    ! fm_timed_out "$poll_rc" || poll_rc=1
-    exit "$poll_rc"
+    # The child runs poll as a plain statement: inside an || or && list,
+    # bash would switch errexit off for its whole body.
+    if [ "$POLL_CHILD" -eq 1 ]; then
+      poll
+    else
+      # The hard bound, see the header: the child keeps this run's cutoff.
+      poll_bound=$((LAUNCHED + CHECK_TIMEOUT - 2 - $(date +%s)))
+      [ "$poll_bound" -ge 1 ] || exit 1
+      poll_rc=0
+      FM_CONTRIBUTIONS_POLL_CUTOFF=$CHECK_CUTOFF fm_run_timed "$poll_bound" \
+        bash "$SCRIPT_DIR/fm-contributions.sh" poll || poll_rc=$?
+      ! fm_timed_out "$poll_rc" || poll_rc=1
+      exit "$poll_rc"
+    fi
     ;;
   arm) arm "${2:-}" ;;
   owned)
