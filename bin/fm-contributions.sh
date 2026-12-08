@@ -68,9 +68,17 @@
 # 1..25). A configured value rides the generated check shim into watcher runs
 # and is cut down to the watcher's own per-check bound (FM_CHECK_TIMEOUT,
 # default 30, read from the poll's environment because the watcher runs it as
-# a direct child) with a three-second margin. The forge deadline never passes
+# a direct child) with a five-second margin. The forge deadline never passes
 # the script's launch plus that bound less the margin, so local preparation
 # spends the same bound; a window that has closed leaves every URL unmeasured.
+# The whole poll also runs as a bounded child of itself, armed before any other
+# work and stopped three seconds before that per-check bound (fm_exec_timed: its
+# group gets TERM, and its trap a second to release the observation lock and
+# scratch directory before KILL), so a host stall that stretches local work
+# still ends inside the check, while the margin's first two seconds stay for
+# the bookkeeping after the deadline: the cut poll exits 1 with nothing more
+# printed and never the watcher's 124. The child learns the parent's cutoff
+# from FM_CONTRIBUTIONS_POLL_CUTOFF, an internal marker that is not a setting.
 # Every read, including one retry,
 # is capped at five seconds. A first attempt killed at that bound or deadline is
 # budget refusal; a killed retry retains the genuine failure that caused it.
@@ -238,17 +246,39 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 case "$CONFIG" in /*) ;; *) CONFIG="$(pwd -P)/$CONFIG" ;; esac
 export FM_HOME FM_STATE_OVERRIDE="$STATE"
-# shellcheck source=bin/fm-pr-lib.sh
-. "$SCRIPT_DIR/fm-pr-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
-# shellcheck source=bin/fm-path-lib.sh
-. "$SCRIPT_DIR/fm-path-lib.sh"
 
 fail() { printf 'fm-contributions: %s\n' "$*" >&2; exit 1; }
 usage() { sed -n '2,/^set -eu$/s/^# \{0,1\}//p' "$0"; }
 case "${1:-}" in -h|--help) usage; exit 0 ;; esac
 LAUNCHED=$(date +%s)
+CHECK_TIMEOUT=${FM_CHECK_TIMEOUT:-30}
+case "$CHECK_TIMEOUT" in ''|*[!0-9]*|0) CHECK_TIMEOUT=30 ;; esac
+BUDGET_CAP=$((CHECK_TIMEOUT - 5))
+[ "$BUDGET_CAP" -ge 1 ] || BUDGET_CAP=1
+CHECK_CUTOFF=$((LAUNCHED + BUDGET_CAP))
+# The hard bound, see the header: armed before any other work, so a stall
+# anywhere in the poll ends inside the check. The child keeps this cutoff, and
+# fm_exec_timed's grace lets its TERM trap release the lock and scratch first.
+case "${1:-}:${FM_CONTRIBUTIONS_POLL_CUTOFF:-}" in
+  poll:)
+    poll_bound=$((LAUNCHED + CHECK_TIMEOUT - 3 - $(date +%s)))
+    [ "$poll_bound" -ge 1 ] || exit 1
+    poll_rc=0
+    ( fm_exec_timed "$poll_bound" 1 env "FM_CONTRIBUTIONS_POLL_CUTOFF=$CHECK_CUTOFF" \
+        bash "$SCRIPT_DIR/fm-contributions.sh" poll ) || poll_rc=$?
+    ! fm_timed_out "$poll_rc" || poll_rc=1
+    exit "$poll_rc"
+    ;;
+  poll:*[!0-9]*) fail 'invalid poll cutoff' ;;
+  poll:*) CHECK_CUTOFF=$FM_CONTRIBUTIONS_POLL_CUTOFF ;;
+esac
+unset FM_CONTRIBUTIONS_POLL_CUTOFF
+# shellcheck source=bin/fm-pr-lib.sh
+. "$SCRIPT_DIR/fm-pr-lib.sh"
+# shellcheck source=bin/fm-path-lib.sh
+. "$SCRIPT_DIR/fm-path-lib.sh"
 command -v jq >/dev/null 2>&1 || fail 'jq is required to measure contribution coverage'
 NOW=${FM_CONTRIBUTIONS_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
 EPOCH=$(jq -nr --arg now "$NOW" '$now | fromdateiso8601') || fail 'invalid observation clock'
@@ -281,16 +311,11 @@ else
 fi
 case "$BUDGET" in ''|*[!0-9]*) fail 'invalid poll budget' ;; esac
 [ "$BUDGET" -ge 1 ] && [ "$BUDGET" -le 25 ] || fail 'poll budget must be 1..25 seconds'
-CHECK_TIMEOUT=${FM_CHECK_TIMEOUT:-30}
-case "$CHECK_TIMEOUT" in ''|*[!0-9]*|0) CHECK_TIMEOUT=30 ;; esac
-BUDGET_CAP=$((CHECK_TIMEOUT - 3))
 review_bots() { # config/contribution-review-bots -> JSON array of logins
   [ -f "$CONFIG/contribution-review-bots" ] || { printf '[]\n'; return 0; }
   jq -Rn '[inputs | gsub("^\\s+|\\s+$"; "") | select(length > 0 and (startswith("#") | not))]' "$CONFIG/contribution-review-bots"
 }
-[ "$BUDGET_CAP" -ge 1 ] || BUDGET_CAP=1
 [ "$BUDGET" -le "$BUDGET_CAP" ] || BUDGET=$BUDGET_CAP
-CHECK_CUTOFF=$((LAUNCHED + BUDGET_CAP))
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-contributions.XXXXXX")
 LOCK_HELD=0
 cleanup() {
@@ -870,20 +895,22 @@ poll() {
   clear_unsupported_errors
   read_schedule
   # Each line gives one supported URL's settlement status, the URL itself,
-  # and its eligible owners.
+  # and its eligible owners. Records are indexed by task once, so the pass stays
+  # linear in a home's settled history rather than rescanning it per URL.
   jq_lib -nr --slurpfile input "$TMP/input.json" --slurpfile saved "$TMP/saved.json" \
     --slurpfile rejected "$TMP/rejected.json" --slurpfile schedule "$TMP/schedule.json" '
-    known($input[0];$saved[0]) | map(select(.url | supported_url))
+    (reduce $saved[0][] as $owner ({}; .[$owner.task] //= $owner.records)) as $records
+    | known($input[0];$saved[0]) | map(select(.url | supported_url))
     | map(select(.task as $task | ($rejected[0] | index($task)) == null))
     | group_by(.url) | map({url:.[0].url,tasks:(map(.task) | unique)})
     | map(. as $known
-      | . + {scheduled: (([$saved[0][] | select(.task | IN($known.tasks[])) | .records[]
+      | . + {scheduled: (([$known.tasks[] as $task | $records[$task][]?
           | select(.url == $known.url and .error == null and .observation != null) | .checked_at]
           + [$schedule[0].attempts[$known.url]])
           | map(select(. != null) | fromdateiso8601) | max // 0)})
     | sort_by(.scheduled, .url)
     | .[] | . as $known
-    | [$known.tasks[] as $task | [$saved[0][] | select(.task == $task) | .records[] | select(.url == $known.url)] | first
+    | [$known.tasks[] as $task | [$records[$task][]? | select(.url == $known.url)] | first
       | if . != null and (.observation.state | IN("merged","closed")) then .error == null else null end] as $final
     | [(if all($final[]; .) then "settled" elif any($final[]; . != null) then "final" else "live" end), $known.url]
       + $known.tasks | @tsv' > "$TMP/known.tsv"
