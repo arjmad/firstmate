@@ -870,20 +870,22 @@ poll() {
   clear_unsupported_errors
   read_schedule
   # Each line gives one supported URL's settlement status, the URL itself,
-  # and its eligible owners.
+  # and its eligible owners. Records are indexed by task once, so the pass stays
+  # linear in a home's settled history rather than rescanning it per URL.
   jq_lib -nr --slurpfile input "$TMP/input.json" --slurpfile saved "$TMP/saved.json" \
     --slurpfile rejected "$TMP/rejected.json" --slurpfile schedule "$TMP/schedule.json" '
-    known($input[0];$saved[0]) | map(select(.url | supported_url))
+    (reduce $saved[0][] as $owner ({}; .[$owner.task] //= $owner.records)) as $records
+    | known($input[0];$saved[0]) | map(select(.url | supported_url))
     | map(select(.task as $task | ($rejected[0] | index($task)) == null))
     | group_by(.url) | map({url:.[0].url,tasks:(map(.task) | unique)})
     | map(. as $known
-      | . + {scheduled: (([$saved[0][] | select(.task | IN($known.tasks[])) | .records[]
+      | . + {scheduled: (([$known.tasks[] as $task | $records[$task][]?
           | select(.url == $known.url and .error == null and .observation != null) | .checked_at]
           + [$schedule[0].attempts[$known.url]])
           | map(select(. != null) | fromdateiso8601) | max // 0)})
     | sort_by(.scheduled, .url)
     | .[] | . as $known
-    | [$known.tasks[] as $task | [$saved[0][] | select(.task == $task) | .records[] | select(.url == $known.url)] | first
+    | [$known.tasks[] as $task | [$records[$task][]? | select(.url == $known.url)] | first
       | if . != null and (.observation.state | IN("merged","closed")) then .error == null else null end] as $final
     | [(if all($final[]; .) then "settled" elif any($final[]; . != null) then "final" else "live" end), $known.url]
       + $known.tasks | @tsv' > "$TMP/known.tsv"
