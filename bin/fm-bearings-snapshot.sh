@@ -680,9 +680,13 @@ MODEL=$(printf '%s' "$SNAP" | jq \
             summary:hold_summary(.title; .hold_reason),
             question:(.title + ": " + .hold_reason),owner:"(main)",
             batch:(.batch // null), class:call_class(hold_choices)} ]
-     + [ (.secondmate_current.records // [])[] as $m
+     # A secondmate call this backlog mirrors (bin/fm-mate-calls.sh) shows
+     # once, as the mirror row.
+     + ([.backlog.records[]? | select(.secondmate_call != null) | .secondmate_call.mate + "/" + .id] as $mirrored
+       | [ (.secondmate_current.records // [])[] as $m
          | ([ $m.decisions_open[]?
               | select(.source == "backlog" and .verb == "captain-hold")
+              | select(($m.id + "/" + .id) as $id | $mirrored | index($id) | not)
               | live_captain_call as $live
               | ({hold_kind:"captain", hold_reason:(.reason // "")} | hold_choices) as $c
               | {id:($m.id + "/" + .id),key,verb,live:$live,
@@ -694,6 +698,7 @@ MODEL=$(printf '%s' "$SNAP" | jq \
                 # By default a queued row past the home summary bound enters
                 # only to complete its group, and never makes a row live.
                 | select(.hold_kind == "captain" and ($all_decisions == 1 or .batch != null))
+                | select(($m.id + "/" + .id) as $id | $mirrored | index($id) | not)
                 | select(.id as $id
                          | [$m.decisions_open[]?
                             | select(.source == "backlog" and .verb == "captain-hold")
@@ -703,14 +708,18 @@ MODEL=$(printf '%s' "$SNAP" | jq \
                    summary:hold_summary((.title // .id);
                                         (.hold_reason // "captain decision pending")),
                    question:(.question // ((.title // .id) + ": " + (.hold_reason // "captain decision pending"))),owner:$m.id,
-                   batch:(.batch // null), class:call_class(hold_choices)} ])[] ]
+                   batch:(.batch // null), class:call_class(hold_choices)} ])[] ])
      | fold_groups
      | map(select(($all_decisions == 1) or .live) | del(.live))) as $decisions_all
+  # A secondmate call the main backlog mirrors counts and shows once, as the
+  # main row.
+  | ([.backlog.records[]? | select(.secondmate_call != null) | .secondmate_call.mate + "/" + .id]) as $mirrored_calls
   | ([ .backlog.records[]
          | . as $record
          | select(.structured and projected_deferred_hold) ]
-     + [ (.secondmate_current.records // [])[] | .queued[]?
-         | select(.hold_kind == "captain" and projected_deferred_hold) ]
+     + [ (.secondmate_current.records // [])[] as $m | $m.queued[]?
+         | select(.hold_kind == "captain" and projected_deferred_hold)
+         | select(($m.id + "/" + .id) as $k | $mirrored_calls | index($k) | not) ]
      | length) as $decisions_marked_deferred
   # The owner and tag of every group row shown, so its deferred members ride on
   # it rather than also showing alone as gates.
@@ -753,6 +762,7 @@ MODEL=$(printf '%s' "$SNAP" | jq \
      + [ (.secondmate_current.records // [])[] as $m
          | select($m.provenance.selected == "structured-home")
          | $m.queued[]?
+         | select(($m.id + "/" + .id) as $k | $mirrored_calls | index($k) | not)
          | select(.captain_actionable != true)
          | select((.hold_bucket == null) or ($all_decisions == 0))
          | select(in_shown_group($folded_groups; $m.id) | not)
@@ -830,9 +840,12 @@ MODEL=$(printf '%s' "$SNAP" | jq \
   | . + (if $f_bodies then {bodies:[ $snap.backlog.records[] | select(.structured and (.state == "queued" or .state == "done")) | {id, body:((.body_excerpt // .raw // "-") | trunc(200))} ]} else {} end)
   | . + (if $f_board then {board:{
         queued: [ ([ $snap.backlog.records[] | . + {owner:"(main)"} ]
-                   + [ ($snap.secondmate_current.records // [])[] as $m
-                       | select($m.provenance.selected == "structured-home")
-                       | $m.queued[]? | . + {owner:$m.id} ])[]
+                   + ([ $snap.backlog.records[]? | select(.secondmate_call != null)
+                        | .secondmate_call.mate + "/" + .id ] as $mirrored
+                      | [ ($snap.secondmate_current.records // [])[] as $m
+                          | select($m.provenance.selected == "structured-home")
+                          | $m.queued[]? | select(($m.id + "/" + .id) as $id | $mirrored | index($id) | not)
+                          | . + {owner:$m.id} ]))[]
                   | select(.structured != false and ((.state // "queued") == "queued" or .hold_kind != null))
                   | select(.state != "done")
                   | ((.unresolved_blocker_ids // []) | length > 0) as $blocked

@@ -26,6 +26,8 @@
 #     owned_by is the row's recorded owner, "arjun" or "fleet", read from its
 #     machine-written `Owner:` body line (bin/fm-backlog-owner-lib.sh owns that
 #     record), else null for a row filed before owners existed.
+#     secondmate_call is {mate, key} when the row holds a secondmate's captain
+#     call here (its `Secondmate call:` line, bin/fm-mate-calls.sh), else null.
 #     batch is the row's `Batch:` tag (bin/fm-backlog-row-lib.sh owns the line
 #     and its pattern), else null; bin/fm-bearings-snapshot.sh derives a captain
 #     call's group from it.
@@ -556,6 +558,7 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
              hold_set:null,
              owned_by:null,
              batch:null,
+             secondmate_call:null,
              blocked_by:cap($rest; ".*blocked-by:[[:space:]]*(?<v>[^[:space:])]+).*"),
              blocked_by_ids:blocked_by_ids($rest),
              blocked_reason:blocked_reason($rest),
@@ -599,6 +602,7 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
                   else cap(.body_lines[-1]; "^(?<v>local main)$")
                   end))
           | .owned_by = ([.body_lines[] | capture("^Owner:[[:space:]]*(?<v>arjun|fleet)[[:space:]]*$")? | .v] | last)
+          | .secondmate_call = ([.body_lines[] | capture("^Secondmate call: (?<mate>[A-Za-z0-9._-]+) (?<key>captain-hold-[A-Za-z0-9._-]+)$")?] | last)
           | .batch = ([.body_lines[] | capture("^Batch:[[:space:]]*(?<v>(place:)?[a-z0-9][a-z0-9-]*|board:[a-z0-9][a-z0-9._-]*|-)[[:space:]]*$")? | .v] | last | if . == "-" then null else . end)
           | .claim_line = ([.body_lines[] | capture("^Claimed-by:[[:space:]]*(?<v>.*[^[:space:]])[[:space:]]*$")? | .v] | last
               | if . == null or . == "-" then null

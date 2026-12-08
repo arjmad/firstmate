@@ -3837,6 +3837,52 @@ EOF
   pass "full captain questions survive local and generated secondmate projections"
 }
 
+# A secondmate's call that the main backlog mirrors (its `Secondmate call:`
+# line, bin/fm-mate-calls.sh) shows once, as the main row; the same id in the
+# main backlog without that line is another row and both still show.
+test_a_mirrored_secondmate_call_shows_once() {
+  local home mate fakebin json
+  home=$(make_home mirrored-mate-call)
+  mate="$TMP_ROOT/mirrored-call-mate"
+  make_valid_secondmate_home callmate "$mate"
+  append_secondmate_registry "$home" callmate "$mate"
+  cat > "$mate/data/backlog.md" <<'EOF'
+## In flight
+
+## Queued
+- [ ] label-call - Merge the label PR? (repo: sample) (kind: captain) (hold: PR needs his word) (hold-kind: captain)
+- [ ] own-call - Choose the box (repo: sample) (kind: captain) (hold: box choice pending) (hold-kind: captain)
+- [ ] dated-call - Pick the launch day (repo: sample) (kind: captain) (hold: launch day pending) (hold-kind: captain) (hold-until: 2099-01-01)
+
+## Done
+EOF
+  cat > "$home/data/backlog.md" <<'EOF'
+## In flight
+
+## Queued
+- [ ] label-call - Merge the label PR? (repo: sample) (kind: captain) (hold: PR needs his word) (hold-kind: captain)
+  Secondmate call: callmate captain-hold-label-call-1
+- [ ] own-call - Choose the box (repo: sample) (kind: captain) (hold: box choice pending) (hold-kind: captain)
+- [ ] dated-call - Pick the launch day (repo: sample) (kind: captain) (hold: launch day pending) (hold-kind: captain) (hold-until: 2099-01-01)
+  Secondmate call: callmate captain-hold-dated-call-1
+
+## Done
+EOF
+  fakebin=$(make_fakebin "$home")
+  json=$(run "$home" "$fakebin" --json)
+  printf '%s' "$json" | jq -e '
+    ([.decisions_open[].id] | sort) == ["callmate/own-call", "label-call", "own-call"]
+      and ([.gates[] | select(.id == "dated-call") | .owner] == ["(main)"])
+      and (.omitted | any(.[]; .surface == "captain holds bucketed blocked, dated, or aged: 1"))
+  ' >/dev/null || fail "a mirrored secondmate call did not show exactly once: $json"
+  json=$(run "$home" "$fakebin" --json --fields board)
+  printf '%s' "$json" | jq -e '
+    ([.board.queued[] | select(.id == "label-call" or .id == "own-call" or .id == "dated-call") | .id + "@" + .owner] | sort)
+      == ["dated-call@(main)", "label-call@(main)", "own-call@(main)", "own-call@callmate"]
+  ' >/dev/null || fail "a mirrored secondmate call did not show once on the board: $json"
+  pass "a secondmate call the main backlog mirrors shows once, as the main row"
+}
+
 test_supplied_secondmate_questions_and_legacy_optional_fields() {
   local home remote fakebin reason json
   home=$(make_home supplied-question-parent)
@@ -3946,6 +3992,7 @@ test_compact_fleet_view_matches_bearings_calls() {
 fm_test_run \
   test_compact_fleet_view_matches_bearings_calls \
   test_full_captain_questions_survive_local_and_secondmate_projection \
+  test_a_mirrored_secondmate_call_shows_once \
   test_supplied_secondmate_questions_and_legacy_optional_fields \
   test_secondmate_group_never_shows_one_member_alone \
   test_task_teardown_during_metadata_capture_does_not_abort_snapshot \
