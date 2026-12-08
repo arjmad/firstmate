@@ -1716,9 +1716,9 @@ test_stalled_local_preparation_ends_inside_the_check_bound() {
   forge_home "$home"
   mutate_record "$home" delivery '.records[0].checked_at="2026-09-15T08:00:00Z"'
   real_jq=$(command -v jq)
-  # A starved host: every local jq step takes a second, so preparation alone
-  # outlasts the six-second check bound long before any forge read.
-  printf '#!/bin/sh\nsleep 1\nexec %s "$@"\n' "$real_jq" > "$home/fakebin/jq"
+  # A starved host: a single local jq step outlasts the six-second check bound,
+  # so the bound must be armed before the poll's first jq, not after it.
+  printf '#!/bin/sh\nsleep 7\nexec %s "$@"\n' "$real_jq" > "$home/fakebin/jq"
   chmod +x "$home/fakebin/jq"
   # shellcheck source=bin/fm-timeout-lib.sh
   . "$ROOT/bin/fm-timeout-lib.sh"
@@ -1726,6 +1726,7 @@ test_stalled_local_preparation_ends_inside_the_check_bound() {
   out=$(with_home "$home" fm_run_timed 6 env FM_CHECK_TIMEOUT=6 bash "$ROOT/bin/fm-contributions.sh" poll 2>/dev/null) || rc=$?
   elapsed=$((SECONDS - started))
   [ "$rc" -ne 124 ] || fail 'a poll with stalled local preparation ran into the watcher check bound (status 124)'
+  [ "$rc" -eq 1 ] || fail "a poll cut inside its own bound exited $rc, not 1"
   [ "$elapsed" -lt 6 ] || fail "a poll with stalled local preparation took ${elapsed}s against a six-second check bound"
   [ -z "$out" ] || fail "a poll cut inside its own bound printed: $out"
   "$real_jq" -e '.records[0].checked_at == "2026-09-15T08:00:00Z"' "$home/data/delivery/contributions.json" >/dev/null \
