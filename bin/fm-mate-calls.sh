@@ -22,8 +22,8 @@
 #     A forwarding row bin/fm-backlog-handoff.sh left for the same row in the
 #     same secondmate is held as the mirror. A mirror answered for an earlier
 #     key reopens for the new one. A mirror Done retention archived before
-#     its answer landed is reported `stale:`, never asked again, unless it was
-#     already marked stale. Any other row under that id is a
+#     its answer landed is never asked again: its answer is delivered from the
+#     Done archive. Any other row under that id is a
 #     `conflict:`, which firstmate settles: no second id is minted, because
 #     Launchpad hides a secondmate's call by the id this backlog carries.
 #   - deliver: a call still open there whose mirror records the captain's
@@ -89,6 +89,8 @@ export FM_HOME
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
 # shellcheck source=bin/fm-backlog-row-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-backlog-row-lib.sh"
+# shellcheck source=bin/fm-hold-reason-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-hold-reason-lib.sh"
 
 only=${1:-}
 case "$only" in *[!A-Za-z0-9._-]*) echo "fm-mate-calls: invalid secondmate id: $only" >&2; exit 2 ;; esac
@@ -138,12 +140,26 @@ row_read() {  # <id>
   printf '%s %s %s' "${state:-unknown}" "$kind" "${binding:--}"
 }
 
+# Re-hold an open, unanswered mirror whose secondmate changed the call under
+# the same key (its `choices`), keeping this home's deferral date.
+refresh() {  # <mate> <key> <note> <until>
+  local mate=$1 key=$2 note=$3 until=$4 id show stored reason held_until
+  id=$(key_task "$key")
+  reason=${note#"captain hold $id: "}
+  [ -n "$reason" ] || return 0
+  show=$(fm_backlog_row_show "$DATA_ABS" "$id" --full 2>/dev/null) || return 0
+  stored=$(printf '%s\n' "$show" | sed -n 's/^  hold_reason: //p' | head -n 1)
+  case "$stored" in \"*\") stored=$(printf '%s' "$stored" | jq -r . 2>/dev/null) || return 0 ;; esac
+  [ "$(fm_hold_reason_decode "$stored" 2>/dev/null)" != "$reason" ] || return 0
+  held_until=$(printf '%s\n' "$show" | sed -n 's/^  hold_until: \([0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}\).*/\1/p' | head -n 1)
+  mirror "$mate" "$key" "$note" "${until:-$held_until}" present
+}
+
 # Run `fm-captain-hold.sh deliver` in <mate>'s home, the decision on stdin.
-deliver_to() {  # <mate> <id> <key> <release-flag-or-empty> <decision-file>
-  local mate=$1 id=$2 key=$3 release=$4 file=$5 home
+deliver_to() {  # <mate> <id> <key> <decision-file>
+  local mate=$1 id=$2 key=$3 file=$4 home
   if [ "$(secondmate_registry_field "$REG" "$mate" remote 2>/dev/null || true)" = 1 ]; then
-    # shellcheck disable=SC2086  # release is empty or one literal flag.
-    "$ON" --stdin "$mate" fm-captain-hold.sh deliver "$id" --key "$key" $release < "$file"
+    "$ON" --stdin "$mate" fm-captain-hold.sh deliver "$id" --key "$key" < "$file"
     return
   fi
   home=$(secondmate_registry_field "$REG" "$mate" home 2>/dev/null) || return 2
@@ -152,9 +168,8 @@ deliver_to() {  # <mate> <id> <key> <release-flag-or-empty> <decision-file>
     return 2
   }
   [ "$(cd "$home" && pwd -P)" != "$(cd "$FM_HOME" && pwd -P)" ] || return 2
-  # shellcheck disable=SC2086  # release is empty or one literal flag.
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
-    "$HOLD" deliver "$id" --key "$key" $release < "$file"
+    "$HOLD" deliver "$id" --key "$key" < "$file"
 }
 
 # Hold the call <key> of <mate> here as its mirror. <row> is row_read's output.
@@ -182,7 +197,7 @@ mirror() {  # <mate> <key> <note> <until> <row>
 
 # Deliver the answer the mirror of <key> records to <mate>.
 deliver() {  # <mate> <key>
-  local mate=$1 key=$2 id head mode bound rc out release=''
+  local mate=$1 key=$2 id head bound rc out
   id=$(key_task "$key")
   rc=0
   "$HOLD" mate-answer "$id" > "$WORK/answer" 2>"$WORK/answer.err" || rc=$?
@@ -198,13 +213,11 @@ deliver() {  # <mate> <key>
     return 0
   fi
   head=$(head -n 1 "$WORK/answer")
-  mode=${head%% *}
   bound=${head#* }
   [ "$bound" = "$mate $key" ] || return 0
   tail -n +2 "$WORK/answer" > "$WORK/decision"
-  [ "$mode" != released ] || release=--release
   rc=0
-  out=$(deliver_to "$mate" "$id" "$key" "$release" "$WORK/decision" 2>"$WORK/deliver.err") || rc=$?
+  out=$(deliver_to "$mate" "$id" "$key" "$WORK/decision" 2>"$WORK/deliver.err") || rc=$?
   case "$rc" in
     0)
       case "$out" in
@@ -246,7 +259,8 @@ sync_mate() {  # <mate>
   local mate=$1 status=$STATE/$1.status open newest key verb note line until row state kind binding id tokens resolve ids archive archived fwd
   [ -f "$status" ] && [ -r "$status" ] && [ ! -L "$status" ] || return 0
   open=$(status_open_decisions "$status" secondmate)
-  tokens=$(grep -o '\[key=captain-hold-[A-Za-z0-9._-]*\]' "$status" 2>/dev/null | sed 's/^\[key=//; s/\]$//' | LC_ALL=C sort -u)
+  # Keys a line declares as its own tag, never ones its prose quotes.
+  tokens=$(sed -n 's/^[A-Za-z-]* \[key=\(captain-hold-[A-Za-z0-9._-]*\)\].*/\1/p' "$status" 2>/dev/null | LC_ALL=C sort -u)
   # Each task's newest call on the channel: an older key still open (its
   # occurrence closed without a receipt) is one the secondmate moved past.
   newest=$(printf '%s\n' "$tokens" | awk '/^captain-hold-.+-[1-9][0-9]*$/ {
@@ -267,7 +281,7 @@ sync_mate() {  # <mate>
     case "$row" in
       absent)
         # Done retention moved an answered mirror out before its delivery
-        # landed: never ask him again; firstmate delivers it by hand. One
+        # landed: never ask him again, and deliver it from the archive. One
         # already marked stale was reported then.
         archived=''
         if archive=$(fm_backlog_markdown_archive "$DATA_ABS" 2>/dev/null) && [ -f "$archive" ]; then
@@ -279,16 +293,17 @@ sync_mate() {  # <mate>
         fi
         case "$archived" in
           stale) ;;
-          archived)
-            printf 'stale: %s (secondmate %s, %s): its mirror was archived before the answer reached the secondmate\n' "$id" "$mate" "$key"
-            FAILED=1
-            ;;
+          archived) deliver "$mate" "$key" ;;
           *) mirror "$mate" "$key" "$(line_note "$line")" "$until" absent ;;
         esac
         ;;
       *)
         if [ "$binding" = "$mate $key" ]; then
-          deliver "$mate" "$key"
+          if [ "$state" = "done" ]; then
+            deliver "$mate" "$key"
+          elif [ "$(printf '%s' "$row" | cut -d' ' -f2)" = captain ]; then
+            refresh "$mate" "$key" "$(line_note "$line")" "$until"
+          fi
         elif [ "${binding%% *}" = "$mate" ]; then
           mirror "$mate" "$key" "$(line_note "$line")" "$until" "$row"
         elif [ "$binding" = - ] && [ "$state" != "done" ] \
@@ -325,7 +340,14 @@ EOF
     kind=${row#* }
     binding=${kind#* }
     kind=${kind%% *}
-    [ "$binding" = "$mate $key" ] || continue
+    # Bound to this call, or to an earlier one of this secondmate's whose
+    # receipt was lost before this newer call settled.
+    if [ "$binding" != "$mate $key" ]; then
+      [ "${binding%% *}" = "$mate" ] || continue
+      key_valid "${binding#* }" || continue
+      [ "$(key_task "${binding#* }")" = "$id" ] && [ "${binding##*-}" -lt "${key##*-}" ] || continue
+      printf '%s\n' "$newest" | grep -qxF -- "$key" || continue
+    fi
     if [ "${fwd%% *}" = "$mate" ]; then
       [ "$state" = "done" ] || [ "$kind" != external ] || continue
     else

@@ -88,6 +88,18 @@ test_a_call_is_mirrored_once_and_answered_once() {
   assert_equals "" "$out" "a second sync changed something: $out"
   assert_equals 1 "$(grep -c '^- \[.\] pack-call ' "$main/data/backlog.md")" "the call was mirrored twice"
 
+  # The secondmate changes the choices under the same key: the mirror asks the new question.
+  run_captain "$mate" choices pack-call --options 'Merge it|Hold it|Close it' --recommend 'Hold it' >/dev/null \
+    || fail "the secondmate could not change its choices"
+  out=$(run_sync "$main") || fail "the changed choices did not sync: $out"
+  assert_equals "mirrored: pack-call (secondmate one-mate, captain-hold-pack-call-1)" "$out" "the changed choices were not mirrored"
+  assert_contains "$(fm_hold_reason_decode_stream_for "$(show_in "$main" pack-call)")" "options: Merge it|Hold it|Close it; recommended: Hold it" \
+    "the mirror still asks the old question"
+  out=$(run_sync "$main") || fail "a quiet sync after the refresh failed: $out"
+  assert_equals "" "$out" "a refreshed mirror kept changing: $out"
+  # A key a status line only quotes in its prose is no call of the secondmate's.
+  printf 'working [at=%s]: compared with [key=captain-hold-pack-call-9] in an old note\n' "$(date +%s)" >> "$main/state/one-mate.status"
+
   launchpad_answer "$main" pack-call 'Merge it' >/dev/null || fail "Launchpad's keyed answer was refused"
   out=$(run_sync "$main") || fail "the delivering sync failed: $out"
   assert_equals "delivered: pack-call (secondmate one-mate, captain-hold-pack-call-1)" "$out" "the answer was not delivered"
@@ -174,6 +186,10 @@ test_stale_state_is_reported_and_settles() {
   assert_contains "$out" "stale: shut-call (secondmate three-mate, captain-hold-shut-call-1): (closed in this home without his answer)" \
     "a call closed by hand was not reported stale"
   case "$(body_of "$mate" shut-call)" in *"Resolution mode"*) fail "the answer was recorded on a call closed by hand" ;; esac
+  printf 'Approve\n' > "$TMP_ROOT/three-shut"
+  out=$(FM_CAPTAIN_HOLD_EXPECT_OCCURRENCE=1 run_captain "$mate" answer shut-call --decision-file "$TMP_ROOT/three-shut" 2>&1) \
+    && fail "a keyed answer repaired a call closed by hand: $out"
+  assert_contains "$out" "closed in this home without his answer" "the answer path itself let a keyed answer repair the call"
 
   # The mirror closed here without his words: nothing is delivered, and
   # firstmate hears of it once.
@@ -214,7 +230,7 @@ test_stale_state_is_reported_and_settles() {
   assert_contains "$out" "delivered: torn-call" "an answer to a torn-down task's call did not land: $out"
 
   # Done retention moved the answered mirror out before the secondmate could
-  # take it: he is not asked again, and firstmate hears of it until it settles.
+  # take it: he is not asked again, and his answer is delivered from the archive.
   run_captain "$mate" hold kept-call --title "Pick the ink" --reason "ink pending" --repo sample >/dev/null \
     || fail "the secondmate could not hold kept-call"
   run_sync "$main" >/dev/null || fail "kept-call was not mirrored"
@@ -226,14 +242,13 @@ test_stale_state_is_reported_and_settles() {
   done
   show_in "$main" kept-call >/dev/null 2>&1 && fail "retention kept the answered mirror"
   mv "$mate/.fm-secondmate-home.away" "$mate/.fm-secondmate-home"
-  out=$(run_sync "$main") && fail "an archived mirror converged: $out"
-  assert_contains "$out" "stale: kept-call (secondmate three-mate, captain-hold-kept-call-1): its mirror was archived" \
-    "an archived mirror was not reported"
+  out=$(run_sync "$main") || fail "an archived mirror's answer did not converge: $out"
+  assert_equals "delivered: kept-call (secondmate three-mate, captain-hold-kept-call-1)" "$out" \
+    "an archived mirror's answer was not delivered"
   ! grep -q '^- \[ \] kept-call ' "$main/data/backlog.md" || fail "an archived mirror was asked again"
-  printf 'Black ink\n' > "$TMP_ROOT/three-kept"
-  run_captain "$mate" answer kept-call --decision-file "$TMP_ROOT/three-kept" >/dev/null || fail "kept-call could not be settled by hand"
-  out=$(run_sync "$main") || fail "a settled archived call kept failing the sync: $out"
-  assert_equals "" "$out" "a settled archived call was still reported"
+  assert_contains "$(body_of "$mate" kept-call)" "Answer: Black ink" "the archived answer reached the secondmate as other words"
+  out=$(run_sync "$main") || fail "a delivered archived call kept failing the sync: $out"
+  assert_equals "" "$out" "a delivered archived call was still reported"
   pass "stale, moved-on and torn-down calls settle without a wrong answer landing"
 }
 
@@ -300,6 +315,32 @@ test_secondmate_side_settlement_and_new_calls() {
   out=$(run_captain "$main" hold again-call --reason "restock pending" --secondmate four-mate \
     --secondmate-key captain-hold-again-call-1 2>&1) && fail "an older key rebound the mirror: $out"
   assert_contains "$out" "is behind it" "an older key was not refused as behind"
+
+  # A reopened mirror closed here by hand never sends the last call's words.
+  tasks_in "$mate" reopen again-call >/dev/null || fail "could not reopen again-call for its fourth call"
+  run_captain "$mate" hold again-call --reason "restock asked a fourth time" >/dev/null || fail "again-call fourth hold failed"
+  run_sync "$main" >/dev/null || fail "the fourth call was not mirrored"
+  tasks_in "$main" "done" again-call >/dev/null || fail "could not close the fourth mirror by hand"
+  out=$(run_sync "$main") && fail "a mirror closed by hand converged: $out"
+  assert_contains "$out" "stale: again-call (secondmate four-mate, captain-hold-again-call-4)" "the hand-closed mirror was not reported"
+  assert_equals captain "$(field_of "$(show_in "$mate" again-call)" hold_kind)" "the last call's words answered the fourth call"
+
+  # A lost receipt: a newer call settled in the secondmate home still retires
+  # a mirror bound to the older call.
+  run_captain "$mate" hold lost-call --title "Pick the tape" --reason "tape pending" --repo sample >/dev/null \
+    || fail "the secondmate could not hold lost-call"
+  run_sync "$main" >/dev/null || fail "lost-call was not mirrored"
+  printf 'Clear tape\n' > "$TMP_ROOT/four-lost"
+  run_captain "$mate" answer lost-call --decision-file "$TMP_ROOT/four-lost" >/dev/null || fail "lost-call answer failed"
+  grep -vF 'resolved [key=captain-hold-lost-call-1]' "$main/state/four-mate.status" > "$TMP_ROOT/four-status" \
+    && cat "$TMP_ROOT/four-status" > "$main/state/four-mate.status"
+  tasks_in "$mate" reopen lost-call >/dev/null || fail "could not reopen lost-call"
+  run_captain "$mate" hold lost-call --reason "tape asked again" >/dev/null || fail "lost-call re-hold failed"
+  printf 'Brown tape\n' > "$TMP_ROOT/four-lost-2"
+  run_captain "$mate" answer lost-call --decision-file "$TMP_ROOT/four-lost-2" >/dev/null || fail "lost-call second answer failed"
+  out=$(run_sync "$main")
+  assert_contains "$out" "retired: lost-call (secondmate four-mate, captain-hold-lost-call-2)" "the superseded mirror stayed open"
+  assert_equals "done" "$(field_of "$(show_in "$main" lost-call)" state)" "the superseded mirror is still answerable"
   pass "a call settled in the secondmate home retires its mirror, a handed-up call stays, and a new call reuses its mirror"
 }
 
@@ -357,8 +398,15 @@ SH
   assert_equals "five-mate open held" "$(fm_backlog_forwarding_row "$main/data/backlog.md" fwd-call)" \
     "the forwarding row is not open on the secondmate's outcome"
   assert_equals external "$(field_of "$(show_in "$main" fwd-call)" hold_kind)" "the forwarding row is not an external hold again"
+  assert_contains "$(body_of "$main" fwd-call)" "Owner: fleet" "the handed-back forwarding row still waits on him"
   out=$(run_sync "$main" FM_MATE_CALLS_ON="$stub")
   case "$out" in *fwd-call*) fail "a handed-back forwarding row changed again: $out" ;; esac
+  # The work's outcome closes it (close-handed-off), and no later sync reopens it.
+  tasks_in "$main" unhold fwd-call >/dev/null || fail "could not lift the forwarding row's hold"
+  tasks_in "$main" "done" fwd-call >/dev/null || fail "could not close the forwarding row on its outcome"
+  out=$(run_sync "$main" FM_MATE_CALLS_ON="$stub")
+  case "$out" in *fwd-call*) fail "a finished forwarding row was taken back: $out" ;; esac
+  assert_equals "done" "$(field_of "$(show_in "$main" fwd-call)" state)" "a finished forwarding row was reopened"
   pass "a forwarding row becomes the mirror, another row is a conflict, and the remote route retries until it lands"
 }
 

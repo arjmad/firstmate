@@ -711,11 +711,15 @@ MODEL=$(printf '%s' "$SNAP" | jq \
                    batch:(.batch // null), class:call_class(hold_choices)} ])[] ])
      | fold_groups
      | map(select(($all_decisions == 1) or .live) | del(.live))) as $decisions_all
+  # A secondmate call the main backlog mirrors counts and shows once, as the
+  # main row.
+  | ([.backlog.records[]? | select(.secondmate_call != null) | .secondmate_call.mate + "/" + .id]) as $mirrored_calls
   | ([ .backlog.records[]
          | . as $record
          | select(.structured and projected_deferred_hold) ]
-     + [ (.secondmate_current.records // [])[] | .queued[]?
-         | select(.hold_kind == "captain" and projected_deferred_hold) ]
+     + [ (.secondmate_current.records // [])[] as $m | $m.queued[]?
+         | select(.hold_kind == "captain" and projected_deferred_hold)
+         | select(($m.id + "/" + .id) as $k | $mirrored_calls | index($k) | not) ]
      | length) as $decisions_marked_deferred
   # The owner and tag of every group row shown, so its deferred members ride on
   # it rather than also showing alone as gates.
@@ -758,6 +762,7 @@ MODEL=$(printf '%s' "$SNAP" | jq \
      + [ (.secondmate_current.records // [])[] as $m
          | select($m.provenance.selected == "structured-home")
          | $m.queued[]?
+         | select(($m.id + "/" + .id) as $k | $mirrored_calls | index($k) | not)
          | select(.captain_actionable != true)
          | select((.hold_bucket == null) or ($all_decisions == 0))
          | select(in_shown_group($folded_groups; $m.id) | not)

@@ -3852,6 +3852,7 @@ test_a_mirrored_secondmate_call_shows_once() {
 ## Queued
 - [ ] label-call - Merge the label PR? (repo: sample) (kind: captain) (hold: PR needs his word) (hold-kind: captain)
 - [ ] own-call - Choose the box (repo: sample) (kind: captain) (hold: box choice pending) (hold-kind: captain)
+- [ ] dated-call - Pick the launch day (repo: sample) (kind: captain) (hold: launch day pending) (hold-kind: captain) (hold-until: 2099-01-01)
 
 ## Done
 EOF
@@ -3862,6 +3863,8 @@ EOF
 - [ ] label-call - Merge the label PR? (repo: sample) (kind: captain) (hold: PR needs his word) (hold-kind: captain)
   Secondmate call: callmate captain-hold-label-call-1
 - [ ] own-call - Choose the box (repo: sample) (kind: captain) (hold: box choice pending) (hold-kind: captain)
+- [ ] dated-call - Pick the launch day (repo: sample) (kind: captain) (hold: launch day pending) (hold-kind: captain) (hold-until: 2099-01-01)
+  Secondmate call: callmate captain-hold-dated-call-1
 
 ## Done
 EOF
@@ -3869,11 +3872,13 @@ EOF
   json=$(run "$home" "$fakebin" --json)
   printf '%s' "$json" | jq -e '
     ([.decisions_open[].id] | sort) == ["callmate/own-call", "label-call", "own-call"]
+      and ([.gates[] | select(.id == "dated-call") | .owner] == ["(main)"])
+      and (.omitted | any(.[]; .surface == "captain holds bucketed blocked, dated, or aged: 1"))
   ' >/dev/null || fail "a mirrored secondmate call did not show exactly once: $json"
   json=$(run "$home" "$fakebin" --json --fields board)
   printf '%s' "$json" | jq -e '
-    ([.board.queued[] | select(.id == "label-call" or .id == "own-call") | .id + "@" + .owner] | sort)
-      == ["label-call@(main)", "own-call@(main)", "own-call@callmate"]
+    ([.board.queued[] | select(.id == "label-call" or .id == "own-call" or .id == "dated-call") | .id + "@" + .owner] | sort)
+      == ["dated-call@(main)", "label-call@(main)", "own-call@(main)", "own-call@callmate"]
   ' >/dev/null || fail "a mirrored secondmate call did not show once on the board: $json"
   pass "a secondmate call the main backlog mirrors shows once, as the main row"
 }
