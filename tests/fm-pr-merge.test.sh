@@ -459,6 +459,27 @@ test_direct_merge_reports_the_forge_read_back() {
     "$case_dir/stderr" "direct-auto-not-armed: the refusal did not say what GitHub reads"
   assert_no_grep 'requested and armed' "$case_dir/stderr" "direct-auto-not-armed: the refusal said auto-merge was armed"
 
+  # After a failed command the read-back decides too: an auto-merge request
+  # GitHub holds is armed, and a merge the second read shows is a merge.
+  case_dir=$(make_direct_case direct-cli-failed-auto-armed "$head")
+  record_direct_review "$case_dir" "$head"
+  printf '1\n' > "$case_dir/github-merge-rc"
+  write_github_outcome "$case_dir" OPEN false false main
+  : > "$case_dir/pr-auto-merge"
+  FM_TEST_GH_MERGE_STATE=open run_direct_merge "$case_dir" "$url" --attended-override -- --auto --squash
+  expect_code 0 "$RC" "direct-cli-failed-auto-armed: an armed auto-merge should exit 0 whatever the CLI said: $(cat "$case_dir/stderr")"
+  [ "$(tail -n 1 "$case_dir/stdout")" = "queued: $url has auto-merge armed, not merged yet; check it with: $check" ] \
+    || fail "direct-cli-failed-auto-armed: the last line did not say armed: $(tail -n 1 "$case_dir/stdout")"
+  case_dir=$(make_direct_case direct-cli-failed-landed-between-reads "$head")
+  record_direct_review "$case_dir" "$head"
+  printf '1\n' > "$case_dir/github-merge-rc"
+  write_github_outcome "$case_dir" OPEN false false main
+  : > "$case_dir/pr-merged-after-merge"
+  FM_TEST_GH_MERGE_STATE=open run_direct_merge "$case_dir" "$url"
+  expect_code 0 "$RC" "direct-cli-failed-landed-between-reads: a merge the second read shows should exit 0: $(cat "$case_dir/stderr")"
+  assert_grep "merged: $url head $head merge " "$case_dir/stdout" "direct-cli-failed-landed-between-reads: the landed merge was not reported"
+  assert_grep 'reads back as state=MERGED, merged=true' "$case_dir/stderr" "direct-cli-failed-landed-between-reads: the read-back state was not the second read's"
+
   # Neither reader can say what happened: unknown, with the command to read it again.
   for failed in 0 1; do
     case_dir=$(make_direct_case "direct-outcome-unread-$failed" "$head")

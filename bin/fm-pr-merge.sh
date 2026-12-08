@@ -3806,7 +3806,23 @@ case "$PROVIDER" in
       MERGE_CONTROL_LOCK=
       [ -z "$merge_output" ] || printf '%s\n' "$merge_output" >&2
       if github_read_outcome; then
+        # The second read and the armed check of the success path below, after
+        # a failed command too: the forge's read-back decides, not the exit.
+        direct_reread=false
+        if [ "$DIRECT" = true ] && [ "$FM_PR_GITHUB_MERGED" != true ] && [ "$FM_PR_GITHUB_QUEUED" != true ] \
+          && direct_read_pr; then
+          direct_reread=true
+          if [ "$DIRECT_PR_MERGED" = true ]; then
+            FM_PR_GITHUB_MERGED=true
+            FM_PR_GITHUB_STATE=MERGED
+          fi
+        fi
         if [ "$FM_PR_GITHUB_MERGED" != true ] && [ "$FM_PR_GITHUB_QUEUED" != true ]; then
+          if [ "$direct_reread" = true ] && github_state_is_open && [ "$DIRECT_PR_AUTO" = true ]; then
+            direct_log_waivers
+            direct_print_queued 'has auto-merge armed'
+            exit 0
+          fi
           github_report_unmerged_outcome
         else
           # A direct run credits a merge only at the head it gated, before
@@ -3830,6 +3846,8 @@ case "$PROVIDER" in
               log_one_way_merge
               direct_print_merged
             else
+              log_code_review_waiver
+              log_gate_self_edit_observed
               direct_print_queued 'is in the merge queue'
             fi
             exit 0
@@ -3852,7 +3870,10 @@ case "$PROVIDER" in
     if [ "$DIRECT" = true ] && [ "$FM_PR_GITHUB_MERGED" != true ] && [ "$FM_PR_GITHUB_QUEUED" != true ] \
       && direct_read_pr; then
       direct_reread=true
-      [ "$DIRECT_PR_MERGED" != true ] || FM_PR_GITHUB_MERGED=true
+      if [ "$DIRECT_PR_MERGED" = true ]; then
+        FM_PR_GITHUB_MERGED=true
+        FM_PR_GITHUB_STATE=MERGED
+      fi
     fi
     if [ "$FM_PR_GITHUB_MERGED" = true ]; then
       # gh pr merge exits 0 for a pull request someone else already merged, at
