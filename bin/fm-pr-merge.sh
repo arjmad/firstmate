@@ -70,7 +70,8 @@
 # landed between the two reads takes the merged path. In the merge queue prints
 # "queued: <url> is in the merge queue, not merged yet; check it with:
 # <command>" and exits 0, and so does a pull request on which GitHub itself
-# reads an auto-merge request, as "has auto-merge armed"; the caller's --auto
+# reads an auto-merge request, as "has auto-merge armed" (after a failed
+# command only when this run also asked for --auto); the caller's --auto
 # alone never reads as armed, and without that request the refusal above
 # stands, worded from what GitHub reads: an auto-merge request, none, or an
 # unreadable one. Neither keeps the existing failure and the command's status. A
@@ -3391,6 +3392,10 @@ github_report_unmerged_outcome() {
     if direct_read_pr; then
       auto_read='GitHub reads no auto-merge request on it'
       [ "$DIRECT_PR_AUTO" != true ] || auto_read='GitHub reads an auto-merge request on it'
+      # Armed at a head this run did not gate: GitHub will merge that head.
+      if [ "$DIRECT_PR_AUTO" = true ] && [ "$DIRECT_PR_HEAD" != "$FM_PR_MERGE_HEAD" ]; then
+        auto_read="GitHub reads an auto-merge request on it at head $DIRECT_PR_HEAD, not at head $FM_PR_MERGE_HEAD, the one this run gated, so that head will merge without this run's gates unless auto-merge is turned off (gh pr merge --disable-auto)"
+      fi
     fi
     printf 'error: auto-merge was requested for %s and the merge command %s; %s, and nothing is merged or in the merge queue, so this run refuses instead of reporting an unproved merge\n' \
       "$URL" "$auto_exit" "$auto_read" >&2
@@ -3520,7 +3525,9 @@ direct_print_live() {  # <base-branch>
   local base=${1:-} projects="${FM_PROJECTS_OVERRIDE:-$FM_HOME/projects}" want dir top origin interval
   local found=false cmd default when branch
   want=$(printf '%s/%s' "$PR_HOST" "$PR_PATH" | tr '[:upper:]' '[:lower:]')
-  interval=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-fleet-sync.sh" --scheduled-interval 2>/dev/null </dev/null) || interval=
+  # Its stderr is kept: the sync runs firstmate's guard first, and a guard
+  # banner claimed here must be seen here.
+  interval=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-fleet-sync.sh" --scheduled-interval </dev/null) || interval=
   case "$interval" in
     ''|*[!0-9]*) when="firstmate's scheduled sync, whose interval could not be read, or now" ;;
     0) when="firstmate's scheduled sync is off, so only this command applies" ;;
@@ -3907,10 +3914,10 @@ case "$PROVIDER" in
       log_one_way_merge
       github_report_merged_reverts
     elif [ "$FM_PR_GITHUB_QUEUED" = true ]; then
+      [ "$DIRECT" = false ] || direct_queued_at_gated_head || exit 1
       printf 'verified: %s is queued (state=%s, merged=%s, isInMergeQueue=%s)\n' \
         "$URL" "$FM_PR_GITHUB_STATE" "$FM_PR_GITHUB_MERGED" "$FM_PR_GITHUB_QUEUED"
       if [ "$DIRECT" = true ]; then
-        direct_queued_at_gated_head || exit 1
         direct_log_waivers
         direct_print_queued 'is in the merge queue'
       fi
