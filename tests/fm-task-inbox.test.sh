@@ -822,6 +822,76 @@ test_concurrent_writers_never_clobber() {
   pass "inbox: concurrent writers serialize on the sequence lock and lose nothing"
 }
 
+# The watcher's drain steer holds the mate's metadata lock while it enqueues.
+# A TERM while that enqueue waits on the sequence lock must leave no writer
+# behind to land a record after a teardown reclaims the lock and archives.
+# It runs in a subshell so the sourced library stays out of this shell.
+test_watcher_drain_steer_term_leaves_no_late_writer() (
+  local dir state fakebin seq_lock meta_lock waiting writer caller holder i=0 archived after
+  dir="$TMP_ROOT/drain-term"
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  waiting="$dir/seq-lock-waiting"
+  mkdir -p "$state/mate.inbox/handled" "$fakebin"
+  printf 'window=firstmate:fm-mate\nkind=secondmate\nharness=claude\nbackend=tmux\n' > "$state/mate.meta"
+  cat > "$fakebin/sleep" <<'SH'
+#!/usr/bin/env bash
+if [ ! -e "$FM_TEST_SEQ_LOCK_WAITING" ]; then
+  printf '%s\n' "$PPID" > "$FM_TEST_SEQ_LOCK_WAITING.tmp"
+  mv "$FM_TEST_SEQ_LOCK_WAITING.tmp" "$FM_TEST_SEQ_LOCK_WAITING"
+fi
+exec /bin/sleep "$@"
+SH
+  chmod +x "$fakebin/sleep"
+  # shellcheck source=/dev/null
+  . "$ROOT/bin/fm-task-inbox-lib.sh"
+  seq_lock="$state/mate.inbox/.seq.lock"
+  meta_lock=$(fm_meta_lock_path "$state/mate.meta")
+  fm_task_inbox_lock_acquire "$seq_lock" || fail "could not acquire the inbox sequence lock"
+  PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_TASK_INBOX_LOCK_WAIT_SECS=10 \
+    FM_TEST_SEQ_LOCK_WAITING="$waiting" bash -c '
+      . "$1/bin/fm-watch.sh"
+      secondmate_ring_to_drain mate firstmate:fm-mate
+    ' _ "$ROOT" >/dev/null 2>&1 &
+  caller=$!
+  while [ ! -e "$waiting" ] && [ "$i" -lt 500 ]; do
+    /bin/sleep 0.01
+    i=$((i + 1))
+  done
+  [ -e "$waiting" ] || {
+    kill -TERM "$caller" 2>/dev/null
+    wait "$caller" 2>/dev/null || true
+    fm_lock_release "$seq_lock"
+    fail "the drain steer did not reach the held sequence-lock wait"
+  }
+  writer=$(cat "$waiting")
+  holder=$(cat "$meta_lock/pid" 2>/dev/null || true)
+  [ "$holder" = "$caller" ] || {
+    kill -TERM "$caller" 2>/dev/null
+    wait "$caller" 2>/dev/null || true
+    fm_lock_release "$seq_lock"
+    fail "the watcher (pid $caller) did not hold the metadata lock while its enqueue waited (holder: ${holder:-none})"
+  }
+  kill -TERM "$caller"
+  wait "$caller" 2>/dev/null || true
+  fm_lock_acquire_wait_max "$meta_lock" 10 || {
+    fm_lock_release "$seq_lock"
+    fail "teardown could not reclaim the TERMed watcher's metadata lock"
+  }
+  archived=$(find "$state/mate.inbox" -maxdepth 1 -name '*.msg' | sort)
+  fm_lock_release "$seq_lock"
+  i=0
+  while kill -0 "$writer" 2>/dev/null && [ "$i" -lt 1500 ]; do
+    /bin/sleep 0.01
+    i=$((i + 1))
+  done
+  after=$(find "$state/mate.inbox" -maxdepth 1 -name '*.msg' | sort)
+  fm_lock_release "$meta_lock"
+  [ "$after" = "$archived" ] ||
+    fail "a drain steer landed after teardown archived the inbox (writer pid $writer outlived the TERMed watcher):"$'\n'"$after"
+  pass "inbox: a TERM mid drain-steer enqueue leaves no writer to land a record after teardown's archive"
+)
+
 test_writer_retries_after_a_vanished_lock_collision() {
   local state fakebin marker rec real_ln
   state="$TMP_ROOT/vanished-lock-race/state"
@@ -1683,6 +1753,7 @@ test_idempotent_write_follows_ack_before_prefilter_open
 test_idempotent_write_follows_concurrent_ack
 test_handled_mv_dedups_by_sequence
 test_concurrent_writers_never_clobber
+test_watcher_drain_steer_term_leaves_no_late_writer || exit 1
 test_writer_retries_after_a_vanished_lock_collision
 test_ladder_writes_ignore_vanished_inbox
 test_fire_and_forget_records_never_enter_the_ladder

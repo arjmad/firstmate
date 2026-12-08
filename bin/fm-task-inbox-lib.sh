@@ -243,7 +243,8 @@ fm_task_inbox_lock_acquire() {  # <lock-path>
 }
 
 # Write one record into the next sequence slot: temp-write, then atomic
-# rename. Prints the record path. Caller must hold .seq.lock.
+# rename. Sets FM_TASK_INBOX_RECORD to the record path. Caller must hold
+# .seq.lock.
 _fm_task_inbox_write_record_locked() {  # <inbox-dir> <text> [delivery-mode]
   local dir=$1 text=$2 delivery_mode=${3:-} seq tmp rec status=0
   seq=$(fm_task_inbox_next_seq "$dir")
@@ -264,26 +265,34 @@ _fm_task_inbox_write_record_locked() {  # <inbox-dir> <text> [delivery-mode]
     esac
   } > "$tmp" && mv "$tmp" "$rec" || status=1
   [ "$status" -eq 0 ] || { rm -f "$tmp"; return 1; }
-  printf '%s' "$rec"
+  FM_TASK_INBOX_RECORD=$rec
 }
 
 # Durably enqueue one steer: temp-write, then atomic rename into the next
-# sequence slot. Prints the record path. Fails without a partial record.
+# sequence slot. Sets FM_TASK_INBOX_RECORD to the record path and prints it.
+# Fails without a partial record.
+# A caller that holds the task's metadata lock runs this and the idempotent
+# form below in its own process and reads FM_TASK_INBOX_RECORD, never inside
+# "$(...)": a forked writer outlives a TERM to its caller, waits out
+# .seq.lock, and lands its record after a teardown that reclaimed the dead
+# caller's lock has archived the inbox.
 fm_task_inbox_write() {  # <state-dir> <task-id> <text> [delivery-mode]
-  local state=$1 task=$2 text=$3 delivery_mode=${4:-} dir lock rec status=0
+  local state=$1 task=$2 text=$3 delivery_mode=${4:-} dir lock status=0
+  FM_TASK_INBOX_RECORD=
   dir=$(fm_task_inbox_dir "$state" "$task")
   mkdir -p "$dir/handled" || return 1
   lock="$dir/.seq.lock"
   fm_task_inbox_lock_acquire "$lock" || return 1
-  rec=$(_fm_task_inbox_write_record_locked "$dir" "$text" "$delivery_mode") || status=1
+  _fm_task_inbox_write_record_locked "$dir" "$text" "$delivery_mode" || status=1
   fm_lock_release "$lock"
-  [ "$status" -eq 0 ] || return 1
-  printf '%s' "$rec"
+  [ "$status" -eq 0 ] || { FM_TASK_INBOX_RECORD=; return 1; }
+  printf '%s' "$FM_TASK_INBOX_RECORD"
 }
 
 # Durably enqueue one steer at most once: when a record with the exact same
 # body and delivery mode already exists, unhandled or acknowledged in handled/,
-# no new record is written and the existing record's path is printed instead.
+# no new record is written and the existing record's path is set and printed
+# instead.
 # This is the enqueue primitive for a transport that can fail with completion
 # unknown (the remote steer leg over ssh): the caller's safe recovery is to run
 # the same enqueue again, and this dedup is what makes the re-run land on the
@@ -295,6 +304,7 @@ fm_task_inbox_write() {  # <state-dir> <task-id> <text> [delivery-mode]
 fm_task_inbox_write_idempotent() {  # <state-dir> <task-id> <text> [delivery-mode]
   local state=$1 task=$2 text=$3 delivery_mode=${4:-} dir lock want have f rec='' status=0
   local first_line=${3%%$'\n'*} scan_dir
+  FM_TASK_INBOX_RECORD=
   dir=$(fm_task_inbox_dir "$state" "$task")
   mkdir -p "$dir/handled" || return 1
   lock="$dir/.seq.lock"
@@ -353,10 +363,15 @@ fm_task_inbox_write_idempotent() {  # <state-dir> <task-id> <text> [delivery-mod
     status=1
   fi
   if [ "$status" -eq 0 ] && [ -z "$rec" ]; then
-    rec=$(_fm_task_inbox_write_record_locked "$dir" "$text" "$delivery_mode") || status=1
+    if _fm_task_inbox_write_record_locked "$dir" "$text" "$delivery_mode"; then
+      rec=$FM_TASK_INBOX_RECORD
+    else
+      status=1
+    fi
   fi
   fm_lock_release "$lock"
-  [ "$status" -eq 0 ] || return 1
+  [ "$status" -eq 0 ] || { FM_TASK_INBOX_RECORD=; return 1; }
+  FM_TASK_INBOX_RECORD=$rec
   printf '%s' "$rec"
 }
 
