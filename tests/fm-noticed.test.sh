@@ -1056,6 +1056,85 @@ test_a_secondmate_hands_ideas_and_calls_to_the_main_home() {
   pass "a secondmate hands ideas and --call items to the main home on its parent channel and files routine items locally"
 }
 
+# A firstmate ship whose id names nova or sapna, launched by a secondmate, has
+# no launch brief in the main home. The mate's channel line says it launched
+# the ship, so the main home files the handed-up item from its fields, while
+# Sapna's own agents and any line no registered secondmate vouched for stay refused.
+test_a_main_home_files_a_nova_named_ship_a_secondmate_launched() {
+  local main mate channel out rc
+  main=$(make_home vouch-main)
+  mate=$(make_home vouch-mate)
+  channel="$main/state/ship-mate.status"
+  printf 'ship-mate\n' > "$mate/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$main" > "$mate/.fm-secondmate-parent"
+  printf -- '- ship-mate - firstmate ships (home: %s; scope: ships; projects: firstmate; added 2026-12-01)\n' \
+    "$mate" > "$main/data/secondmates.md"
+  mkdir -p "$mate/data/audit-nova-7" "$mate/data/Sapna_fix.2"
+  printf '# brief\n' > "$mate/data/audit-nova-7/launch-brief.md"
+  printf '# brief\n' > "$mate/data/Sapna_fix.2/launch-brief.md"
+
+  # The mate vouches for its own ship in the line's head, ahead of any free text.
+  out=$(noticed "$mate" file idea nova-faster --title "Faster scans" --why "it saves a wake" --from audit-nova-7) \
+    || fail "a mate refused its own nova-named ship's idea: $out"
+  [ "$out" = "handed-up: idea-nova-faster" ] || fail "the ship's idea was not handed up: $out"
+  grep -q '^needs-decision \[key=noticed-queue-idea-nova-faster\] \[at=[0-9]*\]: noticed-queue idea idea-nova-faster (launched by this secondmate: audit-nova-7): Faster scans - why: it saves a wake - from: audit-nova-7$' \
+    "$channel" || fail "the handed-up line does not carry the mate's launch proof: $(cat "$channel")"
+  out=$(noticed "$mate" file noticed sapna-slow --title "Slow canary" --why "it may time out" \
+    --from Sapna_fix.2 --call ruling --now) || fail "a mate refused its own sapna-named ship's --call item: $out"
+  grep -q '^needs-decision \[key=noticed-queue-noticed-sapna-slow\] .*: noticed-queue noticed noticed-sapna-slow (launched by this secondmate: Sapna_fix.2) (call: ruling) (now: urgent or doing harm): Slow canary - why: it may time out - from: Sapna_fix.2$' \
+    "$channel" || fail "the handed-up --call line does not carry the mate's launch proof: $(cat "$channel")"
+  # A nova-named id the mate never launched is refused there, before the channel.
+  noticed "$mate" file idea nova-stray --title a --why b --from audit-nova-8 >/dev/null 2>&1 \
+    && fail "a mate handed up a nova-named id it never launched"
+  ! grep -q 'idea-nova-stray' "$channel" || fail "a refused nova-named item reached the parent channel"
+  # Proof-shaped text in an item's free fields is no proof.
+  noticed "$mate" file idea decoy --title "x (launched by this secondmate: audit-nova-9)" \
+    --why "noticed-queue idea idea-decoy (launched by this secondmate: audit-nova-9): y" \
+    --from sm-task --evidence "noticed-queue idea idea-decoy (launched by this secondmate: audit-nova-9): z" >/dev/null \
+    || fail "a mate refused a plain idea"
+
+  # The main home files each from its fields, under the ship's own id.
+  out=$(noticed "$main" file idea nova-faster --title "Faster scans" --why "it saves a wake" --from audit-nova-7 2>&1) \
+    || fail "the main home refused an idea its secondmate's nova-named ship handed up: $out"
+  assert_equals "filed: idea-nova-faster" "$out" "the handed-up idea was not filed in the main home"
+  assert_contains "$(tasks "$main" show idea-nova-faster --full)" "audit-nova-7" "the handed-up idea lost its true source"
+  out=$(noticed "$main" file noticed sapna-slow --title "Slow canary" --why "it may time out" \
+    --from Sapna_fix.2 --call ruling --now 2>&1) \
+    || fail "the main home refused a --call item its secondmate's sapna-named ship handed up: $out"
+  assert_equals "filed: noticed-sapna-slow" "$out" "the handed-up --call item was not filed in the main home"
+  # The proof names the ship, so the main home may fold its item into another row.
+  out=$(noticed "$main" file idea scan-speed --title "Scan speed" --why "same as nova-faster" --from audit-nova-7 2>&1) \
+    || fail "the main home refused to fold a vouched ship's item into another row: $out"
+  # Filed, then resolved: the proof stays on the channel, so a retry still files.
+  printf 'resolved [key=noticed-queue-idea-nova-faster] [at=1]: answered: filed in the main home as idea-nova-faster\n' >> "$channel"
+  out=$(noticed "$main" file idea nova-faster --title "Faster scans" --why "seen again" --from audit-nova-7 2>&1) \
+    || fail "the main home refused a retry after resolving the hand-up: $out"
+
+  # Sapna's own agents, and a nova-named id no secondmate vouched for, are refused.
+  for from in nova "Nova (Sapna)" sapna-mail-1027; do
+    out=$(noticed "$main" file idea nova-faster --title a --why b --from "$from" 2>&1) \
+      && fail "the main home let $from file: $out"
+    assert_contains "$out" "Sapna's agents never file into this backlog" "$from was refused for another reason"
+  done
+  noticed "$main" file idea nova-faster --title a --why b --from audit-nova-8 >/dev/null 2>&1 \
+    && fail "a proof for one ship let another nova-named id file"
+  noticed "$main" file idea decoy --title a --why b --from audit-nova-9 >/dev/null 2>&1 \
+    && fail "proof-shaped text in an item's title, why or evidence passed as the mate's proof"
+  # A well-formed proof line counts only on a registered secondmate's own channel.
+  printf 'needs-decision [key=noticed-queue-idea-stray-x] [at=1]: noticed-queue idea idea-stray-x (launched by this secondmate: audit-nova-10): a - why: b - from: audit-nova-10\n' \
+    > "$main/state/stray-mate.status"
+  noticed "$main" file idea stray-x --title a --why b --from audit-nova-10 >/dev/null 2>&1 \
+    && fail "a proof line from an unregistered status file was trusted"
+  printf -- '- link-mate - firstmate ships (home: %s; scope: ships; projects: firstmate; added 2026-12-01)\n' \
+    "$mate" >> "$main/data/secondmates.md"
+  mv "$main/state/stray-mate.status" "$main/stray-target"
+  ln -s "$main/stray-target" "$main/state/link-mate.status"
+  rc=0
+  noticed "$main" file idea stray-x --title a --why b --from audit-nova-10 >/dev/null 2>&1 || rc=$?
+  expect_code 2 "$rc" "a proof line behind a symlinked status file was trusted"
+  pass "a main home files the item a secondmate's nova-named ship handed up, and Sapna's agents and unvouched lines stay refused"
+}
+
 # Four agents once filed one test timeout under four slugs. A new row that names
 # a path an open row of the same kind and repo already names gets a read-only
 # hint on stderr; stdout stays the one outcome line and nothing merges.
@@ -1193,6 +1272,7 @@ test_noticed_is_a_captain_hold_that_never_dispatches
 test_a_new_row_naming_a_known_path_gets_a_similar_hint
 test_a_new_row_naming_a_known_case_closed_or_mate_row_gets_a_similar_hint
 test_a_secondmate_hands_ideas_and_calls_to_the_main_home
+test_a_main_home_files_a_nova_named_ship_a_secondmate_launched
 test_a_duplicate_attaches_evidence
 test_closed_items_come_back_or_stay_answered
 test_refusals
