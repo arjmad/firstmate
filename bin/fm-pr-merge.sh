@@ -68,8 +68,9 @@
 # alike; queued or armed at another head is refused. A pull request that
 # reads back neither merged nor queued is read once more, so a merge that
 # landed between the two reads takes the merged path. In the merge queue prints
-# "queued: <url> is in the merge queue, not merged yet; check it with:
-# <command>" and exits 0, and so does a pull request on which GitHub itself
+# "queued: <url> is in the merge queue at head <sha>, not merged yet; check it
+# with: <command>; once it merges, confirm that head with: --expected-head
+# <sha>" and exits 0, and so does a pull request on which GitHub itself
 # reads an auto-merge request, as "has auto-merge armed" (after a failed
 # command only when this run also asked for --auto); the caller's --auto
 # alone never reads as armed, and without that request the refusal above
@@ -3575,7 +3576,10 @@ direct_print_merged() {
 
 # Accepted by the forge and not merged: never printed as merged.
 direct_print_queued() {  # <what the forge holds>
-  printf 'queued: %s %s, not merged yet; check it with: %s\n' "$URL" "$1" "$(direct_read_command)"
+  # The gated head is named so the run that confirms the merge can pin it: an
+  # already-merged pull request reads as merged at whatever head landed.
+  printf 'queued: %s %s at head %s, not merged yet; check it with: %s; once it merges, confirm that head with: --expected-head %s\n' \
+    "$URL" "$1" "$FM_PR_MERGE_HEAD" "$(direct_read_command)" "$FM_PR_MERGE_HEAD"
 }
 
 # A queued pull request is this run's only at the head it gated: a head pushed
@@ -3886,6 +3890,9 @@ case "$PROVIDER" in
     fi
     if ! github_read_outcome; then
       github_report_forge_output "$merge_output"
+      # The forge accepted the command and the outcome is unread: the waivers
+      # it may have used are logged, as before this form existed.
+      [ "$DIRECT" = false ] || direct_log_waivers
       [ "$DIRECT" = false ] || direct_print_unknown
       exit 1
     fi
@@ -3930,6 +3937,8 @@ case "$PROVIDER" in
       direct_print_queued 'has auto-merge armed'
       exit 0
     else
+      # Accepted by the forge and unproved: its waivers are logged all the same.
+      [ "$DIRECT" = false ] || direct_log_waivers
       github_report_forge_output "$merge_output"
       github_report_unmerged_outcome
       exit 1

@@ -419,7 +419,7 @@ test_direct_merge_reports_the_forge_read_back() {
   write_github_outcome "$case_dir" OPEN false true main
   FM_TEST_GH_MERGE_STATE=open run_direct_merge "$case_dir" "$url"
   expect_code 0 "$RC" "direct-cli-failed-queued: a queued merge should exit 0 whatever the CLI said: $(cat "$case_dir/stderr")"
-  [ "$(tail -n 1 "$case_dir/stdout")" = "queued: $url is in the merge queue, not merged yet; check it with: $check" ] \
+  [ "$(tail -n 1 "$case_dir/stdout")" = "queued: $url is in the merge queue at head $head, not merged yet; check it with: $check; once it merges, confirm that head with: --expected-head $head" ] \
     || fail "direct-cli-failed-queued: the last line did not say queued: $(tail -n 1 "$case_dir/stdout")"
   assert_no_grep 'merged: ' "$case_dir/stdout" "direct-cli-failed-queued: a queued merge was reported as merged"
   case_dir=$(make_direct_case direct-queued "$head")
@@ -427,7 +427,7 @@ test_direct_merge_reports_the_forge_read_back() {
   write_github_outcome "$case_dir" OPEN false true main
   FM_TEST_GH_MERGE_STATE=open run_direct_merge "$case_dir" "$url"
   expect_code 0 "$RC" "direct-queued: a queued merge should exit 0: $(cat "$case_dir/stderr")"
-  [ "$(tail -n 1 "$case_dir/stdout")" = "queued: $url is in the merge queue, not merged yet; check it with: $check" ] \
+  [ "$(tail -n 1 "$case_dir/stdout")" = "queued: $url is in the merge queue at head $head, not merged yet; check it with: $check; once it merges, confirm that head with: --expected-head $head" ] \
     || fail "direct-queued: the last line did not say queued: $(tail -n 1 "$case_dir/stdout")"
   assert_no_grep 'merged: ' "$case_dir/stdout" "direct-queued: a queued merge was reported as merged"
   assert_no_grep 'live: ' "$case_dir/stdout" "direct-queued: a queued merge printed a live line"
@@ -446,7 +446,7 @@ test_direct_merge_reports_the_forge_read_back() {
   : > "$case_dir/pr-auto-merge"
   FM_TEST_GH_MERGE_STATE=open run_direct_merge "$case_dir" "$url" --attended-override -- --auto --squash
   expect_code 0 "$RC" "direct-auto-armed: an armed auto-merge should exit 0: $(cat "$case_dir/stderr")"
-  [ "$(tail -n 1 "$case_dir/stdout")" = "queued: $url has auto-merge armed, not merged yet; check it with: $check" ] \
+  [ "$(tail -n 1 "$case_dir/stdout")" = "queued: $url has auto-merge armed at head $head, not merged yet; check it with: $check; once it merges, confirm that head with: --expected-head $head" ] \
     || fail "direct-auto-armed: the last line did not say armed: $(tail -n 1 "$case_dir/stdout")"
   assert_no_grep 'merged: ' "$case_dir/stdout" "direct-auto-armed: an armed merge was reported as merged"
   case_dir=$(make_direct_case direct-auto-not-armed "$head")
@@ -468,7 +468,7 @@ test_direct_merge_reports_the_forge_read_back() {
   : > "$case_dir/pr-auto-merge"
   FM_TEST_GH_MERGE_STATE=open run_direct_merge "$case_dir" "$url" --attended-override -- --auto --squash
   expect_code 0 "$RC" "direct-cli-failed-auto-armed: an armed auto-merge should exit 0 whatever the CLI said: $(cat "$case_dir/stderr")"
-  [ "$(tail -n 1 "$case_dir/stdout")" = "queued: $url has auto-merge armed, not merged yet; check it with: $check" ] \
+  [ "$(tail -n 1 "$case_dir/stdout")" = "queued: $url has auto-merge armed at head $head, not merged yet; check it with: $check; once it merges, confirm that head with: --expected-head $head" ] \
     || fail "direct-cli-failed-auto-armed: the last line did not say armed: $(tail -n 1 "$case_dir/stdout")"
   case_dir=$(make_direct_case direct-cli-failed-landed-between-reads "$head")
   record_direct_review "$case_dir" "$head"
