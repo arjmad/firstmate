@@ -71,8 +71,10 @@
 #          --call item is not filed here: it is appended to the parent channel
 #          through bin/fm-parent-channel-lib.sh as one
 #          `needs-decision [key=noticed-queue-<id>]: noticed-queue <kind> <id>
-#          [(call: <kind>)] [(now: ...)]: <title> - why: ... - from: ...` line
-#          with any repo and evidence fields, and no local row is kept. An id
+#          [(launched by this secondmate: <from>)] [(call: <kind>)] [(now: ...)]:
+#          <title> - why: ... - from: ...` line with any repo and evidence
+#          fields, and no local row is kept. The launched part is there when
+#          --from is a worker this mate home launched. An id
 #          with an open row in this home files locally as before, because that
 #          row tracks this home's own work; a --call there holds it, and
 #          bin/fm-captain-hold.sh publishes the hold to the main home.
@@ -121,7 +123,10 @@
 #          task id or an agent); one naming nova or sapna is refused, because
 #          Sapna's agents never file into this backlog, unless it is the id of
 #          a worker this home launched (its data/<id>/launch-brief.md), such
-#          as a firstmate ship on the nova repo. A body rewrite takes
+#          as a firstmate ship on the nova repo, or of one a secondmate this
+#          home registered launched: that mate's channel here
+#          (state/<mate-id>.status) carries its hand-up line for this same
+#          <id> naming --from in its launched part. A body rewrite takes
 #          bin/fm-captain-hold.sh's per-task control lock, so it never replays
 #          a body a hold or answer just changed.
 # collect  File the last `Noticed:` and the last `Idea:` line a finished task
@@ -245,6 +250,8 @@ LIFTED_TAIL='was lifted; it is routine now.'
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-parent-channel-lib.sh
 . "$SCRIPT_DIR/fm-parent-channel-lib.sh"
+# shellcheck source=bin/fm-secondmate-registry-lib.sh
+. "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
 
 usage() {
   awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
@@ -276,6 +283,36 @@ valid_slug() {
 own_task() {
   case "$1" in '' | .* | *[!A-Za-z0-9._-]*) return 1 ;; esac
   [ -f "$DATA/$1/launch-brief.md" ]
+}
+
+# mate_task <from> <kind> <id>: a secondmate this home registered
+# (data/secondmates.md) launched <from> and handed <id> up under it. Its own
+# channel, which this home holds as state/<mate-id>.status, carries the line
+# hand_up_to_parent wrote, whose structured head names the task after its
+# own_task check there: `noticed-queue <kind> <id> (launched by this
+# secondmate: <from>)`, then `:` or the next ` (` part. The head comes before
+# every free-text field, so a title, why or evidence cannot pose as it. The
+# line counts after the main home resolves its key, so a refile retries.
+mate_task() {
+  local from=$1 status mate
+  case "$from" in '' | .* | *[!A-Za-z0-9._-]*) return 1 ;; esac
+  for status in "$STATE"/*.status; do
+    [ -f "$status" ] && [ ! -L "$status" ] && [ -r "$status" ] || continue
+    mate=${status##*/}
+    mate=${mate%.status}
+    secondmate_registry_line_for_id "$DATA/secondmates.md" "$mate" || continue
+    awk -v tag="needs-decision [key=noticed-queue-$3]" \
+      -v head="noticed-queue $2 $3 (launched by this secondmate: $from)" '
+      index($0, tag) == 1 {
+        rest = substr($0, length(tag) + 1)
+        while (match(rest, /^ \[[^]]*\]/)) rest = substr(rest, RLENGTH + 1)
+        if (substr(rest, 1, 2) != ": " || index(substr(rest, 3), head) != 1) next
+        after = substr(rest, 3 + length(head), 2)
+        if (substr(after, 1, 1) == ":" || after == " (") { found = 1; exit }
+      }
+      END { exit !found }' "$status" && return 0
+  done
+  return 1
 }
 
 # One writer at a time, for the rest of the command.
@@ -414,7 +451,12 @@ hand_up_to_parent() {  # <id> <kind> <title> <why> <from> <repo> <evidence> <cal
     return 0
   fi
   # The call and urgency lead, so the channel's length cap can only cut evidence.
-  head="$2 $id${8:+ (call: $8)}"
+  # A worker this home launched is named in the head, which no free text
+  # precedes, so the main home can file an item from an id that names nova or
+  # sapna (mate_task there).
+  head="$2 $id"
+  ! own_task "$5" || head="$head (launched by this secondmate: $5)"
+  head="$head${8:+ (call: $8)}"
   [ "$9" = 0 ] || head="$head (now: urgent or doing harm)"
   fields="$head: $3 - why: $4 - from: $5${6:+ - repo: $6}"
   # The channel keeps 1200 bytes of a note: evidence takes only what is left,
@@ -753,11 +795,11 @@ cmd_file() {
   one_line --why "$why"
   one_line --from "$from"
   [ -z "$evidence" ] || one_line --evidence "$evidence"
-  if ! own_task "$from" \
-    && [[ $(printf '%s' "$from" | tr '[:upper:]' '[:lower:]') =~ (^|[^a-z])(nova|sapna)([^a-z]|$) ]]; then
+  id="$kind-$slug"
+  if [[ $(printf '%s' "$from" | tr '[:upper:]' '[:lower:]') =~ (^|[^a-z])(nova|sapna)([^a-z]|$) ]] \
+    && ! own_task "$from" && ! mate_task "$from" "$kind" "$id"; then
     refuse "Sapna's agents never file into this backlog (--from $from)"
   fi
-  id="$kind-$slug"
   if [ "$routine" = 0 ]; then
     hand_up_to_parent "$id" "$kind" "$title" "$why" "$from" "$repo" "$evidence" "$call" "$now" && return 0
   fi
