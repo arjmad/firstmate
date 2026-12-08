@@ -40,7 +40,7 @@ case "${1:-}" in
 esac
 
 PROTOCOL=1
-DOCTOR_SHA256=d9eacabe2548acbcf63d7579908b06f0591cee8776a26b884622be501198d729
+DOCTOR_SHA256=68ad623007714b5aad783b6e0d52829cb475ed38e4d415f65df9bb06dd035fb7
 REAL_SOURCE=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${BASH_SOURCE[0]}" 2>/dev/null) ||
   REAL_SOURCE=$(realpath "${BASH_SOURCE[0]}" 2>/dev/null) ||
   REAL_SOURCE=${BASH_SOURCE[0]}
