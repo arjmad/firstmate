@@ -55,6 +55,8 @@ HOME_SUMMARY_ERR_PATH=
 # shellcheck source=bin/fm-timeout-lib.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
+# shellcheck source=bin/fm-trap-lib.sh
+. "$SCRIPT_DIR/fm-trap-lib.sh"
 
 usage() {
   sed -n '2,${/^#/!q;p;}' "$0" | sed 's/^# \{0,1\}//'
@@ -128,9 +130,9 @@ home_summary_refresh_once() {
     return 1
   fi
   trap home_summary_cleanup EXIT
-  trap 'exit 129' HUP
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
+  trap 'exit 129'"$FM_TRAP_SUBST_CLOSE" HUP
+  trap 'exit 130'"$FM_TRAP_SUBST_CLOSE" INT
+  trap 'exit 143'"$FM_TRAP_SUBST_CLOSE" TERM
   if [ "$HOME_SUMMARY_IF_IDLE" -eq 1 ]; then
     fm_lock_try_acquire "$REFRESH_LOCK" || return 0
   else

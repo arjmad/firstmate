@@ -562,7 +562,7 @@ handle_autoarm_signal() {
   autoarm_exit_suppressed "firstmate watcher auto-arm interrupted by $signal - the failure episode notice was already consumed" "$SESSION_IDENTITY"
 }
 
-# FM_TRAP_SUBST_CLOSE (bin/fm-wake-lib.sh) keeps bash 5.2 from losing a stop;
+# FM_TRAP_SUBST_CLOSE (bin/fm-trap-lib.sh) keeps bash 5.2 from losing a stop;
 # the handler always exits.
 # shellcheck disable=SC2064 # Expanded at install on purpose: the text is fixed.
 {

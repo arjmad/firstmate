@@ -553,7 +553,7 @@ handle_attached_signal() {
   exit "$rc"
 }
 
-# FM_TRAP_SUBST_CLOSE (bin/fm-wake-lib.sh) keeps bash 5.2 from losing a stop;
+# FM_TRAP_SUBST_CLOSE (bin/fm-trap-lib.sh) keeps bash 5.2 from losing a stop;
 # the handler always exits.
 # shellcheck disable=SC2064 # Expanded at install on purpose: the text is fixed.
 {
@@ -798,7 +798,7 @@ handle_arm_signal() {
   exit "$rc"
 }
 
-# FM_TRAP_SUBST_CLOSE (bin/fm-wake-lib.sh): the handler always exits.
+# FM_TRAP_SUBST_CLOSE (bin/fm-trap-lib.sh): the handler always exits.
 # shellcheck disable=SC2064 # Expanded at install on purpose: the text is fixed.
 {
   trap "handle_arm_signal HUP 129$FM_TRAP_SUBST_CLOSE" HUP

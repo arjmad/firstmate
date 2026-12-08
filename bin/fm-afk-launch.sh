@@ -160,6 +160,8 @@ FM_AFK_LAUNCH_WS_LABEL="firstmate-afk-daemon"
 
 # shellcheck source=bin/fm-backend.sh
 . "$FM_AFK_LAUNCH_DIR/fm-backend.sh"
+# shellcheck source=bin/fm-trap-lib.sh
+. "$FM_AFK_LAUNCH_DIR/fm-trap-lib.sh"
 # shellcheck source=bin/fm-supervisor-target-lib.sh
 . "$FM_AFK_LAUNCH_DIR/fm-supervisor-target-lib.sh"
 # fm-afk-start.sh provides the daemon-lock liveness helpers and
@@ -999,8 +1001,8 @@ fm_afk_launch_main() {
   # stale-owner reclaim path clears it. fm_afk_launch_lock_release only removes
   # a lock this process owns, so arming it before acquisition is safe.
   trap fm_afk_launch_lock_release EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
+  trap 'exit 130'"$FM_TRAP_SUBST_CLOSE" INT
+  trap 'exit 143'"$FM_TRAP_SUBST_CLOSE" TERM
   fm_afk_launch_lock_acquire || return 1
   case "${1:-start}" in
     enter) shift; fm_afk_launch_enter "$@" ;;

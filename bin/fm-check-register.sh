@@ -36,7 +36,7 @@ fm_pr_regular_destination_on_device_or_absent "$TRUST" "$STATE_DEVICE" \
 HASH=$(fm_custom_check_sha256 "$CHECK") || { echo "error: custom check hash is unavailable" >&2; exit 1; }
 umask 077
 TMP=$(mktemp "$STATE/.fm-custom-check-trust.XXXXXX") || exit 1
-trap '[ -z "$TMP" ] || rm -f -- "$TMP"' EXIT HUP INT TERM
+trap '[ -z "$TMP" ] || rm -f -- "$TMP"' EXIT HUP INT TERM  # trap-returns: cleanup that EXIT also runs, so it returns
 printf '%s\n%s\n' fm-custom-check-v1 "$HASH" > "$TMP" || exit 1
 chmod 0600 "$TMP" || exit 1
 fm_pr_regular_destination_on_device_or_absent "$TRUST" "$STATE_DEVICE" || exit 1

@@ -167,6 +167,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-wake-grant.sh`       | Serialize Pi supervision-branch wake-row claim activation, publication, release, and deactivation |
 | `fm-wake-lib.sh`         | Shared durable wake queue, recovery generations, portable locks, and watcher identity/health helpers |
 | `fm-path-lib.sh`         | Fork-free `dirname`/`basename` equivalents with no source-time side effects             |
+| `fm-trap-lib.sh`         | The bash 5.2 stop-trap close line, `FM_TRAP_SUBST_CLOSE`, with no source-time side effects |
 | `fm-treehouse-storage-lib.sh` | Resolve the user's shared Treehouse pool storage for the live lab and real-Treehouse test helpers |
 | `fm-classify-lib.sh`     | Shared wake classification, durable keyed-decision folds and scans, unread status selection, home-owned status-append ranges, and bounded latest-event snapshots |
 | `fm-send.sh`             | Steer a task via a durable inbox record plus doorbell, or send a supported key or typed harness invocation through the recorded backend |
@@ -272,6 +273,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-jev-mem-guard.sh` | Wrapper for the Jev memory and swap thrashing guard |
 | `fm-landed-lib.sh` | Shared rule for which backlog rows belong in Recently Landed |
 | `fm-line-cap-lib.sh` | Shared per-line cap for agent-facing digest lines |
+| `fm-lint-stop-traps.sh` | Fail a HUP, INT or TERM trap in `bin/` that bash 5.2 can lose |
 | `fm-lint-workflows.sh` | Run pinned actionlint over every GitHub workflow |
 | `fm-lint.sh` | Single owner of firstmate's ShellCheck lint definition for CI and the pre-push gate |
 | `fm-merge-command-policy.mjs` | Decide whether a shell command merges a PR directly through the GitHub CLI instead of `fm-pr-merge.sh` |

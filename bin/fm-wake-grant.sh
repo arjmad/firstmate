@@ -25,8 +25,8 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+trap 'exit 130'"$FM_TRAP_SUBST_CLOSE" INT
+trap 'exit 143'"$FM_TRAP_SUBST_CLOSE" TERM
 
 # fm-wake-lib.sh owns both the grant row-list shape and the owner-record read.
 rows_valid() { fm_wake_grant_rows_valid "$1"; }

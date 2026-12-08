@@ -352,7 +352,7 @@ finish() {  # <status> <event> <detail>
   [ "$(cut -f1 "$OWNER" 2>/dev/null)" != "$$" ] || rm -f "$OWNER"
   exit "$1"
 }
-trap 'finish 1 gave-up "stopped by a signal before it finished"' TERM INT HUP
+trap 'finish 1 gave-up "stopped by a signal before it finished"'"$FM_TRAP_SUBST_CLOSE" TERM INT HUP
 
 [ "$(pending_field token)" = "$TOKEN" ] || finish 1 gave-up "the request was replaced or removed before the owner started"
 SID=$(pending_field sid)
@@ -586,7 +586,7 @@ if [ "$verdict" = send-failed ]; then
 fi
 log typed "token=$TOKEN sid=$SID mode=$MODE submit=$verdict"
 # From here a signal is a failure after /clear, too.
-trap 'fail_after_clear "the refresh owner was stopped by a signal after /clear was typed"' TERM INT HUP
+trap 'fail_after_clear "the refresh owner was stopped by a signal after /clear was typed"'"$FM_TRAP_SUBST_CLOSE" TERM INT HUP
 
 # The re-key below is the proof that /clear ran, so an ambiguous submit
 # verdict still waits for it rather than giving up on a session that cleared.

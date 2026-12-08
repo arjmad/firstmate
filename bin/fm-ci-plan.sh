@@ -81,7 +81,7 @@ full_trigger() {
     bin/*-lib.sh|\
     tests/lib.sh|tests/fixtures.sh|tests/git-config-helpers.sh|\
     bin/fm-ci-plan.sh|bin/fm-test-run.sh|bin/fm-test-isolation-proof.sh|\
-    bin/fm-lint.sh|bin/fm-lint-workflows.sh|bin/fm-install-*.sh|\
+    bin/fm-lint.sh|bin/fm-lint-workflows.sh|bin/fm-lint-stop-traps.sh|bin/fm-install-*.sh|\
     bin/fm-herdr-ci-cleanup.sh)
       return 0
       ;;

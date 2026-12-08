@@ -165,7 +165,7 @@ abandon() {
   fm_question_open_clear "$STATE"
   exit 0
 }
-trap abandon HUP TERM INT
+trap 'abandon'"$FM_TRAP_SUBST_CLOSE" HUP TERM INT
 
 fm_question_open_write "$STATE" "$TOOL_ID" || exit 0
 STARTED=$SECONDS
@@ -190,7 +190,7 @@ if [ -n "$HOST_CHILD" ]; then
   # The hand-over waits for an engine turn already under way to finish; a
   # close that turn hands to main is held, so it is delivered below. Bash 5.2
   # can drop a request that lands while the host parses a command substitution
-  # (FM_TRAP_SUBST_CLOSE in bin/fm-wake-lib.sh), and the host's USR1 trap
+  # (FM_TRAP_SUBST_CLOSE in bin/fm-trap-lib.sh), and the host's USR1 trap
   # returns, so it cannot carry that fix: repeat the request until it exits.
   while fm_pid_alive "$HOST_CHILD" && kill -USR1 "$HOST_CHILD" 2>/dev/null; do
     sleep 1

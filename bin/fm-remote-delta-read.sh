@@ -27,6 +27,9 @@
 # that contract.
 set -eu
 
+# shellcheck source=bin/fm-trap-lib.sh
+. "$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/fm-trap-lib.sh"
+
 usage() { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
 case "${1:-}" in -h|--help) usage 0 ;; esac
 
@@ -162,7 +165,7 @@ case "$MAX_BYTES" in ''|*[!0-9]*|0) die "FM_REMOTE_DELTA_MAX_BYTES must be a pos
 LOG=$(resolve_log "$REL")
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-remote-delta.XXXXXX") || die "cannot create delta staging directory"
 trap 'rm -rf -- "$TMP"' EXIT
-trap 'exit 75' TERM
+trap 'exit 75'"$FM_TRAP_SUBST_CLOSE" TERM
 : > "$TMP/empty"
 EMPTY_HASH=$(sha256_file "$TMP/empty")
 if stat -c '%s' / >/dev/null 2>&1; then DELTA_KEY_GNU_STAT=1; else DELTA_KEY_GNU_STAT=0; fi

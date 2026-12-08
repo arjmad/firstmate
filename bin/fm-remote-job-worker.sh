@@ -93,6 +93,8 @@ FM_ROOT=${FM_ROOT_OVERRIDE:-$(CDPATH='' cd "$SCRIPT_DIR/.." && pwd -P)}
 
 # shellcheck source=bin/fm-remote-job-lib.sh
 . "$SCRIPT_DIR/fm-remote-job-lib.sh"
+# shellcheck source=bin/fm-trap-lib.sh
+. "$SCRIPT_DIR/fm-trap-lib.sh"
 
 WORKER_LOCK=
 WORKER_LOCK_HELD=0
@@ -133,7 +135,7 @@ worker_write_heartbeat() { # <owner-pid>
 worker_heartbeat_loop() { # <account-home> <owner-pid>
   local account_home=$1 owner=$2 ready owner_state
   ready=$(fm_remote_job_worker_ready_path)
-  trap 'exit 0' HUP INT TERM
+  trap 'exit 0'"$FM_TRAP_SUBST_CLOSE" HUP INT TERM
   while kill -0 "$owner" 2>/dev/null &&
     owner_state=$(/bin/ps -p "$owner" -o state= 2>/dev/null) &&
     [ -n "$owner_state" ] && [[ "$owner_state" != *Z* ]] &&
@@ -581,7 +583,7 @@ worker_shutdown() {
   worker_publish_quarantine || {
     if worker_shutdown_owns_lock; then
       worker_error "cannot guard worker ownership for shutdown"
-      trap worker_shutdown HUP INT TERM
+      trap worker_shutdown HUP INT TERM  # trap-returns: worker_shutdown re-arms and keeps serving when it cannot publish its quarantine
       return 0
     fi
     worker_exit_lost_lock
@@ -1270,7 +1272,7 @@ main() {
     4) worker_error "cannot publish worker code identity"; exit 1 ;;
     *) worker_error "cannot acquire or safely reclaim worker ownership"; exit 1 ;;
   esac
-  trap worker_shutdown HUP INT TERM
+  trap worker_shutdown HUP INT TERM  # trap-returns: worker_shutdown re-arms and keeps serving when it cannot publish its quarantine
   worker_publish_pid || { worker_error "cannot publish worker pid"; exit 1; }
   worker_write_heartbeat "${BASHPID:-$$}" || { worker_error "cannot update worker heartbeat"; exit 1; }
   worker_start_heartbeat "$account_home"
@@ -1337,7 +1339,7 @@ worker_supervise_linux() {
   FM_ROOT=$(fm_remote_job_canonical_existing_dir "$FM_ROOT") || { worker_error "configured FM_ROOT is unsafe"; return 1; }
   [ -f "$FM_ROOT/AGENTS.md" ] && [ ! -L "$FM_ROOT/AGENTS.md" ] || { worker_error "FM_ROOT is not a Firstmate checkout"; return 1; }
   fm_remote_job_prepare_state "$account_home" || { worker_error "$FM_REMOTE_JOB_ERROR"; return 1; }
-  trap worker_supervisor_shutdown HUP INT TERM
+  trap 'worker_supervisor_shutdown'"$FM_TRAP_SUBST_CLOSE" HUP INT TERM
   while :; do
     if worker_code_root_abandoned; then
       worker_error "configured FM_ROOT $FM_ROOT no longer exists; stopping the abandoned worker supervisor"

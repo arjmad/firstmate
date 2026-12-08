@@ -509,6 +509,7 @@ for _teardown_source in \
   fm-dod-lib.sh \
   fm-wake-lib.sh \
   fm-path-lib.sh \
+  fm-trap-lib.sh \
   fm-lease-lib.sh \
   fm-merge-authority-lib.sh \
   fm-merge-outcome-lib.sh

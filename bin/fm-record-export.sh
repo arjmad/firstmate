@@ -66,7 +66,7 @@ run_archive() {  # <task-id>
     || die "invalid task id for record export archive: $task"
   fm_lock_acquire_wait "$ARCHIVE_META_LOCK" \
     || die "cannot acquire task lock for record export archive: $task"
-  trap 'archive_lock_release' EXIT HUP INT TERM
+  trap 'archive_lock_release' EXIT HUP INT TERM  # trap-returns: cleanup that EXIT also runs, so it returns
   python3 "$SCRIPT_DIR/fm-record-export.py" archive-task "$task" || rc=$?
   archive_lock_release
   ARCHIVE_META_LOCK=

@@ -61,6 +61,9 @@
 # absent; teardown refuses when that stop cannot be confirmed.
 set -u
 
+# shellcheck source=bin/fm-trap-lib.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-trap-lib.sh"
+
 fm_herdr_lab_error() {
   echo "fm-herdr-lab: $*" >&2
 }
@@ -380,8 +383,8 @@ fm_herdr_lab_viewer_start() { # <session>
   launcher_pid=
   if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     interrupt_traps=1
-    trap 'trap - INT TERM; [ -z "${launcher_pid:-}" ] || fm_herdr_lab_cancel_viewer_launcher "$launcher_pid"; exit 130' INT
-    trap 'trap - INT TERM; [ -z "${launcher_pid:-}" ] || fm_herdr_lab_cancel_viewer_launcher "$launcher_pid"; exit 143' TERM
+    trap 'trap - INT TERM; [ -z "${launcher_pid:-}" ] || fm_herdr_lab_cancel_viewer_launcher "$launcher_pid"; exit 130'"$FM_TRAP_SUBST_CLOSE" INT
+    trap 'trap - INT TERM; [ -z "${launcher_pid:-}" ] || fm_herdr_lab_cancel_viewer_launcher "$launcher_pid"; exit 143'"$FM_TRAP_SUBST_CLOSE" TERM
   fi
   nohup python3 "$launcher" "$name" "$record" >"$log" 2>&1 &
   launcher_pid=$!

@@ -114,7 +114,7 @@ esac
 
 GH_STDERR=$(mktemp "${TMPDIR:-/tmp}/fm-pr-state.XXXXXX") \
   || die "could not create temporary file"
-trap 'rm -f "$GH_STDERR"' EXIT INT TERM
+trap 'rm -f "$GH_STDERR"' EXIT INT TERM  # trap-returns: cleanup that EXIT also runs, so it returns
 
 unsettled_checks() {
   local label=$1

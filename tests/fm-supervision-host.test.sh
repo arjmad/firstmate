@@ -1132,7 +1132,7 @@ test_keeper_handles_wakes_while_the_question_is_open() {
 }
 
 # Bash 5.2 can drop a trap that is pending while it parses a command
-# substitution (FM_TRAP_SUBST_CLOSE in bin/fm-wake-lib.sh), and the host's
+# substitution (FM_TRAP_SUBST_CLOSE in bin/fm-trap-lib.sh), and the host's
 # USR1 trap returns, so it cannot carry that fix. The keeper repeats its
 # hand-over request until its host exits. This host stands in for one that
 # lost the first request: it hands over only on the second.

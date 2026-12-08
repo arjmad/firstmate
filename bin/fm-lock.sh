@@ -166,7 +166,7 @@ on_lock_exit() {
   release_claim_lock
 }
 trap on_lock_exit EXIT
-trap 'exit 1' HUP INT TERM
+trap 'exit 1'"$FM_TRAP_SUBST_CLOSE" HUP INT TERM
 
 remember_lock_session() {
   [ "$LOCK_SESSION_PHASE" -eq 0 ] || return 0

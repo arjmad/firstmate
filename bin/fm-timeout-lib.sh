@@ -255,9 +255,9 @@ $caller_trap"
       done
       # wait on an asynchronous runner so Bash handles a process-directed signal
       # immediately instead of deferring the trap until a foreground Perl exits.
-      trap 'interrupted=INT; [ -z "$runner_pid" ] || kill -INT "$runner_pid" 2>/dev/null || true' INT
-      trap 'interrupted=HUP; [ -z "$runner_pid" ] || kill -HUP "$runner_pid" 2>/dev/null || true' HUP
-      trap 'interrupted=TERM; [ -z "$runner_pid" ] || kill -TERM "$runner_pid" 2>/dev/null || true' TERM
+      trap 'interrupted=INT; [ -z "$runner_pid" ] || kill -INT "$runner_pid" 2>/dev/null || true' INT  # trap-returns: forwards the signal to the runner and keeps waiting
+      trap 'interrupted=HUP; [ -z "$runner_pid" ] || kill -HUP "$runner_pid" 2>/dev/null || true' HUP  # trap-returns: forwards the signal to the runner and keeps waiting
+      trap 'interrupted=TERM; [ -z "$runner_pid" ] || kill -TERM "$runner_pid" 2>/dev/null || true' TERM  # trap-returns: forwards the signal to the runner and keeps waiting
       case $- in *m*) monitor_was_on=1 ;; esac
       set -m
       perl -MPOSIX=WNOHANG,setpgid -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e '

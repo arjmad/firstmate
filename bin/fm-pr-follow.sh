@@ -64,7 +64,7 @@ cleanup() {
   [ "$HELD" = 0 ] || fm_lock_release "$STATE/.pr-follows.lock" || true
 }
 trap cleanup EXIT
-trap 'exit 1' HUP INT TERM
+trap 'exit 1'"$FM_TRAP_SUBST_CLOSE" HUP INT TERM
 
 surface_available() {
   local owner session

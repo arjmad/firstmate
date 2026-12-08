@@ -1393,7 +1393,7 @@ if ! host_still_owner; then
   stand_down "this session does not own supervision"
 fi
 trap cleanup EXIT
-# FM_TRAP_SUBST_CLOSE (bin/fm-wake-lib.sh) keeps bash 5.2 from losing a stop.
+# FM_TRAP_SUBST_CLOSE (bin/fm-trap-lib.sh) keeps bash 5.2 from losing a stop.
 # shellcheck disable=SC2064 # Expanded at install on purpose: the text is fixed.
 {
   trap "exit 129$FM_TRAP_SUBST_CLOSE" HUP

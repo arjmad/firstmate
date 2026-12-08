@@ -1,4 +1,4 @@
-The stop traps the table lists, whose handlers always exit, now end with `FM_TRAP_SUBST_CLOSE` from `bin/fm-wake-lib.sh`, so bash 5.2 cannot drop a stop signal that lands inside one of their command substitutions; other `bin/` scripts with plain stop traps, including the question keeper's `abandon` trap, are unchanged.
+The stop traps the table lists, whose handlers always exit, now end with `FM_TRAP_SUBST_CLOSE`, so bash 5.2 cannot drop a stop signal that lands inside one of their command substitutions; the [2026-12-07 stop-trap record](2026-12-07-stop-traps-survive-bash52.md) covers every other `bin/` stop trap and where the constant lives.
 The host's USR1 trap returns, so it cannot carry that line, and the question keeper repeats its hand-over request until the host exits instead.
 The hand-back owner replaces an arm that delivered a real wake before its watcher was seen healthy, up to three in a row, as it replaces any later closed arm, rather than reporting the hand-back unverified.
 

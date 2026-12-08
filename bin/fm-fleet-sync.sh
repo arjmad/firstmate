@@ -656,7 +656,7 @@ run_fast_forward() {
   local out pid seen rc=0
   merge_output=""
   out=$(mktemp "${TMPDIR:-/tmp}/fm-fleet-sync-ff.XXXXXX") || return 1
-  trap 'FF_TERM_PENDING=$((FF_TERM_PENDING + 1))' TERM
+  trap 'FF_TERM_PENDING=$((FF_TERM_PENDING + 1))' TERM  # trap-returns: counts the TERM so the fast-forward finishes first
   set -m 2>/dev/null || true
   git -C "$PROJ" merge --ff-only "$BASE" >"$out" 2>&1 &
   pid=$!

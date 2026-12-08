@@ -98,7 +98,7 @@ cleanup() {
   [ "$(cut -f1 "$OWNER" 2>/dev/null)" != "$$" ] || rm -f "$OWNER"
 }
 trap cleanup EXIT
-# FM_TRAP_SUBST_CLOSE (bin/fm-wake-lib.sh) keeps bash 5.2 from losing a stop.
+# FM_TRAP_SUBST_CLOSE (bin/fm-trap-lib.sh) keeps bash 5.2 from losing a stop.
 # shellcheck disable=SC2064 # Expanded at install on purpose: the text is fixed.
 trap "exit 0$FM_TRAP_SUBST_CLOSE" TERM INT
 

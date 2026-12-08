@@ -73,7 +73,7 @@ FILES=$(gh api "$ENDPOINT/files?per_page=100" --paginate --jq '.[].filename') \
 
 EVIDENCE=$(mktemp "${TMPDIR:-/tmp}/fm-pr-reviewers.XXXXXX") \
   || die "could not create temporary evidence file"
-trap 'rm -f "$EVIDENCE"' EXIT INT TERM
+trap 'rm -f "$EVIDENCE"' EXIT INT TERM  # trap-returns: cleanup that EXIT also runs, so it returns
 
 while IFS= read -r file; do
   ROWS=$(gh api --method GET "/repos/$PATH_PART/commits" \

@@ -960,6 +960,8 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 
 # shellcheck source=bin/fm-tasks-axi-lib.sh
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+# shellcheck source=bin/fm-trap-lib.sh
+. "$SCRIPT_DIR/fm-trap-lib.sh"
 # shellcheck source=bin/fm-backlog-transition-lib.sh
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
 
@@ -9608,9 +9610,9 @@ else
     # Bash runs the EXIT trap for an untrapped fatal signal with status 0, which
     # abort cleanup reads as success, so exit with the signal's status instead
     # until the pane has consumed the published launch file.
-    trap 'exit 129' HUP
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
+    trap 'exit 129'"$FM_TRAP_SUBST_CLOSE" HUP
+    trap 'exit 130'"$FM_TRAP_SUBST_CLOSE" INT
+    trap 'exit 143'"$FM_TRAP_SUBST_CLOSE" TERM
   fi
   sleep 0.3
   spawn_orca_launch_send_fail() {
@@ -9799,9 +9801,9 @@ if [ "$SPAWN_META_LOCK_HELD" != 1 ]; then
 fi
 SPAWN_DEFERRED_SIGNAL=
 if [ "$BACKLOG_TRANSITION" = 1 ]; then
-  trap 'SPAWN_DEFERRED_SIGNAL=HUP' HUP
-  trap 'SPAWN_DEFERRED_SIGNAL=INT' INT
-  trap 'SPAWN_DEFERRED_SIGNAL=TERM' TERM
+  trap 'SPAWN_DEFERRED_SIGNAL=HUP' HUP  # trap-returns: defers the signal until the launch commits
+  trap 'SPAWN_DEFERRED_SIGNAL=INT' INT  # trap-returns: defers the signal until the launch commits
+  trap 'SPAWN_DEFERRED_SIGNAL=TERM' TERM  # trap-returns: defers the signal until the launch commits
 fi
 SPAWN_BACKLOG_COMMIT_STATUS=0
 # Both the commit and its preservation read-back run under this task's meta
@@ -9844,7 +9846,7 @@ if [ -n "$SPAWN_DEFERRED_SIGNAL" ]; then
   esac
   # Keep deferring further signals so the read-back below cannot itself be
   # killed halfway through verifying or correcting the preserved state.
-  trap 'SPAWN_DEFERRED_SIGNAL=$SPAWN_DEFERRED_SIGNAL' HUP INT TERM
+  trap 'SPAWN_DEFERRED_SIGNAL=$SPAWN_DEFERRED_SIGNAL' HUP INT TERM  # trap-returns: defers the signal until the launch commits
   # Deliberately unguarded against errexit: a failed verification still set
   # the honest attempted-preservation claim the exit below reports.
   spawn_report_preserved_state || true
