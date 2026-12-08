@@ -1,10 +1,10 @@
-The stop traps the table lists, whose handlers always exit, now end with `FM_TRAP_SUBST_CLOSE` from `bin/fm-wake-lib.sh`, so bash 5.2 cannot drop a stop signal that lands inside one of their command substitutions; other `bin/` scripts with plain stop traps, including the question keeper's `abandon` trap, are unchanged.
+The stop traps the table lists, whose handlers always exit, now end with `FM_TRAP_SUBST_CLOSE`, so bash 5.2 cannot drop a stop signal that lands inside one of their command substitutions; the [2026-12-07 stop-trap record](2026-12-07-stop-traps-survive-bash52.md) covers every other `bin/` stop trap and where the constant lives.
 The host's USR1 trap returns, so it cannot carry that line, and the question keeper repeats its hand-over request until the host exits instead.
 The hand-back owner replaces an arm that delivered a real wake before its watcher was seen healthy, up to three in a row, as it replaces any later closed arm, rather than reporting the hand-back unverified.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| The bash 5.2 trap close line is one shared constant | `bin/fm-wake-lib.sh` (`FM_TRAP_SUBST_CLOSE`) | `bin/fm-wake-lib.sh` | carried | ac3e1a56 |
+| The bash 5.2 trap close line is one shared constant | `bin/fm-wake-lib.sh` (`FM_TRAP_SUBST_CLOSE`) | `bin/fm-wake-lib.sh` | superseded by #419 | ac3e1a56 |
 | The bash 5.2 trap close line is one shared constant | `bin/fm-supervision-host.sh` (top-level `trap` lines) | `bin/fm-supervision-host.sh` | carried | ac3e1a56 |
 | Stop traps whose handlers always exit end with the close line | `bin/fm-watch-arm.sh` (`handle_attached_signal` and `handle_arm_signal` traps) | `bin/fm-watch-arm.sh` | carried | ac3e1a56 |
 | Stop traps whose handlers always exit end with the close line | `bin/fm-claude-stop-autoarm.sh` (`handle_autoarm_signal` traps) | `bin/fm-claude-stop-autoarm.sh` | carried | ac3e1a56 |

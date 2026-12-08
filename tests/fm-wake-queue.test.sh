@@ -25,7 +25,7 @@ test_branch_grant_requires_lock_acquisition() {
   dir=$(make_case grant-lock-failure)
   fixture="$dir/bin"
   mkdir -p "$fixture"
-  cp "$GRANT" "$ROOT/bin/fm-wake-lib.sh" "$ROOT/bin/fm-path-lib.sh" "$fixture/"
+  cp "$GRANT" "$ROOT/bin/fm-wake-lib.sh" "$ROOT/bin/fm-path-lib.sh" "$ROOT/bin/fm-trap-lib.sh" "$fixture/"
   # Inject only the acquire result in this disposable copy. Keep real owner
   # validation, grant mutations, and pid-guarded lock release in use.
   cat >> "$fixture/fm-wake-lib.sh" <<'SH'

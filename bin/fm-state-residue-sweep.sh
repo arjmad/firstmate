@@ -827,7 +827,7 @@ fi
 TASK_SET_LOCK=$(fm_task_set_lock_path "$STATE")
 TASK_SET_LOCK_HELD=0
 trap '[ "$TASK_SET_LOCK_HELD" -eq 0 ] || fm_lock_release "$TASK_SET_LOCK"' EXIT
-trap 'exit 143' TERM INT HUP
+trap 'exit 143'"$FM_TRAP_SUBST_CLOSE" TERM INT HUP
 if [ "$DRY_RUN" -eq 0 ] && fm_lock_try_acquire "$TASK_SET_LOCK"; then
   TASK_SET_LOCK_HELD=1
   fm_lock_set_role "$TASK_SET_LOCK" residue-sweep || true

@@ -314,7 +314,7 @@ cmd_run() {
   RUN_LOCK_IDENTITY=$(fm_session_pid_identity "$RUN_LOCK_PID" 2>/dev/null) || exit 2
   [ -n "$RUN_LOCK_IDENTITY" ] || exit 2
   trap run_cleanup EXIT
-  trap 'exit 0' HUP INT TERM
+  trap 'exit 0'"$FM_TRAP_SUBST_CLOSE" HUP INT TERM
   claim_pidfile || exit 1
   log "run: started pid=$$ lock_pid=$RUN_LOCK_PID"
 

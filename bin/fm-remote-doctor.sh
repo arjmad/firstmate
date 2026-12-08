@@ -99,6 +99,8 @@ SCRIPT_DIR=$(CDPATH='' cd -- "$SCRIPT_DIR" && pwd -P)
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(CDPATH='' cd "$SCRIPT_DIR/.." && pwd -P)}"
 # shellcheck source=bin/fm-remote-job-lib.sh
 . "$SCRIPT_DIR/fm-remote-job-lib.sh"
+# shellcheck source=bin/fm-trap-lib.sh
+. "$SCRIPT_DIR/fm-trap-lib.sh"
 # shellcheck source=bin/fm-tasks-axi-lib.sh
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
 # shellcheck source=bin/fm-remote-herdr-owner-lib.sh
@@ -1177,9 +1179,9 @@ authorize_guard_takeover() {
   [ "$AUTOMATIC" -eq 0 ] || return 0
   start=$(fm_remote_job_process_start "$$") || return 1
   trap revoke_guard_takeover EXIT
-  trap 'exit 129' HUP
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
+  trap 'exit 129'"$FM_TRAP_SUBST_CLOSE" HUP
+  trap 'exit 130'"$FM_TRAP_SUBST_CLOSE" INT
+  trap 'exit 143'"$FM_TRAP_SUBST_CLOSE" TERM
   marker=$(herdr_takeover_marker)
   if ! printf '%s\n%s\n' "$$" "$start" > "$marker.tmp.$$" 2>/dev/null || ! mv -f -- "$marker.tmp.$$" "$marker" 2>/dev/null; then
     rm -f -- "$marker.tmp.$$"

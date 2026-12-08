@@ -215,7 +215,7 @@ cleanup() {
   [ -z "${PARK_TMP:-}" ] || rm -rf -- "$PARK_TMP"
 }
 trap cleanup EXIT
-trap 'exit 1' HUP INT TERM
+trap 'exit 1'"$FM_TRAP_SUBST_CLOSE" HUP INT TERM
 PARK_TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-park.XXXXXX") || die "cannot create a temporary directory"
 
 lock_try() {  # <lock-path>

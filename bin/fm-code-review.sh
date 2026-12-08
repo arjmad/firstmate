@@ -213,6 +213,8 @@ done
 SCRIPT_DIR="$(cd "$(dirname "$fm_self")" && pwd)"
 # shellcheck source=bin/fm-pr-lib.sh
 . "$SCRIPT_DIR/fm-pr-lib.sh"
+# shellcheck source=bin/fm-trap-lib.sh
+. "$SCRIPT_DIR/fm-trap-lib.sh"
 
 usage() {
   awk 'NR == 1 { next } /^set -eu/ { exit } { sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"
@@ -728,9 +730,9 @@ code_review_run_dir() {
   dir=$(mktemp -d "${TMPDIR:-/tmp}/fm-code-review-run.XXXXXX") || return 1
   CODE_REVIEW_RUN=$dir
   trap 'rm -rf "$CODE_REVIEW_RUN"' EXIT
-  trap 'exit 129' HUP
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
+  trap 'exit 129'"$FM_TRAP_SUBST_CLOSE" HUP
+  trap 'exit 130'"$FM_TRAP_SUBST_CLOSE" INT
+  trap 'exit 143'"$FM_TRAP_SUBST_CLOSE" TERM
   mkdir "$dir/tmp" || return 1
   export TMPDIR=$dir
 }

@@ -939,8 +939,8 @@ cleanup() {
 }
 
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+trap 'exit 130'"$FM_TRAP_SUBST_CLOSE" INT
+trap 'exit 143'"$FM_TRAP_SUBST_CLOSE" TERM
 
 if [ -n "$ACK_THROUGH" ]; then
   fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"

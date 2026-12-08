@@ -2000,7 +2000,7 @@ test_attached_arm_signal_is_recorded_in_cycle_ledger() {
 }
 
 # Bash 5.2 runs a pending trap while it parses the next command substitution
-# of the same command (FM_TRAP_SUBST_CLOSE in bin/fm-wake-lib.sh). A cut shim
+# of the same command (FM_TRAP_SUBST_CLOSE in bin/fm-trap-lib.sh). A cut shim
 # sends TERM from inside the first of the substitutions the attached arm's
 # ledger write expands in the arm's own process, which loses the signal every
 # time on bash 5.2 when the trap text cannot close that "$(". Bash 3.2, 4.4 and

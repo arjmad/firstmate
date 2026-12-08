@@ -46,7 +46,9 @@
 # Explicit paths always bypass this file-set selection and lint exactly the
 # given paths, matching the same config, without the workflow YAML check.
 # Explicit core bin/ and bin/backends/ scripts still receive the
-# backend-purity check. The backend-purity check rejects direct Beads CLI
+# backend-purity and stop-trap checks. The stop-trap check
+# (bin/fm-lint-stop-traps.sh) rejects a HUP, INT or TERM trap that bash 5.2
+# can lose. The backend-purity check rejects direct Beads CLI
 # invocations in the core bin/ and bin/backends/ scripts so every configured
 # backlog backend follows the same tasks-axi lifecycle path.
 #
@@ -146,6 +148,8 @@ if [ -r "$SELF_DIR/fm-timeout-lib.sh" ]; then
   # shellcheck source=bin/fm-timeout-lib.sh
   . "$SELF_DIR/fm-timeout-lib.sh"
 fi
+# shellcheck source=bin/fm-trap-lib.sh
+. "$SELF_DIR/fm-trap-lib.sh"
 
 FM_LINT_WORKER_RUN_PID=
 FM_LINT_WORKER_ARGS=()
@@ -385,9 +389,9 @@ fm_lint_worker() {  # <manifest> <output-dir> <shard-index>
   done < "$manifest"
   output="$output_dir/shard.$shard_index"
   if [ "${#root_entries[@]}" -gt 0 ]; then
-    trap 'fm_lint_worker_stop; exit 129' HUP
-    trap 'fm_lint_worker_stop; exit 130' INT
-    trap 'fm_lint_worker_stop; exit 143' TERM
+    trap 'fm_lint_worker_stop; exit 129'"$FM_TRAP_SUBST_CLOSE" HUP
+    trap 'fm_lint_worker_stop; exit 130'"$FM_TRAP_SUBST_CLOSE" INT
+    trap 'fm_lint_worker_stop; exit 143'"$FM_TRAP_SUBST_CLOSE" TERM
     FM_LINT_WORKER_ARGS=(--norc)
     if [ "${FM_LINT_INTERNAL_FOLLOW_SOURCES:-1}" -eq 1 ]; then
       FM_LINT_WORKER_ARGS+=(--external-sources)
@@ -531,15 +535,17 @@ fm_lint_run_workflows() {
   "$SELF_DIR/fm-lint-workflows.sh"
 }
 
-# Backend adapters belong behind tasks-axi. Keep direct Beads CLI invocations
-# out of firstmate's core scripts so every configured backend follows the same
-# lifecycle path.
-fm_lint_run_backend_purity() {
-  local findings path canonical
-  local -a purity_roots
-  purity_roots=()
+# The core bin/ and bin/backends/ scripts this run selects, which the
+# backend-purity and stop-trap checks read: all of them by default, else the
+# explicit paths that resolve into them.
+fm_lint_select_core_roots() {
+  local path canonical
+  CORE_ROOTS=()
   if [ "$EXPLICIT_PATHS" -eq 0 ]; then
-    purity_roots=(bin/*.sh bin/backends/*.sh)
+    for path in bin/*.sh bin/backends/*.sh; do
+      [ -f "$path" ] || continue
+      CORE_ROOTS+=("$path")
+    done
   else
     for path in "${ROOTS[@]}"; do
       [ -f "$path" ] || continue
@@ -551,12 +557,25 @@ fm_lint_run_backend_purity() {
       ' "$path" 2>/dev/null) || continue
       case "$canonical" in
         "$ROOT"/bin/*.sh|"$ROOT"/bin/backends/*.sh)
-          purity_roots+=("$canonical")
+          CORE_ROOTS+=("$canonical")
           ;;
       esac
     done
   fi
-  [ "${#purity_roots[@]}" -gt 0 ] || return 0
+}
+
+# Stop traps must survive bash 5.2; bin/fm-lint-stop-traps.sh owns the rule.
+fm_lint_run_stop_traps() {
+  [ "${#CORE_ROOTS[@]}" -gt 0 ] || return 0
+  "$SELF_DIR/fm-lint-stop-traps.sh" -- "${CORE_ROOTS[@]}"
+}
+
+# Backend adapters belong behind tasks-axi. Keep direct Beads CLI invocations
+# out of firstmate's core scripts so every configured backend follows the same
+# lifecycle path.
+fm_lint_run_backend_purity() {
+  local findings
+  [ "${#CORE_ROOTS[@]}" -gt 0 ] || return 0
   findings=$(LC_ALL=C awk '
     function hex_value(character) {
       return index("0123456789abcdef", tolower(character)) - 1
@@ -757,7 +776,7 @@ fm_lint_run_backend_purity() {
         }
       }
     }
-  ' "${purity_roots[@]}")
+  ' "${CORE_ROOTS[@]}")
   [ -z "$findings" ] || {
     printf '%s\n' "$findings" >&2
     return 1
@@ -939,7 +958,7 @@ fm_lint_changed_paths() {  # <merge-base>
 # rename of any of those paths counts, including the old name of a rename.
 fm_lint_is_definition_path() {  # <path>
   case "$1" in
-    bin/fm-lint.sh|bin/fm-lint-workflows.sh|bin/fm-install-shellcheck.sh|bin/fm-install-actionlint.sh|bin/fm-timeout-lib.sh)
+    bin/fm-lint.sh|bin/fm-lint-workflows.sh|bin/fm-lint-stop-traps.sh|bin/fm-install-shellcheck.sh|bin/fm-install-actionlint.sh|bin/fm-timeout-lib.sh)
       return 0
       ;;
   esac
@@ -1259,9 +1278,9 @@ fm_lint_cleanup() {
   rm -rf "$TMP_ROOT"
 }
 trap fm_lint_cleanup EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+trap 'exit 129'"$FM_TRAP_SUBST_CLOSE" HUP
+trap 'exit 130'"$FM_TRAP_SUBST_CLOSE" INT
+trap 'exit 143'"$FM_TRAP_SUBST_CLOSE" TERM
 
 WEIGHTS="$TMP_ROOT/weights"
 OUTPUT_DIR="$TMP_ROOT/output"
@@ -1510,10 +1529,16 @@ EOF
   } >> "$ROOTS_LOG"
 fi
 
+fm_lint_select_core_roots
 purity_rc=0
 fm_lint_run_backend_purity || purity_rc=$?
 if [ "$overall_rc" -eq 0 ] && [ "$purity_rc" -ne 0 ]; then
   overall_rc=$purity_rc
+fi
+stop_traps_rc=0
+fm_lint_run_stop_traps || stop_traps_rc=$?
+if [ "$overall_rc" -eq 0 ] && [ "$stop_traps_rc" -ne 0 ]; then
+  overall_rc=$stop_traps_rc
 fi
 
 if [ "$overall_rc" -eq 0 ]; then

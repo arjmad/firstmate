@@ -2240,7 +2240,7 @@ fm_super_main() {
     log "daemon shutting down"
     exit 0
   }
-  trap cleanup TERM INT
+  trap 'cleanup'"$FM_TRAP_SUBST_CLOSE" TERM INT
 
   # --- crash-loop guard -----------------------------------------------------
   local crash_times=() backoff_secs=$CRASH_NORMAL_SLEEP

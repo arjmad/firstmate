@@ -144,7 +144,7 @@ release_active_locks() {
   ACTIVE_REQUEST_LOCK=
 }
 trap release_active_locks EXIT
-trap 'release_active_locks; exit 130' INT TERM
+trap 'release_active_locks; exit 130'"$FM_TRAP_SUBST_CLOSE" INT TERM
 
 fail() { echo "fm-secondmate-reconcile: $*" >&2; exit 2; }
 

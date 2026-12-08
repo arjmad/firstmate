@@ -1318,8 +1318,8 @@ cmd_start() {
     trap - TERM HUP
     exit "$1"
   }
-  trap 'stop_own_group 143' TERM
-  trap 'stop_own_group 129' HUP
+  trap 'stop_own_group 143'"$FM_TRAP_SUBST_CLOSE" TERM
+  trap 'stop_own_group 129'"$FM_TRAP_SUBST_CLOSE" HUP
   # 0 when this runner should poll again. The adapter's relisten command is the
   # only adapter-specific signal; a replacement registration is adopted only
   # when this claim still owns it and the registered command is unchanged.

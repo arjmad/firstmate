@@ -18,19 +18,10 @@ FM_LOCK_STALE_AFTER="${FM_LOCK_STALE_AFTER:-2}"
 _FM_UNAME=$(uname 2>/dev/null || echo unknown)
 [ -d "$STATE" ] || mkdir -p "$STATE"
 
-# Bash 5.2 can run a pending trap while it parses a command substitution and
-# then parse the trap's text as the body of that open "$(": the action fails
-# with "unexpected EOF while looking for matching `)'" and the signal is lost.
-# Two "$(" expanded in one command are enough: the signal lands during the
-# first, and the parse of the second runs the trap. A trap whose action always
-# exits ends its text with this line, which closes that "$(" for bash 5.2;
-# every other parse exits on the first line and never reads the second. A
-# trap that can return must not carry it, because a normal parse would then
-# read the ")" as a syntax error. Bash 3.2, 4.4 and 5.3 never had the bug.
-# Install it with double quotes, as `trap "exit 143$FM_TRAP_SUBST_CLOSE" TERM`;
-# it sits in a variable because ShellCheck parses a literal trap's text.
-# shellcheck disable=SC2034 # Read by the scripts that install those traps.
-FM_TRAP_SUBST_CLOSE=$'\n)'
+# The bash 5.2 stop-trap close line (FM_TRAP_SUBST_CLOSE) for the scripts that
+# load this library.
+# shellcheck source=bin/fm-trap-lib.sh
+. "$FM_WAKE_LIB_DIR/fm-trap-lib.sh"
 
 # Most wake-library consumers need only queue and lock primitives, including
 # deliberately minimal recovery fixtures and remote installations.
@@ -1763,7 +1754,7 @@ _fm_lock_acquire_wait_handoff() {  # <lockdir> <caller-pid>
   local lockdir=$1 caller_pid=$2 ownerdir current back caller_start
   case "$caller_pid" in ''|*[!0-9]*) return 1 ;; esac
   fm_pid_alive "$caller_pid" || return 1
-  trap 'fm_lock_release "$lockdir"; exit 143' TERM INT
+  trap 'fm_lock_release "$lockdir"; exit 143'"$FM_TRAP_SUBST_CLOSE" TERM INT
   fm_lock_acquire_wait "$lockdir" || return 1
   if [ -L "$lockdir" ]; then
     ownerdir=$(fm_lock_link_owner "$lockdir" 2>/dev/null) || {

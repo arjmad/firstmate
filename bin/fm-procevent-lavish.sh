@@ -659,7 +659,7 @@ cmd_poll() {
   local signal
   for signal in INT TERM HUP; do
     # shellcheck disable=SC2064 # Same reason: expand now, while both are set.
-    trap "$cleanup_command; trap - $signal; kill -$signal $$" "$signal"
+    trap "$cleanup_command; trap - $signal; kill -$signal $$$FM_TRAP_SUBST_CLOSE" "$signal"
   done
   while :; do
     iteration_started=$(poll_iteration_started) || die "cannot start the poll rate governor"
