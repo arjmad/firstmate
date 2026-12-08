@@ -1164,9 +1164,10 @@ secondmate_ring_to_drain() {  # <task> <window>
     fm_lock_release "$meta_lock"
     return 2
   fi
-  rec=$(fm_task_inbox_write "$STATE" "$task" \
+  fm_task_inbox_write "$STATE" "$task" \
     "${FM_FROMFIRST_MARK}delivery=${delivery_id} Drain pending rows in this home's wake queue, then resume idle supervision." \
-    fire-and-forget) || rc=1
+    fire-and-forget >/dev/null || rc=1
+  rec=$FM_TASK_INBOX_RECORD
   fm_lock_release "$meta_lock"
   [ "$rc" -eq 0 ] || return 1
   fm_task_inbox_ring "$backend" "$w" "$rec" "$(window_label "$w")" || rc=$?
