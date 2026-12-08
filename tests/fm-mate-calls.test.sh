@@ -255,6 +255,68 @@ test_stale_state_is_reported_and_settles() {
   pass "stale, moved-on and torn-down calls settle without a wrong answer landing"
 }
 
+# A page answers a mirror with the call it showed (`call=<key>`, as Launchpad
+# sends it): words a stale page gives to an older call never land on the newer
+# call the mirror moved on to.
+test_a_stale_page_answer_never_lands_on_a_newer_call() {
+  local pair main mate out rc
+  pair=$(make_pair five); main=${pair% *}; mate=${pair#* }
+  run_captain "$mate" hold tab-call --title "Order boxes?" --reason "box order pending" --repo sample >/dev/null \
+    || fail "the secondmate could not hold tab-call"
+  run_sync "$main" >/dev/null || fail "tab-call was not mirrored"
+  printf 'tab-call\tOrder now\tOrder now\tcall=captain-hold-tab-call-1\n' | run_captain "$main" answers --source launchpad >/dev/null \
+    || fail "an answer naming the shown call was refused"
+  out=$(run_sync "$main") || fail "the first tab-call answer did not converge: $out"
+  assert_equals "delivered: tab-call (secondmate five-mate, captain-hold-tab-call-1)" "$out" "the first answer did not land"
+  tasks_in "$mate" reopen tab-call >/dev/null || fail "could not reopen tab-call"
+  run_captain "$mate" hold tab-call --reason "box order asked again" >/dev/null || fail "tab-call re-hold failed"
+  out=$(run_sync "$main") || fail "the new call was not mirrored: $out"
+  assert_equals "mirrored: tab-call (secondmate five-mate, captain-hold-tab-call-2)" "$out" "the mirror did not move on"
+
+  # A page still showing call 1: neither its answer nor its deferral lands.
+  rc=0
+  out=$(printf 'tab-call\tWait\tWait\tcall=captain-hold-tab-call-1\n' | run_captain "$main" answers --source launchpad) || rc=$?
+  assert_equals 1 "$rc" "a stale page's answer was not refused: $out"
+  assert_contains "$out" "skipped: tab-call (task tab-call moved on: its call is captain-hold-tab-call-2, and this answer was for captain-hold-tab-call-1)" \
+    "a stale page's answer was not refused as moved on"
+  rc=0
+  out=$(printf 'tab-call\tRemind me\tRemind me\tuntil=2099-02-01 call=captain-hold-tab-call-1\n' \
+    | run_captain "$main" answers --source launchpad) || rc=$?
+  assert_equals 1 "$rc" "a stale page's deferral was not refused: $out"
+  assert_contains "$out" "moved on" "a stale page's deferral was not refused as moved on"
+  assert_equals captain "$(field_of "$(show_in "$main" tab-call)" hold_kind)" "a stale page closed the newer call"
+  assert_equals - "$(field_of "$(show_in "$main" tab-call)" hold_until | tr -d '"')" "a stale page deferred the newer call"
+  case "$(body_of "$main" tab-call)" in *"Answer: Wait"*) fail "a stale page's words were recorded" ;; esac
+  out=$(run_sync "$main") || fail "the refused answers broke the sync: $out"
+  assert_equals "" "$out" "a refused answer reached the secondmate: $out"
+
+  # A token that names another task's call, or nothing, is skipped.
+  out=$(printf 'tab-call\tWait\tWait\tcall=captain-hold-other-call-2\n' | run_captain "$main" answers --source launchpad) \
+    && fail "another task's call was accepted: $out"
+  assert_contains "$out" "skipped: tab-call (call captain-hold-other-call-2 is not one of its calls)" "another task's call was not refused"
+  out=$(printf 'tab-call\tWait\tWait\tcall=\n' | run_captain "$main" answers --source launchpad) \
+    && fail "an empty call was accepted: $out"
+  assert_contains "$out" "skipped: tab-call (unknown close mode" "an empty call was not refused"
+
+  # The page showing call 2 answers it, and its replay is a no-op.
+  printf 'tab-call\tWait\tWait\tcall=captain-hold-tab-call-2\n' > "$TMP_ROOT/five-fresh"
+  out=$(run_captain "$main" answers --source launchpad < "$TMP_ROOT/five-fresh") || fail "the fresh page's answer was refused: $out"
+  assert_contains "$out" "closed: tab-call" "the fresh page's answer did not close the call"
+  out=$(run_captain "$main" answers --source launchpad < "$TMP_ROOT/five-fresh") || fail "the fresh page's replay was refused: $out"
+  assert_contains "$out" "closed: tab-call" "the fresh page's replay was not a no-op"
+  out=$(run_sync "$main") || fail "the second tab-call answer did not converge: $out"
+  assert_equals "delivered: tab-call (secondmate five-mate, captain-hold-tab-call-2)" "$out" "the fresh answer did not land"
+  assert_contains "$(body_of "$mate" tab-call)" "Answer: Wait" "the fresh answer reached the secondmate as other words"
+
+  # A row that mirrors no call refuses a line naming one.
+  run_captain "$main" hold plain-call --title "Plain call" --reason "plain pending" --repo sample >/dev/null \
+    || fail "could not hold plain-call"
+  out=$(printf 'plain-call\tYes\tYes\tcall=captain-hold-plain-call-1\n' | run_captain "$main" answers --source launchpad) \
+    && fail "a row with no mirrored call took a call's answer: $out"
+  assert_contains "$out" "no longer mirrors a secondmate call" "a row with no mirrored call was not refused"
+  pass "a stale page's answer or deferral for an older call never lands on the newer call"
+}
+
 test_secondmate_side_settlement_and_new_calls() {
   local pair main mate out
   pair=$(make_pair four); main=${pair% *}; mate=${pair#* }
@@ -456,5 +518,6 @@ SH
 test_a_call_is_mirrored_once_and_answered_once
 test_retries_and_second_answers_keep_the_first
 test_stale_state_is_reported_and_settles
+test_a_stale_page_answer_never_lands_on_a_newer_call
 test_secondmate_side_settlement_and_new_calls
 test_collisions_and_the_remote_route

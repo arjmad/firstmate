@@ -252,6 +252,10 @@ The optional mode column carries a card-declared close:
 | `until=YYYY-MM-DD` | The captain's deferral: `defer` records his words and re-holds the task `--until` that date, reported `deferred:`. |
 | Any other value | Skipped. |
 
+A mode may end with a `call=captain-hold-<task-id>-<n>` token, alone or after one of the values above, naming the secondmate call a channel showed on a mirror row (`bin/fm-mate-calls.sh`).
+The answer or deferral then lands only while the row still mirrors that call, checked under the task's control lock; once the mirror moved on to a newer call, or stopped mirroring, it is skipped, so words given on a stale page never answer the newer call.
+A replay matches only the record of that call, and a malformed token, or one naming another task's call, is skipped.
+
 A deferral keeps the hold's kind and reason (or replaces the reason with `--reason`), drops a reversible self-release default because the captain has engaged, accepts the captain's own today by refusing only a date before yesterday in UTC, and treats a deferral already recorded as a no-op, so a replayed older answer never rolls a newer date back.
 Its words replace the row's previous deferral rather than adding a block: the old body goes to the note archive, and each replaced deferral leaves only its date and a short digest on one line, which is what keeps a replay of it a no-op.
 It closes nothing, so a board "later" answer can never complete the call it defers.

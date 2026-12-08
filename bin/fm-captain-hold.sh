@@ -262,7 +262,11 @@
 # empty or `done` completes the task, `release` lifts the hold so held work
 # resumes, and `until=YYYY-MM-DD` is the captain's deferral, recorded through
 # `defer` above (reported `deferred:`) so a "later" answer never closes the
-# call; anything else is skipped. A `release` line while the away-posture
+# call; anything else is skipped. A trailing `call=captain-hold-<id>-<n>`
+# token, alone or after one of those, binds the line to the secondmate call a
+# channel showed on a mirror row: it lands only while the row still mirrors
+# that call (expect_mate_call), and a replay matches only that call's record.
+# A `release` line while the away-posture
 # record exists is reported as `refused:` under the same attended-only rule as
 # `answer --release` and feeds nothing. A key that names no task, a task that is
 # not held for the captain, or a task already closed is reported as `skipped:`
@@ -1906,6 +1910,20 @@ expect_occurrence() {  # <task-id> <occurrence-this-answer-would-close>
     || fail "task $1 moved on: its call is captain-hold-$1-$2, and this answer was for captain-hold-$1-$want"
 }
 
+# FM_CAPTAIN_HOLD_EXPECT_CALL=<key> (set by `answers` from a line's `call=`
+# token) binds an answer or deferral to the secondmate call the channel showed
+# on a mirror row. Checked under the task's control lock: once the mirror
+# moved on to a newer call, or stopped mirroring, words given to the old one
+# are refused rather than recorded against the new one.
+expect_mate_call() {  # <task-id> <shown-body>
+  local want=${FM_CAPTAIN_HOLD_EXPECT_CALL:-} binding
+  [ -n "$want" ] || return 0
+  binding=$(mate_call_binding "$(decode_shown_value "$2" || true)")
+  [ -n "$binding" ] || fail "task $1 no longer mirrors a secondmate call, and this answer was for $want"
+  [ "${binding#* }" = "$want" ] \
+    || fail "task $1 moved on: its call is ${binding#* }, and this answer was for $want"
+}
+
 command_answer() {
   local id=${1:-} decision_file='' release=0 show state hold_kind body outcome recorded_mode occurrence
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
@@ -1935,6 +1953,7 @@ command_answer() {
   hold_kind=$(show_field_value "$show" hold_kind)
   body=$(show_field "$show" body)
   if [ "$release" = 1 ]; then outcome=released; else outcome=answered; fi
+  expect_mate_call "$id" "$body"
   # A mirror of a secondmate's call holds no work here: a release would leave
   # it runnable in this home, so his words go to the secondmate as an answer.
   if [ "$release" = 1 ] && [ -n "$(mate_call_binding "$(decode_shown_value "$body" || true)")" ]; then
@@ -2240,6 +2259,7 @@ command_defer() {
   hold_kind=$(show_field_value "$show" hold_kind)
   hold_until=$(show_field_value "$show" hold_until)
   [ "$hold_kind" = captain ] || fail "task $id is not held for the captain"
+  expect_mate_call "$id" "$(show_field "$show" body)"
   decoded=$(decode_shown_value "$(show_field "$show" body)") \
     || fail "could not decode the existing body for $id"
   latest=$(printf '%s\n' "$decoded" | grep '^Captain deferral: until ' | tail -1)
@@ -2576,7 +2596,7 @@ sanitize_reconcile_provenance() {
 command_answers() {
   local origin='' source='' row rest key answer label mode id show state hold_kind body digest legacy_digest legacy_key
   local recorded_digest recorded_mode occurrence tmp err closed=0 skipped=0 reason release_flag tab=$'\t'
-  local resolve_rc defer_until deferred=0 picked replay_digest recorded_pick
+  local resolve_rc defer_until deferred=0 picked replay_digest recorded_pick call
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --source) shift; source=${1:-} ;;
@@ -2627,6 +2647,19 @@ command_answers() {
     fi
     release_flag=''
     defer_until=''
+    # A trailing `call=<key>` token names the secondmate call the answer was
+    # given to (a mirror row, as the channel showed it); the rest is the close.
+    call=''
+    case "${mode:-}" in
+      call=*|*" call="*)
+        call=${mode##*call=}
+        mode=${mode%call=*}
+        mode=${mode% }
+        # A malformed call is an unknown mode, so it is skipped below.
+        case "$call" in captain-hold-*[0-9]) ;; *) mode="$mode call=$call" ;; esac
+        case "$call" in *[!A-Za-z0-9._-]*) mode="$mode call=$call" ;; esac
+        ;;
+    esac
     case "${mode:-}" in
       ''|done) : ;;
       release) release_flag=--release ;;
@@ -2669,6 +2702,11 @@ command_answers() {
     fi
     task_show "$id" || { printf 'skipped: %s (absent)\n' "$id"; skipped=$((skipped + 1)); continue; }
     show=$TASK_SHOW_OUTPUT
+    if [ -n "$call" ] && ! mate_call_key_valid "$id" "$call"; then
+      printf 'skipped: %s (call %s is not one of its calls)\n' "$id" "$call"
+      skipped=$((skipped + 1))
+      continue
+    fi
     # An answer, or the label shown with it (a board option's value is a slug
     # and its label the choice), that names a recorded choice ignoring case is
     # recorded verbatim plus the choice it picked. A closed call keeps its
@@ -2706,7 +2744,7 @@ command_answers() {
       if [ "$state" = "done" ]; then
         printf 'skipped: %s (already closed)\n' "$id"
         skipped=$((skipped + 1))
-      elif "$0" defer "$id" --until "$defer_until" --decision-file "$tmp" </dev/null >/dev/null 2>"$err"; then
+      elif FM_CAPTAIN_HOLD_EXPECT_CALL=$call "$0" defer "$id" --until "$defer_until" --decision-file "$tmp" </dev/null >/dev/null 2>"$err"; then
         printf 'deferred: %s until %s\n' "$id" "$defer_until"
         deferred=$((deferred + 1))
       else
@@ -2718,7 +2756,9 @@ command_answers() {
     fi
     recorded_digest=$(recorded_decision_digest "$body" || true)
     recorded_mode=$(recorded_resolution_mode "$body" || true)
+    # A replay given to a mirror's call matches only the record of that call.
     if body_has_resolution_record "$body" \
+      && { [ -z "$call" ] || [ "$(recorded_mate_key "$body")" = "$call" ]; } \
       && { [ "$recorded_digest" = "$digest" ] || [ "$recorded_digest" = "$replay_digest" ] \
         || { case "$body" in *"Resolution recorded by fm-decision-hold."*) true ;; *) false ;; esac \
           && [ -n "$legacy_digest" ] && [ "$recorded_digest" = "$legacy_digest" ]; }; }; then
@@ -2748,7 +2788,7 @@ command_answers() {
       continue
     fi
     # shellcheck disable=SC2086  # release_flag is empty or a single literal flag.
-    if "$0" answer "$id" --decision-file "$tmp" $release_flag </dev/null >/dev/null 2>"$err"; then
+    if FM_CAPTAIN_HOLD_EXPECT_CALL=$call "$0" answer "$id" --decision-file "$tmp" $release_flag </dev/null >/dev/null 2>"$err"; then
       # A parent-channel delivery problem is reported on stderr by the answer
       # path even when the close succeeded; keep it visible.
       [ ! -s "$err" ] || cat "$err" >&2
