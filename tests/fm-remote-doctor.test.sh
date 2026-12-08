@@ -355,11 +355,6 @@ SH
 exit 0
 SH
   chmod +x "$CASE_BIN/uname" "$CASE_BIN/launchctl" "$CASE_BIN/dscl" "$CASE_BIN/tasks-axi" "$CASE_BIN/treehouse" "$CASE_BIN/claude"
-  cat > "$CASE_BIN/sleep" <<'SH'
-#!/usr/bin/env bash
-exit 0
-SH
-  chmod +x "$CASE_BIN/sleep"
 }
 
 # doctor [args...] -> runs the real doctor against the current fixture,
@@ -1251,7 +1246,7 @@ new_case Linux with-herdr no-gui
 CASE_REMOTE_JOB_ACTIVE=
 CASE_PLATFORM_OVERRIDE=Linux
 CASE_HERDR_SERVER_HOLD=30
-rm -f "$CASE_BIN/sleep" "$CASE_BIN/uname"
+rm -f "$CASE_BIN/uname"
 mkdir -p "$CASE_HOME/.local/bin"
 for tool in herdr tasks-axi treehouse claude; do
   ln -s "$CASE_BIN/$tool" "$CASE_HOME/.local/bin/$tool"
@@ -1293,7 +1288,7 @@ pass "--fix returns to its caller while the daemons it started keep running"
 new_case Linux with-herdr no-gui
 CASE_REMOTE_JOB_ACTIVE=
 CASE_PLATFORM_OVERRIDE=Linux
-rm -f "$CASE_BIN/sleep" "$CASE_BIN/uname"
+rm -f "$CASE_BIN/uname"
 TOOLCHAIN_BIN="$CASE_HOME/.local/state/firstmate/toolchain/bin"
 mkdir -p "$CASE_HOME/.local/bin" "$TOOLCHAIN_BIN"
 for tool in herdr treehouse claude; do
@@ -1398,7 +1393,7 @@ pass "--fix creates only owned version-manager wrappers and never clobbers an op
 new_case Linux with-herdr no-gui
 CASE_REMOTE_JOB_ACTIVE=
 CASE_PLATFORM_OVERRIDE=Linux
-rm -f "$CASE_BIN/sleep" "$CASE_BIN/uname"
+rm -f "$CASE_BIN/uname"
 mkdir -p "$CASE_HOME/.local/bin"
 for tool in herdr tasks-axi treehouse claude; do
   ln -s "$CASE_BIN/$tool" "$CASE_HOME/.local/bin/$tool"
