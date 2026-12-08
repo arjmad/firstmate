@@ -4,7 +4,7 @@ The hand-back owner replaces an arm that delivered a real wake before its watche
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| The bash 5.2 trap close line is one shared constant | `bin/fm-wake-lib.sh` (`FM_TRAP_SUBST_CLOSE`) | `bin/fm-wake-lib.sh` | carried | ac3e1a56 |
+| The bash 5.2 trap close line is one shared constant | `bin/fm-wake-lib.sh` (`FM_TRAP_SUBST_CLOSE`) | `bin/fm-wake-lib.sh` | superseded by #419 | ac3e1a56 |
 | The bash 5.2 trap close line is one shared constant | `bin/fm-supervision-host.sh` (top-level `trap` lines) | `bin/fm-supervision-host.sh` | carried | ac3e1a56 |
 | Stop traps whose handlers always exit end with the close line | `bin/fm-watch-arm.sh` (`handle_attached_signal` and `handle_arm_signal` traps) | `bin/fm-watch-arm.sh` | carried | ac3e1a56 |
 | Stop traps whose handlers always exit end with the close line | `bin/fm-claude-stop-autoarm.sh` (`handle_autoarm_signal` traps) | `bin/fm-claude-stop-autoarm.sh` | carried | ac3e1a56 |
