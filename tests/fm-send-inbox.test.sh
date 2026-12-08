@@ -528,9 +528,9 @@ test_meta_lock_contention_fails_bounded() {
   pass "fm-send inbox: metadata lock contention fails bounded without enqueue"
 }
 
-test_term_mid_write_lands_nothing_after_teardown_archive() {
-  local dir err state seq_lock meta_lock waiting writer sender i=0 archived after
-  dir=$(setup_case term-mid-write)
+test_term_mid_write_lands_nothing_after_teardown_archive() {  # <idempotent 0|1>
+  local idempotent=$1 dir err state seq_lock meta_lock waiting writer sender holder i=0 archived after
+  dir=$(setup_case "term-mid-write-$idempotent")
   err="$dir/send.err"
   state="$dir/home/state"
   waiting="$dir/seq-lock-waiting"
@@ -553,7 +553,7 @@ SH
   chmod +x "$dir/fakebin/sleep"
   env PATH="$dir/fakebin:$PATH" FM_ROOT_OVERRIDE="$dir/home" FM_HOME="$dir/home" \
     FM_SEND_LOG="$dir/send.log" FM_SEND_SETTLE=0 FM_TASK_INBOX_LOCK_WAIT_SECS=10 \
-    FM_TEST_SEQ_LOCK_WAITING="$waiting" \
+    FM_TEST_SEQ_LOCK_WAITING="$waiting" FM_SEND_IDEMPOTENT="$idempotent" \
     "$SEND" t1 "steer cut off by a TERM" >/dev/null 2>"$err" &
   sender=$!
   while [ ! -e "$waiting" ] && [ "$i" -lt 500 ]; do
@@ -566,6 +566,13 @@ SH
     fail "fm-send did not reach the held sequence-lock wait"
   }
   writer=$(cat "$waiting")
+  holder=$(cat "$meta_lock/pid" 2>/dev/null || true)
+  [ "$holder" = "$sender" ] || {
+    kill -TERM "$sender" 2>/dev/null
+    wait "$sender" 2>/dev/null || true
+    fm_lock_release "$seq_lock"
+    fail "fm-send (pid $sender) did not hold the metadata lock while its enqueue waited (holder: ${holder:-none})"
+  }
   kill -TERM "$sender"
   wait "$sender" 2>/dev/null || true
   # Teardown: reclaim the dead sender's metadata lock, then archive.
@@ -584,7 +591,7 @@ SH
   fm_lock_release "$meta_lock"
   [ "$after" = "$archived" ] ||
     fail "a record landed after teardown archived the inbox (writer pid $writer outlived the TERMed sender):"$'\n'"$after"
-  pass "fm-send inbox: a TERM mid-enqueue leaves no writer to land a record after teardown's archive"
+  pass "fm-send inbox: a TERM mid-enqueue (idempotent=$idempotent) leaves no writer to land a record after teardown's archive"
 }
 
 test_unwritable_inbox_fails_loudly() {
@@ -665,6 +672,7 @@ test_secondmate_marker_and_enqueue_delivery
 test_post_enqueue_bookkeeping_failure_is_not_retryable
 test_meta_lock_contention_fails_bounded
 test_delivery_lock_serializes_enqueue
-test_term_mid_write_lands_nothing_after_teardown_archive
+test_term_mid_write_lands_nothing_after_teardown_archive 0
+test_term_mid_write_lands_nothing_after_teardown_archive 1
 test_unwritable_inbox_fails_loudly
 test_empty_message_refused

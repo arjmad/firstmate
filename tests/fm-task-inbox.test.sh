@@ -827,7 +827,7 @@ test_concurrent_writers_never_clobber() {
 # behind to land a record after a teardown reclaims the lock and archives.
 # It runs in a subshell so the sourced library stays out of this shell.
 test_watcher_drain_steer_term_leaves_no_late_writer() (
-  local dir state fakebin seq_lock meta_lock waiting writer caller i=0 archived after
+  local dir state fakebin seq_lock meta_lock waiting writer caller holder i=0 archived after
   dir="$TMP_ROOT/drain-term"
   state="$dir/state"
   fakebin="$dir/fakebin"
@@ -859,11 +859,19 @@ SH
     i=$((i + 1))
   done
   [ -e "$waiting" ] || {
-    fm_lock_release "$seq_lock"
+    kill -TERM "$caller" 2>/dev/null
     wait "$caller" 2>/dev/null || true
+    fm_lock_release "$seq_lock"
     fail "the drain steer did not reach the held sequence-lock wait"
   }
   writer=$(cat "$waiting")
+  holder=$(cat "$meta_lock/pid" 2>/dev/null || true)
+  [ "$holder" = "$caller" ] || {
+    kill -TERM "$caller" 2>/dev/null
+    wait "$caller" 2>/dev/null || true
+    fm_lock_release "$seq_lock"
+    fail "the watcher (pid $caller) did not hold the metadata lock while its enqueue waited (holder: ${holder:-none})"
+  }
   kill -TERM "$caller"
   wait "$caller" 2>/dev/null || true
   fm_lock_acquire_wait_max "$meta_lock" 10 || {
