@@ -71,6 +71,12 @@
 # a direct child) with a three-second margin. The forge deadline never passes
 # the script's launch plus that bound less the margin, so local preparation
 # spends the same bound; a window that has closed leaves every URL unmeasured.
+# The whole poll also runs as a bounded child of itself, stopped two seconds
+# before that per-check bound (its group gets TERM, then KILL a second later),
+# so a host stall that stretches local work still ends inside the check: the
+# cut poll exits 1 with nothing more printed and never the watcher's 124. The
+# child learns the parent's cutoff from FM_CONTRIBUTIONS_POLL_CUTOFF, an
+# internal marker that is not a setting.
 # Every read, including one retry,
 # is capped at five seconds. A first attempt killed at that bound or deadline is
 # budget refusal; a killed retry retains the genuine failure that caused it.
@@ -291,6 +297,12 @@ review_bots() { # config/contribution-review-bots -> JSON array of logins
 [ "$BUDGET_CAP" -ge 1 ] || BUDGET_CAP=1
 [ "$BUDGET" -le "$BUDGET_CAP" ] || BUDGET=$BUDGET_CAP
 CHECK_CUTOFF=$((LAUNCHED + BUDGET_CAP))
+POLL_CHILD=0
+case "${FM_CONTRIBUTIONS_POLL_CUTOFF:-}" in
+  ''|*[!0-9]*) ;;
+  *) CHECK_CUTOFF=$FM_CONTRIBUTIONS_POLL_CUTOFF; POLL_CHILD=1 ;;
+esac
+unset FM_CONTRIBUTIONS_POLL_CUTOFF
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-contributions.XXXXXX")
 LOCK_HELD=0
 cleanup() {
@@ -1073,7 +1085,17 @@ case "${1:-}" in
     read_saved
     project "$2" "${3:-}"
     ;;
-  poll) poll ;;
+  poll)
+    [ "$POLL_CHILD" -eq 0 ] || { poll; exit 0; }
+    # The hard bound, see the header: the child keeps this run's cutoff.
+    poll_bound=$((LAUNCHED + CHECK_TIMEOUT - 2 - $(date +%s)))
+    [ "$poll_bound" -ge 1 ] || exit 1
+    poll_rc=0
+    FM_CONTRIBUTIONS_POLL_CUTOFF=$CHECK_CUTOFF fm_run_timed "$poll_bound" \
+      bash "$SCRIPT_DIR/fm-contributions.sh" poll || poll_rc=$?
+    ! fm_timed_out "$poll_rc" || poll_rc=1
+    exit "$poll_rc"
+    ;;
   arm) arm "${2:-}" ;;
   owned)
     get_input; read_saved
