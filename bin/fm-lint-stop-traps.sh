@@ -127,12 +127,14 @@ findings=$(LC_ALL=C awk '
         j = read_word(s, i)
         if (j == 0) break
         if (WORD == "trap") { i = check_trap(s, j); start = 0; continue }
-        if (WORD ~ /^(if|then|elif|else|while|until|do|!|\{|time)$/) { i = j; continue }
-        if (WORD == "") { start = (c ~ /[;&|({]/); i++; continue }
+        # Keywords, `builtin`/`command` and assignments come before the command name.
+        if (WORD ~ /^(if|then|elif|else|while|until|do|!|\{|time|builtin|command)$/ || WORD ~ /^[A-Za-z_][A-Za-z0-9_]*=/) { i = j; continue }
+        if (WORD == "") { start = (c ~ /[;&|(){]/); i++; continue }
         i = j; start = 0; continue
       }
       if (c == "#") break
-      if (c ~ /[;&|({]/) { start = 1; i++; continue }
+      # A ")" ends a case pattern or a subshell; a command may follow either.
+      if (c ~ /[;&|(){]/) { start = 1; i++; continue }
       j = read_word(s, i)
       if (j == 0) break
       i = (j > i) ? j : i + 1
