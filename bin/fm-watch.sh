@@ -4500,11 +4500,12 @@ handed_off_reply_tick() {
 # (default 600; `off` disables it) to retry a pending delivery; a home with no
 # secondmate registry does nothing. Mirrors, deliveries and retirements are
 # the sync's own work, so they wake nobody; a call firstmate must settle by
-# hand (`stale:` or `conflict:`) wakes once per distinct report.
+# hand (`stale:` or `conflict:`) wakes once per line, while that line keeps
+# being reported.
 MATE_CALLS_RETRY=${FM_MATE_CALLS_RETRY:-600}
 case "$MATE_CALLS_RETRY" in off) MATE_CALLS_RETRY=0 ;; ''|*[!0-9]*) MATE_CALLS_RETRY=600 ;; esac
 mate_calls_tick() {
-  local id sig='' out hand digest
+  local id sig='' out hand new
   [ "$MATE_CALLS_RETRY" -gt 0 ] || return 0
   [ -f "$DATA/secondmates.md" ] || return 0
   while IFS= read -r id; do
@@ -4520,11 +4521,17 @@ mate_calls_tick() {
   out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" "$SCRIPT_DIR/fm-mate-calls.sh" sync 2>/dev/null) \
     || triage_log "secondmate call sync left work: $(printf '%s' "$out" | grep -E '^(pending|stale|conflict):' | head -n 3 | tr '\n' ' ')"
   hand=$(printf '%s\n' "$out" | grep -E '^(stale|conflict):' || true)
-  [ -n "$hand" ] || return 0
-  digest=$(printf '%s' "$hand" | cksum | cut -d' ' -f1)
-  [ "$digest" != "$(cat "$STATE/.mate-calls-reported" 2>/dev/null)" ] || return 0
-  printf '%s\n' "$digest" > "$STATE/.mate-calls-reported"
-  wake "check: secondmate calls need you: $(printf '%s\n' "$hand" | head -n 3 | paste -sd ';' - | sed 's/;/; /g') (bin/fm-mate-calls.sh sync)"
+  # Each line wakes once, while it keeps being reported: only lines the last
+  # report lacked are new, so a line that clears never re-sends the others.
+  if [ -z "$hand" ]; then rm -f "$STATE/.mate-calls-reported"; return 0; fi
+  if [ -f "$STATE/.mate-calls-reported" ]; then
+    new=$(printf '%s\n' "$hand" | grep -vxF -f "$STATE/.mate-calls-reported" || true)
+  else
+    new=$hand
+  fi
+  printf '%s\n' "$hand" > "$STATE/.mate-calls-reported"
+  [ -n "$new" ] || return 0
+  wake "check: secondmate calls need you: $(printf '%s\n' "$new" | head -n 3 | paste -sd ';' - | sed 's/;/; /g') (bin/fm-mate-calls.sh sync)"
 }
 
 # Retired decision sittings (docs/fork-decisions/2026-11-01-remove-decision-sittings.md).

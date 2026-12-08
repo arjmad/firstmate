@@ -1505,6 +1505,9 @@ command_hold() {
     # choices prefix included; with no --kind of its own, the mirror keeps them.
     if [ -z "$decision_kind" ] && parse_hold_kind_prefix "$reason"; then
       decision_kind=$HOLD_DECISION_KIND
+      # An older hold's retired default stays its recommendation, as
+      # --keep-choices keeps it (bin/fm-mate-calls.sh refresh compares so).
+      carry_retired_default
       reason=$HOLD_REASON_REST
       if [ -n "$HOLD_OPTIONS" ] && [ "$options_given" = 0 ]; then
         options=$HOLD_OPTIONS options_given=1 recommend=$HOLD_RECOMMENDED recommend_given=1
@@ -2014,11 +2017,14 @@ command_answer() {
     # silently flip a release into a close.
     # A delivery that names the next occurrence is a new call answered with
     # the same words as the last one (a recurring choice), not that close
-    # interrupted, so it takes its own record below.
+    # interrupted, so it takes its own record below; so is a row held again
+    # since that record, where a late delivery for the earlier call is
+    # refused as moved on rather than closing the new one.
     if body_has_resolution_record "$body" \
       && [ "$(recorded_decision_digest "$body" || true)" = "$DECISION_DIGEST" ] \
       && [ "${FM_CAPTAIN_HOLD_EXPECT_OCCURRENCE:-}" != "$occurrence" ] \
-      && ! record_settles_earlier_mate_call "$body"; then
+      && ! record_settles_earlier_mate_call "$body" \
+      && ! held_again_since_record "$body"; then
       expect_occurrence "$id" $((occurrence - 1))
       recorded_mode=$(recorded_resolution_mode "$body" || true)
       case "$recorded_mode" in
@@ -3734,6 +3740,21 @@ recorded_mate_key() {  # <shown-or-decoded-body>
 
 # True when the row mirrors a secondmate's call and its newest record settled
 # an earlier one of that secondmate's calls, not the bound one.
+# True when the row was held again after its newest resolution record: its
+# `Captain hold set:` stamp is later than that record's `Resolved at:`, so the
+# record answered an earlier call and this hold asks a new one.
+held_again_since_record() {  # <shown-body>
+  local body stamp resolved
+  body=$(decode_shown_value "$1" 2>/dev/null) || body=$1
+  stamp=$(body_hold_set_timestamp "$body")
+  case "$stamp" in *T*Z) ;; *) return 1 ;; esac
+  resolved=$(printf '%s\n' "$body" | awk '
+    /^Resolution recorded by fm-(captain|decision)-hold\.$/ { if (seen) exit; seen = 1; next }
+    seen && /^$/ { exit }
+    seen && /^Resolved at: / { sub(/^Resolved at: /, ""); print; exit }')
+  [ -n "$resolved" ] && [[ "$stamp" > "$resolved" ]]
+}
+
 record_settles_earlier_mate_call() {  # <shown-body>
   local bound
   bound=$(mate_call_binding "$(decode_shown_value "$1" 2>/dev/null || printf '%s' "$1")")
@@ -3845,7 +3866,8 @@ command_deliver() {  # <task-id> --key <key> [--release]   (decision on stdin)
 # byte as its digest proves; it exits 1 when the row is open or carries no
 # `Secondmate call:` line, 4 when `mate-stale` marked that call's delivery as
 # one that can never land, and 5 when the row closed without his words for
-# that call (by hand, or a reconciliation), so there is nothing to deliver.
+# that call (by hand, or a reconciliation), or its words cannot be read back
+# by their digest, so there is nothing to deliver.
 command_mate_answer() {  # <task-id>
   local id=${1:-} show state hold_kind body decoded binding mode digest text
   [ "$#" -eq 1 ] || { usage >&2; exit 2; }
@@ -3891,7 +3913,7 @@ command_mate_answer() {  # <task-id>
       if (sha256_hex($t) eq $want) { print $t; exit 0 }
     }
     exit 1;
-  ' "$digest") || { printf 'fm-captain-hold: %s records an answer whose words cannot be read back by their digest\n' "$id" >&2; return 1; }
+  ' "$digest") || { printf 'fm-captain-hold: %s records an answer whose words cannot be read back by their digest\n' "$id" >&2; return 5; }
   printf '%s %s\n%s\n' "$mode" "$binding" "$text"
 }
 

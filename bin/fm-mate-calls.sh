@@ -36,8 +36,9 @@
 #     on a later call. The secondmate's `resolved` line for the key is the
 #     receipt; until it arrives, every sync delivers again. A delivery that
 #     can never land (exit 3) is recorded on the mirror with `mate-stale` and
-#     reported `stale:` for firstmate; an unreachable secondmate, or one whose
-#     code has no `deliver` yet, is `pending:` and retried.
+#     reported `stale:` for firstmate; an unreachable secondmate, one whose
+#     code has no `deliver` yet, or a backlog read here that failed or timed
+#     out, is `pending:` and retried.
 #   - retire: a call the secondmate's own script settled (its `resolved` line
 #     reads `captain hold <task>: ...`: answered there, reconciled, or settled
 #     by its PR) closes the open mirror bound to that key under a `reconciled`
@@ -128,11 +129,19 @@ line_note() {  # <line>
 
 # `<state> <hold-kind> <binding>` of the row <id> here, where hold-kind is
 # `-` when unheld and binding is the newest `Secondmate call:` pair or `-`;
-# `absent` when there is no such row.
+# `absent` when there is no such row, and `unreadable <why>` when the read
+# failed (timed out, or the backend erred), which is no answer either way.
 ROW_SHOW=
 row_read() {  # <id>
   local state kind body binding
-  ROW_SHOW=$(fm_backlog_row_show "$DATA_ABS" "$1" --full 2>/dev/null) || { printf 'absent'; return 0; }
+  if ! ROW_SHOW=$(fm_backlog_row_show "$DATA_ABS" "$1" --full 2>/dev/null); then
+    if printf '%s\n' "$ROW_SHOW" | grep -q '^code: NOT_FOUND$'; then
+      printf 'absent'
+    else
+      printf 'unreadable %s' "$(printf '%s' "$ROW_SHOW" | head -n 1 | cut -c1-200)"
+    fi
+    return 0
+  fi
   state=$(printf '%s\n' "$ROW_SHOW" | sed -n 's/^  state: //p' | head -n 1)
   kind=$(printf '%s\n' "$ROW_SHOW" | sed -n 's/^  hold_kind: //p' | head -n 1)
   body=$(printf '%s\n' "$ROW_SHOW" | sed -n 's/^  body: //p' | head -n 1)
@@ -140,6 +149,23 @@ row_read() {  # <id>
   binding=$(printf '%s\n' "$body" | sed -n 's/^Secondmate call: \([A-Za-z0-9._-]* captain-hold-[A-Za-z0-9._-]*\)$/\1/p' | tail -n 1)
   case "$kind" in ''|null|'""') kind=- ;; esac
   printf '%s %s %s' "${state:-unknown}" "$kind" "${binding:--}"
+}
+
+# A channel reason as its mirror stores it: an older hold's retired
+# `default: X; releases <at>` segment becomes the `(recommended: X)` that
+# `fm-captain-hold.sh hold` carries for a call with no options, and drops
+# when the call has options (their `recommended:` already says it).
+stored_form() {  # <reason>
+  local r=$1
+  local re='^\[(reversible); default: ([^]]+); releases [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z(; options: [^];]+; recommended: [^];]+)?(; ask: [^]]+)?\] (.*)$'
+  if [[ "$r" =~ $re ]]; then
+    if [ -n "${BASH_REMATCH[3]}" ]; then
+      r="[${BASH_REMATCH[1]}${BASH_REMATCH[3]}${BASH_REMATCH[4]}] ${BASH_REMATCH[5]}"
+    else
+      r="[${BASH_REMATCH[1]}${BASH_REMATCH[4]}] ${BASH_REMATCH[5]} (recommended: ${BASH_REMATCH[2]})"
+    fi
+  fi
+  printf '%s' "$r"
 }
 
 # Re-hold an open, unanswered mirror whose secondmate changed the call under
@@ -152,7 +178,7 @@ refresh() {  # <mate> <key> <note> <until>
   show=$(fm_backlog_row_show "$DATA_ABS" "$id" --full 2>/dev/null) || return 0
   stored=$(printf '%s\n' "$show" | sed -n 's/^  hold_reason: //p' | head -n 1)
   case "$stored" in \"*\") stored=$(printf '%s' "$stored" | jq -r . 2>/dev/null) || return 0 ;; esac
-  [ "$(fm_hold_reason_decode "$stored" 2>/dev/null)" != "$reason" ] || return 0
+  [ "$(fm_hold_reason_decode "$stored" 2>/dev/null)" != "$(stored_form "$reason")" ] || return 0
   held_until=$(printf '%s\n' "$show" | sed -n 's/^  hold_until: \([0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}\).*/\1/p' | head -n 1)
   mirror "$mate" "$key" "$note" "${until:-$held_until}" present
 }
@@ -207,9 +233,15 @@ deliver() {  # <mate> <key>
   if [ "$rc" -ne 0 ]; then
     [ -s "$WORK/answer.err" ] || return 0
     out=$(sed 's/^fm-captain-hold: //' "$WORK/answer.err" | tr '\n' ' ' | sed 's/ *$//')
-    # A mirror closed without his words is final here; record it so it is
-    # reported once.
-    [ "$rc" -ne 5 ] || "$HOLD" mate-stale "$id" --key "$key" --why "$out" >/dev/null 2>&1 || true
+    # Only exit 5 is final (no words to deliver); a failed read (a timeout,
+    # a backend error) is retried on the next sync.
+    if [ "$rc" -ne 5 ]; then
+      printf 'pending: %s (secondmate %s, %s): exit %s %s\n' "$id" "$mate" "$key" "$rc" "$(printf '%s' "$out" | cut -c1-300)"
+      FAILED=1
+      return 0
+    fi
+    # Final here; record it so it is reported once.
+    "$HOLD" mate-stale "$id" --key "$key" --why "$out" >/dev/null 2>&1 || true
     printf 'stale: %s (secondmate %s, %s): %s\n' "$id" "$mate" "$key" "$out"
     FAILED=1
     return 0
@@ -281,6 +313,11 @@ sync_mate() {  # <mate>
     binding=${row#* }
     binding=${binding#* }
     case "$row" in
+      unreadable*)
+        # Retried on the next sync: a read that failed says nothing of the row.
+        printf 'pending: %s (secondmate %s, %s): %s\n' "$id" "$mate" "$key" "$row"
+        FAILED=1
+        ;;
       absent)
         # Done retention moved an answered mirror out before its delivery
         # landed: never ask him again, and deliver it from the archive. One
@@ -334,6 +371,7 @@ EOF
     fwd=$(fm_backlog_forwarding_row "$DATA_ABS/backlog.md" "$id" 2>/dev/null || true)
     [ "${fwd%% *}" = "$mate" ] || printf '%s\n' "$ids" | grep -qxF -- "$id" || continue
     row=$(row_read "$id")
+    case "$row" in unreadable*) continue ;; esac
     state=${row%% *}
     binding=${row#* }
     binding=${binding#* }

@@ -213,7 +213,9 @@ test_stale_state_is_reported_and_settles() {
   printf 'Small box\n' > "$TMP_ROOT/three-first"
   run_captain "$mate" answer moved-call --decision-file "$TMP_ROOT/three-first" >/dev/null || fail "moved-call answer failed"
   tasks_in "$mate" reopen moved-call >/dev/null || fail "could not reopen moved-call"
-  run_captain "$mate" hold moved-call --reason "box size asked again" >/dev/null || fail "moved-call re-hold failed"
+  # (held again later than the first call's record, as a re-hold on another day is)
+  FM_CAPTAIN_HOLD_NOW=2099-01-01T00:00:00Z run_captain "$mate" hold moved-call --reason "box size asked again" >/dev/null \
+    || fail "moved-call re-hold failed"
   assert_grep 'needs-decision [key=captain-hold-moved-call-2]' "$main/state/three-mate.status" "the re-hold did not open occurrence 2"
   printf 'Large box\n' > "$TMP_ROOT/three-late"
   rc=0
@@ -221,6 +223,11 @@ test_stale_state_is_reported_and_settles() {
   assert_equals 3 "$rc" "a late answer for an earlier call was not final: $out"
   assert_contains "$out" "moved on" "a late answer was not refused as moved on"
   assert_equals captain "$(field_of "$(show_in "$mate" moved-call)" hold_kind)" "the late answer touched the new call"
+  # The earlier call's own words, delivered late, are no interrupted close of it.
+  rc=0
+  out=$(run_captain "$mate" deliver moved-call --key captain-hold-moved-call-1 < "$TMP_ROOT/three-first") || rc=$?
+  assert_equals 3 "$rc" "a late same-words answer for an earlier call was not final: $out"
+  assert_equals captain "$(field_of "$(show_in "$mate" moved-call)" hold_kind)" "a late same-words answer closed the new call"
 
   # The owning task torn down: the hold row, not the task, is the record, so
   # the answer still lands with no task record or status file left.
@@ -315,6 +322,47 @@ test_a_stale_page_answer_never_lands_on_a_newer_call() {
     && fail "a row with no mirrored call took a call's answer: $out"
   assert_contains "$out" "no longer mirrors a secondmate call" "a row with no mirrored call was not refused"
   pass "a stale page's answer or deferral for an older call never lands on the newer call"
+}
+
+# A backlog read that fails (a backend error, or a read past its bound) says
+# nothing about the call: the sync retries it as `pending:`, never as a final
+# `stale:` or a `conflict:` that wakes firstmate.
+test_a_failed_backlog_read_is_retried_not_final() {
+  local pair main mate out
+  pair=$(make_pair six); main=${pair% *}; mate=${pair#* }
+  run_captain "$mate" hold slow-call --title "Send the order?" --reason "order pending" --repo sample >/dev/null \
+    || fail "the secondmate could not hold slow-call"
+  run_sync "$main" >/dev/null || fail "slow-call was not mirrored"
+  launchpad_answer "$main" slow-call 'Send it' >/dev/null || fail "the slow-call answer was refused"
+  # `show slow-call` errs while slow-error exists, and sleeps past the bound
+  # after slow-after's count of reads.
+  cat > "$main/fakebin/tasks-axi" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = show ] && [ "\$2" = slow-call ]; then
+  [ ! -e "$main/slow-error" ] || { echo "backend exploded"; exit 1; }
+  if [ -e "$main/slow-after" ]; then
+    n=\$((\$(cat "$main/slow-count" 2>/dev/null || echo 0) + 1)); echo "\$n" > "$main/slow-count"
+    [ "\$n" -le "\$(cat "$main/slow-after")" ] || sleep 3
+  fi
+fi
+exec "$TASKS_AXI_BIN" "\$@"
+EOF
+  chmod +x "$main/fakebin/tasks-axi"
+  touch "$main/slow-error"
+  out=$(run_sync "$main") && fail "a failed read converged: $out"
+  assert_contains "$out" "pending: slow-call (secondmate six-mate, captain-hold-slow-call-1): unreadable" "a failed row read was not retried"
+  case "$out" in *conflict:*|*stale:*) fail "a failed row read was reported as final: $out" ;; esac
+  rm -f "$main/slow-error"
+  # The row reads, then reading its answer times out.
+  echo 1 > "$main/slow-after"
+  out=$(run_sync "$main" FM_BACKLOG_ROW_TIMEOUT_SECS=1) && fail "a timed-out answer read converged: $out"
+  assert_contains "$out" "pending: slow-call (secondmate six-mate, captain-hold-slow-call-1): exit 124" "a timed-out answer read was not retried"
+  case "$out" in *stale:*) fail "a timed-out answer read was reported stale: $out" ;; esac
+  case "$(body_of "$main" slow-call)" in *"Secondmate call stale:"*) fail "a timed-out read marked the call stale" ;; esac
+  rm -f "$main/slow-after" "$main/fakebin/tasks-axi"
+  out=$(run_sync "$main") || fail "the retried delivery did not converge: $out"
+  assert_equals "delivered: slow-call (secondmate six-mate, captain-hold-slow-call-1)" "$out" "the retried delivery did not land"
+  pass "a failed or timed-out backlog read is retried as pending, never reported final"
 }
 
 test_secondmate_side_settlement_and_new_calls() {
@@ -423,6 +471,16 @@ test_secondmate_side_settlement_and_new_calls() {
   launchpad_answer "$main" later-call 'Wait' >/dev/null || fail "the later-call answer was refused"
   out=$(run_sync "$main") || fail "the later-call answer did not converge: $out"
   assert_equals "delivered: later-call (secondmate four-mate, captain-hold-later-call-1)" "$out" "the deferred call's answer did not land"
+  # A call held before `--default` retired: the mirror keeps the default as its
+  # recommendation, and later syncs leave it alone.
+  printf 'needs-decision [key=captain-hold-old-call-1] [at=%s]: captain hold old-call: [reversible; default: Ship it; releases 2026-12-01T00:00:00Z] old ship pending\n' \
+    "$(date +%s)" >> "$main/state/four-mate.status"
+  out=$(run_sync "$main") || fail "an older hold was not mirrored: $out"
+  assert_equals "mirrored: old-call (secondmate four-mate, captain-hold-old-call-1)" "$out" "an older hold was not mirrored once"
+  assert_contains "$(fm_hold_reason_decode_stream_for "$(show_in "$main" old-call)")" "[reversible] old ship pending (recommended: Ship it)" \
+    "the mirror lost the older hold's default"
+  out=$(run_sync "$main") || fail "an older hold's mirror failed the sync: $out"
+  assert_equals "" "$out" "an older hold's mirror was held again"
   pass "a call settled in the secondmate home retires its mirror, a handed-up call stays, and a new call reuses its mirror"
 }
 
@@ -519,5 +577,6 @@ test_a_call_is_mirrored_once_and_answered_once
 test_retries_and_second_answers_keep_the_first
 test_stale_state_is_reported_and_settles
 test_a_stale_page_answer_never_lands_on_a_newer_call
+test_a_failed_backlog_read_is_retried_not_final
 test_secondmate_side_settlement_and_new_calls
 test_collisions_and_the_remote_route
