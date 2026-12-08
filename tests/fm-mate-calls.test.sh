@@ -344,6 +344,23 @@ test_secondmate_side_settlement_and_new_calls() {
   out=$(run_sync "$main")
   assert_contains "$out" "retired: lost-call (secondmate four-mate, captain-hold-lost-call-2)" "the superseded mirror stayed open"
   assert_equals "done" "$(field_of "$(show_in "$main" lost-call)" state)" "the superseded mirror is still answerable"
+  # His "Remind me" date on a mirror survives the secondmate changing its choices.
+  run_captain "$mate" hold later-call --title "Order labels?" --reason "label order pending" --kind reversible --repo sample >/dev/null \
+    || fail "the secondmate could not hold later-call"
+  run_sync "$main" >/dev/null || fail "later-call was not mirrored"
+  printf 'later-call\tRemind me\tRemind me\tuntil=2099-01-05\n' | run_captain "$main" answers --source launchpad >/dev/null \
+    || fail "Launchpad's deferral was refused"
+  assert_equals 2099-01-05 "$(field_of "$(show_in "$main" later-call)" hold_until | tr -d '"')" "the deferral did not land"
+  out=$(run_sync "$main") || fail "a deferred mirror failed the sync: $out"
+  assert_equals "" "$out" "a deferred mirror changed: $out"
+  run_captain "$mate" choices later-call --options 'Order now|Wait' --recommend 'Wait' >/dev/null \
+    || fail "the secondmate could not change later-call's choices"
+  out=$(run_sync "$main") || fail "the changed choices on a deferred mirror did not sync: $out"
+  assert_equals "mirrored: later-call (secondmate four-mate, captain-hold-later-call-1)" "$out" "the deferred mirror was not refreshed"
+  assert_equals 2099-01-05 "$(field_of "$(show_in "$main" later-call)" hold_until | tr -d '"')" "the refresh cleared his date"
+  launchpad_answer "$main" later-call 'Wait' >/dev/null || fail "the later-call answer was refused"
+  out=$(run_sync "$main") || fail "the later-call answer did not converge: $out"
+  assert_equals "delivered: later-call (secondmate four-mate, captain-hold-later-call-1)" "$out" "the deferred call's answer did not land"
   pass "a call settled in the secondmate home retires its mirror, a handed-up call stays, and a new call reuses its mirror"
 }
 
