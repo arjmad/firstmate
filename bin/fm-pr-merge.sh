@@ -50,8 +50,8 @@
 # what landed and how it goes live.
 # Already merged: a pull request GitHub reads as merged is not refused as not
 # open. The run submits nothing, prints "merged: <url> head <sha> merge
-# <commit>", notes that the landed-work check and the one-way door log belong
-# to the run that submitted the merge and are not repeated, prints the live
+# <commit>", notes that this run ran no landed-work check for it and writes
+# no one-way door log (whoever merged it is not known here), prints the live
 # lines below, and exits 0. With --expected-head naming another head it
 # refuses with exit 1, naming both. A closed, unmerged pull request and a URL
 # a task records are refused as before.
@@ -64,7 +64,8 @@
 # Merged at the gated head prints the merged: line and the live lines and exits
 # 0. The waiver, gate-observation, and one-way door logs of a direct run are
 # written only after that head check, or once the pull request reads back
-# queued, after a zero and after a nonzero exit alike. A pull request that
+# queued or armed at the gated head, after a zero and after a nonzero exit
+# alike; queued or armed at another head is refused. A pull request that
 # reads back neither merged nor queued is read once more, so a merge that
 # landed between the two reads takes the merged path. In the merge queue prints
 # "queued: <url> is in the merge queue, not merged yet; check it with:
@@ -3470,6 +3471,9 @@ direct_read_pr() {
 $fields
 EOF
   fm_pr_head_valid "$DIRECT_PR_COMMIT" || DIRECT_PR_COMMIT=
+  # Until the pull request reads merged, merge_commit_sha is GitHub's test
+  # merge, which is not on the base branch.
+  [ "$DIRECT_PR_MERGED" = true ] || DIRECT_PR_COMMIT=
   [ -n "$state" ] && fm_pr_head_valid "$DIRECT_PR_HEAD"
 }
 
@@ -3567,6 +3571,18 @@ direct_print_queued() {  # <what the forge holds>
   printf 'queued: %s %s, not merged yet; check it with: %s\n' "$URL" "$1" "$(direct_read_command)"
 }
 
+# A queued pull request is this run's only at the head it gated: a head pushed
+# since would land without this run's gates. A read that fails refuses too,
+# since the head is then unproved.
+direct_queued_at_gated_head() {
+  if direct_read_pr && [ "$DIRECT_PR_HEAD" = "$FM_PR_MERGE_HEAD" ]; then
+    return 0
+  fi
+  printf 'error: %s reads back as queued, but not provably at head %s, the one this run gated (it reads head %s); read it with: %s\n' \
+    "$URL" "$FM_PR_MERGE_HEAD" "${DIRECT_PR_HEAD:-unreadable}" "$(direct_read_command)" >&2
+  return 1
+}
+
 # The forge could not be read back after the merge command.
 direct_print_unknown() {
   printf 'error: the outcome of merging %s is unknown, because the forge could not be read back; read it with: %s\n' \
@@ -3607,7 +3623,7 @@ direct_already_merged() {
   fm_lock_release "$MERGE_CONTROL_LOCK" || true
   MERGE_CONTROL_LOCK=
   printf 'merged: %s head %s merge %s\n' "$URL" "$DIRECT_PR_HEAD" "${DIRECT_PR_COMMIT:-unknown}"
-  echo "note: $URL was already merged when this run read it, so this run submitted nothing; the landed-work check ran in the run that submitted the merge and is not repeated here, and the one-way door log is written only by that run" >&2
+  echo "note: $URL was already merged when this run read it, so this run submitted nothing, ran no landed-work check for it, and writes no one-way door log" >&2
   direct_print_live "$DIRECT_PR_BASE"
   exit 0
 }
@@ -3818,7 +3834,8 @@ case "$PROVIDER" in
           fi
         fi
         if [ "$FM_PR_GITHUB_MERGED" != true ] && [ "$FM_PR_GITHUB_QUEUED" != true ]; then
-          if [ "$direct_reread" = true ] && github_state_is_open && [ "$DIRECT_PR_AUTO" = true ]; then
+          if [ "$direct_reread" = true ] && github_state_is_open && [ "$DIRECT_PR_AUTO" = true ] \
+            && [ "$FM_PR_GITHUB_AUTO_REQUESTED" = true ] && [ "$DIRECT_PR_HEAD" = "$FM_PR_MERGE_HEAD" ]; then
             direct_log_waivers
             direct_print_queued 'has auto-merge armed'
             exit 0
@@ -3829,6 +3846,8 @@ case "$PROVIDER" in
           # anything is logged or reported for it.
           if [ "$DIRECT" = true ] && [ "$FM_PR_GITHUB_MERGED" = true ]; then
             direct_confirm_landed_head || exit 1
+          elif [ "$DIRECT" = true ]; then
+            direct_queued_at_gated_head || exit 1
           fi
           # Landed or queued is not a refusal: never send it back to main to merge.
           FM_PR_FORGE_TOOK_MERGE=true
@@ -3891,11 +3910,13 @@ case "$PROVIDER" in
       printf 'verified: %s is queued (state=%s, merged=%s, isInMergeQueue=%s)\n' \
         "$URL" "$FM_PR_GITHUB_STATE" "$FM_PR_GITHUB_MERGED" "$FM_PR_GITHUB_QUEUED"
       if [ "$DIRECT" = true ]; then
+        direct_queued_at_gated_head || exit 1
         direct_log_waivers
         direct_print_queued 'is in the merge queue'
       fi
       exit 0
-    elif [ "$direct_reread" = true ] && github_state_is_open && [ "$DIRECT_PR_AUTO" = true ]; then
+    elif [ "$direct_reread" = true ] && github_state_is_open && [ "$DIRECT_PR_AUTO" = true ] \
+      && [ "$DIRECT_PR_HEAD" = "$FM_PR_MERGE_HEAD" ]; then
       # GitHub itself reads an auto-merge request on the pull request: armed,
       # not merged. The caller's --auto alone proves nothing.
       direct_log_waivers

@@ -309,7 +309,7 @@ test_direct_already_merged_pr_reports_what_landed() {
   [ "$(sed -n 1p "$case_dir/stdout")" = "merged: $url head $head merge $commit" ] \
     || fail "direct-already-merged: the first line did not say what landed: $(cat "$case_dir/stdout")"
   [ "$(direct_merge_calls "$case_dir")" = 0 ] || fail "direct-already-merged: the forge was asked to merge"
-  assert_grep 'the landed-work check ran in the run that submitted the merge and is not repeated here, and the one-way door log is written only by that run' "$case_dir/stderr" \
+  assert_grep 'so this run submitted nothing, ran no landed-work check for it, and writes no one-way door log' "$case_dir/stderr" \
     "direct-already-merged: the run did not say which run checks the landed work and writes the one-way log"
   assert_no_grep 'undoes no commit' "$case_dir/stderr" "direct-already-merged: a landed-work check was reported as verified"
   assert_absent "$case_dir/state/one-way-door-merges.log" "direct-already-merged: a run that submitted nothing wrote the one-way log"
