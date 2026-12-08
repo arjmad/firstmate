@@ -528,6 +528,65 @@ test_meta_lock_contention_fails_bounded() {
   pass "fm-send inbox: metadata lock contention fails bounded without enqueue"
 }
 
+test_term_mid_write_lands_nothing_after_teardown_archive() {
+  local dir err state seq_lock meta_lock waiting writer sender i=0 archived after
+  dir=$(setup_case term-mid-write)
+  err="$dir/send.err"
+  state="$dir/home/state"
+  waiting="$dir/seq-lock-waiting"
+  mkdir -p "$state/t1.inbox/handled"
+  . "$ROOT/bin/fm-task-inbox-lib.sh"
+  seq_lock="$state/t1.inbox/.seq.lock"
+  meta_lock=$(fm_meta_lock_path "$state/t1.meta")
+  # Another writer holds the sequence lock, so fm-send's enqueue waits on it
+  # while fm-send holds the task's metadata lock.
+  fm_task_inbox_lock_acquire "$seq_lock" || fail "could not acquire the inbox sequence lock"
+  # The wait loop's first sleep names the process doing the waiting.
+  cat > "$dir/fakebin/sleep" <<'SH'
+#!/usr/bin/env bash
+if [ ! -e "$FM_TEST_SEQ_LOCK_WAITING" ]; then
+  printf '%s\n' "$PPID" > "$FM_TEST_SEQ_LOCK_WAITING.tmp"
+  mv "$FM_TEST_SEQ_LOCK_WAITING.tmp" "$FM_TEST_SEQ_LOCK_WAITING"
+fi
+exec /bin/sleep "$@"
+SH
+  chmod +x "$dir/fakebin/sleep"
+  env PATH="$dir/fakebin:$PATH" FM_ROOT_OVERRIDE="$dir/home" FM_HOME="$dir/home" \
+    FM_SEND_LOG="$dir/send.log" FM_SEND_SETTLE=0 FM_TASK_INBOX_LOCK_WAIT_SECS=10 \
+    FM_TEST_SEQ_LOCK_WAITING="$waiting" \
+    "$SEND" t1 "steer cut off by a TERM" >/dev/null 2>"$err" &
+  sender=$!
+  while [ ! -e "$waiting" ] && [ "$i" -lt 500 ]; do
+    /bin/sleep 0.01
+    i=$((i + 1))
+  done
+  [ -e "$waiting" ] || {
+    fm_lock_release "$seq_lock"
+    wait "$sender" 2>/dev/null || true
+    fail "fm-send did not reach the held sequence-lock wait"
+  }
+  writer=$(cat "$waiting")
+  kill -TERM "$sender"
+  wait "$sender" 2>/dev/null || true
+  # Teardown: reclaim the dead sender's metadata lock, then archive.
+  fm_lock_acquire_wait_max "$meta_lock" 10 || {
+    fm_lock_release "$seq_lock"
+    fail "teardown could not reclaim the TERMed sender's metadata lock"
+  }
+  archived=$(find "$state/t1.inbox" -maxdepth 1 -name '*.msg' | sort)
+  fm_lock_release "$seq_lock"
+  i=0
+  while kill -0 "$writer" 2>/dev/null && [ "$i" -lt 1500 ]; do
+    /bin/sleep 0.01
+    i=$((i + 1))
+  done
+  after=$(find "$state/t1.inbox" -maxdepth 1 -name '*.msg' | sort)
+  fm_lock_release "$meta_lock"
+  [ "$after" = "$archived" ] ||
+    fail "a record landed after teardown archived the inbox (writer pid $writer outlived the TERMed sender):"$'\n'"$after"
+  pass "fm-send inbox: a TERM mid-enqueue leaves no writer to land a record after teardown's archive"
+}
+
 test_unwritable_inbox_fails_loudly() {
   local dir err rc
   dir=$(setup_case unwritable)
@@ -606,5 +665,6 @@ test_secondmate_marker_and_enqueue_delivery
 test_post_enqueue_bookkeeping_failure_is_not_retryable
 test_meta_lock_contention_fails_bounded
 test_delivery_lock_serializes_enqueue
+test_term_mid_write_lands_nothing_after_teardown_archive
 test_unwritable_inbox_fails_loudly
 test_empty_message_refused
