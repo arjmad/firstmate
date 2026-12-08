@@ -3870,6 +3870,11 @@ EOF
   printf '%s' "$json" | jq -e '
     ([.decisions_open[].id] | sort) == ["callmate/own-call", "label-call", "own-call"]
   ' >/dev/null || fail "a mirrored secondmate call did not show exactly once: $json"
+  json=$(run "$home" "$fakebin" --json --fields board)
+  printf '%s' "$json" | jq -e '
+    ([.board.queued[] | select(.id == "label-call" or .id == "own-call") | .id + "@" + .owner] | sort)
+      == ["label-call@(main)", "own-call@(main)", "own-call@callmate"]
+  ' >/dev/null || fail "a mirrored secondmate call did not show once on the board: $json"
   pass "a secondmate call the main backlog mirrors shows once, as the main row"
 }
 

@@ -835,9 +835,12 @@ MODEL=$(printf '%s' "$SNAP" | jq \
   | . + (if $f_bodies then {bodies:[ $snap.backlog.records[] | select(.structured and (.state == "queued" or .state == "done")) | {id, body:((.body_excerpt // .raw // "-") | trunc(200))} ]} else {} end)
   | . + (if $f_board then {board:{
         queued: [ ([ $snap.backlog.records[] | . + {owner:"(main)"} ]
-                   + [ ($snap.secondmate_current.records // [])[] as $m
-                       | select($m.provenance.selected == "structured-home")
-                       | $m.queued[]? | . + {owner:$m.id} ])[]
+                   + ([ $snap.backlog.records[]? | select(.secondmate_call != null)
+                        | .secondmate_call.mate + "/" + .id ] as $mirrored
+                      | [ ($snap.secondmate_current.records // [])[] as $m
+                          | select($m.provenance.selected == "structured-home")
+                          | $m.queued[]? | select(($m.id + "/" + .id) as $id | $mirrored | index($id) | not)
+                          | . + {owner:$m.id} ]))[]
                   | select(.structured != false and ((.state // "queued") == "queued" or .hold_kind != null))
                   | select(.state != "done")
                   | ((.unresolved_blocker_ids // []) | length > 0) as $blocked

@@ -3,6 +3,7 @@ Before this, the secondmate's hold published `needs-decision [key=captain-hold-<
 Decision: the main home mirrors the call into one row under the same task id, held for the captain with a `Secondmate call: <secondmate-id> <key>` body line, and every answer channel keeps answering that row through the one keyed intake; `bin/fm-mate-calls.sh sync`, run by the watcher, delivers the recorded words to the secondmate's own `answer` path (`fm-captain-hold.sh deliver`), bound to the key's occurrence under the row's control lock.
 No new ledger: the main row, its resolution record and the secondmate's channel are the only records, and the secondmate's `resolved` line for the key is the delivery receipt, so a delivery that has not landed is retried until it does.
 A call the secondmate's own script settles retires the mirror under a `reconciled` record, never as his words; a resolve written by hand, such as handing the call up, leaves the mirror standing.
+A mirror that is the handoff's forwarding row goes back on its external hold once the call settles, and a mirror refuses `answer --release`, so no answer leaves the secondmate's work runnable in the main home.
 Bearings shows a mirrored call once, as the main row, through the fleet snapshot's new `secondmate_call` field; Launchpad, in its companion change, hides the secondmate's copy whenever this backlog carries the id, open or closed today.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |

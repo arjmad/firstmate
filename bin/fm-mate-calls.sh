@@ -11,7 +11,8 @@
 # home holds the call for the captain, so every surface that reads this
 # backlog (Launchpad, bearings, the helm) shows it once and answers it through
 # the one keyed intake. `sync` reads each registered secondmate's channel and,
-# for each call:
+# for each task's newest call there (an older key left open is one the
+# secondmate moved past, and never takes the mirror back):
 #
 #   - mirror: a call still open there that this backlog does not carry is held
 #     here under the same task id through `fm-captain-hold.sh hold
@@ -20,7 +21,9 @@
 #     reason's first sentence), and a `Secondmate call: <id> <key>` body line.
 #     A forwarding row bin/fm-backlog-handoff.sh left for the same row in the
 #     same secondmate is held as the mirror. A mirror answered for an earlier
-#     key reopens for the new one. Any other row under that id is a
+#     key reopens for the new one. A mirror Done retention archived before
+#     its answer landed is reported `stale:`, never asked again, unless it was
+#     already marked stale. Any other row under that id is a
 #     `conflict:`, which firstmate settles: no second id is minted, because
 #     Launchpad hides a secondmate's call by the id this backlog carries.
 #   - deliver: a call still open there whose mirror records the captain's
@@ -41,12 +44,15 @@
 #     record with the line as evidence (`mate-resolved`), never as his words.
 #     A resolve the secondmate wrote by hand, such as handing its call up to
 #     this home, leaves the mirror standing, because this home now holds it.
+#     A mirror that is the forwarding row goes back on its external hold for
+#     the secondmate's outcome once the call settles, answered here or there
+#     (`handed-back:`), so bin/fm-inbox.sh close-handed-off still closes it.
 #
 # A deferral ("Remind me" to a date) stays on the mirror: it schedules his own
 # list, and the secondmate's work keeps waiting on the same call either way.
 #
 # Output: one line per change - `mirrored:`, `delivered:`, `already:`,
-# `retired:`, `stale:`, `pending:` or `conflict:`, each naming the task id,
+# `retired:`, `handed-back:`, `stale:`, `pending:` or `conflict:`, each naming the task id,
 # the secondmate and the key. Exits 0 when everything converged, 1 when any
 # call is pending, stale or in conflict (the next sync retries pending ones),
 # 2 on a usage or setup error. bin/fm-watch.sh runs it (mate_calls_tick).
@@ -116,17 +122,20 @@ line_note() {  # <line>
   printf '%s' "$rest"
 }
 
-# `<state> <binding>` of the row <id> here, where binding is the newest
-# `Secondmate call:` pair or `-`; `absent` when there is no such row.
+# `<state> <hold-kind> <binding>` of the row <id> here, where hold-kind is
+# `-` when unheld and binding is the newest `Secondmate call:` pair or `-`;
+# `absent` when there is no such row.
 ROW_SHOW=
 row_read() {  # <id>
-  local state body binding
+  local state kind body binding
   ROW_SHOW=$(fm_backlog_row_show "$DATA_ABS" "$1" --full 2>/dev/null) || { printf 'absent'; return 0; }
   state=$(printf '%s\n' "$ROW_SHOW" | sed -n 's/^  state: //p' | head -n 1)
+  kind=$(printf '%s\n' "$ROW_SHOW" | sed -n 's/^  hold_kind: //p' | head -n 1)
   body=$(printf '%s\n' "$ROW_SHOW" | sed -n 's/^  body: //p' | head -n 1)
   case "$body" in \"*\") body=$(printf '%s' "$body" | jq -r . 2>/dev/null) || body='' ;; esac
   binding=$(printf '%s\n' "$body" | sed -n 's/^Secondmate call: \([A-Za-z0-9._-]* captain-hold-[A-Za-z0-9._-]*\)$/\1/p' | tail -n 1)
-  printf '%s %s' "${state:-unknown}" "${binding:--}"
+  case "$kind" in ''|null|'""') kind=- ;; esac
+  printf '%s %s %s' "${state:-unknown}" "$kind" "${binding:--}"
 }
 
 # Run `fm-captain-hold.sh deliver` in <mate>'s home, the decision on stdin.
@@ -223,7 +232,10 @@ retire() {  # <mate> <key> <line>
   id=$(key_task "$key")
   printf 'Secondmate %s settled %s in its own home: %s\n' "$mate" "$key" "$(line_note "$line")" > "$WORK/evidence"
   if out=$("$HOLD" mate-resolved "$id" --secondmate "$mate" --key "$key" --evidence-file "$WORK/evidence" 2>&1); then
-    case "$out" in retired:*) printf 'retired: %s (secondmate %s, %s)\n' "$id" "$mate" "$key" ;; esac
+    case "$out" in
+      retired:*) printf 'retired: %s (secondmate %s, %s)\n' "$id" "$mate" "$key" ;;
+      handed-back:*) printf 'handed-back: %s (secondmate %s, %s)\n' "$id" "$mate" "$key" ;;
+    esac
     return 0
   fi
   printf 'pending: %s (secondmate %s, %s): %s\n' "$id" "$mate" "$key" "$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-300)"
@@ -231,20 +243,49 @@ retire() {  # <mate> <key> <line>
 }
 
 sync_mate() {  # <mate>
-  local mate=$1 status=$STATE/$1.status open key verb note line until row state binding id tokens resolve ids
+  local mate=$1 status=$STATE/$1.status open newest key verb note line until row state kind binding id tokens resolve ids archive archived fwd
   [ -f "$status" ] && [ -r "$status" ] && [ ! -L "$status" ] || return 0
   open=$(status_open_decisions "$status" secondmate)
+  tokens=$(grep -o '\[key=captain-hold-[A-Za-z0-9._-]*\]' "$status" 2>/dev/null | sed 's/^\[key=//; s/\]$//' | LC_ALL=C sort -u)
+  # Each task's newest call on the channel: an older key still open (its
+  # occurrence closed without a receipt) is one the secondmate moved past.
+  newest=$(printf '%s\n' "$tokens" | awk '/^captain-hold-.+-[1-9][0-9]*$/ {
+      n = $0; sub(/.*-/, "", n); t = $0; sub(/^captain-hold-/, "", t); sub(/-[^-]*$/, "", t)
+      if (!(t in max) || n + 0 > max[t] + 0) max[t] = n
+    } END { for (t in max) print "captain-hold-" t "-" max[t] }')
   while IFS=$'\t' read -r key verb note; do
     [ "$verb" = needs-decision ] || continue
     key_valid "$key" || continue
+    printf '%s\n' "$newest" | grep -qxF -- "$key" || continue
     id=$(key_task "$key")
     line=$(key_line "$status" "$key")
     until=$(printf '%s' "$line" | sed -n 's/.*\[until=\([0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}\)\].*/\1/p')
     row=$(row_read "$id")
     state=${row%% *}
     binding=${row#* }
+    binding=${binding#* }
     case "$row" in
-      absent) mirror "$mate" "$key" "$(line_note "$line")" "$until" absent ;;
+      absent)
+        # Done retention moved an answered mirror out before its delivery
+        # landed: never ask him again; firstmate delivers it by hand. One
+        # already marked stale was reported then.
+        archived=''
+        if archive=$(fm_backlog_markdown_archive "$DATA_ABS" 2>/dev/null) && [ -f "$archive" ]; then
+          archived=$(awk -v want="Secondmate call: $mate $key" -v gone="Secondmate call stale: $key " '
+            { sub(/^[ \t]+/, ""); sub(/[ \t]+$/, "") }
+            $0 == want { found = 1 }
+            index($0 " ", gone) == 1 { stale = 1 }
+            END { print (stale ? "stale" : found ? "archived" : "") }' "$archive")
+        fi
+        case "$archived" in
+          stale) ;;
+          archived)
+            printf 'stale: %s (secondmate %s, %s): its mirror was archived before the answer reached the secondmate\n' "$id" "$mate" "$key"
+            FAILED=1
+            ;;
+          *) mirror "$mate" "$key" "$(line_note "$line")" "$until" absent ;;
+        esac
+        ;;
       *)
         if [ "$binding" = "$mate $key" ]; then
           deliver "$mate" "$key"
@@ -267,14 +308,29 @@ EOF
   # Only a row still open here can be retired, so one listing narrows the
   # channel's settled keys before any row is read.
   ids=$(fm_backlog_row_list "$DATA_ABS" 2>/dev/null | awk -F, '/^  [A-Za-z0-9._-]+,/ { id = $1; sub(/^ +/, "", id); if ($2 != "done") print id }')
-  tokens=$(grep -o '\[key=captain-hold-[A-Za-z0-9._-]*\]' "$status" 2>/dev/null | sed 's/^\[key=//; s/\]$//' | LC_ALL=C sort -u)
   while IFS= read -r key; do
     key_valid "$key" || continue
     printf '%s\n' "$open" | cut -f1 | grep -qxF -- "$key" && continue
     id=$(key_task "$key")
-    printf '%s\n' "$ids" | grep -qxF -- "$id" || continue
+    fwd=$(fm_backlog_forwarding_row "$DATA_ABS/backlog.md" "$id" 2>/dev/null || true)
+    if [ "${fwd%% *}" = "$mate" ]; then
+      # A forwarding row mirror goes back on the secondmate's outcome once
+      # the call settles, closed by his answer or still open.
+      case "$fwd" in "$mate open held") ;; "$mate done "*) ;; *) continue ;; esac
+    else
+      printf '%s\n' "$ids" | grep -qxF -- "$id" || continue
+    fi
     row=$(row_read "$id")
-    [ "${row#* }" = "$mate $key" ] && [ "${row%% *}" != "done" ] || continue
+    state=${row%% *}
+    kind=${row#* }
+    binding=${kind#* }
+    kind=${kind%% *}
+    [ "$binding" = "$mate $key" ] || continue
+    if [ "${fwd%% *}" = "$mate" ]; then
+      [ "$state" = "done" ] || [ "$kind" != external ] || continue
+    else
+      [ "$state" != "done" ] || continue
+    fi
     [ "$(status_key_closing_verb "$status" "$key")" = "$resolve" ] || continue
     line=$(key_line "$status" "$key")
     case "$(line_note "$line")" in "captain hold $id: "*) retire "$mate" "$key" "$line" ;; esac
