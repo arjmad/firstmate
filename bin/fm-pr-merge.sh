@@ -50,15 +50,11 @@
 # what landed and how it goes live.
 # Already merged: a pull request GitHub reads as merged is not refused as not
 # open. The run submits nothing, prints "merged: <url> head <sha> merge
-# <commit>", notes that the one-way door log is written only by the run that
-# submitted the merge, prints the live lines below, and exits 0. With
-# --expected-head naming another head it refuses with exit 1, naming both. A
-# closed, unmerged pull request and a URL a task records are refused as before.
-# It checks the landed work again, a read, only where the base tip before the
-# merge is sound: the merged commit's first parent, for a merge commit with two
-# parents or for a one-commit pull request. A single-parent commit of a pull
-# request with more commits is a squash or the end of a rebase, which cannot
-# be told apart here, so the check is not run and a note says so.
+# <commit>", notes that the landed-work check and the one-way door log belong
+# to the run that submitted the merge and are not repeated, prints the live
+# lines below, and exits 0. With --expected-head naming another head it
+# refuses with exit 1, naming both. A closed, unmerged pull request and a URL
+# a task records are refused as before.
 # Read-back: after gh pr merge returns, with any exit status, what GitHub reads
 # back decides the report. A pull request that reads back merged is this run's
 # merge only when the head that landed is the head this run gated, read from
@@ -66,13 +62,17 @@
 # gh pr merge can exit 0 for a pull request someone else merged at another
 # head; another head, or a head that cannot be read, refuses with exit 1.
 # Merged at the gated head prints the merged: line and the live lines and exits
-# 0, and after a failed command also writes the waiver, gate-observation, and
-# one-way door logs the success path writes. In the merge queue prints
+# 0. The waiver, gate-observation, and one-way door logs of a direct run are
+# written only after that head check, or once the pull request reads back
+# queued, after a zero and after a nonzero exit alike. A pull request that
+# reads back neither merged nor queued is read once more, so a merge that
+# landed between the two reads takes the merged path. In the merge queue prints
 # "queued: <url> is in the merge queue, not merged yet; check it with:
 # <command>" and exits 0, and so does a pull request on which GitHub itself
 # reads an auto-merge request, as "has auto-merge armed"; the caller's --auto
 # alone never reads as armed, and without that request the refusal above
-# stands. Neither keeps the existing failure and the command's status. A
+# stands, worded from what GitHub reads: an auto-merge request, none, or an
+# unreadable one. Neither keeps the existing failure and the command's status. A
 # read-back that fails says the outcome is unknown and exits nonzero. Each
 # command named only reads: gh pr view <url> --json
 # state,mergedAt,mergeCommit,headRefOid,autoMergeRequest, with GH_HOST for a
@@ -88,9 +88,12 @@
 # sync being off, and <clone> is the clone's absolute path. The command is
 # shell-quoted and carries FM_HOME when this home is not the script's own
 # code root, and FM_PROJECTS_OVERRIDE when set. A sync refreshes a clone's
-# default branch, so for a base branch other than that the line says a sync
-# will not carry the merge, and when the clone's default branch cannot be read
-# the line ends "(incomplete: ...)". With no such project the line is "live: no
+# default branch, found as bin/fm-fleet-sync.sh finds it (origin/HEAD, then
+# main, then master), so for a base branch other than that the line ends with
+# a note that a sync of the default branch alone will not carry the merge; the
+# command is still printed, because a live checkout of the project may follow
+# the base branch. When the default branch cannot be read the line ends
+# "(incomplete: ...)". With no such project the line is "live: no
 # project in this home is cloned from <repo>; nothing here activates it". The
 # lines are information: nothing is run, fetched, or waited for.
 #
@@ -3372,13 +3375,25 @@ github_report_queue_rules() {
 }
 
 github_report_unmerged_outcome() {
+  local auto_exit auto_read
   printf 'error: GitHub merge outcome was not successful: state=%s, merged=%s, isInMergeQueue=%s\n' \
     "$FM_PR_GITHUB_STATE" "$FM_PR_GITHUB_MERGED" "$FM_PR_GITHUB_QUEUED" >&2
   if ! github_state_is_open || [ "$FM_PR_GITHUB_MERGED" != false ] \
     || [ "$FM_PR_GITHUB_QUEUED" = true ]; then
     return 0
   fi
-  if [ "$FM_PR_GITHUB_AUTO_REQUESTED" = true ]; then
+  if [ "$FM_PR_GITHUB_AUTO_REQUESTED" = true ] && [ "$DIRECT" = true ] && [ "$PROVIDER" = github ]; then
+    # A direct run says what GitHub reads, not what the command's exit suggests.
+    auto_exit='failed'
+    ! github_merge_command_succeeded || auto_exit='exited 0'
+    auto_read='its auto-merge request could not be read'
+    if direct_read_pr; then
+      auto_read='GitHub reads no auto-merge request on it'
+      [ "$DIRECT_PR_AUTO" != true ] || auto_read='GitHub reads an auto-merge request on it'
+    fi
+    printf 'error: auto-merge was requested for %s and the merge command %s; %s, and nothing is merged or in the merge queue, so this run refuses instead of reporting an unproved merge\n' \
+      "$URL" "$auto_exit" "$auto_read" >&2
+  elif [ "$FM_PR_GITHUB_AUTO_REQUESTED" = true ]; then
     if github_merge_command_succeeded; then
       printf 'error: auto-merge was requested and armed for %s, but nothing is merged or in the merge queue yet, so this run refuses instead of reporting an unproved merge\n' \
         "$URL" >&2
@@ -3444,20 +3459,26 @@ forgejo_confirm_merged() {
 DIRECT_PR_MERGED=
 DIRECT_PR_HEAD=
 DIRECT_PR_COMMIT=
-DIRECT_PR_CREATED=
 DIRECT_PR_BASE=
 DIRECT_PR_AUTO=
-DIRECT_PR_COMMITS=
 direct_read_pr() {
   local fields state
   fields=$(gh api "repos/$PR_OWNER/$PR_REPO/pulls/$PR_NUMBER" \
-    --jq '[(.state // ""), (.merged | tostring), (.head.sha // ""), (.merge_commit_sha // ""), (.created_at // ""), (.auto_merge != null | tostring), (.commits // "" | tostring), (.base.ref // "")] | join("|")' \
+    --jq '[(.state // ""), (.merged | tostring), (.head.sha // ""), (.merge_commit_sha // ""), (.auto_merge != null | tostring), (.base.ref // "")] | join("|")' \
     2>/dev/null) || return 1
-  IFS='|' read -r state DIRECT_PR_MERGED DIRECT_PR_HEAD DIRECT_PR_COMMIT DIRECT_PR_CREATED DIRECT_PR_AUTO DIRECT_PR_COMMITS DIRECT_PR_BASE <<EOF
+  IFS='|' read -r state DIRECT_PR_MERGED DIRECT_PR_HEAD DIRECT_PR_COMMIT DIRECT_PR_AUTO DIRECT_PR_BASE <<EOF
 $fields
 EOF
   fm_pr_head_valid "$DIRECT_PR_COMMIT" || DIRECT_PR_COMMIT=
   [ -n "$state" ] && fm_pr_head_valid "$DIRECT_PR_HEAD"
+}
+
+# The waiver and gate-observation logs of a merge the forge accepted. A direct
+# run writes them only once the read-back shows the merge is its own or queued.
+direct_log_waivers() {
+  log_code_review_waiver
+  log_allow_red_waivers
+  log_gate_self_edit_observed
 }
 
 # A command that only reads the pull request, for an outcome this run cannot
@@ -3489,11 +3510,11 @@ direct_origin_repo() {
 # resolves it with url.<base>.insteadOf applied, is the pull request's
 # repository. The command names the clone by its absolute path, shell-quoted,
 # and carries this home's FM_HOME and projects override when the sync would
-# not find them by itself. A sync refreshes a clone's default branch, so a
-# base branch other than that says the sync will not carry the merge.
+# not find them by itself. A sync refreshes a clone's default branch, so for a
+# base branch other than that a note says that sync alone will not carry it.
 direct_print_live() {  # <base-branch>
   local base=${1:-} projects="${FM_PROJECTS_OVERRIDE:-$FM_HOME/projects}" want dir top origin interval
-  local found=false cmd default when
+  local found=false cmd default when branch
   want=$(printf '%s/%s' "$PR_HOST" "$PR_PATH" | tr '[:upper:]' '[:lower:]')
   interval=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-fleet-sync.sh" --scheduled-interval 2>/dev/null </dev/null) || interval=
   case "$interval" in
@@ -3508,19 +3529,23 @@ direct_print_live() {  # <base-branch>
     origin=$(git -C "$dir" remote get-url origin 2>/dev/null) || continue
     [ "$(direct_origin_repo "$origin")" = "$want" ] || continue
     found=true
+    # The default branch as bin/fm-fleet-sync.sh's default_branch, its owner,
+    # finds it: origin/HEAD, then a local main, then a local master.
     default=$(git -C "$dir" symbolic-ref --short -q refs/remotes/origin/HEAD 2>/dev/null || true)
     default=${default#origin/}
-    [ -n "$default" ] || default=$(git -C "$dir" symbolic-ref --short -q HEAD 2>/dev/null || true)
-    if [ -n "$base" ] && [ -n "$default" ] && [ "$base" != "$default" ]; then
-      printf 'live: %s merged into %s, and the clone %s syncs its default branch %s, so a sync will not carry it\n' \
-        "$URL" "$base" "$dir" "$default"
-      continue
-    fi
+    for branch in main master; do
+      [ -z "$default" ] || break
+      ! git -C "$dir" show-ref --verify --quiet "refs/heads/$branch" || default=$branch
+    done
     cmd=
     [ "$FM_HOME" -ef "$SCRIPT_DIR/.." ] || cmd=$(printf 'FM_HOME=%q ' "$FM_HOME")
     [ -z "${FM_PROJECTS_OVERRIDE:-}" ] || cmd="$cmd$(printf 'FM_PROJECTS_OVERRIDE=%q ' "$FM_PROJECTS_OVERRIDE")"
     cmd="$cmd$(printf '%q %q' "$SCRIPT_DIR/fm-fleet-sync.sh" "$dir")"
-    if [ -n "$base" ] && [ -n "$default" ]; then
+    if [ -n "$base" ] && [ -n "$default" ] && [ "$base" != "$default" ]; then
+      # Still the command: a live checkout of this project may follow the base.
+      printf 'live: %s: %s (note: %s merged into %s, and a sync of this clone'"'"'s default branch %s alone will not carry it)\n' \
+        "$when" "$cmd" "$URL" "$base" "$default"
+    elif [ -n "$base" ] && [ -n "$default" ]; then
       printf 'live: %s: %s\n' "$when" "$cmd"
     else
       printf 'live: %s: %s (incomplete: whether this clone'"'"'s default branch is the base branch could not be read)\n' "$when" "$cmd"
@@ -3565,43 +3590,11 @@ direct_confirm_landed_head() {
   return 1
 }
 
-# The landed-work check for a pull request that was already merged, which
-# needs the base tip from just before the merge. The merged commit's first
-# parent is that tip for a true merge commit (two parents) and for a
-# single-parent commit of a one-commit pull request, squash or rebase alike.
-# A single-parent commit of a pull request with more commits is a squash, whose
-# parent is the tip, or the last commit of a rebase, whose parent is the pull
-# request's own previous commit, and the two cannot be told apart here, so the
-# check is not run and the run says so.
-direct_check_already_merged_work() {
-  local parents count=0 parent=
-  if [ -z "$DIRECT_PR_COMMIT" ]; then
-    echo "note: the landed-work check was not run for $URL: its merged commit could not be read" >&2
-    return 0
-  fi
-  parents=$(gh api "repos/$PR_OWNER/$PR_REPO/commits/$DIRECT_PR_COMMIT" --jq '[.parents[]?.sha] | join(" ")' 2>/dev/null) || parents=
-  # shellcheck disable=SC2086 # split the parent list into words
-  set -- $parents
-  count=$#
-  parent=${1:-}
-  if ! fm_pr_head_valid "$parent"; then
-    echo "note: the landed-work check was not run for $URL: the parents of its merged commit $DIRECT_PR_COMMIT could not be read" >&2
-    return 0
-  fi
-  if [ "$count" -ne 2 ] && [ "$DIRECT_PR_COMMITS" != 1 ]; then
-    echo "note: the landed-work check was not run for $URL: it has ${DIRECT_PR_COMMITS:-an unread number of} commits and landed as a single-parent commit, so a squash cannot be told from a rebase, and the base tip before a rebase merge is not that commit's parent" >&2
-    return 0
-  fi
-  FM_PR_REVERT_BASE_TIP=$parent
-  FM_PR_REVERT_SINCE=$DIRECT_PR_CREATED
-  REVERT_BASE_BRANCH=$DIRECT_PR_BASE
-  github_report_merged_reverts
-}
-
 # A GitHub pull request that is already merged is not refused as not open: the
-# run says what landed and how it goes live, and exits 0. It checks the landed
-# work again where that is sound, which only reads, and leaves the one-way door
-# log to the run that submitted the merge.
+# run says what landed and how it goes live, and exits 0. The landed-work check
+# and the one-way door log belong to the run that submitted the merge: that
+# check needs the base tip read before the merge, which a later run cannot
+# rebuild soundly, so it is not repeated here.
 direct_already_merged() {
   [ "$DIRECT" = true ] && [ "$PROVIDER" = github ] || return 0
   direct_read_pr || return 0
@@ -3614,8 +3607,7 @@ direct_already_merged() {
   fm_lock_release "$MERGE_CONTROL_LOCK" || true
   MERGE_CONTROL_LOCK=
   printf 'merged: %s head %s merge %s\n' "$URL" "$DIRECT_PR_HEAD" "${DIRECT_PR_COMMIT:-unknown}"
-  echo "note: $URL was already merged when this run read it, so this run submitted nothing; the one-way door log is written only by the run that submitted the merge" >&2
-  direct_check_already_merged_work
+  echo "note: $URL was already merged when this run read it, so this run submitted nothing; the landed-work check ran in the run that submitted the merge and is not repeated here, and the one-way door log is written only by that run" >&2
   direct_print_live "$DIRECT_PR_BASE"
   exit 0
 }
@@ -3801,9 +3793,9 @@ case "$PROVIDER" in
     done
     if [ "$merge_status" -eq 0 ]; then
       FM_PR_GITHUB_MERGE_ACCEPTED=true
-      log_code_review_waiver
-      log_allow_red_waivers
-      log_gate_self_edit_observed
+      # A direct run logs its waivers below, once the read-back shows whose
+      # merge this is.
+      [ "$DIRECT" = true ] || direct_log_waivers
       persist_accepted_merge_authority || exit 1
       fm_afk_contract_lock_release || true
       fm_lock_release "$MERGE_CONTROL_LOCK" || true
@@ -3831,7 +3823,8 @@ case "$PROVIDER" in
           # A direct run reports what the forge reads back, not the CLI's exit.
           if [ "$DIRECT" = true ]; then
             if [ "$FM_PR_GITHUB_MERGED" = true ]; then
-              # The logs the success path writes for a merge the forge accepted.
+              # The logs the success path writes for a merge the forge accepted;
+              # the red-check waivers were logged just above.
               log_code_review_waiver
               log_gate_self_edit_observed
               log_one_way_merge
@@ -3852,11 +3845,23 @@ case "$PROVIDER" in
       [ "$DIRECT" = false ] || direct_print_unknown
       exit 1
     fi
+    # A direct run whose pull request reads back neither merged nor queued
+    # reads it once more: a merge that landed between the two reads is a
+    # merge, and takes the merged path through the head check.
+    direct_reread=false
+    if [ "$DIRECT" = true ] && [ "$FM_PR_GITHUB_MERGED" != true ] && [ "$FM_PR_GITHUB_QUEUED" != true ] \
+      && direct_read_pr; then
+      direct_reread=true
+      [ "$DIRECT_PR_MERGED" != true ] || FM_PR_GITHUB_MERGED=true
+    fi
     if [ "$FM_PR_GITHUB_MERGED" = true ]; then
       # gh pr merge exits 0 for a pull request someone else already merged, at
       # whatever head, so a direct run checks the landed head before it says,
       # checks, or logs anything for the merge.
-      [ "$DIRECT" = false ] || direct_confirm_landed_head || exit 1
+      if [ "$DIRECT" = true ]; then
+        direct_confirm_landed_head || exit 1
+        direct_log_waivers
+      fi
       printf 'verified: %s is merged (state=%s, merged=%s, isInMergeQueue=%s)\n' \
         "$URL" "$FM_PR_GITHUB_STATE" "$FM_PR_GITHUB_MERGED" "$FM_PR_GITHUB_QUEUED"
       log_one_way_merge
@@ -3864,11 +3869,15 @@ case "$PROVIDER" in
     elif [ "$FM_PR_GITHUB_QUEUED" = true ]; then
       printf 'verified: %s is queued (state=%s, merged=%s, isInMergeQueue=%s)\n' \
         "$URL" "$FM_PR_GITHUB_STATE" "$FM_PR_GITHUB_MERGED" "$FM_PR_GITHUB_QUEUED"
-      [ "$DIRECT" = false ] || direct_print_queued 'is in the merge queue'
+      if [ "$DIRECT" = true ]; then
+        direct_log_waivers
+        direct_print_queued 'is in the merge queue'
+      fi
       exit 0
-    elif [ "$DIRECT" = true ] && github_state_is_open && direct_read_pr && [ "$DIRECT_PR_AUTO" = true ]; then
+    elif [ "$direct_reread" = true ] && github_state_is_open && [ "$DIRECT_PR_AUTO" = true ]; then
       # GitHub itself reads an auto-merge request on the pull request: armed,
       # not merged. The caller's --auto alone proves nothing.
+      direct_log_waivers
       direct_print_queued 'has auto-merge armed'
       exit 0
     else
