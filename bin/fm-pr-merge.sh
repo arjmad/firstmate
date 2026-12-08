@@ -65,7 +65,9 @@
 # 0. The waiver, gate-observation, and one-way door logs of a direct run are
 # written only after that head check, or once the pull request reads back
 # queued or armed at the gated head, after a zero and after a nonzero exit
-# alike; queued or armed at another head is refused. A pull request that
+# alike; queued or armed at another head is refused. A command the forge
+# accepted whose outcome is unread or unproved logs its waivers too, since
+# the merge may have used them. A pull request that
 # reads back neither merged nor queued is read once more, so a merge that
 # landed between the two reads takes the merged path. In the merge queue prints
 # "queued: <url> is in the merge queue at head <sha>, not merged yet; check it
@@ -3470,6 +3472,7 @@ DIRECT_PR_BASE=
 DIRECT_PR_AUTO=
 direct_read_pr() {
   local fields state
+  DIRECT_PR_HEAD=
   fields=$(gh api "repos/$PR_OWNER/$PR_REPO/pulls/$PR_NUMBER" \
     --jq '[(.state // ""), (.merged | tostring), (.head.sha // ""), (.merge_commit_sha // ""), (.auto_merge != null | tostring), (.base.ref // "")] | join("|")' \
     2>/dev/null) || return 1
