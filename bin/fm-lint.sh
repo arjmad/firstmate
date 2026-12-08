@@ -542,7 +542,10 @@ fm_lint_select_core_roots() {
   local path canonical
   CORE_ROOTS=()
   if [ "$EXPLICIT_PATHS" -eq 0 ]; then
-    CORE_ROOTS=(bin/*.sh bin/backends/*.sh)
+    for path in bin/*.sh bin/backends/*.sh; do
+      [ -f "$path" ] || continue
+      CORE_ROOTS+=("$path")
+    done
   else
     for path in "${ROOTS[@]}"; do
       [ -f "$path" ] || continue

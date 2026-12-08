@@ -44,16 +44,18 @@ trap -- '\''exit 2'\'' 2
 if true; then trap '\''exit 1'\'' HUP; fi
 for s in INT TERM; do trap "kill -$s \$\$" "$s"; done
 trap '\''n=1'\'' TERM # trap-returns:
-trap '\''trap - INT TERM; exit 130'\'' INT'
+trap '\''trap - INT TERM; exit 130'\'' INT
+trap "exit 1\$FM_TRAP_SUBST_CLOSE" TERM
+trap '\''n=1'\'' TERM; echo "# trap-returns: a string, not a comment"'
   lint_fixture plain "$body"
   [ "$LINT_RC" -eq 1 ] || fail "plain stop traps must fail the lint (exit $LINT_RC):"$'\n'"$LINT_OUT"
-  for line in 2 3 4 5 6 7 8 9 10; do
+  for line in 2 3 4 5 6 7 8 9 10 11 12; do
     expected="$LINT_FILE:$line: a stop trap must end its text"
     assert_contains "$LINT_OUT" "$expected" "the lint did not report the plain stop trap on line $line"
   done
-  [ "$(printf '%s\n' "$LINT_OUT" | grep -c ': a stop trap must end its text')" -eq 9 ] \
-    || fail "the lint reported other than the nine plain stop traps:"$'\n'"$LINT_OUT"
-  pass "a plain HUP, INT or TERM trap fails, in every spelling and command position"
+  [ "$(printf '%s\n' "$LINT_OUT" | grep -c ': a stop trap must end its text')" -eq 11 ] \
+    || fail "the lint reported other than the eleven plain stop traps:"$'\n'"$LINT_OUT"
+  pass "a plain, escaped-close or string-marked HUP, INT or TERM trap fails, in every spelling and command position"
 }
 
 test_safe_traps_pass() {
@@ -87,7 +89,13 @@ exit 1'\'' TERM'
   [ "$LINT_RC" -eq 1 ] || fail "a trap spanning lines must fail the lint (exit $LINT_RC):"$'\n'"$LINT_OUT"
   assert_contains "$LINT_OUT" "$LINT_FILE:2: a trap command must sit on one line" \
     "the lint did not name the multi-line trap"
-  pass "a trap command spanning lines fails, because the lint cannot read its signals"
+  # shellcheck disable=SC2016 # The fixture is shell text.
+  lint_fixture continued 'trap '\''exit 1'\'' \
+  TERM'
+  [ "$LINT_RC" -eq 1 ] || fail "a backslash-continued trap must fail the lint (exit $LINT_RC):"$'\n'"$LINT_OUT"
+  assert_contains "$LINT_OUT" "$LINT_FILE:2: a trap command must sit on one line" \
+    "the lint did not name the backslash-continued trap"
+  pass "a trap command spanning lines, quoted or continued, fails, because the lint cannot read its signals"
 }
 
 test_unreadable_path_is_a_usage_error() {

@@ -39,7 +39,10 @@ case "${1:-}" in
 esac
 
 if [ "$#" -eq 0 ]; then
+  shopt -s nullglob
   set -- "$ROOT"/bin/*.sh "$ROOT"/bin/backends/*.sh
+  shopt -u nullglob
+  [ "$#" -gt 0 ] || exit 0
 fi
 for path in "$@"; do
   [ -f "$path" ] && [ -r "$path" ] || {
@@ -88,13 +91,15 @@ findings=$(LC_ALL=C awk '
   function report(msg) { printf "%s:%d: %s\n", FILENAME, FNR, msg; bad = 1 }
   # Checks the trap command whose words start at index i; returns the index
   # where the command ends.
-  function check_trap(s, i,    n, nw, w, k, action, stop, rest, c) {
-    n = length(s); nw = 0
+  function check_trap(s, i,    n, nw, w, k, action, stop, comment, c) {
+    n = length(s); nw = 0; comment = ""
+    if (substr(s, i) ~ /\\[[:space:]]*$/) { report("a trap command must sit on one line"); return n + 1 }
     while (i <= n) {
       while (i <= n && substr(s, i, 1) ~ /[[:space:]]/) i++
       if (i > n) break
       c = substr(s, i, 1)
-      if (c ~ /[;&|()<>#]/) break
+      if (c == "#") { comment = substr(s, i); break }
+      if (c ~ /[;&|()<>]/) break
       i = read_word(s, i)
       if (i == 0) { report("a trap command must sit on one line"); return n + 1 }
       w[++nw] = WORD
@@ -106,9 +111,8 @@ findings=$(LC_ALL=C awk '
     for (k = k + 1; k <= nw; k++) if (is_stop(w[k])) stop = 1
     if (!stop) return i
     if (action == "-" || unquoted(action) == "") return i
-    if (action ~ /\$(FM_TRAP_SUBST_CLOSE|\{FM_TRAP_SUBST_CLOSE\})"$/) return i
-    rest = substr(s, i)
-    if (marked(rest) || marked(PREV_COMMENT)) return i
+    if (action ~ /(^|[^\\])\$(FM_TRAP_SUBST_CLOSE|\{FM_TRAP_SUBST_CLOSE\})"$/) return i
+    if (marked(comment) || marked(PREV_COMMENT)) return i
     report("a stop trap must end its text with \"$FM_TRAP_SUBST_CLOSE\", or carry a `# trap-returns: <reason>` comment when its handler can return")
     return i
   }
