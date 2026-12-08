@@ -99,6 +99,9 @@ test_a_call_is_mirrored_once_and_answered_once() {
   assert_equals "" "$out" "a refreshed mirror kept changing: $out"
   # A key a status line only quotes in its prose is no call of the secondmate's.
   printf 'working [at=%s]: compared with [key=captain-hold-pack-call-9] in an old note\n' "$(date +%s)" >> "$main/state/one-mate.status"
+  printf 'working [at=%s]: still waiting on [key=captain-hold-pack-call-1] from him\n' "$(date +%s)" >> "$main/state/one-mate.status"
+  out=$(run_sync "$main") || fail "a status line quoting the call failed the sync: $out"
+  assert_equals "" "$out" "a status line quoting the call changed the mirror's question"
 
   launchpad_answer "$main" pack-call 'Merge it' >/dev/null || fail "Launchpad's keyed answer was refused"
   out=$(run_sync "$main") || fail "the delivering sync failed: $out"
@@ -375,6 +378,10 @@ test_collisions_and_the_remote_route() {
   assert_contains "$out" "answer it without --release" "a release on a mirror was not refused"
   assert_equals captain "$(field_of "$(show_in "$main" fwd-call)" hold_kind)" "a refused release changed the mirror"
   launchpad_answer "$main" fwd-call 'Label it' >/dev/null || fail "the fwd-call answer was refused"
+  # His answer never closes the forwarding row: it waits on the work's outcome again at once.
+  assert_equals "five-mate open held" "$(fm_backlog_forwarding_row "$main/data/backlog.md" fwd-call)" \
+    "his answer closed the forwarding row"
+  assert_equals external "$(field_of "$(show_in "$main" fwd-call)" hold_kind)" "the answered forwarding row is not on its outcome"
   stub="$TMP_ROOT/five-on"
   printf '#!/usr/bin/env bash\nexit 255\n' > "$stub"
   chmod +x "$stub"
@@ -407,6 +414,25 @@ SH
   out=$(run_sync "$main" FM_MATE_CALLS_ON="$stub")
   case "$out" in *fwd-call*) fail "a finished forwarding row was taken back: $out" ;; esac
   assert_equals "done" "$(field_of "$(show_in "$main" fwd-call)" state)" "a finished forwarding row was reopened"
+
+  # The other order: the outcome closes the forwarding row before the receipt is read.
+  tasks_in "$main" add fwd-two "Handed off to secondmate five-mate: box work" --kind ship --repo sample \
+    --body $'Handed off to: five-mate\n\nOwner: fleet' >/dev/null || fail "could not add fwd-two"
+  tasks_in "$main" hold fwd-two --kind external --reason "handed off to secondmate five-mate" >/dev/null \
+    || fail "could not hold fwd-two"
+  run_captain "$mate" hold fwd-two --title "Box work" --reason "box choice pending" --repo sample >/dev/null \
+    || fail "the secondmate could not hold fwd-two"
+  run_sync "$main" FM_MATE_CALLS_ON="$stub" >/dev/null
+  launchpad_answer "$main" fwd-two 'Small box' >/dev/null || fail "the fwd-two answer was refused"
+  out=$(run_sync "$main" FM_MATE_CALLS_ON="$stub")
+  assert_contains "$out" "delivered: fwd-two" "the fwd-two answer was not delivered: $out"
+  tasks_in "$main" unhold fwd-two >/dev/null || fail "could not lift fwd-two's hold"
+  tasks_in "$main" "done" fwd-two >/dev/null || fail "could not close fwd-two on its outcome"
+  out=$(run_sync "$main" FM_MATE_CALLS_ON="$stub")
+  assert_contains "$out" "handed-back: fwd-two" "the receipt after the outcome did not settle fwd-two: $out"
+  assert_equals "done" "$(field_of "$(show_in "$main" fwd-two)" state)" "the receipt reopened a finished forwarding row"
+  out=$(run_sync "$main" FM_MATE_CALLS_ON="$stub")
+  case "$out" in *fwd-two*) fail "a settled forwarding row changed again: $out" ;; esac
   pass "a forwarding row becomes the mirror, another row is a conflict, and the remote route retries until it lands"
 }
 

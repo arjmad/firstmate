@@ -44,9 +44,10 @@
 #     record with the line as evidence (`mate-resolved`), never as his words.
 #     A resolve the secondmate wrote by hand, such as handing its call up to
 #     this home, leaves the mirror standing, because this home now holds it.
-#     A mirror that is the forwarding row goes back on its external hold for
-#     the secondmate's outcome once the call settles, answered here or there
-#     (`handed-back:`), so bin/fm-inbox.sh close-handed-off still closes it.
+#     A mirror that is the forwarding row is never closed for the call: his
+#     answer, or the secondmate's own settlement, puts it back on its
+#     external hold for the outcome bin/fm-inbox.sh close-handed-off closes it
+#     on, and the settlement marks it handed back once (`handed-back:`).
 #
 # A deferral ("Remind me" to a date) stays on the mirror: it schedules his own
 # list, and the secondmate's work keeps waiting on the same call either way.
@@ -112,9 +113,10 @@ key_valid() {  # <key>
   case "$t" in ''|-*|*[!A-Za-z0-9._-]*) return 1 ;; esac
 }
 
-# The newest line for <key> in <status-file>.
+# The newest line in <status-file> whose own tag is <key>, never one whose
+# prose quotes it.
 key_line() {  # <status-file> <key>
-  grep -F -- "[key=$2]" "$1" 2>/dev/null | tail -n 1
+  awk -v tag="[key=$2]" '{ sp = index($0, " ") } sp > 1 && substr($0, sp + 1, length(tag)) == tag { last = $0 } END { if (last != "") print last }' "$1" 2>/dev/null
 }
 
 # The text after a status line's tags: `verb [k=v]...: <note>`.
@@ -256,7 +258,7 @@ retire() {  # <mate> <key> <line>
 }
 
 sync_mate() {  # <mate>
-  local mate=$1 status=$STATE/$1.status open newest key verb note line until row state kind binding id tokens resolve ids archive archived fwd
+  local mate=$1 status=$STATE/$1.status open newest key verb note line until row state binding id tokens resolve ids archive archived fwd
   [ -f "$status" ] && [ -r "$status" ] && [ ! -L "$status" ] || return 0
   open=$(status_open_decisions "$status" secondmate)
   # Keys a line declares as its own tag, never ones its prose quotes.
@@ -299,10 +301,12 @@ sync_mate() {  # <mate>
         ;;
       *)
         if [ "$binding" = "$mate $key" ]; then
-          if [ "$state" = "done" ]; then
-            deliver "$mate" "$key"
-          elif [ "$(printf '%s' "$row" | cut -d' ' -f2)" = captain ]; then
+          # Still held for him: refresh its question. Otherwise (closed, or a
+          # forwarding row back on its outcome) deliver what it records.
+          if [ "$state" != "done" ] && [ "$(printf '%s' "$row" | cut -d' ' -f2)" = captain ]; then
             refresh "$mate" "$key" "$(line_note "$line")" "$until"
+          else
+            deliver "$mate" "$key"
           fi
         elif [ "${binding%% *}" = "$mate" ]; then
           mirror "$mate" "$key" "$(line_note "$line")" "$until" "$row"
@@ -328,18 +332,11 @@ EOF
     printf '%s\n' "$open" | cut -f1 | grep -qxF -- "$key" && continue
     id=$(key_task "$key")
     fwd=$(fm_backlog_forwarding_row "$DATA_ABS/backlog.md" "$id" 2>/dev/null || true)
-    if [ "${fwd%% *}" = "$mate" ]; then
-      # A forwarding row mirror goes back on the secondmate's outcome once
-      # the call settles, closed by his answer or still open.
-      case "$fwd" in "$mate open held") ;; "$mate done "*) ;; *) continue ;; esac
-    else
-      printf '%s\n' "$ids" | grep -qxF -- "$id" || continue
-    fi
+    [ "${fwd%% *}" = "$mate" ] || printf '%s\n' "$ids" | grep -qxF -- "$id" || continue
     row=$(row_read "$id")
     state=${row%% *}
-    kind=${row#* }
-    binding=${kind#* }
-    kind=${kind%% *}
+    binding=${row#* }
+    binding=${binding#* }
     # Bound to this call, or to an earlier one of this secondmate's whose
     # receipt was lost before this newer call settled.
     if [ "$binding" != "$mate $key" ]; then
@@ -348,11 +345,9 @@ EOF
       [ "$(key_task "${binding#* }")" = "$id" ] && [ "${binding##*-}" -lt "${key##*-}" ] || continue
       printf '%s\n' "$newest" | grep -qxF -- "$key" || continue
     fi
-    if [ "${fwd%% *}" = "$mate" ]; then
-      [ "$state" = "done" ] || [ "$kind" != external ] || continue
-    else
-      [ "$state" != "done" ] || continue
-    fi
+    # A forwarding row is settled once whatever its state (its binding then
+    # becomes a handed-back line); any other mirror only while still open.
+    [ "${fwd%% *}" = "$mate" ] || [ "$state" != "done" ] || continue
     [ "$(status_key_closing_verb "$status" "$key")" = "$resolve" ] || continue
     line=$(key_line "$status" "$key")
     case "$(line_note "$line")" in "captain hold $id: "*) retire "$mate" "$key" "$line" ;; esac

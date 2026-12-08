@@ -1838,8 +1838,15 @@ release_attended() {
 }
 
 close_answered() {  # <task-id> <release-0-or-1>
+  local mate
   if [ "$2" = 1 ]; then
     tasks_axi unhold "$1" >/dev/null || return 1
+    write_owner "$1" fleet
+  elif mate=$(forwarding_mirror_mate "$1"); then
+    # A mirror that is the handoff's forwarding row stays open on the
+    # secondmate's outcome (bin/fm-inbox.sh close-handed-off closes it).
+    tasks_axi hold "$1" --kind external --reason "handed off to secondmate $mate, closes when it reports the outcome" >/dev/null \
+      || return 1
     write_owner "$1" fleet
   else
     apply_pending_retained_artifact "$1" || return 1
@@ -2007,6 +2014,12 @@ command_answer() {
       publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "$outcome"
       printf '%s: %s\n' "$outcome" "$id"
       return 0
+    fi
+    # A mirror whose bound call already has a record (its close interrupted)
+    # takes no second answer: only the same words finish that close.
+    if [ -n "$(mate_call_binding "$(decode_shown_value "$body" || true)")" ] \
+      && body_has_resolution_record "$body" && ! record_settles_earlier_mate_call "$body"; then
+      fail "captain-held task $id records a different captain decision"
     fi
     expect_occurrence "$id" "$occurrence"
     write_resolution_record "$id" "$outcome" "$body"
@@ -3656,6 +3669,18 @@ mate_call_binding() {  # <decoded-body>
   printf '%s\n' "$1" | sed -n 's/^Secondmate call: \([A-Za-z0-9._-]* captain-hold-[A-Za-z0-9._-]*\)$/\1/p' | tail -n 1
 }
 
+# The secondmate a mirror of its call was handed off to, when the row is both
+# (its `Secondmate call:` and `Handed off to:` lines name the same one).
+forwarding_mirror_mate() {  # <task-id>
+  local show decoded bound
+  task_show "$1" || return 1
+  show=$TASK_SHOW_OUTPUT
+  decoded=$(decode_shown_value "$(show_field "$show" body)") || return 1
+  bound=$(mate_call_binding "$decoded")
+  [ -n "$bound" ] && printf '%s\n' "$decoded" | grep -qxF -- "Handed off to: ${bound%% *}" || return 1
+  printf '%s' "${bound%% *}"
+}
+
 # The key the newest resolution record names as the secondmate call it
 # settled (`Secondmate call answered:`), or nothing.
 recorded_mate_key() {  # <shown-or-decoded-body>
@@ -3782,13 +3807,14 @@ command_deliver() {  # <task-id> --key <key> [--release]   (decision on stdin)
 # one that can never land, and 5 when the row closed without his words for
 # that call (by hand, or a reconciliation), so there is nothing to deliver.
 command_mate_answer() {  # <task-id>
-  local id=${1:-} show state body decoded binding mode digest text
+  local id=${1:-} show state hold_kind body decoded binding mode digest text
   [ "$#" -eq 1 ] || { usage >&2; exit 2; }
   validate_slug task-id "$id"
   # Done retention may move an answered mirror out before its delivery lands.
   task_show "$id" || task_show_archived "$id" || return 1
   show=$TASK_SHOW_OUTPUT
   state=$(show_field "$show" state)
+  hold_kind=$(show_field_value "$show" hold_kind)
   body=$(show_field "$show" body)
   decoded=$(decode_shown_value "$body") || return 1
   binding=$(mate_call_binding "$decoded")
@@ -3796,15 +3822,18 @@ command_mate_answer() {  # <task-id>
   ! printf '%s\n' "$decoded" | grep -qF -- "Secondmate call stale: ${binding#* } " || return 4
   mode=''
   ! body_has_resolution_record "$body" || mode=$(recorded_resolution_mode "$body" || true)
-  [ "$state" = "done" ] || return 1
   # A record for an earlier call of the secondmate is no answer to this one.
   [ -z "$mode" ] || [ "$(recorded_mate_key "$body")" = "${binding#* }" ] || mode=''
-  case "$mode" in
-    answered|repaired) ;;
-    *)
+  case "$mode:$state" in
+    # Answered: closed, or (a forwarding row) back on its external hold; a
+    # row still held for him is a close in progress.
+    answered:done|repaired:done) ;;
+    answered:*|repaired:*) [ "$hold_kind" != captain ] || return 1 ;;
+    *:done)
       printf 'fm-captain-hold: %s closed %s, not with his words, so there is nothing to deliver\n' "$id" "${mode:+as $mode}${mode:-with no recorded answer to ${binding#* }}" >&2
       return 5
       ;;
+    *) return 1 ;;
   esac
   digest=$(recorded_decision_digest "$body") || return 1
   # The newest record's text runs from its `Captain decision:` line to the
@@ -3831,9 +3860,12 @@ command_mate_answer() {  # <task-id>
 # an open row bound to <key> is closed under a `reconciled` record carrying the
 # evidence, never as the captain's words. A row absent or bound to another
 # call is left alone. A row that is also the handoff's forwarding row (its
-# `Handed off to: <secondmate-id>` line) is put back on an external hold for
-# the secondmate's outcome instead of staying closed. Prints `retired: <id>`,
-# `handed-back: <id>` or `left: <id> (<why>)`.
+# `Handed off to: <secondmate-id>` line) is never closed here: his answer and
+# this settlement both put it back on its external hold for the secondmate's
+# outcome (close_answered), and the settlement then turns its binding into a
+# `Secondmate call handed back:` line, so it is settled once whether the
+# outcome closed it first or not. Prints `retired: <id>`, `handed-back: <id>`
+# or `left: <id> (<why>)`.
 command_mate_resolved() {  # <task-id> --secondmate <id> --key <key> --evidence-file <path>
   local id=${1:-} mate='' key='' evidence='' show state hold_kind body decoded binding handed
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
@@ -3869,11 +3901,11 @@ command_mate_resolved() {  # <task-id> --secondmate <id> --key <key> --evidence-
       return 0
     fi
   fi
-  # A mirror that is the handoff's forwarding row goes back to waiting on the
-  # secondmate's outcome (bin/fm-backlog-handoff.sh), never Done here.
+  # A mirror that is the handoff's forwarding row is already back on (or
+  # past) the secondmate's outcome: close_answered never closes it.
   handed=0
   ! printf '%s\n' "$decoded" | grep -qxF -- "Handed off to: $mate" || handed=1
-  if [ "$state" != "done" ]; then
+  if [ "$state" != "done" ] && { [ "$handed" = 0 ] || [ "$hold_kind" = captain ]; }; then
     if [ "$hold_kind" = captain ]; then
       if ! body_has_resolution_record "$body" \
         || [ "$(recorded_decision_digest "$body" || true)" != "$DECISION_DIGEST" ]; then
@@ -3884,12 +3916,8 @@ command_mate_resolved() {  # <task-id> --secondmate <id> --key <key> --evidence-
     remove_interrupted_answer_stamp "$id"
   fi
   if [ "$handed" = 1 ]; then
-    tasks_axi reopen "$id" >/dev/null || fail "could not reopen forwarding row $id for secondmate $mate"
-    tasks_axi hold "$id" --kind external --reason "handed off to secondmate $mate, closes when it reports the outcome" >/dev/null \
-      || fail "could not put forwarding row $id back on secondmate $mate's outcome"
-    write_owner "$id" fleet || fail "could not hand forwarding row $id back to the fleet"
-    # Settled once: the row no longer mirrors a call, so its later close on
-    # the work's outcome is never taken back.
+    # Settled once: the row no longer mirrors a call, open on the work's
+    # outcome or already closed on it.
     task_show_or_fail "$id" "task $id disappeared while handing it back"
     write_mate_call_binding "$id" "$(decode_shown_value "$(show_field "$show" body)")" "$binding" "Secondmate call handed back" \
       || fail "could not record that forwarding row $id was handed back"
