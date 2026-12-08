@@ -20,6 +20,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # shellcheck source=bin/fm-pr-lib.sh
 . "$SCRIPT_DIR/fm-pr-lib.sh"
+# shellcheck source=bin/fm-trap-lib.sh
+. "$SCRIPT_DIR/fm-trap-lib.sh"
 
 usage() {
   sed -n '2,/^set -eu$/s/^# \{0,1\}//p' "$0"
@@ -73,7 +75,9 @@ FILES=$(gh api "$ENDPOINT/files?per_page=100" --paginate --jq '.[].filename') \
 
 EVIDENCE=$(mktemp "${TMPDIR:-/tmp}/fm-pr-reviewers.XXXXXX") \
   || die "could not create temporary evidence file"
-trap 'rm -f "$EVIDENCE"' EXIT INT TERM  # trap-returns: cleanup that EXIT also runs, so it returns
+trap 'rm -f "$EVIDENCE"' EXIT
+trap 'exit 130'"$FM_TRAP_SUBST_CLOSE" INT
+trap 'exit 143'"$FM_TRAP_SUBST_CLOSE" TERM
 
 while IFS= read -r file; do
   ROWS=$(gh api --method GET "/repos/$PATH_PART/commits" \
