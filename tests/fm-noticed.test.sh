@@ -1102,21 +1102,20 @@ test_a_main_home_files_a_nova_named_ship_a_secondmate_launched() {
     --from Sapna_fix.2 --call ruling --now 2>&1) \
     || fail "the main home refused a --call item its secondmate's sapna-named ship handed up: $out"
   assert_equals "filed: noticed-sapna-slow" "$out" "the handed-up --call item was not filed in the main home"
+  # The proof names the ship, so the main home may fold its item into another row.
+  out=$(noticed "$main" file idea scan-speed --title "Scan speed" --why "same as nova-faster" --from audit-nova-7 2>&1) \
+    || fail "the main home refused to fold a vouched ship's item into another row: $out"
   # Filed, then resolved: the proof stays on the channel, so a retry still files.
   printf 'resolved [key=noticed-queue-idea-nova-faster] [at=1]: answered: filed in the main home as idea-nova-faster\n' >> "$channel"
   out=$(noticed "$main" file idea nova-faster --title "Faster scans" --why "seen again" --from audit-nova-7 2>&1) \
     || fail "the main home refused a retry after resolving the hand-up: $out"
 
-  # Sapna's own agents, and a vouched ship under another item or another id, are refused.
+  # Sapna's own agents, and a nova-named id no secondmate vouched for, are refused.
   for from in nova "Nova (Sapna)" sapna-mail-1027; do
     out=$(noticed "$main" file idea nova-faster --title a --why b --from "$from" 2>&1) \
       && fail "the main home let $from file: $out"
     assert_contains "$out" "Sapna's agents never file into this backlog" "$from was refused for another reason"
   done
-  noticed "$main" file idea nova-other --title a --why b --from audit-nova-7 >/dev/null 2>&1 \
-    && fail "a ship's proof for one item let it file another"
-  noticed "$main" file noticed nova-faster --title a --why b --from audit-nova-7 --call ruling >/dev/null 2>&1 \
-    && fail "a ship's proof for an idea let it file a noticed item of the same slug"
   noticed "$main" file idea nova-faster --title a --why b --from audit-nova-8 >/dev/null 2>&1 \
     && fail "a proof for one ship let another nova-named id file"
   noticed "$main" file idea decoy --title a --why b --from audit-nova-9 >/dev/null 2>&1 \

@@ -125,8 +125,10 @@
 #          a worker this home launched (its data/<id>/launch-brief.md), such
 #          as a firstmate ship on the nova repo, or of one a secondmate this
 #          home registered launched: that mate's channel here
-#          (state/<mate-id>.status) carries its hand-up line for this same
-#          <id> naming --from in its launched part. A body rewrite takes
+#          (state/<mate-id>.status) carries a hand-up line naming --from in
+#          its launched part, for this item or one folded into it. A
+#          routine row a mate keeps is never handed up, so it carries no such
+#          line. A body rewrite takes
 #          bin/fm-captain-hold.sh's per-task control lock, so it never replays
 #          a body a hold or answer just changed.
 # collect  File the last `Noticed:` and the last `Idea:` line a finished task
@@ -285,14 +287,15 @@ own_task() {
   [ -f "$DATA/$1/launch-brief.md" ]
 }
 
-# mate_task <from> <kind> <id>: a secondmate this home registered
-# (data/secondmates.md) launched <from> and handed <id> up under it. Its own
-# channel, which this home holds as state/<mate-id>.status, carries the line
-# hand_up_to_parent wrote, whose structured head names the task after its
-# own_task check there: `noticed-queue <kind> <id> (launched by this
-# secondmate: <from>)`, then `:` or the next ` (` part. The head comes before
-# every free-text field, so a title, why or evidence cannot pose as it. The
-# line counts after the main home resolves its key, so a refile retries.
+# mate_task <from>: a secondmate this home registered (data/secondmates.md)
+# launched <from>. Its own channel, which this home holds as
+# state/<mate-id>.status, carries a line hand_up_to_parent wrote, whose
+# structured head names the task after its own_task check there:
+# `needs-decision [key=noticed-queue-<id>] ...: noticed-queue <kind> <id>
+# (launched by this secondmate: <from>)`, then `:` or the next ` (` part. The
+# head comes before every free-text field, so a title, why or evidence cannot
+# pose as it. Any such line proves the task, so the main home may fold the
+# item into another row, and it counts after the key is resolved.
 mate_task() {
   local from=$1 status mate
   case "$from" in '' | .* | *[!A-Za-z0-9._-]*) return 1 ;; esac
@@ -301,13 +304,17 @@ mate_task() {
     mate=${status##*/}
     mate=${mate%.status}
     secondmate_registry_line_for_id "$DATA/secondmates.md" "$mate" || continue
-    awk -v tag="needs-decision [key=noticed-queue-$3]" \
-      -v head="noticed-queue $2 $3 (launched by this secondmate: $from)" '
+    awk -v tag="needs-decision [key=noticed-queue-" -v proof=" (launched by this secondmate: $from)" '
       index($0, tag) == 1 {
         rest = substr($0, length(tag) + 1)
+        id = substr(rest, 1, index(rest, "]") - 1)
+        kind = substr(id, 1, index(id, "-") - 1)
+        if (kind != "idea" && kind != "noticed") next
+        rest = substr(rest, length(id) + 2)
         while (match(rest, /^ \[[^]]*\]/)) rest = substr(rest, RLENGTH + 1)
-        if (substr(rest, 1, 2) != ": " || index(substr(rest, 3), head) != 1) next
-        after = substr(rest, 3 + length(head), 2)
+        head = ": noticed-queue " kind " " id proof
+        if (index(rest, head) != 1) next
+        after = substr(rest, length(head) + 1, 2)
         if (substr(after, 1, 1) == ":" || after == " (") { found = 1; exit }
       }
       END { exit !found }' "$status" && return 0
@@ -797,7 +804,7 @@ cmd_file() {
   [ -z "$evidence" ] || one_line --evidence "$evidence"
   id="$kind-$slug"
   if [[ $(printf '%s' "$from" | tr '[:upper:]' '[:lower:]') =~ (^|[^a-z])(nova|sapna)([^a-z]|$) ]] \
-    && ! own_task "$from" && ! mate_task "$from" "$kind" "$id"; then
+    && ! own_task "$from" && ! mate_task "$from"; then
     refuse "Sapna's agents never file into this backlog (--from $from)"
   fi
   if [ "$routine" = 0 ]; then
