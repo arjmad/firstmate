@@ -325,6 +325,7 @@ case " $* " in
     printf '{"client":{"version":"0.7.5","protocol":16},"server":{"running":%s,"socket":"%s"%s}}\n' "$running" "$FM_FAKE_HERDR_SOCKET" "$capabilities"
     ;;
   *"server "*)
+    [ ! -f "$FM_FAKE_STATE/server-start-delay" ] || /bin/sleep "$(cat "$FM_FAKE_STATE/server-start-delay")"
     printf 'true\n' > "$running_file"
     if [ "$session" = fm-remote ]; then printf 'true\n' > "$FM_FAKE_HERDR_RUNNING"; fi
     if [ -n "${FM_FAKE_HERDR_SERVER_HOLD:-}" ]; then
@@ -354,11 +355,6 @@ SH
 exit 0
 SH
   chmod +x "$CASE_BIN/uname" "$CASE_BIN/launchctl" "$CASE_BIN/dscl" "$CASE_BIN/tasks-axi" "$CASE_BIN/treehouse" "$CASE_BIN/claude"
-  cat > "$CASE_BIN/sleep" <<'SH'
-#!/usr/bin/env bash
-exit 0
-SH
-  chmod +x "$CASE_BIN/sleep"
 }
 
 # doctor [args...] -> runs the real doctor against the current fixture,
@@ -1229,6 +1225,18 @@ expect_code 0 "$DOCTOR_RC" "a linux server that leads its own session failed rea
 assert_not_contains "$DOCTOR_OUT" 'herdr-detached' "a server reporting detached_server_daemon=true was noted"
 pass "a linux server that herdr saved machines refuse is a non-gating note whose action is a marker-guarded live handoff"
 
+# --- a linux server that starts slowly is still started inside the bound -----
+# --fix waits a fixed wall-clock time for the server it started in the
+# background; a server that needs a second to answer is ready, not a failure.
+
+new_case Linux with-herdr no-gui
+printf '1\n' > "$CASE_STATE/server-start-delay"
+doctor --fix
+expect_code 0 "$DOCTOR_RC" "--fix gave up on a linux herdr server that took a second to start"
+assert_contains "$DOCTOR_OUT" 'fix herdr-server=applied:' "--fix did not report starting the slow server"
+assert_contains "$DOCTOR_OUT" 'check herdr-server=ok:' "the slow server was not confirmed by the re-check"
+pass "a linux herdr server that takes a second to start is accepted by --fix"
+
 # --- daemons --fix starts never hold the caller's output open ----------------
 # A remote seed reads the doctor's output to EOF over SSH, so a long-lived
 # server or worker that kept a copy of that pipe would hang the seed until it
@@ -1238,7 +1246,7 @@ new_case Linux with-herdr no-gui
 CASE_REMOTE_JOB_ACTIVE=
 CASE_PLATFORM_OVERRIDE=Linux
 CASE_HERDR_SERVER_HOLD=30
-rm -f "$CASE_BIN/sleep" "$CASE_BIN/uname"
+rm -f "$CASE_BIN/uname"
 mkdir -p "$CASE_HOME/.local/bin"
 for tool in herdr tasks-axi treehouse claude; do
   ln -s "$CASE_BIN/$tool" "$CASE_HOME/.local/bin/$tool"
@@ -1280,7 +1288,7 @@ pass "--fix returns to its caller while the daemons it started keep running"
 new_case Linux with-herdr no-gui
 CASE_REMOTE_JOB_ACTIVE=
 CASE_PLATFORM_OVERRIDE=Linux
-rm -f "$CASE_BIN/sleep" "$CASE_BIN/uname"
+rm -f "$CASE_BIN/uname"
 TOOLCHAIN_BIN="$CASE_HOME/.local/state/firstmate/toolchain/bin"
 mkdir -p "$CASE_HOME/.local/bin" "$TOOLCHAIN_BIN"
 for tool in herdr treehouse claude; do
@@ -1385,7 +1393,7 @@ pass "--fix creates only owned version-manager wrappers and never clobbers an op
 new_case Linux with-herdr no-gui
 CASE_REMOTE_JOB_ACTIVE=
 CASE_PLATFORM_OVERRIDE=Linux
-rm -f "$CASE_BIN/sleep" "$CASE_BIN/uname"
+rm -f "$CASE_BIN/uname"
 mkdir -p "$CASE_HOME/.local/bin"
 for tool in herdr tasks-axi treehouse claude; do
   ln -s "$CASE_BIN/$tool" "$CASE_HOME/.local/bin/$tool"
