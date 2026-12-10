@@ -96,9 +96,8 @@
 # On a full start and a re-emit alike (fork patch,
 # docs/fork-decisions/2026-11-29-reemit-short-form-and-folded-sections.md), a
 # section with nothing to report - BOOTSTRAP silent, no unread inbox notes, AFK
-# absent, no public commitments, NETWORK CHECKS silent, data/captain-shared.md
-# ABSENT - prints no heading and is named instead on one "Folded, nothing to
-# report:" line at the end of the network-checks stage, and a live captain call
+# absent, no public commitments, NETWORK CHECKS silent - prints no heading and
+# is named instead on one "Folded, nothing to report:" line at the end of the network-checks stage, and a live captain call
 # whose backlog kind is idea prints as its id and title only.
 #
 # Those ten names are also the runtime-bound stage list below, so a truncated
@@ -497,8 +496,8 @@ print_file_pointer_or_absent() {
 
 # FOLDED collects each section that has nothing to report: BOOTSTRAP silent,
 # no unread inbox notes, AFK absent, no public commitments, NETWORK CHECKS
-# silent, and data/captain-shared.md ABSENT. They print as one line at the end
-# of the network-checks stage, ahead of CONTEXT as the ORDERING note wants, and
+# silent; an absent data/captain-shared.md is not named at all. They print as
+# one line at the end of the network-checks stage, ahead of CONTEXT as the ORDERING note wants, and
 # each predicate fails toward printing its section as before (fork patch,
 # docs/fork-decisions/2026-11-29-reemit-short-form-and-folded-sections.md).
 FOLDED=()
