@@ -1040,7 +1040,8 @@ guard_shared_write() {  # <verb>
   if shown_captain_hold; then
     fail "$id is held for the captain; it closes or lifts only through bin/fm-captain-hold.sh (answer, or answer --release) with his own words"
   fi
-  if fm_backlog_intake_hold "$(shown_value hold_kind)" "$(shown_value hold_reason)" "$(shown_value hold_until)"; then
+  if [ "$(shown_value state)" != "done" ] \
+    && fm_backlog_intake_hold "$(shown_value hold_kind)" "$(shown_value hold_reason)" "$(shown_value hold_until)"; then
     fail "$id waits in intake for the captain's Monday triage; it closes or lifts only through bin/fm-noticed.sh (answer with his words, or close --evidence \"same as <id>\" for a duplicate)"
   fi
   if shown_forwarding_row "$id"; then

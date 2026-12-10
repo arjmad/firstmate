@@ -43,7 +43,9 @@
 # again. A row a stopped run left with its new hold but not its owner and note
 # (forward: in intake with no `Moved to intake` line; reverse: held for the
 # captain again with another owner than the file records) is finished, as a
-# `move:` or `restore:` line saying so. Exit 0 when every row was settled or skipped, 1 when a row could not
+# `move:` or `restore:` line saying so; a forward one that records his answer
+# since is left for a hand fix and named on stderr, so no move note lands
+# after his answer. Exit 0 when every row was settled or skipped, 1 when a row could not
 # be read or written (named on stderr), 2 for a bad argument.
 set -u
 case "${1:-}" in -h | --help | help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;; esac
@@ -237,7 +239,7 @@ forward_one() {  # <id>
   [ -n "$verdict" ] || return 0
   case "$verdict" in
     "already "*)
-      if manifest_has "$id" && ! has_move_note "$(shown_field "$show" body)"; then
+      if manifest_has "$id" && ! move_open "$(shown_field "$show" body)"; then
         finish_forward "$id"
         return
       fi
@@ -273,8 +275,16 @@ manifest_has() {  # <id>
   [ -f "$MANIFEST" ] && awk -F "$TAB" -v id="$1" '$1 == id { found = 1 } END { exit !found }' "$MANIFEST"
 }
 
-has_move_note() {  # <body>
-  printf '%s\n' "$1" | grep -q '^Moved to intake .*bin/fm-noticed-intake-migrate\.sh'
+# move_open <body>: the body records a move to intake that no move back
+# followed (a row can go and come back more than once).
+move_open() {
+  printf '%s\n' "$1" | awk '/^Moved to intake .*bin\/fm-noticed-intake-migrate\.sh/ { n++ } /^Moved back to a captain hold .*bin\/fm-noticed-intake-migrate\.sh/ { n-- } END { exit !(n > 0) }'
+}
+
+# answered_since_back <body>: an answer of his is recorded after the last move
+# back (or anywhere, when the row never came back).
+answered_since_back() {
+  printf '%s\n' "$1" | awk '/^Moved back to a captain hold .*bin\/fm-noticed-intake-migrate\.sh/ { a = 0; next } /^Intake answer / { a = 1 } END { exit !a }'
 }
 
 # finish_forward <id>: a row an earlier run put in intake but stopped before
@@ -288,8 +298,12 @@ finish_forward() {
   row_lock "$id" || return 1
   show=$(raw_axi show "$id" --full) || { row_unlock; warn "could not read $id"; return 1; }
   body=$(shown_field "$show" body)
-  if [ "$(forward_verdict "$show")" != "already in intake" ] || has_move_note "$body"; then
+  if [ "$(forward_verdict "$show")" != "already in intake" ] || move_open "$body"; then
     row_unlock; warn "$id changed while it was read; run again"; return 1
+  fi
+  # A move note after his answer would hide that answer from --reverse.
+  if answered_since_back "$body"; then
+    row_unlock; warn "$id is in intake from a stopped run and records his answer since; set its owner by hand rather than add a move note after his answer"; return 1
   fi
   write_body "$id" "$(body_with_note "$body" "$MOVED_NOTE" fleet)" \
     || { row_unlock; warn "$id is in intake, but its owner and move note were not written; run again"; return 1; }
@@ -308,7 +322,7 @@ reverse_one() {  # <manifest line>
     body=$(shown_field "$show" body)
     # An earlier run that restored the hold but stopped before the owner and
     # note: finish it before the entry goes.
-    if has_move_note "$body" && [ "$(fm_backlog_owner_of_body "$body")" != "$owner" ]; then
+    if move_open "$body" && [ "$(fm_backlog_owner_of_body "$body")" != "$owner" ]; then
       if [ "$apply" = 0 ]; then
         printf 'restore: %s (finishing an earlier run: its owner and note)\n' "$id"
         return 0
@@ -355,7 +369,7 @@ reverse_check() {
   fm_backlog_intake_hold "$(shown_field "$show" hold_kind)" "$(shown_field "$show" hold_reason)" "$(shown_field "$show" hold_until)" \
     || { REVERSE_WHY="no longer in intake"; return 1; }
   body=$(shown_field "$show" body)
-  has_move_note "$body" || { REVERSE_WHY="no move note in its body"; return 1; }
+  move_open "$body" || { REVERSE_WHY="no move note in its body"; return 1; }
   if printf '%s\n' "$body" | awk '/^Moved to intake .*bin\/fm-noticed-intake-migrate\.sh/ { moved = 1; answered = 0; next } moved && /^Intake answer / { answered = 1 } END { exit !answered }'; then
     REVERSE_WHY="his answer is recorded since the move"
     return 1
