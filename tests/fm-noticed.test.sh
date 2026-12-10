@@ -982,7 +982,7 @@ SH
 }
 
 test_a_secondmate_hands_ideas_and_calls_to_the_main_home() {
-  local home parent channel out rc span pad
+  local home parent channel out rc span pad show
   home=$(make_home mate)
   parent="$TMP_ROOT/mate-parent"
   mkdir -p "$parent/state"
@@ -1047,6 +1047,16 @@ test_a_secondmate_hands_ideas_and_calls_to_the_main_home() {
     || fail "a mate refused a repeat of its held idea: $out"
   [ "$out" = "matched: idea-held-before" ] || fail "a held row was handed up a second time instead of matching: $out"
   ! grep -q 'key=noticed-queue-idea-held-before' "$channel" || fail "a held row raised a second decision on the parent channel"
+  # An open routine row of its own that turns out to need his call is held for
+  # the captain, which publishes the call to the main home; a mate's intake
+  # would reach no triage.
+  out=$(noticed "$home" file noticed own-lint --title "Own lint red" --why "w" --from sm-task) || fail "a mate refused a routine row: $out"
+  out=$(noticed "$home" file noticed own-lint --title "Own lint red" --why "needs a rule" --from sm-task --call ruling) \
+    || fail "a mate refused --call on its open row: $out"
+  [ "$out" = "matched: noticed-own-lint" ] || fail "a mate's open row did not match locally: $out"
+  show=$(tasks "$home" show noticed-own-lint --full)
+  assert_contains "$show" "hold_kind: captain" "a mate's open --call row went to its own intake instead of a published hold"
+  grep -q 'captain-hold-noticed-own-lint' "$channel" || fail "the mate's call was not published to the main home: $(cat "$channel")"
   # The cap is in bytes: 700 two-byte characters are 1400 bytes.
   set +e
   out=$(LC_ALL=C.UTF-8 noticed "$home" file idea wide-title --title "$(printf 'é%.0s' $(seq 1 700))" --why "w" --from sm-task 2>&1)
@@ -1356,9 +1366,9 @@ idea-bundle	idea	DATE	-	0	build-or-skip	Bundle slow movers" \
   assert_equals "snoozed: idea-bundle 2" "$out" "the second week's snooze was not counted"
   out=$(FM_NOTICED_NOW=2026-11-16 noticed "$home" snooze idea-bundle)
   assert_equals "snoozed: idea-bundle 3
-keep-or-drop: idea-bundle (snoozed 3 times: ask him once, keep or drop)" "$out" "the third snooze did not ask keep or drop"
+keep-or-drop: idea-bundle (snoozed 3 times: ask him keep or drop)" "$out" "the third snooze did not ask keep or drop"
   out=$(FM_NOTICED_NOW=2026-11-23 noticed "$home" snooze idea-bundle)
-  assert_equals "keep-or-drop: idea-bundle (snoozed 3 times: ask him once, keep or drop)" "$out" \
+  assert_equals "keep-or-drop: idea-bundle (snoozed 3 times: ask him keep or drop)" "$out" \
     "a snooze past the third was counted instead of keeping its one question"
   assert_contains "$(noticed "$home" intake)" "3	keep-or-drop	Bundle slow movers" "intake does not show the keep-or-drop ask"
   rc=0

@@ -45,8 +45,9 @@
 # Monday triage brings an intake item to the captain, inside its one
 # triage-weekly call. Each triage that brings an item and gets no answer for
 # it records a snooze (`snooze`), one `Intake snoozed <date>.` body line; from
-# the third snooze since its last keep, the item is asked once as keep or
-# drop. His answer is one `Intake answer <date>: <verb> - <his words>` body
+# the third snooze since its last keep, its one question becomes keep or
+# drop (no longer build or skip), and each later triage carries that same
+# question, uncounted, until he answers it. His answer is one `Intake answer <date>: <verb> - <his words>` body
 # line (`answer`). Nothing here ever starts work, and firstmate never builds
 # or drops an idea itself: `close` refuses an open idea unless it folds a
 # duplicate or his answer is recorded.
@@ -95,9 +96,11 @@
 #          fields, and no local row is kept. The launched part is there when
 #          --from is a worker this mate home launched. An id
 #          with an open row in this home files locally as before, because that
-#          row tracks this home's own work; a --call there puts it in this
-#          home's intake, which the main home's Monday sweep reads in this
-#          mate's queued rows.
+#          row tracks this home's own work; a --call there holds it for the
+#          captain, and bin/fm-captain-hold.sh publishes the hold to the main
+#          home, whose answer comes back to this row (a mate's intake would
+#          reach no triage, since the main home's tools read only its own
+#          backlog).
 #          Evidence is cut to fit the channel's 1200-byte note, and an item
 #          whose other fields do not fit is refused (exit 2) before anything is
 #          sent. A channel that cannot be written exits 1. Routine noticed
@@ -247,10 +250,11 @@
 #          `keep-or-drop` once <snoozes> reaches 3.
 # snooze   Record that the triage brought an intake item and got no answer
 #          for it: one `Intake snoozed <date>.` line, at most one a day, and
-#          print `snoozed: <id> <count>`. From the third snooze the item is
-#          asked once as keep or drop: snooze records no more and prints
+#          print `snoozed: <id> <count>`. From the third snooze the item's
+#          question is keep or drop: snooze records no more and prints
 #          `keep-or-drop: <id> (...)` instead, the line the triage turns into
-#          its one question. A row not in intake is named on stderr (exit 1).
+#          its one question, which stays until he answers it. A row not in
+#          intake, or closed, is named on stderr (exit 1).
 # answer   Record the captain's own answer on an intake item, in his words
 #          (--words, required): one `Intake answer <date>: <verb> - <words>`
 #          line, then build lifts the intake hold so the row is fleet work
@@ -750,6 +754,30 @@ intake_hold() {
   return 0
 }
 
+# mate_home: this is a secondmate home (the parent channel names its main home).
+mate_home() {
+  local rc=0
+  # Exit 1 means a main home; any other failure is a mate home whose channel
+  # could not be read, which still must not keep a call to itself.
+  fm_parent_channel_home_id "$FM_HOME" >/dev/null 2>&1 || rc=$?
+  [ "$rc" != 1 ]
+}
+
+# call_hold <id> <call> <kind> <title> <why> <from>: an open local row that
+# turns out to need his call. A main home puts it in intake; a secondmate home
+# holds it for the captain, because bin/fm-captain-hold.sh publishes that hold
+# to the main home and brings his answer back, while a mate's intake reaches
+# no triage (docs/secondmate-parent-channel.md).
+call_hold() {
+  if mate_home; then
+    "$SCRIPT_DIR/fm-captain-hold.sh" hold "$1" --kind reversible \
+      --reason "$(printf '%s by %s on %s%s: %s Why it may matter: %s' \
+        "$([ "$3" = idea ] && echo Idea || echo Noticed)" "$6" "$TODAY" "${2:+ (call: $2)}" "$4" "$5")" >/dev/null
+  else
+    intake_hold "$1" "$2"
+  fi
+}
+
 # hold_record <show --full output>: what an open row's own record says of a
 # captain hold or the intake hold. `intake`: it is in intake. `held`: it
 # carries a hold of any other kind, or any hold field (a deferral whose date
@@ -899,11 +927,14 @@ cmd_file() {
         echo "fm-noticed: $id is his call deferred to a date that has passed, so --call left his deferral as it is" >&2
       fi
       if [ "$record" = never ]; then
-        # An open routine row that turns out to need his call goes to intake.
-        intake_hold "$id" "$call" \
-          || { echo "fm-noticed: $id is open but could not be put in intake; file it again before anything dispatches" >&2; exit 1; }
-        append_body "$id" "Into intake for the Monday triage $TODAY (call: $call)." \
-          || { echo "fm-noticed: $id is in intake but that was not noted in its body" >&2; exit 1; }
+        # An open routine row that turns out to need his call goes to intake
+        # (in a secondmate home, a published captain hold: call_hold).
+        call_hold "$id" "$call" "$kind" "$title" "$why" "$from" \
+          || { echo "fm-noticed: $id is open but could not be put in intake or held; file it again before anything dispatches" >&2; exit 1; }
+        if ! mate_home; then
+          append_body "$id" "Into intake for the Monday triage $TODAY (call: $call)." \
+            || { echo "fm-noticed: $id is in intake but that was not noted in its body" >&2; exit 1; }
+        fi
         list_noticed "$id" "$(shown_field "$show" title)" "$now"
       elif [ "$kind" = idea ]; then
         # Every idea waits in intake; a queued one no hold ever landed on (an
@@ -913,10 +944,11 @@ cmd_file() {
         case "$(hold_record "$show")" in
           never)
             [ "$(shown_field "$show" state)" = queued ] || { printf 'matched: %s\n' "$id"; return 0; }
-            intake_hold "$id" \
-              || { echo "fm-noticed: $id is open but could not be put in intake; file it again before anything dispatches" >&2; exit 1; }
+            call_hold "$id" "" "$kind" "$title" "$why" "$from" \
+              || { echo "fm-noticed: $id is open but could not be put in intake or held; file it again before anything dispatches" >&2; exit 1; }
             grep -Fxq -- "$id" "$FILED" 2>/dev/null || printf '%s\n' "$id" >> "$FILED"
             held_now=' (put it in intake: no hold had landed)'
+            ! mate_home || held_now=' (held it: no hold had landed)'
             ;;
           unclear)
             echo "fm-noticed: $id is open and unheld, and its record cannot tell a failed hold from a release, so it was not held again; ask the captain before holding it" >&2
@@ -1408,7 +1440,7 @@ cmd_snooze() {
       printf 'snoozed: %s %s\n' "$id" "$snoozes"
     fi
     [ "$snoozes" -lt "$INTAKE_SNOOZE_LIMIT" ] \
-      || printf 'keep-or-drop: %s (snoozed %s times: ask him once, keep or drop)\n' "$id" "$snoozes"
+      || printf 'keep-or-drop: %s (snoozed %s times: ask him keep or drop)\n' "$id" "$snoozes"
   done
   return "$rc"
 }
