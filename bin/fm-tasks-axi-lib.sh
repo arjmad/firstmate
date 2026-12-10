@@ -151,11 +151,13 @@ fm_tasks_axi_has_backend() {  # <backend-name>
   local output choices
   command -v tasks-axi >/dev/null 2>&1 || return 1
   output=$(tasks-axi --help 2>&1) || return 1
-  # The help advertises its backends as `--backend <a|b>`; match one exactly.
-  choices=$(printf '%s\n' "$output" | sed -n 's/.*--backend <\([^>]*\)>.*/\1/p' | head -1)
-  case "|$choices|" in
-    *"|$1|"*) return 0 ;;
-  esac
+  # The help advertises its backends as `--backend <a|b>`; any such
+  # declaration (a usage line may only say `<name>`) must list it exactly.
+  while IFS= read -r choices; do
+    case "|$choices|" in
+      *"|$1|"*) return 0 ;;
+    esac
+  done < <(printf '%s\n' "$output" | sed -n 's/.*--backend <\([^>]*\)>.*/\1/p')
   return 1
 }
 

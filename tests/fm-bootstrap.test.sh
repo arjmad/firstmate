@@ -142,7 +142,7 @@ if [ "\${1:-}" = mv ] && [ "\${2:-}" = --help ]; then
   exit 0
 fi
 if [ "\${1:-}" = --help ]; then
-  printf '%s\n' '$help'
+  printf '%b\n' '$help'
   exit 0
 fi
 exit 0
@@ -601,6 +601,13 @@ test_tasks_axi_selected_backend_capability() {
       plain) data="$case_dir/home/data" ;;
       slash) data="$case_dir/home/data/" ;;
       relative) data=data ;;
+      separate)
+        # The data directory's own parent decides, not FM_HOME or the cwd.
+        mkdir -p "$case_dir/other/data"
+        mv "$case_dir/home/.tasks.toml" "$case_dir/other/.tasks.toml"
+        printf 'backend = "markdown"\n' > "$case_dir/home/.tasks.toml"
+        data="$case_dir/other/data"
+        ;;
     esac
     out=$(cd "$case_dir/home" && PATH="$fakebin:$BASE_PATH" HOME="$case_dir/user" \
       FM_HOME="$case_dir/home" FM_DATA_OVERRIDE="$data" FM_ROOT_OVERRIDE="$case_dir/home" \
@@ -617,9 +624,16 @@ a similar backend name is not the selected one^fleet-tasks^plain^  --backend <ma
 prose naming the backend is not a backend choice^fleet-tasks^plain^  --backend <markdown> (fleet-tasks is unavailable)^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
 a trailing-slash data directory resolves the same root^fleet-tasks^slash^  --backend <name>^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
 a relative data directory resolves the same root^fleet-tasks^relative^  --backend <name>^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
+the data directory's own parent selects the backend^fleet-tasks^separate^  --backend <name>^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
+a later backend declaration lists it after a usage line^fleet-tasks^plain^usage: tasks-axi [--backend <name>]\n  --backend <markdown|fleet-tasks> (after command)^
 ROWS
 
   # Verbose facts do not call a build that lacks the backend available.
+  case_dir="$TMP_ROOT/tasks-axi-backend-verbose"
+  mkdir -p "$case_dir/home/data" "$case_dir/user"
+  printf 'backend = "fleet-tasks"\n' > "$case_dir/home/.tasks.toml"
+  fakebin=$(make_fake_toolchain "$case_dir")
+  add_tasks_axi "$fakebin" 0.2.6 yes yes '  --backend <name>'
   missing_line="OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks backend; upgrade: $TASKS_AXI_INSTALL)"
   out=$(cd "$case_dir/home" && PATH="$fakebin:$BASE_PATH" HOME="$case_dir/user" \
     FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" FM_BOOTSTRAP_VERBOSE_FACTS=1 \
