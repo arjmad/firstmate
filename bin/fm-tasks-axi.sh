@@ -819,7 +819,6 @@ prepare_update_owner() {
   fi
 }
 
-# The wrapper-only `owner <id> [arjun|fleet]` subcommand.
 # On a fleet-tasks home, also set the Fleet Tasks column a wrapper body line
 # mirrors (due_at, batch_tag, asked_person), so the server and Launchpad read
 # the same value; an empty value clears it. Owner is not mirrored: the store
@@ -830,6 +829,7 @@ add_fleet_column() {  # <column> <value>
   ARGS+=(--meta "$1=$2")
 }
 
+# The wrapper-only `owner <id> [arjun|fleet]` subcommand.
 command_owner() {
   local id=${ARGS[1]:-} want=${ARGS[2]:-} recorded
   case "$id" in ''|-*) fail "usage: owner <id> [arjun|fleet]" ;; esac
