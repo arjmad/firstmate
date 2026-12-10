@@ -47,8 +47,8 @@
 # it records a snooze (`snooze`), one `Intake snoozed <date>.` body line; from
 # the third snooze since its last keep, its one question becomes keep or
 # drop (no longer build or skip), and each later triage carries that same
-# question, uncounted, until he answers it. His answer is one
-# `Intake answer <date>: <verb> - <his words>` body line (`answer`). Nothing here ever starts work, and firstmate never builds
+# question, uncounted, until he answers it. His answer is one `Intake answer <date>: <verb> - <his words>` body
+# line (`answer`). Nothing here ever starts work, and firstmate never builds
 # or drops an idea itself: `close` refuses an open idea unless it folds a
 # duplicate or his answer is recorded.
 #
