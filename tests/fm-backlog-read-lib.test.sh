@@ -27,19 +27,23 @@ unset FLEET_TASKS_TOKEN TASKS_AXI_FILE TASKS_AXI_BACKEND TASKS_AXI_FLEET_TASKS_U
   TASKS_AXI_FLEET_TASKS_HARNESS TASKS_AXI_FLEET_TASKS_HOST \
   FM_ROOT_OVERRIDE FM_DATA_OVERRIDE FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE
 
-# The seam's fleet-tasks path needs a tasks-axi with `list --json` and
-# `update --meta`; an older pinned build skips those cases.
+# The seam's fleet-tasks path needs a tasks-axi with `list --json`,
+# `update --meta` and `answer`; an older pinned build skips those cases.
 FLEET_CAPABLE=1
 tasks-axi update --help 2>&1 | grep -q -- '--meta' || FLEET_CAPABLE=0
+tasks-axi answer --help 2>&1 | grep -q -- '--words-file' || FLEET_CAPABLE=0
 
-# A stand-in for Fleet Tasks' HTTP API (apps/tasks), run as
-# `python3 -I "$STUB" <tasks.json> <port-file> <request-log>`. It serves
-# GET /api/tasks (rows filtered by ?lane=), GET /api/tasks/<id> as
-# {task, claim, deps, events}, PATCH /api/tasks/<id> merging the sent
-# fields into the row, and POST /api/tasks/<id>/lane moving the row the way
-# the store does for a superuser (a lane other than expected_lane is 409
-# lane_mismatch; the captain lane sets owner arjun). Every request is logged as one JSON line with its
-# method, path, body and x-fleet-* and Authorization headers.
+# A stand-in for Fleet Tasks' HTTP API (apps/tasks) as a superuser token
+# sees it, run as `python3 -I "$STUB" <tasks.json> <port-file> <request-log>`.
+# It serves GET /api/tasks (rows filtered by ?lane=) and GET /api/tasks/<id>
+# as {task, claim, deps, events}, and the superuser writes the store's rules
+# allow: POST /api/tasks/<id>/edit merges the editable fields; /lane moves a
+# row (409 lane_mismatch off its expected_lane; the captain lane sets owner
+# arjun); /answer closes, releases or defers a captain call. A captain call
+# (captain lane, kind captain or owner arjun) leaves the captain lane, or is
+# answered, only with captain_words (400 captain_words_required), as rule (c)
+# says. Every request is logged as one JSON line with its method, path, body
+# and x-fleet-* and Authorization headers.
 cat > "$STUB" <<'PY'
 import json
 import sys
@@ -47,6 +51,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
 
 TASKS, PORT_FILE, LOG = sys.argv[1], sys.argv[2], sys.argv[3]
+EDITABLE = ("title", "body", "priority", "repo", "owner", "due_at", "batch_tag",
+            "asked_person", "options_json")
 
 
 def load():
@@ -57,6 +63,14 @@ def load():
 def save(data):
     with open(TASKS, "w", encoding="utf-8") as fh:
         json.dump(data, fh)
+
+
+def captain_call(row):
+    return row["lane"] == "captain" or row["kind"] == "captain" or row.get("owner") == "arjun"
+
+
+def has_words(body):
+    return isinstance(body.get("captain_words"), str) and body["captain_words"].strip() != ""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -100,26 +114,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.reply(404, {"error": "not_found", "message": "no route"})
 
-    def do_PATCH(self):
-        length = int(self.headers.get("Content-Length") or 0)
-        raw = self.rfile.read(length).decode() if length else ""
-        self.record(raw)
-        parts = urlparse(self.path).path.split("/")
-        data = load()
-        row = next((t for t in data["tasks"] if len(parts) == 4 and t["id"] == parts[3]), None)
-        if row is None:
-            self.reply(404, {"error": "not_found", "message": "task not found"})
-            return
-        row.update(json.loads(raw or "{}"))
-        save(data)
-        self.reply(200, {"task": row})
-
     def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length).decode() if length else ""
         self.record(raw)
         parts = urlparse(self.path).path.split("/")
-        if len(parts) != 5 or parts[1:3] != ["api", "tasks"] or parts[4] != "lane":
+        if len(parts) != 5 or parts[1:3] != ["api", "tasks"] or parts[4] not in ("edit", "lane", "answer"):
             self.reply(404, {"error": "not_found", "message": "no route"})
             return
         data = load()
@@ -127,14 +127,44 @@ class Handler(BaseHTTPRequestHandler):
         if row is None:
             self.reply(404, {"error": "not_found", "message": "task not found"})
             return
-        move = json.loads(raw or "{}")
-        if move.get("expected_lane") and move["expected_lane"] != row["lane"]:
-            self.reply(409, {"error": "lane_mismatch", "message": "lane moved"})
-            return
-        row["lane"] = move["lane"]
-        row["wake_at"] = move.get("wake_at")
-        if move["lane"] == "captain":
-            row["owner"] = "arjun"
+        body = json.loads(raw or "{}")
+        words_needed = {"error": "captain_words_required", "message": "captain_words required"}
+        if parts[4] == "edit":
+            if "owner" in body and row.get("owner") == "arjun" and body["owner"] != "arjun" and not has_words(body):
+                self.reply(400, words_needed)
+                return
+            for key in EDITABLE:
+                if key in body:
+                    row[key] = body[key]
+        elif parts[4] == "lane":
+            if body.get("expected_lane") and body["expected_lane"] != row["lane"]:
+                self.reply(409, {"error": "lane_mismatch", "message": "lane moved"})
+                return
+            if captain_call(row) and body["lane"] != "captain" and not has_words(body):
+                self.reply(400, words_needed)
+                return
+            row["lane"] = body["lane"]
+            row["wake_at"] = body.get("wake_at")
+            if body["lane"] == "captain":
+                row["owner"] = "arjun"
+        else:
+            if not captain_call(row):
+                self.reply(409, {"error": "not_captain_call", "message": "not a captain call"})
+                return
+            if not has_words(body):
+                self.reply(400, words_needed)
+                return
+            action = body.get("action", "close")
+            if action == "defer":
+                row.update(lane="scheduled", owner="arjun", wake_at=body["wake_at"])
+            elif action == "release":
+                row.update(lane="ready", owner="fleet")
+                if row["kind"] == "captain":
+                    row["kind"] = "task"
+            else:
+                row.update(lane="done", closed_at="2026-12-10T12:00:00.000Z")
+            row["proof_json"] = {"captain_decision": body.get("decision"),
+                                 "captain_words": body["captain_words"]}
         save(data)
         self.reply(200, {"task": row})
 
@@ -250,7 +280,8 @@ test_fleet_home_snapshot_parses_to_the_store_rows() {
   ids_md=$(cd "$TMP_ROOT" && tasks-axi list --backend markdown --file "$snap" --json | jq -r '.tasks[].id' | sort)
   ids_ft=$(cd "$home" && TASKS_AXI_FLEET_TASKS_URL="$STUB_URL" TASKS_AXI_FLEET_TASKS_TOKEN=x tasks-axi list --json | jq -r '.tasks[].id' | sort)
   [ -n "$ids_ft" ] && [ "$ids_md" = "$ids_ft" ] || fail "snapshot rows ($ids_md) differ from the store's ($ids_ft)"
-  grep -q '^## In flight' "$snap" && grep -q '^- \[ \] ft-0001 - Row ft-0001' "$snap" \
+  grep -q '^## In flight' "$snap" || fail "the snapshot has no In flight section: $(cat "$snap")"
+  grep -q '^- \[ \] ft-0001 - Row ft-0001' "$snap" \
     || fail "the active row is not in flight: $(cat "$snap")"
   grep -q '^  First line\.$' "$snap" || fail "the row body is not indented under its row: $(cat "$snap")"
 
@@ -307,7 +338,7 @@ test_wrapper_due_sets_the_column() {
     TASKS_AXI_FLEET_TASKS_URL="$STUB_URL" \
     "$ROOT/bin/fm-tasks-axi.sh" due ft-0010 2026-12-20 >"$home/due.out" 2>&1) \
     || fail "due on a fleet-tasks row failed: $(cat "$home/due.out")"
-  patch=$(jq -s -c 'map(select(.method == "PATCH"))[-1].body | fromjson' "$STUB_DIR/requests.log")
+  patch=$(jq -s -c 'map(select(.path | endswith("/edit")))[-1].body | fromjson' "$STUB_DIR/requests.log")
   [ "$(printf '%s' "$patch" | jq -r '.due_at')" = 2026-12-20 ] || fail "due_at was not sent: $patch"
   printf '%s' "$patch" | jq -r '.body' | grep -q '^Due: 2026-12-20$' || fail "the Due body line was not kept: $patch"
   pass "the wrapper's due verb sets the Fleet Tasks due_at column"
@@ -331,6 +362,61 @@ test_captain_hold_writes_structured_options() {
   pass "a captain hold on a fleet-tasks home stores its choices as options_json"
 }
 
+# hold_run <home> <fm-captain-hold args...>: one fm-captain-hold.sh run in a
+# fleet-tasks fixture home against the stub; its output in HOLD_OUT.
+hold_run() {
+  local home=$1
+  shift
+  HOLD_OUT=$(cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" FLEET_TASKS_TOKEN=test-operator-token \
+    TASKS_AXI_FLEET_TASKS_URL="$STUB_URL" "$ROOT/bin/fm-captain-hold.sh" "$@" 2>&1)
+}
+
+stub_row() {  # <id> <jq path>
+  jq -c --arg id "$1" ".tasks[] | select(.id == \$id) | $2" "$STUB_DIR/tasks.json"
+}
+
+test_captain_answers_relay_his_words() {
+  local home
+  start_stub "{\"tasks\": [$(row ft-0030 ready task), $(row ft-0031 ready task), $(row ft-0032 ready task)]}"
+  home=$(make_home ft-answer fleet-tasks)
+  for id in ft-0030 ft-0031 ft-0032; do
+    hold_run "$home" hold "$id" --reason "Call $id" --kind arjun-only --ask "Go ahead?" || fail "hold $id failed: $HOLD_OUT"
+  done
+  printf 'Answer: Yes\nShip it this week.\n' > "$home/close.txt"
+  printf 'The fleet can do this one.\n' > "$home/release.txt"
+  printf 'Ask me after the holidays.\n' > "$home/defer.txt"
+
+  hold_run "$home" answer ft-0030 --decision-file "$home/close.txt" || fail "answer failed: $HOLD_OUT"
+  [ "$(stub_row ft-0030 '[.lane, .proof_json.captain_decision, .proof_json.captain_words]')" \
+    = '["done","Yes","Answer: Yes\nShip it this week."]' ] || fail "the close did not relay his words: $(stub_row ft-0030 .)"
+  stub_row ft-0030 .body | grep -q 'Resolution mode: answered' || fail "the resolution record was not written: $(stub_row ft-0030 .body)"
+
+  hold_run "$home" answer ft-0031 --decision-file "$home/release.txt" --release || fail "release failed: $HOLD_OUT"
+  [ "$(stub_row ft-0031 '[.lane, .owner, .proof_json.captain_words]')" = '["ready","fleet","The fleet can do this one."]' ] \
+    || fail "the release did not relay his words: $(stub_row ft-0031 .)"
+
+  hold_run "$home" defer ft-0032 --until 2026-12-28 --decision-file "$home/defer.txt" || fail "defer failed: $HOLD_OUT"
+  [ "$(stub_row ft-0032 '[.lane, .owner, .proof_json.captain_words, .options_json.ask]')" \
+    = '["scheduled","arjun","Ask me after the holidays.","Go ahead?"]' ] || fail "the defer did not relay his words: $(stub_row ft-0032 .)"
+  hold_run "$home" choices ft-0032 --options 'Now|After New Year' --recommend Now || fail "choices on a deferred call failed: $HOLD_OUT"
+  [ "$(stub_row ft-0032 '[.lane, .options_json.options]')" = '["scheduled",["Now","After New Year"]]' ] \
+    || fail "new choices moved the deferred call: $(stub_row ft-0032 .)"
+  pass "answer, release and defer relay his words to a Fleet Tasks captain call"
+}
+
+test_captain_call_closes_only_with_his_words() {
+  local home out
+  start_stub "{\"tasks\": [$(row ft-0040 captain captain '{"owner":"arjun","options_json":{"ask":"Go?"}}')]}"
+  home=$(make_home ft-nowords fleet-tasks)
+  out=$(cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token \
+    TASKS_AXI_FLEET_TASKS_URL="$STUB_URL" "$ROOT/bin/fm-tasks-axi.sh" "done" ft-0040 2>&1) \
+    && fail "a captain call closed without his words: $out"
+  [ "$(stub_row ft-0040 .lane)" = '"captain"' ] || fail "the refused close moved the call: $(stub_row ft-0040 .)"
+  ! jq -e 'select(.method == "POST")' "$STUB_DIR/requests.log" >/dev/null || fail "the refused close wrote to the store"
+  pass "a Fleet Tasks captain call does not close without his words"
+}
+
 test_markdown_home_reads_its_file
 test_markdown_home_missing_file_is_printed_verbatim
 test_translations_round_trip
@@ -339,6 +425,8 @@ if [ "$FLEET_CAPABLE" = 1 ]; then
   test_fleet_home_unreachable_removes_the_snapshot
   test_wrapper_due_sets_the_column
   test_captain_hold_writes_structured_options
+  test_captain_answers_relay_his_words
+  test_captain_call_closes_only_with_his_words
 else
   echo "skip: this tasks-axi has no update --meta; the fleet-tasks cases need the step 2 build"
 fi

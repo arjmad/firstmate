@@ -284,7 +284,9 @@ def _denied(denies, *fields):
 def backlog_read_path(home):
     """Return the backlog file to parse: data/backlog.md, or the snapshot a
     fleet-tasks home renders of its store. bin/fm-backlog-read-lib.sh owns
-    that choice; a markdown home gets data/backlog.md back unchanged."""
+    that choice; a markdown home gets data/backlog.md back unchanged. A store
+    that cannot be read raises RecordError, so no answer says nothing is
+    queued when the queue was not read."""
     data = data_dir(home)
     markdown = os.path.join(data, "backlog.md")
     bindir = os.path.dirname(os.path.abspath(__file__))
@@ -294,12 +296,15 @@ def backlog_read_path(home):
         ' && fm_backlog_read_file "$2" "$3" "$4" 2>/dev/null'
     )
     try:
-        out = subprocess.run(
+        done = subprocess.run(
             ["bash", "-c", script, "_", bindir, data, state_dir(home), markdown],
             capture_output=True, text=True, timeout=30, check=False,
-        ).stdout.strip()
+        )
     except (OSError, subprocess.SubprocessError):
         return markdown
+    out = done.stdout.strip()
+    if done.returncode != 0:
+        raise RecordError("the Fleet Tasks backlog could not be read")
     return out.splitlines()[-1] if out else markdown
 
 
