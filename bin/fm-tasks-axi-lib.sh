@@ -28,6 +28,15 @@
 # failing check into the operator-facing OUTDATED diagnostic, whose requirement
 # text renders the check reason below.
 #
+# FM_TASKS_AXI_PACKAGE is the one install source for tasks-axi (fork patch,
+# docs/fork-decisions/2026-12-10-tasks-axi-fleet-tasks-fork.md): the packed
+# release of the arjmad/tasks-axi fork, which adds `--backend fleet-tasks`.
+# It is a release tarball because npm cannot install the fork from git under
+# firstmate's npm prefix. fm_tasks_axi_has_backend <name> reports whether the
+# installed build names that backend in its top-level help; bin/fm-bootstrap.sh
+# requires it only for the backend a home resolves, so it never changes the
+# compatibility verdict above.
+#
 # COMPATIBILITY VERDICT REUSE. fm_tasks_axi_compatible costs three tasks-axi
 # subprocesses, and one session start needs the same verdict twice: once in
 # bin/fm-session-start.sh's backlog listing and once in the bin/fm-bootstrap.sh
@@ -57,6 +66,8 @@
 # is picked up by the next process rather than being cached to disk.
 
 FM_TASKS_AXI_MIN=0.2.6
+# shellcheck disable=SC2034  # read by bin/fm-bootstrap.sh, which sources this file
+FM_TASKS_AXI_PACKAGE=https://github.com/arjmad/tasks-axi/releases/download/fleet-tasks-v1/tasks-axi-0.2.6.tgz
 
 FM_TASKS_AXI_COMPATIBLE_MEMO=${FM_TASKS_AXI_COMPATIBLE:-}
 unset FM_TASKS_AXI_COMPATIBLE
@@ -133,6 +144,13 @@ fm_tasks_axi_update_has_archive_body() {
   command -v tasks-axi >/dev/null 2>&1 || return 1
   output=$(tasks-axi update --help 2>&1) || return 1
   printf '%s\n' "$output" | grep -F -- '--archive-body' >/dev/null
+}
+
+fm_tasks_axi_has_backend() {  # <backend-name>
+  local output
+  command -v tasks-axi >/dev/null 2>&1 || return 1
+  output=$(tasks-axi --help 2>&1) || return 1
+  printf '%s\n' "$output" | grep -F -- "$1" >/dev/null
 }
 
 fm_tasks_axi_mv_has_multi_id() {

@@ -29,6 +29,8 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 BASE_PATH=${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
+# The tasks-axi install source FM_TASKS_AXI_PACKAGE pins; rows write it as @TASKS_AXI_INSTALL@.
+TASKS_AXI_INSTALL='npm install -g https://github.com/arjmad/tasks-axi/releases/download/fleet-tasks-v1/tasks-axi-0.2.6.tgz'
 TMP_ROOT=$(fm_test_tmproot fm-bootstrap-tests)
 export FM_BACKEND_CMUX_BUNDLE_BIN="$TMP_ROOT/no-bundled-cmux"
 
@@ -114,7 +116,7 @@ SH
 }
 
 add_tasks_axi() {
-  local fakebin=$1 version=$2 archive_body=${3:-yes} multi_id=${4:-yes} archive_line mv_usage
+  local fakebin=$1 version=$2 archive_body=${3:-yes} multi_id=${4:-yes} help=${5:-} archive_line mv_usage
   archive_line=""
   [ "$archive_body" = yes ] && archive_line='  --archive-body'
   mv_usage='usage: tasks-axi mv <id> [<id>...] --to <path-or-dir>'
@@ -133,6 +135,10 @@ if [ "\${1:-}" = update ] && [ "\${2:-}" = --help ]; then
 fi
 if [ "\${1:-}" = mv ] && [ "\${2:-}" = --help ]; then
   printf '%s\n' '$mv_usage'
+  exit 0
+fi
+if [ "\${1:-}" = --help ]; then
+  printf '%s\n' '$help'
   exit 0
 fi
 exit 0
@@ -455,6 +461,7 @@ test_bootstrap_reporting() {
   while IFS='^' read -r label lease tasks quota backend mode expect notcontains; do
     [ -n "$label" ] || continue
     n=$((n + 1))
+    expect=${expect//@TASKS_AXI_INSTALL@/$TASKS_AXI_INSTALL}
     case_dir="$TMP_ROOT/case-$n"
     mkdir -p "$case_dir/home"
     if [ "$backend" != "-" ]; then
@@ -525,13 +532,13 @@ absent treehouse reports a missing tool^absent^0.2.6^1^-^grep^MISSING: treehouse
 treehouse without --lease reports an upgrade, gh auth is fine^0^0.2.6^1^-^grep^OUTDATED: treehouse (installed: 3.1.8; requires --lease and --root support; upgrade: treehouse update)^NEEDS_GH_AUTH
 treehouse with --lease but without --root reports an upgrade^lease-only^0.2.6^1^-^grep^OUTDATED: treehouse (installed: 3.1.8; requires --lease and --root support; upgrade: treehouse update)^NEEDS_GH_AUTH
 compatible tasks-axi is silent by default^1^0.2.6^1^-^empty^^
-missing tasks-axi is required by default^1^-^1^-^exact^MISSING: tasks-axi (install: npm install -g tasks-axi)^
-incompatible tasks-axi reports an upgrade by default^1^0.1.0^1^-^exact^OUTDATED: tasks-axi (installed: 0.1.0; requires 0.2.6; upgrade: npm install -g tasks-axi)^
-tasks-axi without archive-body reports an upgrade by default^1^0.2.6:noarchive^1^-^exact^OUTDATED: tasks-axi (installed: 0.2.6; requires 0.2.6 with update --archive-body; upgrade: npm install -g tasks-axi)^
-tasks-axi without multi-id mv reports an upgrade by default^1^0.2.6:nomulti^1^-^exact^OUTDATED: tasks-axi (installed: 0.2.6; requires 0.2.6 with mv multi-ID; upgrade: npm install -g tasks-axi)^
+missing tasks-axi is required by default^1^-^1^-^exact^MISSING: tasks-axi (install: @TASKS_AXI_INSTALL@)^
+incompatible tasks-axi reports an upgrade by default^1^0.1.0^1^-^exact^OUTDATED: tasks-axi (installed: 0.1.0; requires 0.2.6; upgrade: @TASKS_AXI_INSTALL@)^
+tasks-axi without archive-body reports an upgrade by default^1^0.2.6:noarchive^1^-^exact^OUTDATED: tasks-axi (installed: 0.2.6; requires 0.2.6 with update --archive-body; upgrade: @TASKS_AXI_INSTALL@)^
+tasks-axi without multi-id mv reports an upgrade by default^1^0.2.6:nomulti^1^-^exact^OUTDATED: tasks-axi (installed: 0.2.6; requires 0.2.6 with mv multi-ID; upgrade: @TASKS_AXI_INSTALL@)^
 missing quota-axi is required by default^1^0.2.6^0^manual^exact^MISSING: quota-axi (install: npm install -g quota-axi)^
 outdated quota-axi reports an upgrade by default^1^0.2.6^0.1.50^manual^exact^OUTDATED: quota-axi (installed: 0.1.50; requires 0.1.51; upgrade: quota-axi update)^
-manual backlog backend still requires missing tasks-axi^1^-^1^manual^exact^MISSING: tasks-axi (install: npm install -g tasks-axi)^
+manual backlog backend still requires missing tasks-axi^1^-^1^manual^exact^MISSING: tasks-axi (install: @TASKS_AXI_INSTALL@)^
 manual backlog backend suppresses tasks-axi availability^1^0.2.6^1^manual^empty^^
 ROWS
   pass "bootstrap reports treehouse lease + tasks-axi/quota-axi bootstrap contracts"
@@ -563,9 +570,37 @@ test_absent_tool_cases_hide_a_real_install_in_the_base_path() {
   out=$(PATH="$fakebin:$(fm_test_base_path_sans "$hostbin:$BASE_PATH" tasks-axi)" \
     FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
     FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
-  assert_contains "$out" 'MISSING: tasks-axi (install: npm install -g tasks-axi)' \
+  assert_contains "$out" "MISSING: tasks-axi (install: $TASKS_AXI_INSTALL)" \
     "a real install in the fallback base path defeated the absent-tool simulation"
   pass "bootstrap: an absent-tool case hides the tool in the fallback base path"
+}
+
+# Fork patch (docs/fork-decisions/2026-12-10-tasks-axi-fleet-tasks-fork.md): a
+# home whose .tasks.toml selects a non-markdown backend is told to upgrade a
+# compatible tasks-axi whose help does not name that backend; a markdown home is
+# not, so the capability check never changes the compatibility verdict.
+test_tasks_axi_selected_backend_capability() {
+  local label backend help expect case_dir fakebin out n
+  n=0
+  while IFS='^' read -r label backend help expect; do
+    [ -n "$label" ] || continue
+    n=$((n + 1))
+    case_dir="$TMP_ROOT/tasks-axi-backend-$n"
+    mkdir -p "$case_dir/home/data" "$case_dir/user"
+    [ "$backend" = - ] || printf 'backend = "%s"\n' "$backend" > "$case_dir/home/.tasks.toml"
+    fakebin=$(make_fake_toolchain "$case_dir")
+    add_tasks_axi "$fakebin" 0.2.6 yes yes "$help"
+    out=$(PATH="$fakebin:$BASE_PATH" HOME="$case_dir/user" FM_HOME="$case_dir/home" \
+      FM_ROOT_OVERRIDE="$case_dir/home" FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
+    expect=${expect//@TASKS_AXI_INSTALL@/$TASKS_AXI_INSTALL}
+    [ "$out" = "$expect" ] || fail "$label: expected '$expect', got: $out"
+  done <<'ROWS'
+a markdown home ignores the backend list^-^  --backend <name>^
+an explicit markdown home ignores the backend list^markdown^  --backend <name>^
+a fleet-tasks home with a build that has it is silent^fleet-tasks^  --backend <markdown|fleet-tasks> (after command)^
+a fleet-tasks home with a build that lacks it reports an upgrade^fleet-tasks^  --backend <name>^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
+ROWS
+  pass "bootstrap requires the selected tasks-axi backend only when it is not markdown"
 }
 
 # Fork patch (docs/fork-decisions/2026-11-15-no-mistakes-not-a-required-tool.md):
@@ -715,7 +750,7 @@ ROWS
 
 test_tasks_axi_min_version() {
   local label version mode requirement case_dir fakebin base out missing n archive_body multi_id installed requires expect
-  missing='MISSING: tasks-axi (install: npm install -g tasks-axi)'
+  missing="MISSING: tasks-axi (install: $TASKS_AXI_INSTALL)"
   n=0
   while IFS='^' read -r label version mode requirement; do
     [ -n "$label" ] || continue
@@ -763,7 +798,7 @@ test_tasks_axi_min_version() {
       outdated)
         installed=${requirement%%|*}
         requires=${requirement#*|}
-        expect="OUTDATED: tasks-axi (installed: $installed; requires $requires; upgrade: npm install -g tasks-axi)"
+        expect="OUTDATED: tasks-axi (installed: $installed; requires $requires; upgrade: $TASKS_AXI_INSTALL)"
         [ "$out" = "$expect" ] || fail "$label: expected '$expect', got: $out" ;;
     esac
   done <<'ROWS'
@@ -1481,7 +1516,7 @@ SH
     FM_FAKE_TASKS_AXI_LOG="$log" FM_FAKE_TREEHOUSE_LEASE_HELP=1 \
     FM_FAKE_TASKS_AXI_VERSION=0.2.6 "$ROOT/bin/fm-bootstrap.sh")
   assert_contains "$out" \
-    'OUTDATED: tasks-axi (installed: 0.2.6; requires 0.2.6 with update --archive-body; upgrade: npm install -g tasks-axi)' \
+    "OUTDATED: tasks-axi (installed: 0.2.6; requires 0.2.6 with update --archive-body; upgrade: $TASKS_AXI_INSTALL)" \
     "the at-floor build did not name the capability it lacks"
   [ "$(grep -c -F -- '--help' "$log")" = 2 ] \
     || fail "the requirement text repeated a capability probe: $(cat "$log")"
@@ -1504,7 +1539,7 @@ SH
     FM_FAKE_TASKS_AXI_VERSION=0.2.6 \
     FM_TASKS_AXI_COMPATIBLE=0 FM_TASKS_AXI_CHECK_REASON=update-archive-body "$ROOT/bin/fm-bootstrap.sh")
   assert_contains "$out" \
-    'OUTDATED: tasks-axi (installed: 0.2.6; requires 0.2.6 with update --archive-body; upgrade: npm install -g tasks-axi)' \
+    "OUTDATED: tasks-axi (installed: 0.2.6; requires 0.2.6 with update --archive-body; upgrade: $TASKS_AXI_INSTALL)" \
     "the handed-in reason did not reach the requirement text"
   [ "$(grep -c -F -- '--help' "$log")" = 0 ] \
     || fail "the handed-in reason did not save the capability probes: $(cat "$log")"
@@ -1516,7 +1551,7 @@ SH
     FM_FAKE_TASKS_AXI_VERSION=0.2.6 \
     FM_TASKS_AXI_COMPATIBLE=0 FM_TASKS_AXI_CHECK_REASON=update-archive-body,mv-multi-id "$ROOT/bin/fm-bootstrap.sh")
   assert_contains "$out" \
-    'OUTDATED: tasks-axi (installed: 0.2.6; requires 0.2.6 with update --archive-body and mv multi-ID; upgrade: npm install -g tasks-axi)' \
+    "OUTDATED: tasks-axi (installed: 0.2.6; requires 0.2.6 with update --archive-body and mv multi-ID; upgrade: $TASKS_AXI_INSTALL)" \
     "the handed-in reason did not name both capabilities"
   [ "$(grep -c -F -- '--help' "$log")" = 0 ] \
     || fail "the handed-in reason did not save the capability probes: $(cat "$log")"
@@ -1536,7 +1571,7 @@ SH
     FM_FAKE_TASKS_AXI_VERSION=0.2.6 \
     FM_TASKS_AXI_COMPATIBLE=0 FM_TASKS_AXI_CHECK_REASON=bogus "$ROOT/bin/fm-bootstrap.sh")
   assert_contains "$out" \
-    'OUTDATED: tasks-axi (installed: 0.2.6; requires 0.2.6 with update --archive-body; upgrade: npm install -g tasks-axi)' \
+    "OUTDATED: tasks-axi (installed: 0.2.6; requires 0.2.6 with update --archive-body; upgrade: $TASKS_AXI_INSTALL)" \
     "a malformed handoff reason suppressed the probes"
   assert_grep 'update --help' "$log" "a malformed handoff reason was trusted instead of probing"
 
@@ -2047,6 +2082,7 @@ test_treehouse_pool_report_is_read_only_and_classifies_pools
 test_treehouse_pool_report_skips_secondmate_duplicate_clone
 test_treehouse_pool_report_needs_its_flag
 test_absent_tool_cases_hide_a_real_install_in_the_base_path
+test_tasks_axi_selected_backend_capability
 test_no_mistakes_not_required
 test_treehouse_min_version
 test_gh_axi_min_version

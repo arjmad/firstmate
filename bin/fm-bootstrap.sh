@@ -83,6 +83,10 @@
 #          `install lavish-axi` applies it straight after installing.
 #          tasks-axi feature probes remain a separate defense-in-depth check, and
 #          a build failing one is OUTDATED like a below-floor build.
+#          A compatible tasks-axi whose --help does not name the non-markdown
+#          backend the home resolves (fm_tasks_axi_backend on the data dir's
+#          parent) is OUTDATED "requires the <backend> backend"; tasks-axi
+#          installs from FM_TASKS_AXI_PACKAGE (bin/fm-tasks-axi-lib.sh).
 #          tasks-axi and quota-axi are essential bootstrap tools.
 #          A compatible tasks-axi default backend is silent.
 #          quota-axi is required for the agent-owned dispatch-profile array
@@ -962,7 +966,8 @@ install_cmd() {
     hc) echo "bin/fm-install-hc.sh <dir> && add <dir> to PATH  # or see docs/hc-backend.md" ;;
     treehouse) echo "curl -fsSL https://kunchenguid.github.io/treehouse/install.sh | sh" ;;
     gh-axi|chrome-devtools-axi|lavish-axi) echo "npm install -g $1 && $1 setup hooks" ;;
-    tasks-axi|quota-axi) echo "npm install -g $1" ;;
+    tasks-axi) echo "npm install -g $FM_TASKS_AXI_PACKAGE" ;;
+    quota-axi) echo "npm install -g $1" ;;
     *) return 1 ;;
   esac
 }
@@ -1652,6 +1657,7 @@ fi
 # Local detection: presence, version floors, and configuration. Nothing here
 # leaves this machine, so it stays on the session-start critical path.
 detect_local_tools() {
+  local tasks_backend
   if [ "$BACKEND_VALID" -eq 0 ]; then
     echo "BACKEND_INVALID: $BACKEND (known: $FM_BACKEND_KNOWN)"
   fi
@@ -1687,6 +1693,12 @@ detect_local_tools() {
   fi
   if command -v tasks-axi >/dev/null 2>&1 && ! fm_tasks_axi_compatible; then
     echo "OUTDATED: tasks-axi (installed: $(tool_version tasks-axi); requires $(tasks_axi_requirement); upgrade: $(upgrade_cmd tasks-axi))"
+  elif command -v tasks-axi >/dev/null 2>&1; then
+    # A home whose backlog backend is not markdown needs a build that has it.
+    tasks_backend=$(fm_tasks_axi_backend "${DATA%/*}" 2>/dev/null) || tasks_backend=markdown
+    if [ "$tasks_backend" != markdown ] && ! fm_tasks_axi_has_backend "$tasks_backend"; then
+      echo "OUTDATED: tasks-axi (installed: $(tool_version tasks-axi); requires the $tasks_backend backend; upgrade: $(upgrade_cmd tasks-axi))"
+    fi
   fi
 }
 
