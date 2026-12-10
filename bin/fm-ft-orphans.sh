@@ -270,11 +270,17 @@ write_body() {  # <row-json> <file>
 # lifts at the start of its --until date, so this is the day after the wake
 # time's local date: the row comes back up to a day late, never early.
 wake_date() {
+  # Local calendar date first, then one calendar day on in UTC arithmetic, so
+  # a daylight-saving change cannot leave the date unchanged.
   jq -r '(.wake_at // "") | if . == "" then "" else
-    (sub("\\.[0-9]+"; "") | fromdateiso8601? // empty | . + 86400 | strflocaltime("%Y-%m-%d")) end' <<<"$1"
+    (sub("\\.[0-9]+"; "") | fromdateiso8601? // empty | strflocaltime("%Y-%m-%d")
+      | strptime("%Y-%m-%d") | mktime + 86400 | strftime("%Y-%m-%d")) end' <<<"$1"
 }
 
-HOLD_RECORDED='Fleet Tasks hold recorded by bin/fm-ft-orphans.sh'
+# The reason fm-tasks-axi.sh's add gives the generic filing hold it places on a
+# new captain-kind row; while a row still carries exactly that hold, the call's
+# own hold has not landed.
+FILING_HOLD_REASON='[arjun-only] only you can take this step: '
 
 # hold_captain <ft-id> <row-json>: hold the filed row for the captain. Its
 # choices ride along only when the source names a recommendation among them;
@@ -315,12 +321,6 @@ hold_captain() {
     "$CAPTAIN_HOLD" "${base[@]}" >"$WORK/out" 2>&1 \
       || { echo "error: $ft captain hold failed: $(one_line < "$WORK/out" | cut -c1-300); the next run retries the hold"; return 1; }
   fi
-  # Record that this call's own hold landed, so needs_hold stops retrying it.
-  local current
-  current=$(shown_body "$ft") || { echo "error: $ft was held but could not be read back; the next run retries the hold"; return 1; }
-  printf '%s\n\n%s\n' "$current" "$HOLD_RECORDED" > "$WORK/body"
-  "$TASKS_AXI" update "$ft" --body-file "$WORK/body" >"$WORK/out" 2>&1 \
-    || { echo "error: $ft was held but its hold record could not be written: $(one_line < "$WORK/out" | cut -c1-300); the next run retries the hold"; return 1; }
 }
 
 # The row is added with its whole body first. fm-tasks-axi.sh holds a new
@@ -364,9 +364,10 @@ hold_deferred() {
 
 # needs_hold <route> <fm-id> <lane>: 0 when an open filed row still lacks the
 # hold its filing owes (a run cut off part way). For a work row that is a
-# scheduled or parked row with no hold; for a captain row, a body with neither
-# hold_captain's record nor a captain resolution, so an answered call is never
-# held again.
+# scheduled or parked row with no hold; for a captain row, one that still
+# carries only the generic filing hold its add placed (or no hold and no
+# captain resolution), so a call someone answered, deferred or re-held is
+# never touched.
 needs_hold() {
   local route=$1 fm=$2 lane=$3 show body
   case "$route" in
@@ -375,14 +376,18 @@ needs_hold() {
     *) return 1 ;;
   esac
   show=$("$TASKS_AXI" show "$fm" --full 2>/dev/null) || return 1
-  printf '%s\n' "$show" | grep -Eq '^  state: (queued|in_flight)$' || return 1
+  printf '%s\n' "$show" | grep -q '^  state: queued$' || return 1
   if [ "$route" = task ]; then
     printf '%s\n' "$show" | grep -q '^  held: no$'
     return
   fi
-  body=$(shown_body "$fm") || return 1
-  case "$body" in *"$HOLD_RECORDED"* | *'Resolution recorded by fm-captain-hold'*) return 1 ;; esac
-  return 0
+  if printf '%s\n' "$show" | grep -q '^  held: no$'; then
+    body=$(shown_body "$fm") || return 1
+    case "$body" in *'Resolution recorded by fm-captain-hold'*) return 1 ;; esac
+    return 0
+  fi
+  printf '%s\n' "$show" | grep -q '^  hold_until: "*-"*$' || return 1
+  printf '%s\n' "$show" | grep -qF "  hold_reason: \"$FILING_HOLD_REASON"
 }
 
 file_noticed() {  # <ft-id> <row-json> <noticed|idea>

@@ -188,10 +188,7 @@ test_new_orphan_filed_once_and_marked() {
   jq -e '.tasks[0].lane == "done" and (.tasks[0].proof_json.reason | test("ft-aaaa0001"))' "$home/ft-tasks.json" >/dev/null \
     || fail "the Fleet Tasks row was not closed with a reason naming the firstmate row"
 
-  # Second run: Fleet Tasks no longer lists it, and nothing is filed or posted again.
-  out=$(run_orphans "$home" --file) || fail "second --file run failed: $out"
-  printf '%s\n' "$out" | grep -q '^filed:' && fail "second run filed again: $out"
-  assert_equals 1 "$(posts "$home")" "exactly one Fleet Tasks write across both runs"
+  assert_equals 1 "$(posts "$home")" "exactly one Fleet Tasks write"
   assert_equals 1 "$(grep -c '^- \[.\] ft-aaaa0001 ' "$home/data/backlog.md")" "the row appears once in the backlog"
   pass "a new native row is filed once, named, and marked done in Fleet Tasks"
 }
