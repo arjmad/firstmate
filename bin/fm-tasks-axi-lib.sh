@@ -33,8 +33,9 @@
 # release of the arjmad/tasks-axi fork, which adds `--backend fleet-tasks`.
 # It is a release tarball because npm cannot install the fork from git under
 # firstmate's npm prefix. fm_tasks_axi_has_backend <name> reports whether the
-# installed build names that backend in its top-level help; bin/fm-bootstrap.sh
-# requires it only for the backend a home resolves, so it never changes the
+# installed build lists that backend among the `--backend <a|b>` choices in its
+# top-level help; bin/fm-bootstrap.sh requires fleet-tasks, the backend this
+# source supplies, only for a home that resolves it, so it never changes the
 # compatibility verdict above.
 #
 # COMPATIBILITY VERDICT REUSE. fm_tasks_axi_compatible costs three tasks-axi
@@ -147,10 +148,15 @@ fm_tasks_axi_update_has_archive_body() {
 }
 
 fm_tasks_axi_has_backend() {  # <backend-name>
-  local output
+  local output choices
   command -v tasks-axi >/dev/null 2>&1 || return 1
   output=$(tasks-axi --help 2>&1) || return 1
-  printf '%s\n' "$output" | grep -F -- "$1" >/dev/null
+  # The help advertises its backends as `--backend <a|b>`; match one exactly.
+  choices=$(printf '%s\n' "$output" | sed -n 's/.*--backend <\([^>]*\)>.*/\1/p' | head -1)
+  case "|$choices|" in
+    *"|$1|"*) return 0 ;;
+  esac
+  return 1
 }
 
 fm_tasks_axi_mv_has_multi_id() {

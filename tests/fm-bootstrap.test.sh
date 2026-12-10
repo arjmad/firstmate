@@ -32,6 +32,10 @@ BASE_PATH=${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
 # The tasks-axi install source FM_TASKS_AXI_PACKAGE pins; rows write it as @TASKS_AXI_INSTALL@.
 TASKS_AXI_INSTALL='npm install -g https://github.com/arjmad/tasks-axi/releases/download/fleet-tasks-v1/tasks-axi-0.2.6.tgz'
 TMP_ROOT=$(fm_test_tmproot fm-bootstrap-tests)
+# A fixture HOME keeps the operator's user-level config, such as a
+# ~/.tasks-axi/config.toml that selects a backend, out of exact-output cases.
+export HOME="$TMP_ROOT/user-home"
+mkdir -p "$HOME"
 export FM_BACKEND_CMUX_BUNDLE_BIN="$TMP_ROOT/no-bundled-cmux"
 
 # Hermetic runtime-backend detection. These cases pin the backend per-home via
@@ -576,13 +580,16 @@ test_absent_tool_cases_hide_a_real_install_in_the_base_path() {
 }
 
 # Fork patch (docs/fork-decisions/2026-12-10-tasks-axi-fleet-tasks-fork.md): a
-# home whose .tasks.toml selects a non-markdown backend is told to upgrade a
-# compatible tasks-axi whose help does not name that backend; a markdown home is
-# not, so the capability check never changes the compatibility verdict.
+# home whose tasks-axi backend resolves to fleet-tasks is told to upgrade a
+# compatible tasks-axi whose --backend choices do not list it; markdown and other
+# adapter homes are not, so the check never changes the compatibility verdict.
+# The data column is how FM_DATA_OVERRIDE names the backlog data directory
+# (plain, trailing slash, or relative to the working directory); each form must
+# resolve the same root .tasks.toml.
 test_tasks_axi_selected_backend_capability() {
-  local label backend help expect case_dir fakebin out n
+  local label backend data help expect case_dir fakebin out n missing_line
   n=0
-  while IFS='^' read -r label backend help expect; do
+  while IFS='^' read -r label backend data help expect; do
     [ -n "$label" ] || continue
     n=$((n + 1))
     case_dir="$TMP_ROOT/tasks-axi-backend-$n"
@@ -590,17 +597,37 @@ test_tasks_axi_selected_backend_capability() {
     [ "$backend" = - ] || printf 'backend = "%s"\n' "$backend" > "$case_dir/home/.tasks.toml"
     fakebin=$(make_fake_toolchain "$case_dir")
     add_tasks_axi "$fakebin" 0.2.6 yes yes "$help"
-    out=$(PATH="$fakebin:$BASE_PATH" HOME="$case_dir/user" FM_HOME="$case_dir/home" \
-      FM_ROOT_OVERRIDE="$case_dir/home" FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
+    case "$data" in
+      plain) data="$case_dir/home/data" ;;
+      slash) data="$case_dir/home/data/" ;;
+      relative) data=data ;;
+    esac
+    out=$(cd "$case_dir/home" && PATH="$fakebin:$BASE_PATH" HOME="$case_dir/user" \
+      FM_HOME="$case_dir/home" FM_DATA_OVERRIDE="$data" FM_ROOT_OVERRIDE="$case_dir/home" \
+      FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
     expect=${expect//@TASKS_AXI_INSTALL@/$TASKS_AXI_INSTALL}
     [ "$out" = "$expect" ] || fail "$label: expected '$expect', got: $out"
   done <<'ROWS'
-a markdown home ignores the backend list^-^  --backend <name>^
-an explicit markdown home ignores the backend list^markdown^  --backend <name>^
-a fleet-tasks home with a build that has it is silent^fleet-tasks^  --backend <markdown|fleet-tasks> (after command)^
-a fleet-tasks home with a build that lacks it reports an upgrade^fleet-tasks^  --backend <name>^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
+a markdown home ignores the backend list^-^plain^  --backend <name>^
+an explicit markdown home ignores the backend list^markdown^plain^  --backend <name>^
+another adapter's home is not told to install a build that lacks it^beads^plain^  --backend <markdown|fleet-tasks>^
+a fleet-tasks home with a build that has it is silent^fleet-tasks^plain^  --backend <markdown|fleet-tasks> (after command)^
+a fleet-tasks home with a build that lacks it reports an upgrade^fleet-tasks^plain^  --backend <name>^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
+a similar backend name is not the selected one^fleet-tasks^plain^  --backend <markdown|fleet-tasks-preview>^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
+prose naming the backend is not a backend choice^fleet-tasks^plain^  --backend <markdown> (fleet-tasks is unavailable)^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
+a trailing-slash data directory resolves the same root^fleet-tasks^slash^  --backend <name>^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
+a relative data directory resolves the same root^fleet-tasks^relative^  --backend <name>^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
 ROWS
-  pass "bootstrap requires the selected tasks-axi backend only when it is not markdown"
+
+  # Verbose facts do not call a build that lacks the backend available.
+  missing_line="OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks backend; upgrade: $TASKS_AXI_INSTALL)"
+  out=$(cd "$case_dir/home" && PATH="$fakebin:$BASE_PATH" HOME="$case_dir/user" \
+    FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" FM_BOOTSTRAP_VERBOSE_FACTS=1 \
+    FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
+  assert_contains "$out" "$missing_line" "verbose bootstrap dropped the backend line"
+  assert_not_contains "$out" "BOOTSTRAP_INFO: tasks-axi available" \
+    "verbose bootstrap called a build without the selected backend available"
+  pass "bootstrap requires fleet-tasks in the tasks-axi build only for a home that selects it"
 }
 
 # Fork patch (docs/fork-decisions/2026-11-15-no-mistakes-not-a-required-tool.md):

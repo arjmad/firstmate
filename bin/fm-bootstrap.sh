@@ -83,10 +83,11 @@
 #          `install lavish-axi` applies it straight after installing.
 #          tasks-axi feature probes remain a separate defense-in-depth check, and
 #          a build failing one is OUTDATED like a below-floor build.
-#          A compatible tasks-axi whose --help does not name the non-markdown
-#          backend the home resolves (fm_tasks_axi_backend on the data dir's
-#          parent) is OUTDATED "requires the <backend> backend"; tasks-axi
-#          installs from FM_TASKS_AXI_PACKAGE (bin/fm-tasks-axi-lib.sh).
+#          A compatible tasks-axi whose --help does not list fleet-tasks among
+#          its --backend choices, in a home that resolves that backend
+#          (fm_tasks_axi_backend on the backlog data dir's parent), is OUTDATED
+#          "requires the fleet-tasks backend" and is not reported available;
+#          tasks-axi installs from FM_TASKS_AXI_PACKAGE (bin/fm-tasks-axi-lib.sh).
 #          tasks-axi and quota-axi are essential bootstrap tools.
 #          A compatible tasks-axi default backend is silent.
 #          quota-axi is required for the agent-owned dispatch-profile array
@@ -1694,12 +1695,22 @@ detect_local_tools() {
   if command -v tasks-axi >/dev/null 2>&1 && ! fm_tasks_axi_compatible; then
     echo "OUTDATED: tasks-axi (installed: $(tool_version tasks-axi); requires $(tasks_axi_requirement); upgrade: $(upgrade_cmd tasks-axi))"
   elif command -v tasks-axi >/dev/null 2>&1; then
-    # A home whose backlog backend is not markdown needs a build that has it.
-    tasks_backend=$(fm_tasks_axi_backend "${DATA%/*}" 2>/dev/null) || tasks_backend=markdown
-    if [ "$tasks_backend" != markdown ] && ! fm_tasks_axi_has_backend "$tasks_backend"; then
+    tasks_backend=$(tasks_axi_missing_backend) &&
       echo "OUTDATED: tasks-axi (installed: $(tool_version tasks-axi); requires the $tasks_backend backend; upgrade: $(upgrade_cmd tasks-axi))"
-    fi
   fi
+}
+
+# Prints the backend this home selects that the installed tasks-axi lacks, and
+# fails when there is none. Only fleet-tasks is checked: it is the backend the
+# FM_TASKS_AXI_PACKAGE source supplies, so its upgrade line is a real remedy.
+# The root is the backlog data directory's parent, as the backlog wrappers use.
+tasks_axi_missing_backend() {
+  local root backend
+  root=$(fm_backlog_root "$DATA" 2>/dev/null) || return 1
+  backend=$(fm_tasks_axi_backend "$root" 2>/dev/null) || return 1
+  [ "$backend" = fleet-tasks ] || return 1
+  fm_tasks_axi_has_backend "$backend" && return 1
+  printf '%s\n' "$backend"
 }
 
 treehouse_pool_report() {
@@ -1825,7 +1836,8 @@ detect_local_config() {
   fi
   crew_dispatch_validate
   if [ "${FM_BOOTSTRAP_VERBOSE_FACTS:-0}" = 1 ] \
-    && ! fm_backlog_backend_manual "$CONFIG" && fm_tasks_axi_compatible; then
+    && ! fm_backlog_backend_manual "$CONFIG" && fm_tasks_axi_compatible \
+    && ! tasks_axi_missing_backend >/dev/null; then
     echo "BOOTSTRAP_INFO: tasks-axi available"
   fi
   detect_code_root_backlog_fork
