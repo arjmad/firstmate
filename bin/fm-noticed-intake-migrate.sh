@@ -240,7 +240,7 @@ forward_one() {  # <id>
   case "$verdict" in
     "already "*)
       if manifest_has "$id" && ! move_open "$(shown_field "$show" body)"; then
-        finish_forward "$id"
+        finish_forward "$id" "$(shown_field "$show" body)"
         return
       fi
       printf 'already: %s (%s)\n' "$id" "${verdict#already }"; return 0 ;;
@@ -287,10 +287,12 @@ answered_since_back() {
   printf '%s\n' "$1" | awk '/^Moved back to a captain hold .*bin\/fm-noticed-intake-migrate\.sh/ { a = 0; next } /^Intake answer / { a = 1 } END { exit !a }'
 }
 
-# finish_forward <id>: a row an earlier run put in intake but stopped before
-# its owner and move note were written; write them now.
+# finish_forward <id> <body as first read>: a row an earlier run put in intake
+# but stopped before its owner and move note were written; write them now.
 finish_forward() {
   local id=$1 show body
+  # A move note after his answer would hide that answer from --reverse.
+  answered_since_back "$2" && { warn "$id is in intake from a stopped run and records his answer since; set its owner by hand rather than add a move note after his answer"; return 1; }
   if [ "$apply" = 0 ]; then
     printf 'move: %s (finishing an earlier run: its owner and move note)\n' "$id"
     return 0
