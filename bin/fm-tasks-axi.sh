@@ -112,7 +112,8 @@
 # parked`, and a date: a back-on date, `--until YYYY-MM-DD`, which for an
 # external wait is its recheck date, and which a captain call may replace
 # with a `Due:` date the row already records. A hold without a kind or a date
-# is refused (a help read is not checked); a live captain call without
+# is refused (a help read is not checked), except the noticed queue's undated
+# intake hold, which only FM_TASKS_AXI_CALLER=fm-noticed may write; a live captain call without
 # `--until` goes through bin/fm-captain-hold.sh hold, which needs no date. `add`
 # refuses a title that
 # opens with a `[YYYY-MM-DD]` date, as does `update --title`. `add` also takes
@@ -604,6 +605,14 @@ guard_row_shape() {
       case "$(arg_value --reason)" in
         "$FM_BACKLOG_CLAIM_REASON_PREFIX"*)
           fail "a hold reason that opens with '$FM_BACKLOG_CLAIM_REASON_PREFIX' reads as a claim; claim a row with: claim <id> --by <operator>"
+          ;;
+        "$FM_BACKLOG_INTAKE_REASON_PREFIX"*)
+          # The noticed queue's intake hold is its own, undated by design.
+          [ "${FM_TASKS_AXI_CALLER:-}" = fm-noticed ] \
+            || fail "a hold reason that opens with '$FM_BACKLOG_INTAKE_REASON_PREFIX' is the noticed queue's intake hold; file the item with bin/fm-noticed.sh file"
+          [ "$kind" = external ] && [ -z "$until" ] \
+            || fail "the intake hold is an undated external hold"
+          return 0
           ;;
       esac
       if [ -n "$until" ]; then

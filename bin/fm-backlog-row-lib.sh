@@ -15,7 +15,12 @@
 #   parked    someday.
 # Future, parked and external holds carry their back-on date (tasks-axi's
 # hold-until, which for an external wait is the recheck date), since that is
-# what lifts them. A new captain call stays live with no back-on date, because
+# what lifts them, except two undated external holds a script writes itself:
+# a claim's (below) and the noticed queue's intake hold, an undated external
+# hold whose reason opens with FM_BACKLOG_INTAKE_REASON_PREFIX, which keeps an
+# idea or a noticed call out of dispatch and off the captain's calls until the
+# Monday triage (fork patch, docs/fork-decisions/2026-12-10-noticed-intake-lane.md;
+# bin/fm-noticed.sh owns it). A new captain call stays live with no back-on date, because
 # tasks-axi lifts a hold on its date, and carries a due date only when an
 # outside deadline exists (bin/fm-captain-hold.sh --due;
 # docs/fork-decisions/2026-11-20-captain-call-due-is-a-real-deadline.md).
@@ -352,6 +357,25 @@ fm_backlog_row_field_body_append() {
 # unless `claim` writes it.
 # shellcheck disable=SC2034  # read by the scripts that source this file
 FM_BACKLOG_CLAIM_REASON_PREFIX='claimed by '
+# The reason prefix of the noticed queue's intake hold (see the header); a hold
+# reason may not open with it unless bin/fm-noticed.sh writes it.
+FM_BACKLOG_INTAKE_REASON_PREFIX='intake: '
+
+# fm_backlog_intake_reason [<call>]: print the intake hold's reason, naming the
+# call a noticed item needs when given. Plain text, never encoded, so every
+# reader, Fleet Tasks' importer included, reads it as no captain hold.
+fm_backlog_intake_reason() {
+  printf '%swaits for the Monday triage%s' "$FM_BACKLOG_INTAKE_REASON_PREFIX" "${1:+, call: $1}"
+}
+
+# fm_backlog_intake_hold <hold-kind> <decoded-hold-reason> [<hold-until>]:
+# succeed when those fields are an intake hold.
+fm_backlog_intake_hold() {
+  [ "${1:-}" = external ] || return 1
+  case "${3:-}" in '' | - | null) ;; *) return 1 ;; esac
+  case "${2:-}" in "$FM_BACKLOG_INTAKE_REASON_PREFIX"*) return 0 ;; esac
+  return 1
+}
 # The row kinds a claim may take: work an operator can carry out itself. A
 # captain call, an idea (his pick), a noticed row (bin/fm-noticed.sh closes
 # it and keeps the queue's books), ops and public-followup rows stay the helm's.
