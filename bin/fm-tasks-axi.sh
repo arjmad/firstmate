@@ -24,8 +24,9 @@
 # while tasks-axi reports its own backlog lock busy (bin/fm-tasks-axi-lib.sh
 # fm_tasks_axi_retry_locked owns the bound). `done`, `close` and `unhold`
 # refuse a row held for the captain (his call closes or lifts only through
-# bin/fm-captain-hold.sh) and a secondmate forwarding row (bin/fm-inbox.sh
-# close-handed-off closes it). A script that owns one of those closes says so
+# bin/fm-captain-hold.sh), a row in the noticed queue's intake (his triage
+# answer closes or lifts it through bin/fm-noticed.sh) and a secondmate
+# forwarding row (bin/fm-inbox.sh close-handed-off closes it). A script that owns one of those closes says so
 # with FM_TASKS_AXI_CALLER=fm-captain-hold, fm-inbox or fm-noticed (the
 # noticed queue settles its own calls); it guards against a mistaken close,
 # not a hostile caller. These writes take the task id right after the command
@@ -112,7 +113,8 @@
 # parked`, and a date: a back-on date, `--until YYYY-MM-DD`, which for an
 # external wait is its recheck date, and which a captain call may replace
 # with a `Due:` date the row already records. A hold without a kind or a date
-# is refused (a help read is not checked); a live captain call without
+# is refused (a help read is not checked), except the noticed queue's undated
+# intake hold, which only FM_TASKS_AXI_CALLER=fm-noticed may write; a live captain call without
 # `--until` goes through bin/fm-captain-hold.sh hold, which needs no date. `add`
 # refuses a title that
 # opens with a `[YYYY-MM-DD]` date, as does `update --title`. `add` also takes
@@ -590,7 +592,7 @@ refuse_fleet_on_captain_hold() {  # <id>
 
 # The row-shape refusals described in the header, before anything runs.
 guard_row_shape() {
-  local kind until title i arg
+  local kind until reason title i arg
   # A help read writes nothing, so it reaches tasks-axi unchecked.
   for arg in ${ARGS[@]+"${ARGS[@]}"}; do
     case "$arg" in -h|--help) return 0 ;; esac
@@ -601,9 +603,20 @@ guard_row_shape() {
       fm_backlog_hold_kind_valid "$kind" \
         || fail "a hold needs --kind captain (the captain's answer or hands), external (someone else must act), future (nothing until a date) or parked (someday)"
       until=$(arg_value --until) || until=
-      case "$(arg_value --reason)" in
+      reason=$(arg_value --reason) || reason=
+      # tasks-axi stores the reason trimmed, so check it trimmed.
+      reason=${reason#"${reason%%[![:space:]]*}"}
+      case "$reason" in
         "$FM_BACKLOG_CLAIM_REASON_PREFIX"*)
           fail "a hold reason that opens with '$FM_BACKLOG_CLAIM_REASON_PREFIX' reads as a claim; claim a row with: claim <id> --by <operator>"
+          ;;
+        "$FM_BACKLOG_INTAKE_REASON_PREFIX"*)
+          # The noticed queue's intake hold is its own, undated by design.
+          [ "${FM_TASKS_AXI_CALLER:-}" = fm-noticed ] \
+            || fail "a hold reason that opens with '$FM_BACKLOG_INTAKE_REASON_PREFIX' is the noticed queue's intake hold; file the item with bin/fm-noticed.sh file"
+          [ "$kind" = external ] && [ -z "$until" ] \
+            || fail "the intake hold is an undated external hold"
+          return 0
           ;;
       esac
       if [ -n "$until" ]; then
@@ -1026,6 +1039,10 @@ guard_shared_write() {  # <verb>
   sanctioned_caller && return 0
   if shown_captain_hold; then
     fail "$id is held for the captain; it closes or lifts only through bin/fm-captain-hold.sh (answer, or answer --release) with his own words"
+  fi
+  if [ "$(shown_value state)" != "done" ] \
+    && fm_backlog_intake_hold "$(shown_value hold_kind)" "$(shown_value hold_reason)" "$(shown_value hold_until)"; then
+    fail "$id waits in intake for the captain's Monday triage; it closes or lifts only through bin/fm-noticed.sh (answer with his words, or close --evidence \"same as <id>\" for a duplicate)"
   fi
   if shown_forwarding_row "$id"; then
     fail "$id is a forwarding row for work handed to a secondmate; it closes when the secondmate reports its outcome (bin/fm-inbox.sh close-handed-off)"

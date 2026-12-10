@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Behavior tests for bin/fm-noticed.sh: a noticed problem is the fleet's own
 # work unless --call names the captain call it needs, an idea or a --call item
-# becomes a captain hold that never dispatches, a duplicate attaches evidence instead of
+# waits in intake, which never dispatches and is no captain call, a duplicate attaches evidence instead of
 # filing twice, a finished task's lines are collected, every unseen item waits for the Monday
 # triage, and the wake drain shows only an urgent (--now) item, until it is marked shown.
 set -u
@@ -36,7 +36,7 @@ noticed() {  # <home> <args...>
   shift
   PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
-    FM_NOTICED_NOW=2026-10-27 "$NOTICED" "$@"
+    FM_NOTICED_NOW=${FM_NOTICED_NOW:-2026-10-27} "$NOTICED" "$@"
 }
 
 tasks() {  # <home> <tasks-axi args...>
@@ -52,6 +52,15 @@ owner_tasks() {  # <home> <tasks-axi args...>
   FM_TASKS_AXI_CALLER=fm-captain-hold tasks "$@"
 }
 
+# legacy_call <home> <slug> <call> <title>: a noticed row held for the captain
+# as filings before the intake lane held it, through bin/fm-captain-hold.sh.
+legacy_call() {
+  local home=$1
+  tasks "$home" add "noticed-$2" "$4" --kind noticed --body "Noticed 2026-10-20 by t1: $4" >/dev/null || return 1
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-captain-hold.sh" hold "noticed-$2" --kind reversible --reason "Noticed by t1 on 2026-10-20 (call: $3): $4" >/dev/null
+}
+
 run_drain() {  # <home>
   local home=$1
   PATH="$home/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
@@ -59,7 +68,7 @@ run_drain() {  # <home>
     "$ROOT/bin/fm-wake-drain.sh" 2>/dev/null
 }
 
-test_noticed_is_a_captain_hold_that_never_dispatches() {
+test_a_call_item_waits_in_intake_and_never_dispatches() {
   local home out show
   home=$(make_home file)
   out=$(noticed "$home" file noticed canary-red --title "Packet canary red twice" \
@@ -68,14 +77,16 @@ test_noticed_is_a_captain_hold_that_never_dispatches() {
   assert_equals "filed: noticed-canary-red" "$out" "file did not report the new item"
   show=$(tasks "$home" show noticed-canary-red --full)
   assert_contains "$show" "kind: noticed" "the item is not tagged noticed"
-  assert_contains "$show" "held: yes" "the item is not held for the captain"
-  assert_contains "$show" "[reversible]" "the item is not a reversible call"
-  assert_contains "$show" "(call: ruling)" "the hold does not name the call it needs"
+  assert_contains "$show" "held: yes" "the item is not held out of dispatch"
+  assert_contains "$show" "hold_kind: external" "the item is not in intake"
+  assert_contains "$show" 'hold_reason: "intake: waits for the Monday triage, call: ruling"' \
+    "the intake hold does not name the call it needs"
+  assert_contains "$show" "Owner: fleet" "the intake item is not the fleet's"
   assert_contains "$show" "Why it may matter: the Monday packet may be wrong" "the why was not kept"
   assert_contains "$(tasks "$home" ready)" "ready: 0" "a noticed item became dispatchable"
   assert_equals "noticed-canary-red	noticed	Packet canary red twice" "$(noticed "$home" unseen)" \
     "the noticed item is not on the unseen list"
-  pass "a noticed problem filed --call is a captain hold that never dispatches and waits to be shown"
+  pass "a noticed problem filed --call waits in intake, never dispatches, and waits to be shown"
 }
 
 test_a_duplicate_attaches_evidence() {
@@ -356,14 +367,13 @@ absent: noticed-left-by-ship-9" "$(noticed "$home" sightings --drop noticed-left
   pass "a collected noticed line is a first sighting until its slug is filed again, which files the row carrying it"
 }
 
-# An idea collect added but could not hold is named, since an unheld idea is
-# work anything could dispatch without his word.
+# An idea collect added but could not put in intake is named, since an unheld
+# idea is work anything could dispatch without his word.
 test_collect_names_an_idea_it_added_but_could_not_hold() {
   local home out rc=0 bin
   home=$(make_home collect-unheld)
-  bin="$home/bin"
-  cp -R "$ROOT/bin" "$bin"
-  printf '#!/usr/bin/env bash\nexit 1\n' > "$bin/fm-captain-hold.sh"
+  bin="$ROOT/bin"
+  fake_tasks_axi "$home" hold
   mkdir -p "$home/data/ship-1"
   printf 'Idea: cache the fee table weekly\n' > "$home/data/ship-1/notes.md"
   out=$(PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
@@ -376,13 +386,13 @@ test_collect_names_an_idea_it_added_but_could_not_hold() {
     && fail "the idea row whose hold failed was left open and unheld"
   # A row file could not take back again is named, since an unheld idea is
   # work anything could dispatch without his word.
-  fake_tasks_axi "$home" rm
+  fake_tasks_axi "$home" hold rm
   rc=0
   out=$(PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
     FM_NOTICED_NOW=2026-10-27 "$bin/fm-noticed.sh" collect ship-1 2>/dev/null) || rc=$?
   expect_code 1 "$rc" "collect did not report the idea it could not hold or take back"
-  assert_equals "unfiled: Idea: cache the fee table weekly (ship-1/notes.md; idea-left-by-ship-1 was added but not held: hold it with bin/fm-captain-hold.sh before anything dispatches)" \
+  assert_equals "unfiled: Idea: cache the fee table weekly (ship-1/notes.md; idea-left-by-ship-1 was added but not put in intake: file it again before anything dispatches)" \
     "$out" "the unheld idea row was not named"
   pass "collect takes back an idea row it added but could not hold, and names one it could not take back"
 }
@@ -430,10 +440,10 @@ test_a_refiled_idea_is_held_only_when_never_held() {
     || fail "could not add the never-held fixture"
   out=$(noticed "$home" file idea fee-cache --title "Cache the fee table" --why "fewer API calls" --from t2) \
     || fail "a never-held idea could not be filed again: $out"
-  assert_equals "matched: idea-fee-cache (held it: no hold had landed)" "$out" "a never-held idea was not held on refile"
+  assert_equals "matched: idea-fee-cache (put it in intake: no hold had landed)" "$out" "a never-held idea was not held on refile"
   show=$(tasks "$home" show idea-fee-cache --full)
   assert_contains "$show" "held: yes" "a refiled never-held idea is still unheld"
-  assert_contains "$show" "[reversible]" "the refiled idea is not a reversible call"
+  assert_contains "$show" 'hold_reason: "intake: waits for the Monday triage"' "the refiled idea is not in intake"
   assert_contains "$show" "Seen again 2026-10-27 by t2: fewer API calls" "the refile's evidence was not attached"
   # The repair records the filing, so the idea is never re-asked once answered and archived.
   owner_tasks "$home" "done" idea-fee-cache >/dev/null || fail "could not close the repaired fixture"
@@ -455,10 +465,8 @@ test_a_refiled_idea_is_held_only_when_never_held() {
   # Released by the captain: matched, and never held again.
   noticed "$home" file idea bundle-slow --title "Bundle slow movers" --why "frees cash" --from t1 >/dev/null \
     || fail "could not file the released fixture"
+  noticed "$home" answer idea-bundle-slow build --words "Do it" >/dev/null || fail "could not answer the fixture"
   printf 'Do it\n' > "$home/answer.txt"
-  PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
-    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-captain-hold.sh" answer idea-bundle-slow \
-    --decision-file "$home/answer.txt" --release >/dev/null || fail "could not release the fixture"
   out=$(noticed "$home" file idea bundle-slow --title "Bundle slow movers" --why "still frees cash" --from t2) \
     || fail "a released idea could not take new evidence: $out"
   assert_equals "matched: idea-bundle-slow" "$out" "a released idea was not matched"
@@ -500,10 +508,22 @@ test_a_refiled_idea_is_held_only_when_never_held() {
   assert_contains "$show" "hold_until: 2026-01-01" "a past-dated idea lost its deferral"
   assert_contains "$show" "[reversible] revisit" "a past-dated idea was re-held with a new reason"
 
-  # Held once and unheld with no recorded answer: the record cannot tell a
-  # failed hold from a release, so the filing fails loudly and holds nothing.
-  noticed "$home" file idea bare --title "Bare idea" --why "first" --from t1 >/dev/null \
-    || fail "could not file the bare-unhold fixture"
+  # An intake row lifted with no answer of his recorded is no build of his,
+  # so a refile puts it back in intake.
+  noticed "$home" file idea lifted --title "Lifted idea" --why "first" --from t1 >/dev/null \
+    || fail "could not file the lifted fixture"
+  FM_TASKS_AXI_CALLER=fm-noticed tasks "$home" unhold idea-lifted >/dev/null || fail "could not lift the fixture"
+  out=$(noticed "$home" file idea lifted --title "Lifted idea" --why "again" --from t2) \
+    || fail "an idea lifted with no answer could not be filed again: $out"
+  assert_equals "matched: idea-lifted (put it in intake: no hold had landed)" "$out" "a lifted unanswered idea was not put back in intake"
+  # A captain hold of an older filing, unheld with no recorded answer: the
+  # record cannot tell a failed hold from a release, so the filing fails
+  # loudly and holds nothing.
+  tasks "$home" add idea-bare "Bare idea" --kind idea --body "Idea 2026-10-26 by t1: Bare idea" >/dev/null \
+    || fail "could not add the bare-unhold fixture"
+  PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-captain-hold.sh" hold idea-bare --kind reversible \
+    --reason "Idea" >/dev/null || fail "could not hold the bare-unhold fixture"
   owner_tasks "$home" unhold idea-bare >/dev/null || fail "could not unhold the fixture"
   err=$(noticed "$home" file idea bare --title "Bare idea" --why "again" --from t2 2>&1 >/dev/null) || rc=$?
   expect_code 1 "$rc" "an unheld idea with a hold record and no answer was matched quietly"
@@ -526,10 +546,7 @@ test_close_settles_an_item_and_list_keeps_answered_ones() {
   assert_contains "$(tasks "$home" show noticed-canary-red)" "state: done" "the item is still open"
   assert_equals "noticed-printer-down	noticed	Printer offline" "$(noticed "$home" unseen)" \
     "a closed item stayed on the unseen list"
-  printf 'Fix it\n' > "$home/answer.txt"
-  PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
-    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-captain-hold.sh" answer noticed-printer-down \
-    --decision-file "$home/answer.txt" --release >/dev/null || fail "could not answer the fixture"
+  noticed "$home" answer noticed-printer-down build --words "Fix it" >/dev/null || fail "could not answer the fixture"
   assert_contains "$(noticed "$home" list noticed)" "noticed-printer-down" "an answered, released item left the list"
   pass "close settles an item with its evidence and unseen entry, and list keeps answered items"
 }
@@ -622,8 +639,8 @@ test_a_routine_item_is_never_held_for_him() {
   assert_contains "$(tasks "$home" show noticed-dead-link --full)" "(call: ruling)" "a routine item back with --call was not held"
   assert_contains "$(noticed "$home" unseen)" "noticed-dead-link	noticed	Dead doc link" \
     "a routine item back with --call does not wait for the Monday triage"
-  assert_contains "$(tasks "$home" show noticed-dead-link --full)" "Held for the captain (call: ruling)." \
-    "a routine item back with --call does not say in its body that it is held now"
+  assert_contains "$(tasks "$home" show noticed-dead-link --full)" "Into intake for the Monday triage (call: ruling)." \
+    "a routine item back with --call does not say in its body that it is in intake now"
   # An open routine item that turns out to need his call is held when filed again with --call.
   noticed "$home" file noticed slow-sync --title "Slow sync" --why "lag" --from t1 >/dev/null
   out=$(noticed "$home" file noticed slow-sync --title "Slow sync" --why "needs new machinery" --from t2 --call machinery)
@@ -631,20 +648,34 @@ test_a_routine_item_is_never_held_for_him() {
   show=$(tasks "$home" show noticed-slow-sync --full)
   assert_contains "$show" "held: yes" "an open routine item filed with --call was not held"
   assert_contains "$show" "(call: machinery)" "the new hold does not name its call"
-  assert_contains "$show" "Held for the captain 2026-10-27 (call: machinery)." "the body does not say the row is held now"
+  assert_contains "$show" "Into intake for the Monday triage 2026-10-27 (call: machinery)." "the body does not say the row is in intake now"
   assert_contains "$(noticed "$home" unseen)" "noticed-slow-sync	noticed	Slow sync" \
     "an open routine item held with --call does not wait for the Monday triage"
   noticed "$home" file noticed held-once --title "Held once" --why "first" --from t1 --call retire >/dev/null
   noticed "$home" close noticed-held-once --evidence "settled" >/dev/null
   out=$(noticed "$home" file noticed held-once --title "Held once" --why "back" --from t2) \
     || fail "a held item back as routine could not be reopened: $out"
-  assert_equals "reopened: noticed-held-once (lifted its earlier captain hold)" "$out" \
-    "a held item back as routine does not say its old hold was lifted"
-  tasks "$home" show noticed-held-once --full \
+  assert_equals "reopened: noticed-held-once (lifted its earlier intake hold)" "$out" \
+    "a held item back as routine does not say its old intake hold was lifted"
+  assert_contains "$(tasks "$home" show noticed-held-once --full)" "Its earlier intake hold was lifted; it is routine now." \
+    "the body does not record the lifted intake hold"
+  assert_not_contains "$(tasks "$home" show noticed-held-once --full)" "held: yes" "a routine recurrence kept its old intake hold"
+  assert_equals fleet "$(tasks "$home" owner noticed-held-once)" "a routine recurrence is not the fleet's"
+  # A captain hold an older filing left is lifted the same way, naming its stamp.
+  tasks "$home" add noticed-held-before "Held before" --kind noticed --body "Noticed 2026-10-20 by t1: Held before" >/dev/null \
+    || fail "could not add the captain-held fixture"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    "$ROOT/bin/fm-captain-hold.sh" hold noticed-held-before --kind reversible --reason "Noticed by t1 on 2026-10-20 (call: retire): Held before" >/dev/null \
+    || fail "could not hold the captain-held fixture"
+  noticed "$home" close noticed-held-before --evidence "settled" >/dev/null
+  out=$(noticed "$home" file noticed held-before --title "Held before" --why "back" --from t2) \
+    || fail "a captain-held item back as routine could not be reopened: $out"
+  assert_equals "reopened: noticed-held-before (lifted its earlier captain hold)" "$out" \
+    "a captain-held item back as routine does not say its old hold was lifted"
+  tasks "$home" show noticed-held-before --full \
     | grep -Eq 'Its earlier captain hold, set [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z, was lifted; it is routine now\.' \
     || fail "the body does not record the lifted hold and its hold-set stamp"
-  assert_not_contains "$(tasks "$home" show noticed-held-once --full)" "held: yes" "a routine recurrence kept its old captain hold"
-  assert_equals fleet "$(tasks "$home" owner noticed-held-once)" "a routine recurrence is not the fleet's"
+  assert_not_contains "$(tasks "$home" show noticed-held-before --full)" "held: yes" "a routine recurrence kept its old captain hold"
   # A dated hold whose date has passed reads unheld but still carries its kind.
   noticed "$home" file noticed held-dated --title "Held dated" --why "first" --from t1 --call machinery >/dev/null
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
@@ -666,10 +697,7 @@ test_a_call_refile_holds_only_a_row_never_held() {
   # Released by the captain: matched, and never held again.
   noticed "$home" file noticed printer-down --title "Printer offline" --why "labels" --from t1 --call ruling >/dev/null \
     || fail "could not file the released fixture"
-  printf 'Leave it\n' > "$home/answer.txt"
-  PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
-    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-captain-hold.sh" answer noticed-printer-down \
-    --decision-file "$home/answer.txt" --release >/dev/null || fail "could not release the fixture"
+  noticed "$home" answer noticed-printer-down build --words "Fix it" >/dev/null || fail "could not answer the fixture"
   out=$(noticed "$home" file noticed printer-down --title "Printer offline" --why "still offline" --from t2 --call ruling \
     2>"$home/released.err") || fail "a released --call item could not take new evidence: $out"
   assert_equals "matched: noticed-printer-down" "$out" "a released --call item was not matched"
@@ -696,10 +724,10 @@ test_a_call_refile_holds_only_a_row_never_held() {
   assert_contains "$show" "revisit" "a past-dated --call item lost its deferral's reason"
   assert_not_contains "$show" "(call: ruling)" "a past-dated --call item was re-held with the refile's call"
 
-  # Held once and unheld with no recorded answer: the record cannot tell a
-  # failed hold from a release, so the filing fails loudly and holds nothing.
-  noticed "$home" file noticed bare --title "Bare call" --why "first" --from t1 --call retire >/dev/null \
-    || fail "could not file the bare-unhold fixture"
+  # Held for the captain once and unheld with no recorded answer: the record
+  # cannot tell a failed hold from a release, so the filing fails loudly and
+  # holds nothing.
+  legacy_call "$home" bare retire "Bare call" || fail "could not file the bare-unhold fixture"
   owner_tasks "$home" unhold noticed-bare >/dev/null || fail "could not unhold the fixture"
   err=$(noticed "$home" file noticed bare --title "Bare call" --why "again" --from t2 --call retire --now 2>&1 >/dev/null) || rc=$?
   expect_code 1 "$rc" "an unheld --call item with a hold record and no answer was matched quietly"
@@ -725,24 +753,22 @@ test_a_call_refile_holds_only_a_row_never_held() {
   assert_contains "$show" "(call: ruling)" "the hold after a lifted hold does not name its call"
   assert_contains "$(noticed "$home" unseen)" "noticed-lifted	noticed	Lifted call" \
     "the hold after a lifted hold does not wait for the Monday triage"
-  # Held again after the lift and then released: his answer stands.
-  PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
-    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-captain-hold.sh" answer noticed-lifted \
-    --decision-file "$home/answer.txt" --release >/dev/null || fail "could not release the lifted fixture"
+  # Back in intake after the lift and then answered: his answer stands.
+  noticed "$home" answer noticed-lifted build --words "Go" >/dev/null || fail "could not answer the lifted fixture"
   out=$(noticed "$home" file noticed lifted --title "Lifted call" --why "again" --from t4 --call ruling 2>/dev/null) \
     || fail "a released row after a lift could not take new evidence: $out"
   assert_contains "$(tasks "$home" show noticed-lifted)" "held: no" "a row released after a lift was held again"
-  # Held again after the lift and then unheld bare: unclear again, so refused.
-  noticed "$home" file noticed lifted-bare --title "Lifted bare" --why "first" --from t1 --call retire >/dev/null
+  # A captain hold a routine reopen lifted, then intake, then lifted bare with
+  # no answer of his: no answer is recorded, so --call puts it in intake again.
+  legacy_call "$home" lifted-bare retire "Lifted bare" || fail "could not file the lifted-bare fixture"
   noticed "$home" close noticed-lifted-bare --evidence "settled" >/dev/null
   noticed "$home" file noticed lifted-bare --title "Lifted bare" --why "back" --from t2 >/dev/null
   noticed "$home" file noticed lifted-bare --title "Lifted bare" --why "held" --from t3 --call ruling >/dev/null \
-    || fail "could not hold the lifted-bare fixture"
-  owner_tasks "$home" unhold noticed-lifted-bare >/dev/null || fail "could not unhold the lifted-bare fixture"
-  rc=0
-  noticed "$home" file noticed lifted-bare --title "Lifted bare" --why "again" --from t4 --call ruling >/dev/null 2>&1 || rc=$?
-  expect_code 1 "$rc" "a row held after its lift and unheld bare was matched quietly"
-  assert_contains "$(tasks "$home" show noticed-lifted-bare)" "held: no" "a row unheld bare after its lift was held again"
+    || fail "could not put the lifted-bare fixture in intake"
+  FM_TASKS_AXI_CALLER=fm-noticed tasks "$home" unhold noticed-lifted-bare >/dev/null || fail "could not unhold the lifted-bare fixture"
+  out=$(noticed "$home" file noticed lifted-bare --title "Lifted bare" --why "again" --from t4 --call ruling 2>&1) \
+    || fail "a row lifted bare from intake was refused: $out"
+  assert_contains "$(tasks "$home" show noticed-lifted-bare)" "held: yes" "a row lifted bare from intake was not put back"
   # Held by hand after the lift and then unheld bare: the lift cleared an
   # older hold, not this one, so it is unclear and refused.
   noticed "$home" file noticed lifted-hand --title "Lifted hand" --why "first" --from t1 --call retire >/dev/null \
@@ -764,8 +790,7 @@ test_a_call_refile_holds_only_a_row_never_held() {
   assert_not_contains "$show" "(call: ruling)" "a row held by hand after its lift was re-held with the refile's call"
   # A lift note that names no stamp, as older rows carry, cannot say which
   # hold it lifted, so a hold-set stamp on the row is unclear and refused.
-  noticed "$home" file noticed lifted-old --title "Lifted old" --why "first" --from t1 --call retire >/dev/null \
-    || fail "could not file the lifted-old fixture"
+  legacy_call "$home" lifted-old retire "Lifted old" || fail "could not file the lifted-old fixture"
   noticed "$home" close noticed-lifted-old --evidence "settled" >/dev/null
   noticed "$home" file noticed lifted-old --title "Lifted old" --why "back" --from t2 >/dev/null \
     || fail "could not reopen the lifted-old fixture as routine"
@@ -957,7 +982,7 @@ SH
 }
 
 test_a_secondmate_hands_ideas_and_calls_to_the_main_home() {
-  local home parent channel out rc span pad
+  local home parent channel out rc span pad show
   home=$(make_home mate)
   parent="$TMP_ROOT/mate-parent"
   mkdir -p "$parent/state"
@@ -1022,6 +1047,16 @@ test_a_secondmate_hands_ideas_and_calls_to_the_main_home() {
     || fail "a mate refused a repeat of its held idea: $out"
   [ "$out" = "matched: idea-held-before" ] || fail "a held row was handed up a second time instead of matching: $out"
   ! grep -q 'key=noticed-queue-idea-held-before' "$channel" || fail "a held row raised a second decision on the parent channel"
+  # An open routine row of its own that turns out to need his call is held for
+  # the captain, which publishes the call to the main home; a mate's intake
+  # would reach no triage.
+  out=$(noticed "$home" file noticed own-lint --title "Own lint red" --why "w" --from sm-task) || fail "a mate refused a routine row: $out"
+  out=$(noticed "$home" file noticed own-lint --title "Own lint red" --why "needs a rule" --from sm-task --call ruling) \
+    || fail "a mate refused --call on its open row: $out"
+  [ "$out" = "matched: noticed-own-lint" ] || fail "a mate's open row did not match locally: $out"
+  show=$(tasks "$home" show noticed-own-lint --full)
+  assert_contains "$show" "hold_kind: captain" "a mate's open --call row went to its own intake instead of a published hold"
+  grep -q 'captain-hold-noticed-own-lint' "$channel" || fail "the mate's call was not published to the main home: $(cat "$channel")"
   # The cap is in bytes: 700 two-byte characters are 1400 bytes.
   set +e
   out=$(LC_ALL=C.UTF-8 noticed "$home" file idea wide-title --title "$(printf 'é%.0s' $(seq 1 700))" --why "w" --from sm-task 2>&1)
@@ -1268,7 +1303,120 @@ EOF
   pass "a new row meets a row naming the same quoted case, a row closed this week, and a secondmate's cached row"
 }
 
-test_noticed_is_a_captain_hold_that_never_dispatches
+# snapshot_rows <home>: `<id> <hold_bucket> <hold_kind>` per backlog row, as
+# bin/fm-fleet-snapshot.sh classifies captain calls.
+snapshot_rows() {
+  local home=$1
+  PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-fleet-snapshot.sh" --contribution-input \
+    | jq -r '.backlog.records[] | select(.structured) | "\(.id) \(.hold_bucket) \(.hold_kind)"'
+}
+
+# The intake lane (2026-12-10): an idea and a --call item are no captain call
+# anywhere the call list is read, and only fm-noticed writes the intake hold.
+test_intake_is_no_captain_call() {
+  local home out rc=0 verb
+  home=$(make_home intake)
+  noticed "$home" file idea bundle --title "Bundle slow movers" --why "frees cash" --from t1 >/dev/null \
+    || fail "could not file the idea"
+  noticed "$home" file noticed sync --title "Sync needs a rule" --why "drift" --from t1 --call ruling >/dev/null \
+    || fail "could not file the call"
+  out=$(snapshot_rows "$home") || fail "the snapshot failed: $out"
+  assert_contains "$out" "idea-bundle null external" "an intake idea reads as a captain call"
+  assert_contains "$out" "noticed-sync null external" "an intake call reads as a captain call"
+  assert_contains "$(tasks "$home" ready)" "ready: 0" "an intake item became dispatchable"
+  assert_contains "$(noticed "$home" list idea)" "idea-bundle" "list does not show an intake idea"
+  # The wrapper refuses the intake reason from anyone else, and a dated one.
+  tasks "$home" add task-x "Some work" --kind task --body "x" >/dev/null || fail "could not add a work row"
+  out=$(tasks "$home" hold task-x --kind external --reason "intake: waits for the Monday triage" 2>&1) || rc=$?
+  expect_code 2 "$rc" "the wrapper let another caller write the intake hold"
+  assert_contains "$out" "the noticed queue's intake hold" "the refusal does not name the intake hold"
+  rc=0
+  out=$(FM_TASKS_AXI_CALLER=fm-noticed tasks "$home" hold task-x --kind external --until 2026-11-01 \
+    --reason "intake: waits for the Monday triage" 2>&1) || rc=$?
+  expect_code 2 "$rc" "the wrapper took a dated intake hold"
+  assert_contains "$out" "the intake hold is an undated external hold" "the dated refusal does not say why"
+  # Nothing but his triage answer lifts or closes an intake row.
+  for verb in unhold "done"; do
+    rc=0
+    out=$(tasks "$home" "$verb" idea-bundle 2>&1) || rc=$?
+    expect_code 2 "$rc" "a plain $verb reached an intake idea"
+    assert_contains "$out" "waits in intake" "the $verb refusal does not name intake"
+  done
+  pass "an intake idea or call is held out of dispatch, is no captain call, and only fm-noticed writes or lifts its hold"
+}
+
+# Snooze and answer (2026-12-10): a triage with no answer counts one snooze a
+# day; the third asks keep or drop once; only his answer builds or drops.
+test_snooze_and_answer_follow_his_word() {
+  local home out rc=0
+  home=$(make_home snooze)
+  noticed "$home" file idea bundle --title "Bundle slow movers" --why "frees cash" --from t1 >/dev/null
+  noticed "$home" file noticed sync --title "Sync needs a rule" --why "drift" --from t1 --call ruling >/dev/null
+  noticed "$home" file noticed lint --title "Lint drift" --why "noise" --from t1 >/dev/null
+  assert_equals "noticed-sync	noticed	DATE	ruling	0	build-or-skip	Sync needs a rule
+idea-bundle	idea	DATE	-	0	build-or-skip	Bundle slow movers" \
+    "$(noticed "$home" intake | sed -E 's/	[0-9]{4}-[0-9]{2}-[0-9]{2}	/	DATE	/')" \
+    "intake does not list exactly the intake rows"
+  out=$(FM_NOTICED_NOW=2026-11-02 noticed "$home" snooze idea-bundle)
+  assert_equals "snoozed: idea-bundle 1" "$out" "the first snooze was not counted"
+  out=$(FM_NOTICED_NOW=2026-11-02 noticed "$home" snooze idea-bundle)
+  assert_equals "snoozed: idea-bundle 1" "$out" "a second snooze the same day counted again"
+  out=$(FM_NOTICED_NOW=2026-11-09 noticed "$home" snooze idea-bundle)
+  assert_equals "snoozed: idea-bundle 2" "$out" "the second week's snooze was not counted"
+  out=$(FM_NOTICED_NOW=2026-11-16 noticed "$home" snooze idea-bundle)
+  assert_equals "snoozed: idea-bundle 3
+keep-or-drop: idea-bundle (snoozed 3 times: ask him keep or drop)" "$out" "the third snooze did not ask keep or drop"
+  out=$(FM_NOTICED_NOW=2026-11-23 noticed "$home" snooze idea-bundle)
+  assert_equals "keep-or-drop: idea-bundle (snoozed 3 times: ask him keep or drop)" "$out" \
+    "a snooze past the third was counted instead of keeping its one question"
+  assert_contains "$(noticed "$home" intake)" "3	keep-or-drop	Bundle slow movers" "intake does not show the keep-or-drop ask"
+  rc=0
+  noticed "$home" snooze noticed-lint >/dev/null 2>&1 || rc=$?
+  expect_code 1 "$rc" "a routine row took a snooze"
+  # Firstmate never drops an idea itself; a fold or his answer closes it.
+  rc=0
+  out=$(noticed "$home" close idea-bundle --evidence "looks moot" 2>&1) || rc=$?
+  expect_code 2 "$rc" "close dropped an idea without his answer"
+  assert_contains "$out" "his build or skip" "the refusal does not say whose call it is"
+  rc=0
+  noticed "$home" answer idea-bundle keep >/dev/null 2>&1 || rc=$?
+  expect_code 2 "$rc" "an answer without his words was recorded"
+  out=$(noticed "$home" answer idea-bundle keep --words "Keep it")
+  assert_equals "kept: idea-bundle (in intake, its snoozes reset)" "$out" "keep was not recorded"
+  assert_contains "$(noticed "$home" intake)" "0	build-or-skip	Bundle slow movers" "keep did not reset the snoozes"
+  out=$(FM_NOTICED_NOW=2026-11-30 noticed "$home" snooze idea-bundle)
+  assert_equals "snoozed: idea-bundle 1" "$out" "a snooze after keep did not count from zero"
+  # Build lifts intake: fleet work ready to dispatch, never held again.
+  out=$(noticed "$home" answer noticed-sync build --words "Write the rule")
+  assert_equals "built: noticed-sync (out of intake, ready to dispatch)" "$out" "build was not recorded"
+  assert_contains "$(tasks "$home" show noticed-sync --full)" "Intake answer 2026-10-27: build - Write the rule" \
+    "build did not record his words"
+  assert_contains "$(tasks "$home" ready)" "noticed-sync" "a built item is not ready to dispatch"
+  out=$(noticed "$home" file noticed sync --title "Sync needs a rule" --why "again" --from t2 --call ruling 2>/dev/null)
+  assert_equals "matched: noticed-sync" "$out" "a built item was not matched"
+  assert_contains "$(tasks "$home" show noticed-sync)" "held: no" "a built item went back to intake"
+  rc=0
+  noticed "$home" answer noticed-sync skip --words "no" >/dev/null 2>&1 || rc=$?
+  expect_code 1 "$rc" "an answer reached a row out of intake"
+  # Skip closes an idea for good.
+  out=$(noticed "$home" answer idea-bundle skip --words "Not now")
+  assert_equals "closed: idea-bundle (the captain answered skip)" "$out" "skip did not close the idea"
+  rc=0
+  noticed "$home" answer idea-bundle build --words "Do it" >/dev/null 2>&1 || rc=$?
+  expect_code 1 "$rc" "an answer reached a closed idea"
+  out=$(noticed "$home" file idea bundle --title "Bundle slow movers" --why "again" --from t3)
+  assert_equals "skipped: idea-bundle (answered earlier)" "$out" "a skipped idea was asked again"
+  # A duplicate idea folds into another row without his answer.
+  noticed "$home" file idea bundle-two --title "Bundle again" --why "same" --from t1 >/dev/null
+  out=$(noticed "$home" close idea-bundle-two --evidence "same as idea-bundle")
+  assert_equals "closed: idea-bundle-two" "$out" "a duplicate idea could not be folded"
+  pass "snooze counts once a day and asks keep or drop from the third; only his answer builds, keeps, skips or drops"
+}
+
+test_a_call_item_waits_in_intake_and_never_dispatches
+test_intake_is_no_captain_call
+test_snooze_and_answer_follow_his_word
 test_a_new_row_naming_a_known_path_gets_a_similar_hint
 test_a_new_row_naming_a_known_case_closed_or_mate_row_gets_a_similar_hint
 test_a_secondmate_hands_ideas_and_calls_to_the_main_home

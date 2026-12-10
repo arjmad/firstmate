@@ -13,6 +13,9 @@
 #   fm-noticed.sh close <id> --evidence <text> [--fixed --pr <url> | --dropped]
 #   fm-noticed.sh waiting [--shown <id>...]
 #   fm-noticed.sh sightings [--drop <id>...]
+#   fm-noticed.sh intake
+#   fm-noticed.sh snooze <id>...
+#   fm-noticed.sh answer <id> build|skip|keep|drop --words <his words>
 #
 # .agents/skills/noticed-queue/SKILL.md owns the policy: who files, when, how
 # to match a duplicate, and what the Monday sweep and triage do. This script
@@ -26,26 +29,43 @@
 # nothing written), naming the slug to file, so no id is ever doubled into
 # noticed-noticed-<slug>; an open row already doubled before that guard still
 # takes its sightings under its doubled slug. A noticed item is routine by default: the fleet's own work,
-# held for no one. An idea, and a noticed item filed --call, is an ordinary
-# captain hold through bin/fm-captain-hold.sh (kind reversible), which keeps
-# it out of dispatch (fork patches,
-# docs/fork-decisions/2026-11-11-calls-grouped-by-what-it-takes.md and
-# docs/fork-decisions/2026-11-17-noticed-routine-default.md).
-# Nothing here ever starts work.
+# held for no one (docs/fork-decisions/2026-11-17-noticed-routine-default.md).
+#
+# THE INTAKE LANE. An idea, and a noticed item filed --call, waits in intake,
+# not as a captain hold (fork patch,
+# docs/fork-decisions/2026-12-10-noticed-intake-lane.md): an undated external
+# hold whose reason is fm_backlog_intake_reason (bin/fm-backlog-row-lib.sh),
+# `intake: waits for the Monday triage[, call: <kind>]`, with the fleet as
+# owner. The hold keeps it out of dispatch, and no reader counts it as a
+# captain call: not the snapshot's hold buckets, the session-start digest's
+# live calls, or Launchpad's Work page, which skips a fleet-owned external
+# wait. Fleet Tasks' importer reads such a row (kind noticed or idea, no
+# captain hold, no back-on date, not parked) into its inbox lane. Only this
+# script writes the hold (FM_TASKS_AXI_CALLER=fm-noticed), and only the
+# Monday triage brings an intake item to the captain, inside its one
+# triage-weekly call. Each triage that brings an item and gets no answer for
+# it records a snooze (`snooze`), one `Intake snoozed <date>.` body line; from
+# the third snooze since its last keep, its one question becomes keep or
+# drop (no longer build or skip), and each later triage carries that same
+# question, uncounted, until he answers it. His answer is one `Intake answer <date>: <verb> - <his words>` body
+# line (`answer`). Nothing here ever starts work, and firstmate never builds
+# or drops an idea itself: `close` refuses an open idea unless it folds a
+# duplicate or his answer is recorded.
 #
 # file     File one item, or attach evidence to the item its slug already
 #          names. One line per call:
 #            filed: <id>       a new item
 #            matched: <id>     already open; a dated "Seen again" line was
 #                              added to its body; an open idea no hold ever
-#                              landed on is held now and adds ` (held it: no
-#                              hold had landed)`
+#                              landed on goes to intake now and adds ` (put it
+#                              in intake: no hold had landed)`
 #            reopened: <id>    a closed noticed item came back, routine or
-#                              re-held as this filing says (refiled fresh
-#                              once Done retention archived it); a routine
-#                              reopen that lifted the captain hold the item
-#                              closed with adds ` (lifted its earlier captain
-#                              hold)`
+#                              back in intake as this filing says (refiled
+#                              fresh once Done retention archived it); a
+#                              routine reopen that lifted the captain hold the
+#                              item closed with adds ` (lifted its earlier
+#                              captain hold)`, or ` (lifted its earlier intake
+#                              hold)` for an intake hold
 #            skipped: <id> (answered earlier)   a closed idea is never re-asked,
 #                              archived or not; in a secondmate home, neither
 #                              is an idea already handed to the main home
@@ -76,8 +96,11 @@
 #          fields, and no local row is kept. The launched part is there when
 #          --from is a worker this mate home launched. An id
 #          with an open row in this home files locally as before, because that
-#          row tracks this home's own work; a --call there holds it, and
-#          bin/fm-captain-hold.sh publishes the hold to the main home.
+#          row tracks this home's own work; a --call there holds it for the
+#          captain, and bin/fm-captain-hold.sh publishes the hold to the main
+#          home, whose answer comes back to this row (a mate's intake would
+#          reach no triage, since the main home's tools read only its own
+#          backlog).
 #          Evidence is cut to fit the channel's 1200-byte note, and an item
 #          whose other fields do not fit is refused (exit 2) before anything is
 #          sent. A channel that cannot be written exits 1. Routine noticed
@@ -85,20 +108,21 @@
 #          A noticed item is filed routine unless --call is given: firstmate
 #          fixes or drops it on its own, so the row is not held, its owner is
 #          the fleet, and it joins no unseen list until `close --fixed` or
-#          `--dropped` lists it for the Monday triage. --call <kind> holds a
-#          noticed item for the captain instead, naming the call it needs:
-#          ask-first (an ask-first action), ruling (a rule or ruling),
-#          retire (retiring a part) or machinery (adding new machinery); its
-#          hold reason records the kind, and a filed or reopened held item
-#          joins the unseen list labelled `noticed`, where it waits for the
-#          Monday triage. An idea is always held, gets no unseen row, and the
-#          Monday sweep reads it from `list idea`; it refuses --call. A held
-#          row whose hold fails right after this filing added it is removed
-#          again (exit 1), so no unheld row is left to dispatch, and a row the
-#          first read missed but the add finds is left as it is (exit 1). An open idea
-#          filed again is held only while queued with a record that shows no
-#          hold or answer ever landed; one the captain answered stays as he
-#          left it, and one
+#          `--dropped` lists it for the Monday triage. --call <kind> puts a
+#          noticed item in intake instead, naming the call it needs from the
+#          captain: ask-first (an ask-first action), ruling (a rule or
+#          ruling), retire (retiring a part) or machinery (adding new
+#          machinery); its intake reason records the kind, and a filed or
+#          reopened intake item joins the unseen list labelled `noticed`,
+#          where it waits for the Monday triage. An idea always goes to
+#          intake, gets no unseen row, and the Monday sweep reads it from
+#          `intake` or `list idea`; it refuses --call. A row whose intake hold
+#          fails right after this filing added it is removed again (exit 1),
+#          so no unheld row is left to dispatch, and a row the first read
+#          missed but the add finds is left as it is (exit 1). An open idea
+#          filed again goes to intake only while queued with a record that
+#          shows no hold or answer ever landed; one the captain answered
+#          stays as he left it, and one
 #          held once with no recorded answer exits 1 unheld, because a failed
 #          hold cannot be told from a release there. --now
 #          marks a noticed item urgent or doing harm (money, customers,
@@ -107,12 +131,12 @@
 #          the wake drain prints, and an idea refuses it. Once `now`, a row
 #          stays `now` until marked shown. --routine is accepted for older
 #          callers and changes nothing; it refuses an idea and --call. An
-#          open item filed again gains its evidence, and --call also holds
-#          it under the same record test as an open idea: one he answered
+#          open item filed again gains its evidence, and --call also puts
+#          it in intake under the same record test as an open idea: one he answered
 #          or whose deferral date passed stays as he left it (each says so
 #          on stderr), and one held once with no recorded answer exits 1
 #          unheld. The record is the row's whole body: a hold a routine
-#          reopen lifted counts as none, so --call holds that row again,
+#          reopen lifted counts as none, so --call takes that row again,
 #          while a hold set since that reopen (its lift note names the
 #          `Captain hold set:` stamp it lifted, and a new hold through
 #          bin/fm-captain-hold.sh rewrites the stamp) and then lifted with
@@ -200,7 +224,10 @@
 #          it, and it does not combine with --fixed. A later sighting replaces
 #          a `fixed` or `dropped` row. A row already closed (a routine item
 #          whose ship's teardown closed it) is recorded without a second
-#          close. Prints `closed: <id>`.
+#          close. An open idea closes only with evidence that opens `same as `
+#          (a duplicate folded into another row) or once its record holds his
+#          answer; otherwise close refuses (exit 2), naming `answer`. Prints
+#          `closed: <id>`.
 # waiting  Print each captain call held 14 days or more with no date - the
 #          canonical snapshot's `aged` bucket, read through
 #          bin/fm-fleet-snapshot.sh --contribution-input - that no Monday
@@ -215,6 +242,26 @@
 #          forgets each named sighting (its problem folded into another row,
 #          fixed, or judged not an item); prints `dropped: <id>`, or
 #          `absent: <id>` for one not recorded.
+# intake   Print each open intake row, one
+#          `<id><TAB><kind><TAB><created><TAB><call><TAB><snoozes><TAB><ask><TAB><title>`
+#          line each, for the Monday triage: <call> is the kind a noticed
+#          item's filing named (`-` for an idea), <snoozes> counts the
+#          snoozes since its last keep, and <ask> is `build-or-skip`, or
+#          `keep-or-drop` once <snoozes> reaches 3.
+# snooze   Record that the triage brought an intake item and got no answer
+#          for it: one `Intake snoozed <date>.` line, at most one a day, and
+#          print `snoozed: <id> <count>`. From the third snooze the item's
+#          question is keep or drop: snooze records no more and prints
+#          `keep-or-drop: <id> (...)` instead, the line the triage turns into
+#          its one question, which stays until he answers it. A row not in
+#          intake, or closed, is named on stderr (exit 1).
+# answer   Record the captain's own answer on an intake item, in his words
+#          (--words, required): one `Intake answer <date>: <verb> - <words>`
+#          line, then build lifts the intake hold so the row is fleet work
+#          ready to dispatch, skip or drop closes it (a closed idea is never
+#          asked again), and keep leaves it in intake with its snoozes reset.
+#          Refuses a row not in intake (exit 1). Prints `built:`, `closed:` or
+#          `kept:` with the id.
 #
 # State: state/noticed/unseen.tsv (the unseen list), state/noticed/filed (every id ever filed, so
 # an item Done retention archived out of the backlog is still known), and
@@ -240,13 +287,16 @@ LOCK="$DIR/lock"
 SIGHTINGS="$DIR/sightings.tsv"
 TODAY=${FM_NOTICED_NOW:-$(date -u +%Y-%m-%d)}
 TASKS="$SCRIPT_DIR/fm-tasks-axi.sh"
-HOLD="$SCRIPT_DIR/fm-captain-hold.sh"
 TAB=$'\t'
 # The note a routine reopen leaves when it lifts the hold the row closed with:
 # `Its earlier captain hold, set <stamp>, was lifted; it is routine now.`, where
 # <stamp> is the row's `Captain hold set:` stamp at the lift (without one, the
 # `, set <stamp>,` part is left out). See lift_cleared.
 LIFTED_HEAD='Its earlier captain hold'
+# The body lines an intake row's triage leaves (see `snooze` and `answer`).
+INTAKE_SNOOZED='Intake snoozed'
+INTAKE_ANSWER='Intake answer'
+INTAKE_SNOOZE_LIMIT=3
 LIFTED_TAIL='was lifted; it is routine now.'
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
@@ -254,6 +304,8 @@ LIFTED_TAIL='was lifted; it is routine now.'
 . "$SCRIPT_DIR/fm-parent-channel-lib.sh"
 # shellcheck source=bin/fm-secondmate-registry-lib.sh
 . "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
+# shellcheck source=bin/fm-backlog-row-lib.sh
+. "$SCRIPT_DIR/fm-backlog-row-lib.sh"
 
 usage() {
   awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
@@ -690,28 +742,65 @@ similar_hint() {
   return 0
 }
 
-hold_reason() {  # <kind> <title> <why> <from> [<call>]
-  local label=Noticed
-  [ "$1" = idea ] && label=Idea
-  printf '%s by %s on %s%s: %s Why it may matter: %s' "$label" "$4" "$TODAY" "${5:+ (call: $5)}" "$2" "$3"
+# intake_hold <id> [<call>]: put a row in intake, the undated external hold
+# bin/fm-backlog-row-lib.sh names, and record the fleet as its owner, so it
+# never dispatches and is no captain call. Fails only when the hold did not
+# land; an owner that could not be written warns.
+intake_hold() {
+  FM_TASKS_AXI_CALLER=fm-noticed "$TASKS" hold "$1" --kind external --reason "$(fm_backlog_intake_reason "${2:-}")" >/dev/null \
+    || return 1
+  "$TASKS" owner "$1" fleet >/dev/null \
+    || echo "fm-noticed: $1 is in intake, but its owner could not be set to the fleet; run bin/fm-tasks-axi.sh owner $1 fleet" >&2
+  return 0
+}
+
+# mate_home: this is a secondmate home (the parent channel names its main home).
+mate_home() {
+  local rc=0
+  # Exit 1 means a main home; any other failure is a mate home whose channel
+  # could not be read, which still must not keep a call to itself.
+  fm_parent_channel_home_id "$FM_HOME" >/dev/null 2>&1 || rc=$?
+  [ "$rc" != 1 ]
+}
+
+# call_hold <id> <call> <kind> <title> <why> <from>: an open local row that
+# turns out to need his call. A main home puts it in intake; a secondmate home
+# holds it for the captain, because bin/fm-captain-hold.sh publishes that hold
+# to the main home and brings his answer back, while a mate's intake reaches
+# no triage (docs/secondmate-parent-channel.md).
+call_hold() {
+  if mate_home; then
+    "$SCRIPT_DIR/fm-captain-hold.sh" hold "$1" --kind reversible \
+      --reason "$(printf '%s by %s on %s%s: %s Why it may matter: %s' \
+        "$([ "$3" = idea ] && echo Idea || echo Noticed)" "$6" "$TODAY" "${2:+ (call: $2)}" "$4" "$5")" >/dev/null
+  else
+    intake_hold "$1" "$2"
+  fi
 }
 
 # hold_record <show --full output>: what an open row's own record says of a
-# captain hold. `held`: it carries a hold of any kind, or any hold field (a
-# deferral whose date passed reads unheld but is still his call). `released`: it records an answer,
-# which bin/fm-captain-hold.sh writes before any release. `unclear`: it keeps a
+# captain hold or the intake hold. `intake`: it is in intake. `held`: it
+# carries a hold of any other kind, or any hold field (a deferral whose date
+# passed reads unheld but is still his call). `released`: it records an answer,
+# which bin/fm-captain-hold.sh writes before any release and `answer` writes
+# before it lifts or closes an intake row. `unclear`: it keeps a
 # hold-set stamp but no answer, so a hold that failed cannot be told from one
 # lifted by hand. `never`: it records neither, so no hold ever landed (a failed
 # hold restores the body it stamped). `absent`: the row could not be read.
 hold_record() {
   local body field
   [ -n "$(shown_field "$1" state)" ] || { echo absent; return; }
+  if fm_backlog_intake_hold "$(shown_field "$1" hold_kind)" "$(shown_field "$1" hold_reason)" "$(shown_field "$1" hold_until)"; then
+    echo intake
+    return
+  fi
   [ "$(shown_field "$1" held)" != yes ] || { echo held; return; }
   for field in hold_kind hold_reason hold_until; do
     case "$(shown_field "$1" "$field")" in '' | - | null) ;; *) echo held; return ;; esac
   done
   body=$(shown_field "$1" body)
-  if printf '%s\n' "$body" | grep -Eq '^Resolution recorded by fm-(captain|decision)-hold\.$'; then
+  if printf '%s\n' "$body" | grep -Eq '^Resolution recorded by fm-(captain|decision)-hold\.$' \
+    || printf '%s\n' "$body" | grep -Eq "^$INTAKE_ANSWER [0-9]{4}-[0-9]{2}-[0-9]{2}: (build|skip|drop) - "; then
     echo released
   elif printf '%s\n' "$body" | grep -q '^Captain hold set: '; then
     echo unclear
@@ -756,7 +845,7 @@ take_back() {
     return 0
   fi
   grep -Fxq -- "$1" "$FILED" 2>/dev/null || printf '%s\n' "$1" >> "$FILED"
-  echo "fm-noticed: $1 was added but could not be held; hold it with bin/fm-captain-hold.sh before anything dispatches" >&2
+  echo "fm-noticed: $1 was added but could not be put in intake; file it again before anything dispatches" >&2
 }
 
 cmd_file() {
@@ -838,24 +927,28 @@ cmd_file() {
         echo "fm-noticed: $id is his call deferred to a date that has passed, so --call left his deferral as it is" >&2
       fi
       if [ "$record" = never ]; then
-        # An open routine row that turns out to need his call is held now.
-        "$HOLD" hold "$id" --kind reversible --reason "$(hold_reason "$kind" "$title" "$why" "$from" "$call")" >/dev/null \
-          || { echo "fm-noticed: $id is open but could not be held; hold it with bin/fm-captain-hold.sh before anything dispatches" >&2; exit 1; }
-        append_body "$id" "Held for the captain $TODAY (call: $call)." \
-          || { echo "fm-noticed: $id is held but its hold was not noted in its body" >&2; exit 1; }
+        # An open routine row that turns out to need his call goes to intake
+        # (in a secondmate home, a published captain hold: call_hold).
+        call_hold "$id" "$call" "$kind" "$title" "$why" "$from" \
+          || { echo "fm-noticed: $id is open but could not be put in intake or held; file it again before anything dispatches" >&2; exit 1; }
+        if ! mate_home; then
+          append_body "$id" "Into intake for the Monday triage $TODAY (call: $call)." \
+            || { echo "fm-noticed: $id is in intake but that was not noted in its body" >&2; exit 1; }
+        fi
         list_noticed "$id" "$(shown_field "$show" title)" "$now"
       elif [ "$kind" = idea ]; then
-        # Every idea is held; a queued one no hold ever landed on (an older
-        # failed hold) is held now, and one the captain may have released
-        # never is. One already in flight is left to its work.
+        # Every idea waits in intake; a queued one no hold ever landed on (an
+        # older failed hold) goes there now, and one the captain may have
+        # released never does. One already in flight is left to its work.
         show=$("$TASKS" show "$id" --full) || { echo "fm-noticed: could not read $id back" >&2; exit 1; }
         case "$(hold_record "$show")" in
           never)
             [ "$(shown_field "$show" state)" = queued ] || { printf 'matched: %s\n' "$id"; return 0; }
-            "$HOLD" hold "$id" --kind reversible --reason "$(hold_reason "$kind" "$title" "$why" "$from")" >/dev/null \
-              || { echo "fm-noticed: $id is open but could not be held; hold it with bin/fm-captain-hold.sh before anything dispatches" >&2; exit 1; }
+            call_hold "$id" "" "$kind" "$title" "$why" "$from" \
+              || { echo "fm-noticed: $id is open but could not be put in intake or held; file it again before anything dispatches" >&2; exit 1; }
             grep -Fxq -- "$id" "$FILED" 2>/dev/null || printf '%s\n' "$id" >> "$FILED"
-            held_now=' (held it: no hold had landed)'
+            held_now=' (put it in intake: no hold had landed)'
+            ! mate_home || held_now=' (held it: no hold had landed)'
             ;;
           unclear)
             echo "fm-noticed: $id is open and unheld, and its record cannot tell a failed hold from a release, so it was not held again; ask the captain before holding it" >&2
@@ -876,14 +969,20 @@ cmd_file() {
     if [ "$routine" = 1 ]; then
       # A reopen restores the hold it closed with, even one whose date has
       # passed; a routine recurrence is the fleet's, so lift it first, and say
-      # so, because the caller cannot see that the closed row was a call.
+      # so, because the caller cannot see that the closed row was a call. An
+      # intake hold it lifts is named as one, and no captain hold record.
       local lifted='' note=''
       show=$("$TASKS" show "$id" --full 2>/dev/null) || show=
       case "$(shown_field "$show" hold_kind)" in '' | - | null) ;; *)
         FM_TASKS_AXI_CALLER=fm-noticed "$TASKS" unhold "$id" >/dev/null || { echo "fm-noticed: $id is reopened but still held; unhold it before anything else" >&2; exit 1; }
-        note=$(hold_stamp "$(shown_field "$show" body)")
-        note=" $LIFTED_HEAD${note:+, set $note,} $LIFTED_TAIL"
-        lifted=' (lifted its earlier captain hold)' ;;
+        if fm_backlog_intake_hold "$(shown_field "$show" hold_kind)" "$(shown_field "$show" hold_reason)" "$(shown_field "$show" hold_until)"; then
+          note=" Its earlier intake hold was lifted; it is routine now."
+          lifted=' (lifted its earlier intake hold)'
+        else
+          note=$(hold_stamp "$(shown_field "$show" body)")
+          note=" $LIFTED_HEAD${note:+, set $note,} $LIFTED_TAIL"
+          lifted=' (lifted its earlier captain hold)'
+        fi ;;
       esac
       "$TASKS" owner "$id" fleet >/dev/null \
         || { echo "fm-noticed: $id is reopened but its owner could not be set to the fleet" >&2; exit 1; }
@@ -895,16 +994,16 @@ cmd_file() {
       printf 'reopened: %s%s\n' "$id" "$lifted"
       return 0
     fi
-    # Reopened rows are dispatchable until held, so hold at once, and close
-    # the row again if the hold fails.
-    if ! "$HOLD" hold "$id" --kind reversible --reason "$(hold_reason "$kind" "$title" "$why" "$from" "$call")" >/dev/null; then
+    # Reopened rows are dispatchable until held, so put it in intake at once,
+    # and close the row again if that fails.
+    if ! intake_hold "$id" "$call"; then
       FM_TASKS_AXI_CALLER=fm-noticed "$TASKS" "done" "$id" >/dev/null 2>&1 \
         || echo "fm-noticed: $id is reopened but unheld; hold or close it before anything dispatches" >&2
       echo "fm-noticed: could not re-hold $id" >&2
       exit 1
     fi
-    append_body "$id" "Back $TODAY, seen by $from: ${evidence:-$why} Held for the captain (call: $call)." \
-      || { echo "fm-noticed: $id is re-held but its new evidence was not attached" >&2; exit 1; }
+    append_body "$id" "Back $TODAY, seen by $from: ${evidence:-$why} Into intake for the Monday triage (call: $call)." \
+      || { echo "fm-noticed: $id is back in intake but its new evidence was not attached" >&2; exit 1; }
     list_noticed "$id" "$title" "$now"
     printf 'reopened: %s\n' "$id"
     return 0
@@ -954,11 +1053,11 @@ Routine: firstmate fixes or drops this on its own." >/dev/null \
   [ "$added" = created ] || { [ -z "$added" ] && show=$("$TASKS" show "$id" --full 2>/dev/null) \
     && [ "$(shown_field "$show" state)" = queued ] && [ "$(hold_record "$show")" = never ]; } \
     || { echo "fm-noticed: $id was already there, though the first read missed it, so nothing was held or attached; file it again" >&2; exit 1; }
-  if ! "$HOLD" hold "$id" --kind reversible --reason "$(hold_reason "$kind" "$title" "$why" "$from" "$call")" >/dev/null; then
+  if ! intake_hold "$id" "$call"; then
     if [ "$added" = created ]; then
       take_back "$id"
     else
-      echo "fm-noticed: $id was added but could not be held; hold it with bin/fm-captain-hold.sh before anything dispatches" >&2
+      echo "fm-noticed: $id was added but could not be put in intake; file it again before anything dispatches" >&2
     fi
     exit 1
   fi
@@ -1054,7 +1153,7 @@ cmd_collect() {
         elif [ "$kind" = idea ] && [ "$record" = never ]; then
           # Added, its hold failed, and file could not take it back: an
           # unheld idea is dispatchable work.
-          printf 'unfiled: %s: %s (%s; %s was added but not held: hold it with bin/fm-captain-hold.sh before anything dispatches)\n' \
+          printf 'unfiled: %s: %s (%s; %s was added but not put in intake: file it again before anything dispatches)\n' \
             "$label" "$shown" "$rel" "$kind-$slug"
           rc=1
         else
@@ -1193,6 +1292,17 @@ cmd_close() {
   lock_state
   show=$("$TASKS" show "$id" --full 2>/dev/null) || { echo "fm-noticed: could not read $id" >&2; exit 1; }
   title=$(shown_field "$show" title)
+  # Every idea is his build or skip: firstmate closes an open one only as a
+  # duplicate it folds, or once his answer is recorded.
+  if [ "${id%%-*}" = idea ] && [ "$(shown_field "$show" state)" != "done" ]; then
+    case "$evidence" in
+      "same as "*) ;;
+      *)
+        [ "$(hold_record "$show")" = released ] \
+          || refuse "$id is an idea, his build or skip: close it only as a fold (--evidence \"same as <id>\"), or record his answer with: answer $id build|skip|keep|drop --words <his words>"
+        ;;
+    esac
+  fi
   append_body "$id" "$settled" || { echo "fm-noticed: could not record the evidence on $id" >&2; exit 1; }
   if [ "$(shown_field "$show" state)" != "done" ]; then
     # Settling a noticed item closes its call too (the noticed-queue skill).
@@ -1260,8 +1370,124 @@ cmd_waiting() {
   done <<< "$rows"
 }
 
+# intake_ids: the ids of every open (queued or in flight) noticed or idea row,
+# one per line; fails when a listing fails.
+intake_ids() {
+  local state kind listing
+  for state in queued in_flight; do
+    for kind in noticed idea; do
+      listing=$("$TASKS" list --state "$state" --kind "$kind" --fields hold_kind --limit 1000000) || return 1
+      printf '%s\n' "$listing" | awk '/^tasks\[[0-9]+\]\{/ { rows = 1; next } rows && /^  / { id = substr($0, 3); sub(/,.*/, "", id); gsub(/"/, "", id); print id; next } { rows = 0 }'
+    done
+  done
+}
+
+# intake_snoozes <body>: the snoozes recorded since the row's last keep answer.
+intake_snoozes() {
+  printf '%s\n' "$1" | awk -v snoozed="^$INTAKE_SNOOZED [0-9]{4}-[0-9]{2}-[0-9]{2}[.]$" -v keep="^$INTAKE_ANSWER [0-9]{4}-[0-9]{2}-[0-9]{2}: keep - " '
+    $0 ~ keep { n = 0; next }
+    $0 ~ snoozed { n++ }
+    END { print n + 0 }'
+}
+
+# intake_call <decoded-hold-reason>: the call an intake reason names, else -.
+intake_call() {
+  case "$1" in
+    *", call: "*) printf '%s' "${1##*, call: }" ;;
+    *) printf '%s' - ;;
+  esac
+}
+
+# intake_show <id>: read an open intake row into INTAKE_SHOW, or say why not.
+intake_show() {
+  INTAKE_SHOW=$("$TASKS" show "$1" --full 2>/dev/null) || { echo "fm-noticed: could not read $1" >&2; return 1; }
+  # A closed row keeps its hold fields, so it is refused first.
+  [ "$(shown_field "$INTAKE_SHOW" state)" != "done" ] || { echo "fm-noticed: $1 is closed" >&2; return 1; }
+  [ "$(hold_record "$INTAKE_SHOW")" = intake ] || { echo "fm-noticed: $1 is not in intake" >&2; return 1; }
+}
+
+cmd_intake() {
+  local ids id show snoozes ask
+  [ $# -eq 0 ] || refuse "intake takes no arguments"
+  ids=$(intake_ids) || { echo "fm-noticed: could not list the backlog" >&2; exit 1; }
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    show=$("$TASKS" show "$id" --full 2>/dev/null) || { echo "fm-noticed: could not read $id" >&2; exit 1; }
+    [ "$(hold_record "$show")" = intake ] || continue
+    snoozes=$(intake_snoozes "$(shown_field "$show" body)")
+    ask=build-or-skip
+    [ "$snoozes" -lt "$INTAKE_SNOOZE_LIMIT" ] || ask=keep-or-drop
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$(shown_field "$show" kind)" "$(shown_field "$show" created)" \
+      "$(intake_call "$(shown_field "$show" hold_reason)")" "$snoozes" "$ask" "$(shown_field "$show" title)"
+  done <<< "$ids"
+}
+
+cmd_snooze() {
+  local id snoozes body rc=0
+  [ $# -ge 1 ] || refuse "snooze needs at least one id"
+  lock_state
+  for id in "$@"; do
+    intake_show "$id" || { rc=1; continue; }
+    body=$(shown_field "$INTAKE_SHOW" body)
+    snoozes=$(intake_snoozes "$body")
+    # From the limit on, the item is asked keep or drop, and no snooze counts.
+    if [ "$snoozes" -lt "$INTAKE_SNOOZE_LIMIT" ]; then
+      # One snooze a day, so a triage run again counts once.
+      if ! printf '%s\n' "$body" | grep -Fxq "$INTAKE_SNOOZED $TODAY."; then
+        append_body "$id" "$INTAKE_SNOOZED $TODAY." || { echo "fm-noticed: could not record the snooze on $id" >&2; rc=1; continue; }
+        snoozes=$((snoozes + 1))
+      fi
+      printf 'snoozed: %s %s\n' "$id" "$snoozes"
+    fi
+    [ "$snoozes" -lt "$INTAKE_SNOOZE_LIMIT" ] \
+      || printf 'keep-or-drop: %s (snoozed %s times: ask him keep or drop)\n' "$id" "$snoozes"
+  done
+  return "$rc"
+}
+
+cmd_answer() {
+  local id=${1:-} verb=${2:-} his_words='' line
+  [ $# -ge 2 ] || refuse "answer needs an id and build, skip, keep or drop"
+  shift 2
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --words) his_words=${2-}; shift ;;
+      *) refuse "unknown option $1" ;;
+    esac
+    shift
+  done
+  case "$verb" in build | skip | keep | drop) ;; *) refuse "answer takes build, skip, keep or drop (got $verb)" ;; esac
+  case "$id" in noticed-* | idea-*) ;; *) refuse "answer takes a noticed- or idea- id (got $id)" ;; esac
+  one_line --words "$his_words"
+  lock_state
+  intake_show "$id" || exit 1
+  line="$INTAKE_ANSWER $TODAY: $verb - $his_words"
+  append_body "$id" "$line" || { echo "fm-noticed: could not record the answer on $id" >&2; exit 1; }
+  case "$verb" in
+    keep)
+      printf 'kept: %s (in intake, its snoozes reset)\n' "$id"
+      ;;
+    build)
+      FM_TASKS_AXI_CALLER=fm-noticed "$TASKS" unhold "$id" >/dev/null \
+        || { echo "fm-noticed: $id records his build, but its intake hold could not be lifted; run FM_TASKS_AXI_CALLER=fm-noticed bin/fm-tasks-axi.sh unhold $id" >&2; exit 1; }
+      printf 'built: %s (out of intake, ready to dispatch)\n' "$id"
+      ;;
+    skip | drop)
+      append_body "$id" "Settled $TODAY: the captain answered $verb." \
+        || { echo "fm-noticed: could not record the close on $id" >&2; exit 1; }
+      FM_TASKS_AXI_CALLER=fm-noticed "$TASKS" "done" "$id" >/dev/null \
+        || { echo "fm-noticed: $id records his $verb, but could not be closed" >&2; exit 1; }
+      drop_unseen "$id"
+      printf 'closed: %s (the captain answered %s)\n' "$id" "$verb"
+      ;;
+  esac
+}
+
 case "${1:-}" in
   file) shift; cmd_file "$@" ;;
+  intake) shift; cmd_intake "$@" ;;
+  snooze) shift; cmd_snooze "$@" ;;
+  answer) shift; cmd_answer "$@" ;;
   waiting) shift; cmd_waiting "$@" ;;
   sightings) shift; cmd_sightings "$@" ;;
   close) shift; cmd_close "$@" ;;
