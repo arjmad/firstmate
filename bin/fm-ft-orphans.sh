@@ -20,7 +20,7 @@
 #   captain call (lane captain, kind captain or owner arjun)
 #       bin/fm-tasks-axi.sh add <ft-id> --kind captain with its whole body
 #       (the add itself holds it for the captain), then bin/fm-captain-hold.sh hold <ft-id> --reason ... --kind ...
-#       (--until its wake date when scheduled). Its options_json choices ride
+#       (--until the day after its wake date when scheduled). Its options_json choices ride
 #       along as --options/--recommend/--ask only when the source names a
 #       recommendation among them, and a set the hold command refuses is held
 #       again without them; the options always stay verbatim in the body. A
@@ -31,7 +31,8 @@
 #       idea-<ft-id>), so the noticed queue keeps its books.
 #   ship / task / scout
 #       bin/fm-tasks-axi.sh add <ft-id> --kind <kind> --priority <0-3>; a
-#       scheduled row is then held --kind future --until its wake date and a
+#       scheduled row is then held --kind future --until the day after its
+#       wake date (wake_date says why) and a
 #       parked row --kind parked --until 30 days out, so neither becomes
 #       dispatchable here.
 # Every filed row names the Fleet Tasks id on a `Fleet Tasks row: <ft-id>`
@@ -47,8 +48,9 @@
 #
 # A second run files nothing twice. A row is already filed when its firstmate
 # id shows in this backlog (open or Done) or as an archived `- [x] <id> ` row in
-# the Done archive. A filed scheduled or parked work row still missing its
-# hold (a run cut off between add and hold) is held on the next --file run.
+# the Done archive. A filing a run left part way (a scheduled or parked work
+# row with no hold, or a captain row whose own hold was never recorded) is
+# finished on the next --file run.
 # After filing, and on any later run that finds the
 # filed row carrying its `Fleet Tasks row:` line, --file marks the Fleet Tasks row:
 # POST /api/tasks/<id>/done with a reason naming the firstmate row and
@@ -264,7 +266,15 @@ write_body() {  # <row-json> <file>
   ' <<<"$1" > "$2"
 }
 
-wake_date() { jq -r '(.wake_at // "") | .[0:10]' <<<"$1"; }
+# wake_date <row-json>: the back-on date for a scheduled row's hold. A hold
+# lifts at the start of its --until date, so this is the day after the wake
+# time's local date: the row comes back up to a day late, never early.
+wake_date() {
+  jq -r '(.wake_at // "") | if . == "" then "" else
+    (sub("\\.[0-9]+"; "") | fromdateiso8601? // empty | . + 86400 | strflocaltime("%Y-%m-%d")) end' <<<"$1"
+}
+
+HOLD_RECORDED='Fleet Tasks hold recorded by bin/fm-ft-orphans.sh'
 
 # hold_captain <ft-id> <row-json>: hold the filed row for the captain. Its
 # choices ride along only when the source names a recommendation among them;
@@ -280,8 +290,10 @@ hold_captain() {
   base=(hold "$ft" --reason "$reason" --kind "$kind")
   until=$(wake_date "$row")
   [ "$(jq -r .lane <<<"$row")" != scheduled ] || [ -z "$until" ] || base+=(--until "$until")
+  # A label holding `|` would split into extra choices, so such a set rides
+  # only in the body.
   joined=$(jq -r '[.options_json.options // [] | .[] | if type == "string" then . else (.label // .title // .text // "") end
-    | gsub("[\r\n\t]"; " ")] | join("|")' <<<"$row" 2>/dev/null)
+    | gsub("[\r\n\t]"; " ")] | if any(.[]; contains("|")) then "" else join("|") end' <<<"$row" 2>/dev/null)
   rec=$(jq -r '.options_json.recommended // .options_json.recommend // ""' <<<"$row" 2>/dev/null | one_line)
   args=("${base[@]}")
   case "|$joined|" in
@@ -294,19 +306,27 @@ hold_captain() {
       fi
       ;;
   esac
-  "$CAPTAIN_HOLD" "${args[@]}" >"$WORK/out" 2>&1 && return 0
-  if [ "${#args[@]}" != "${#base[@]}" ]; then
+  if ! "$CAPTAIN_HOLD" "${args[@]}" >"$WORK/out" 2>&1; then
+    if [ "${#args[@]}" = "${#base[@]}" ]; then
+      echo "error: $ft captain hold failed: $(one_line < "$WORK/out" | cut -c1-300); the next run retries the hold"
+      return 1
+    fi
     echo "note: $ft choices did not fit a captain hold ($(one_line < "$WORK/out" | cut -c1-200)); held without them, options kept in the body"
-    "$CAPTAIN_HOLD" "${base[@]}" >"$WORK/out" 2>&1 && return 0
+    "$CAPTAIN_HOLD" "${base[@]}" >"$WORK/out" 2>&1 \
+      || { echo "error: $ft captain hold failed: $(one_line < "$WORK/out" | cut -c1-300); the next run retries the hold"; return 1; }
   fi
-  echo "error: $ft captain hold failed: $(one_line < "$WORK/out" | cut -c1-300); the next run retries the hold"
-  return 1
+  # Record that this call's own hold landed, so needs_hold stops retrying it.
+  local current
+  current=$(shown_body "$ft") || { echo "error: $ft was held but could not be read back; the next run retries the hold"; return 1; }
+  printf '%s\n\n%s\n' "$current" "$HOLD_RECORDED" > "$WORK/body"
+  "$TASKS_AXI" update "$ft" --body-file "$WORK/body" >"$WORK/out" 2>&1 \
+    || { echo "error: $ft was held but its hold record could not be written: $(one_line < "$WORK/out" | cut -c1-300); the next run retries the hold"; return 1; }
 }
 
 # The row is added with its whole body first. fm-tasks-axi.sh holds a new
-# captain-kind row for the captain on add (its filing hold), so a run cut off
-# before hold_captain still leaves the call held; hold_captain then records
-# the call's own kind, reason and choices.
+# captain-kind row for the captain on add (its filing hold); hold_captain then
+# records the call's own kind, reason, choices and date, and a run cut off
+# anywhere before that record is finished by the next run (needs_hold).
 file_captain() {  # <ft-id> <row-json>
   local ft=$1 row=$2 title repo prio
   title=$(safe_title "$(jq -r '.title // ""' <<<"$row")")
@@ -332,7 +352,7 @@ hold_deferred() {
     scheduled)
       until=$(wake_date "$row")
       if [ -n "$until" ]; then
-        "$TASKS_AXI" hold "$ft" --reason "scheduled in Fleet Tasks until $until" --kind future --until "$until" >"$WORK/out" 2>&1
+        "$TASKS_AXI" hold "$ft" --reason "scheduled in Fleet Tasks to wake $(jq -r .wake_at <<<"$row")" --kind future --until "$until" >"$WORK/out" 2>&1
       else
         "$TASKS_AXI" hold "$ft" --reason "scheduled in Fleet Tasks with no wake date" --kind parked --until "$review" >"$WORK/out" 2>&1
       fi
@@ -342,15 +362,27 @@ hold_deferred() {
   esac || { echo "error: $ft deferral hold failed: $(one_line < "$WORK/out" | cut -c1-300); the next run retries the hold"; return 1; }
 }
 
-# needs_hold <route> <fm-id> <lane>: 0 when a filed scheduled or parked work
-# row still lacks the hold its filing owes (a run cut off between add and
-# hold). A captain row never does: its add already holds it.
+# needs_hold <route> <fm-id> <lane>: 0 when an open filed row still lacks the
+# hold its filing owes (a run cut off part way). For a work row that is a
+# scheduled or parked row with no hold; for a captain row, a body with neither
+# hold_captain's record nor a captain resolution, so an answered call is never
+# held again.
 needs_hold() {
-  local route=$1 fm=$2 lane=$3 show
-  [ "$route" = task ] || return 1
-  case "$lane" in scheduled | parked) ;; *) return 1 ;; esac
+  local route=$1 fm=$2 lane=$3 show body
+  case "$route" in
+    task) case "$lane" in scheduled | parked) ;; *) return 1 ;; esac ;;
+    captain) ;;
+    *) return 1 ;;
+  esac
   show=$("$TASKS_AXI" show "$fm" --full 2>/dev/null) || return 1
-  printf '%s\n' "$show" | grep -q '^  state: queued$' && printf '%s\n' "$show" | grep -q '^  held: no$'
+  printf '%s\n' "$show" | grep -Eq '^  state: (queued|in_flight)$' || return 1
+  if [ "$route" = task ]; then
+    printf '%s\n' "$show" | grep -q '^  held: no$'
+    return
+  fi
+  body=$(shown_body "$fm") || return 1
+  case "$body" in *"$HOLD_RECORDED"* | *'Resolution recorded by fm-captain-hold'*) return 1 ;; esac
+  return 0
 }
 
 file_noticed() {  # <ft-id> <row-json> <noticed|idea>
@@ -423,7 +455,8 @@ while IFS=$'\x1f' read -r ft route skip lane; do
     echo "already-filed: $ft (firstmate $fm)"
     if [ "$MODE" = file ]; then
       if needs_hold "$route" "$fm" "$lane"; then
-        hold_deferred "$ft" "$row" || { failed=$((failed + 1)); continue; }
+        if [ "$route" = captain ]; then hold_captain "$ft" "$row"; else hold_deferred "$ft" "$row"; fi \
+          || { failed=$((failed + 1)); continue; }
         echo "held: $ft (firstmate $fm; an earlier run filed it without its hold)"
       fi
       if [ "$route" = captain ]; then

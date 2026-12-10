@@ -157,7 +157,7 @@ run_orphans() {  # <home> [args...]
   shift
   PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
-    FM_FT_URL="$STUB_URL" FLEET_TASKS_TOKEN=test-operator-token \
+    FM_FT_URL="$STUB_URL" FLEET_TASKS_TOKEN=test-operator-token TZ=UTC \
     "$SCRIPT" "$@"
 }
 
@@ -271,17 +271,19 @@ test_deferred_rows_stay_out_of_dispatch() {
   start_stub "$home" "{\"tasks\": [$(row ft-3333a011 scheduled task '{"wake_at": "2099-03-04T09:00:00.000Z"}'),
     $(row ft-4444a012 captain captain '{"owner": "arjun", "options_json": {"options": ["Yes", "No"]}}'),
     $(row ft-6666a014 captain captain '{"owner": "arjun", "options_json": {"options": ["Later", "Now"], "recommended": "Now"}}'),
+    $(row ft-7777a015 captain captain '{"owner": "arjun", "options_json": {"options": ["Approve | wait", "Reject"], "recommended": "Reject"}}'),
     $blocker, $dependent]}"
 
   out=$(run_orphans "$home" --file) || fail "--file run failed: $out"
   shown=$(show_task "$home" ft-3333a011)
-  printf '%s\n' "$shown" | grep -q 'hold_until: 2099-03-04' || fail "a scheduled row was not held until its wake date: $shown"
+  printf '%s\n' "$shown" | grep -q 'hold_until: 2099-03-05' || fail "a scheduled row was not held until the day after its wake date: $shown"
   shown=$(show_task "$home" ft-4444a012)
   printf '%s\n' "$shown" | grep -q 'hold_kind: captain' || fail "captain row without a recommendation not held: $shown"
   printf '%s\n' "$shown" | grep -q 'options: Yes|No' && fail "a recommendation was invented for the choices: $shown"
   printf '%s\n' "$shown" | grep -q 'Fleet Tasks options:' || fail "the options were not kept in the body: $shown"
   printf '%s\n' "$out" | grep -q '^note: ft-6666a014 choices did not fit a captain hold' || fail "refused choices not reported: $out"
   show_task "$home" ft-6666a014 | grep -q 'hold_kind: captain' || fail "a call with refused choices was not held"
+  show_task "$home" ft-7777a015 | grep -q '^  hold_reason: .*options: ' && fail "a label holding | was split into extra choices"
   printf '%s\n' "$out" | grep -q '^skipped: ft-1111a009 (it has Fleet Tasks dependency links' || fail "blocker not left in Fleet Tasks: $out"
   printf '%s\n' "$out" | grep -q '^skipped: ft-2222a010 (it has Fleet Tasks dependency links' || fail "dependent not left in Fleet Tasks: $out"
   pass "scheduled rows and captain calls stay out of dispatch, and dependency links stay in Fleet Tasks"
@@ -301,6 +303,24 @@ test_interrupted_deferred_filing_is_held_next_run() {
   printf '%s\n' "$shown" | grep -q 'hold_kind: parked' || fail "not parked: $shown"
   printf '%s\n' "$out" | grep -q '^marked: ft-5555a013' || fail "not marked once held: $out"
   pass "a parked filing cut off before its hold is held, then marked, on the next run"
+}
+
+test_interrupted_captain_filing_is_finished_next_run() {
+  local home out shown
+  home=$(make_home interrupted-captain)
+  # A run cut off after the add (which places the generic filing hold) and
+  # before the call's own hold.
+  FM_HOME="$home" "$ROOT/bin/fm-tasks-axi.sh" add ft-8888a016 "Native row ft-8888a016" --kind captain \
+    --body "$(printf 'Fleet Tasks row: ft-8888a016 (lane captain)\n\nOwner: arjun')" >/dev/null || fail "seed add failed"
+  start_stub "$home" "{\"tasks\": [$(row ft-8888a016 captain captain '{"owner": "arjun", "options_json": {"tier": "reversible", "note": "Pick the vendor"}}')]}"
+
+  out=$(run_orphans "$home" --file) || fail "--file run failed: $out"
+  printf '%s\n' "$out" | grep -q '^held: ft-8888a016' || fail "the unfinished hold was not retried: $out"
+  shown=$(show_task "$home" ft-8888a016)
+  printf '%s\n' "$shown" | grep -q 'reversible\] Pick the vendor' || fail "the call's own hold was not recorded: $shown"
+  out=$(run_orphans "$home" --file) || fail "second --file run failed: $out"
+  printf '%s\n' "$out" | grep -q '^held:' && fail "a finished hold was retried again: $out"
+  pass "a captain filing cut off before its own hold is finished on the next run, once"
 }
 
 test_api_down_warns_and_files_nothing() {
@@ -357,5 +377,6 @@ fm_test_run \
   test_noticed_and_untouchable_rows \
   test_deferred_rows_stay_out_of_dispatch \
   test_interrupted_deferred_filing_is_held_next_run \
+  test_interrupted_captain_filing_is_finished_next_run \
   test_api_down_warns_and_files_nothing \
   test_session_start_hook
