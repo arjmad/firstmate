@@ -2021,11 +2021,13 @@ if [ "${FM_BOOTSTRAP_DETECT_ONLY:-0}" != 1 ]; then
         ! fm_timed_out "$ft_rc" \
           || echo "FT_ORPHANS: the Fleet Tasks orphan check did not finish within its 60s bound; the next session start retries"
       } | awk '
-        # A new filing, a failure and a warning need the helm; the run summary
-        # and rows that need nothing from it are no-action facts.
+        # A new filing, a failure, a warning and a row only the helm can
+        # place (an id collision, a dependency link) need the helm; the run
+        # summary and rows that need nothing from it are no-action facts.
         /^FT_ORPHANS: (filed|[0-9]+ native) / { print "BOOTSTRAP_INFO: " $0; next }
         /^FT_ORPHANS: / { print; next }
         /^(filed|error): / { print "FT_ORPHANS: " $0; next }
+        /^skipped: .*(check it by hand|dependency links)/ { print "FT_ORPHANS: " $0; next }
         NF { print "BOOTSTRAP_INFO: ft-orphans: " $0 }'
       fm_timing_record phase ft-orphans "$__fm_timing_stamp"
     fi

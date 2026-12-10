@@ -36,8 +36,13 @@
 #       parked row --kind parked --until 30 days out, so neither becomes
 #       dispatchable here.
 # Every filed row names the Fleet Tasks id on a `Fleet Tasks row: <ft-id>`
-# body line. Keeping the Fleet Tasks id as the firstmate id means the step-4
-# re-import, which matches by id, meets the same row instead of a second one.
+# body line and keeps its original title on a `Fleet Tasks title:` line (the
+# row's title drops a leading `[YYYY-MM-DD]`, which this backlog refuses); a
+# due_at becomes --due. The firstmate id is the Fleet Tasks id itself whenever
+# that is a valid slug (fm_id owns the mapping), so the step-4 re-import, which
+# matches by id, meets the same row instead of a second one. Each row is
+# re-read (GET /api/tasks/<id>) just before it is filed, so one claimed,
+# linked or moved since the list was read is skipped.
 #
 # Not filed, only reported: a row with any claim, live or expired (another
 # session holds it, and the operator token cannot close it until the claim is
@@ -247,17 +252,59 @@ known() {
 
 one_line() { tr '\r\n\t' '   ' | sed 's/  */ /g; s/^ //; s/ $//'; }
 
-safe_title() {  # a title no command can read as a flag
+# safe_title: a title no command reads as a flag, and with no leading
+# `[YYYY-MM-DD]` date, which fm-tasks-axi.sh refuses (the body keeps the
+# original title).
+safe_title() {
   local t
-  t=$(printf '%s' "$1" | one_line)
+  t=$(printf '%s' "$1" | one_line | sed -E 's/^\[[0-9]{4}-[0-9]{2}-[0-9]{2}\][[:space:]]*//')
   case "$t" in -*) t="Fleet Tasks: $t" ;; esac
   printf '%s' "${t:-Fleet Tasks row}"
+}
+
+# fm_id <ft-id> <route>: the firstmate id for a Fleet Tasks row. It is the
+# Fleet Tasks id itself whenever that is a valid lowercase-kebab slug (every
+# generated ft-<hex> id is), so step 4's re-import meets the same row; an
+# id Fleet Tasks allows but this backlog does not (capitals, `_`, `.`) is
+# lowercased with each other run of characters turned into one `-`. A noticed
+# or idea row gets fm-noticed.sh's noticed-<slug> or idea-<slug> id.
+fm_id() {
+  local slug
+  slug=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')
+  case "$2" in
+    noticed | idea) slug=${slug#noticed-}; slug=${slug#idea-}; printf '%s-%s' "$2" "$slug" ;;
+    *) printf '%s' "$slug" ;;
+  esac
+}
+
+add_due() {  # <args-array-name> <row-json>: append --due when the row has one
+  local due
+  due=$(jq -r '.due_at // "" | .[0:10]' <<<"$2")
+  [ -z "$due" ] || eval "$1+=(--due \"\$due\")"
+}
+
+# still_fileable <ft-id> <lane>: re-read one row; print why not and fail when
+# it is gone, closed, moved, claimed or now has a dependency.
+still_fileable() {
+  local code
+  code=$(api GET "/api/tasks/$1")
+  if [ "$code" != 200 ]; then
+    printf 'could not re-read it before filing (HTTP %s: %s)' "$code" "$(api_error)"
+    return 1
+  fi
+  jq -r --arg lane "$2" '
+    if .task.lane != $lane then "it moved to lane \(.task.lane) since the list was read"
+    elif .claim != null then "claimed by \(.claim.claimed_by // "unknown") since the list was read"
+    elif ((.deps // []) | length) > 0 then "it has Fleet Tasks dependency links this filing would lose; left in Fleet Tasks"
+    else empty end' "$WORK/resp" | grep . && return 1
+  return 0
 }
 
 # The body block every filed row carries, then the row's own body.
 write_body() {  # <row-json> <file>
   jq -r '
     "Filed from Fleet Tasks by bin/fm-ft-orphans.sh.",
+    "Fleet Tasks title: \(.title // "")",
     "Fleet Tasks row: \(.id) (lane \(.lane), kind \(.kind), priority \(.priority // "-"), domain \(.domain // "-"), created \(.created_at // "-") by \(.created_by // "-"))",
     (if .options_json != null then "Fleet Tasks options: \(.options_json | tojson)" else empty end),
     (if .wake_at != null then "Fleet Tasks wake_at: \(.wake_at)" else empty end),
@@ -286,14 +333,15 @@ FILING_HOLD_REASON='[arjun-only] only you can take this step: '
 # choices ride along only when the source names a recommendation among them;
 # fm-captain-hold.sh owns their limits, so a refused set of choices is held
 # again without them (the body already carries the options verbatim).
-hold_captain() {
-  local ft=$1 row=$2 reason tier kind until joined rec ask
+hold_captain() {  # <fm-id> <row-json>
+  local fm=$1 row=$2 ft reason tier kind until joined rec ask
   local -a base args
+  ft=$(jq -r .id <<<"$row")
   reason=$(jq -r '.options_json.note // .options_json.ask // .title // "Fleet Tasks captain call"' <<<"$row" 2>/dev/null | one_line)
   case "$reason" in '['*) reason="Fleet Tasks: $reason" ;; esac
   tier=$(jq -r '.options_json.tier // ""' <<<"$row" 2>/dev/null)
   case "$tier" in arjun-only | reversible) kind=$tier ;; *) kind=arjun-only ;; esac
-  base=(hold "$ft" --reason "$reason" --kind "$kind")
+  base=(hold "$fm" --reason "$reason" --kind "$kind")
   until=$(wake_date "$row")
   [ "$(jq -r .lane <<<"$row")" != scheduled ] || [ -z "$until" ] || base+=(--until "$until")
   # A label holding `|` would split into extra choices, so such a set rides
@@ -327,37 +375,42 @@ hold_captain() {
 # captain-kind row for the captain on add (its filing hold); hold_captain then
 # records the call's own kind, reason, choices and date, and a run cut off
 # anywhere before that record is finished by the next run (needs_hold).
-file_captain() {  # <ft-id> <row-json>
-  local ft=$1 row=$2 title repo prio
+file_captain() {  # <fm-id> <row-json>
+  local fm=$1 row=$2 ft title repo prio
+  local -a args
+  ft=$(jq -r .id <<<"$row")
   title=$(safe_title "$(jq -r '.title // ""' <<<"$row")")
   repo=$(jq -r '.repo // "firstmate"' <<<"$row")
   prio=$(jq -r '(.priority // "p2") | ltrimstr("p")' <<<"$row")
   case "$prio" in [0-3]) ;; *) prio=2 ;; esac
   write_body "$row" "$WORK/body"
   printf '\nOwner: arjun\n' >> "$WORK/body"
-  "$TASKS_AXI" add "$ft" "$title" --kind captain --repo "$repo" --priority "$prio" --body-file "$WORK/body" >"$WORK/out" 2>&1 \
+  args=(add "$fm" "$title" --kind captain --repo "$repo" --priority "$prio" --body-file "$WORK/body")
+  add_due args "$row"
+  "$TASKS_AXI" "${args[@]}" >"$WORK/out" 2>&1 \
     || { echo "error: $ft add failed: $(one_line < "$WORK/out" | cut -c1-300)"; return 1; }
-  hold_captain "$ft" "$row"
+  hold_captain "$fm" "$row"
 }
 
 # hold_deferred <ft-id> <row-json>: a scheduled or parked work row stays out of
 # dispatch here as it was there.
 # Every hold here needs a back-on date: a scheduled row's wake date, else (a
 # parked row, or a scheduled one with none) a review 30 days out.
-hold_deferred() {
-  local ft=$1 row=$2 lane until review
+hold_deferred() {  # <fm-id> <row-json>
+  local fm=$1 row=$2 ft lane until review
+  ft=$(jq -r .id <<<"$row")
   lane=$(jq -r .lane <<<"$row")
   review=$(jq -rn 'now + 30 * 86400 | strftime("%Y-%m-%d")')
   case "$lane" in
     scheduled)
       until=$(wake_date "$row")
       if [ -n "$until" ]; then
-        "$TASKS_AXI" hold "$ft" --reason "scheduled in Fleet Tasks to wake $(jq -r .wake_at <<<"$row")" --kind future --until "$until" >"$WORK/out" 2>&1
+        "$TASKS_AXI" hold "$fm" --reason "scheduled in Fleet Tasks to wake $(jq -r .wake_at <<<"$row")" --kind future --until "$until" >"$WORK/out" 2>&1
       else
-        "$TASKS_AXI" hold "$ft" --reason "scheduled in Fleet Tasks with no wake date" --kind parked --until "$review" >"$WORK/out" 2>&1
+        "$TASKS_AXI" hold "$fm" --reason "scheduled in Fleet Tasks with no wake date" --kind parked --until "$review" >"$WORK/out" 2>&1
       fi
       ;;
-    parked) "$TASKS_AXI" hold "$ft" --reason "parked in Fleet Tasks" --kind parked --until "$review" >"$WORK/out" 2>&1 ;;
+    parked) "$TASKS_AXI" hold "$fm" --reason "parked in Fleet Tasks" --kind parked --until "$review" >"$WORK/out" 2>&1 ;;
     *) return 0 ;;
   esac || { echo "error: $ft deferral hold failed: $(one_line < "$WORK/out" | cut -c1-300); the next run retries the hold"; return 1; }
 }
@@ -390,11 +443,11 @@ needs_hold() {
   printf '%s\n' "$show" | grep -qF "  hold_reason: \"$FILING_HOLD_REASON"
 }
 
-file_noticed() {  # <ft-id> <row-json> <noticed|idea>
-  local ft=$1 row=$2 kind=$3 slug title why from evidence repo
+file_noticed() {  # <fm-id> <row-json> <noticed|idea>
+  local fm=$1 row=$2 kind=$3 ft slug title why from evidence repo
   local -a args
-  slug=${ft#noticed-}
-  slug=${slug#idea-}
+  ft=$(jq -r .id <<<"$row")
+  slug=${fm#"$kind"-}
   title=$(safe_title "$(jq -r '.title // ""' <<<"$row")")
   why=$(jq -r '(.body // "") | split("\n") | map(select(test("\\S"))) | .[0] // ""' <<<"$row" | one_line | cut -c1-400)
   [ -n "$why" ] || why=$title
@@ -407,20 +460,22 @@ file_noticed() {  # <ft-id> <row-json> <noticed|idea>
   "$NOTICED" "${args[@]}" >"$WORK/out" 2>&1 || { echo "error: $ft noticed filing failed: $(one_line < "$WORK/out" | cut -c1-300)"; return 1; }
 }
 
-file_task() {  # <ft-id> <row-json>
-  local ft=$1 row=$2 title kind prio repo
+file_task() {  # <fm-id> <row-json>
+  local fm=$1 row=$2 ft title kind prio repo
   local -a args
+  ft=$(jq -r .id <<<"$row")
   title=$(safe_title "$(jq -r '.title // ""' <<<"$row")")
   kind=$(jq -r '.kind // "task"' <<<"$row")
   case "$kind" in ship | scout | task) ;; *) kind=task ;; esac
   prio=$(jq -r '(.priority // "p2") | ltrimstr("p")' <<<"$row")
   case "$prio" in [0-3]) ;; *) prio=2 ;; esac
   write_body "$row" "$WORK/body"
-  args=(add "$ft" "$title" --kind "$kind" --priority "$prio" --body-file "$WORK/body")
+  args=(add "$fm" "$title" --kind "$kind" --priority "$prio" --body-file "$WORK/body")
   repo=$(jq -r '.repo // ""' <<<"$row")
   [ -z "$repo" ] || args+=(--repo "$repo")
+  add_due args "$row"
   "$TASKS_AXI" "${args[@]}" >"$WORK/out" 2>&1 || { echo "error: $ft add failed: $(one_line < "$WORK/out" | cut -c1-300)"; return 1; }
-  hold_deferred "$ft" "$row"
+  hold_deferred "$fm" "$row"
 }
 
 mark() {  # <ft-id> <fm-id> <lane>
@@ -445,11 +500,7 @@ while IFS=$'\x1f' read -r ft route skip lane; do
     skipped=$((skipped + 1))
     continue
   fi
-  case "$route" in
-    noticed) slug=${ft#noticed-}; fm="noticed-${slug#idea-}" ;;
-    idea) slug=${ft#noticed-}; fm="idea-${slug#idea-}" ;;
-    *) fm=$ft ;;
-  esac
+  fm=$(fm_id "$ft" "$route")
   row=$(row_json "$ft")
   if known "$fm" "$ft"; then
     already=$((already + 1))
@@ -460,7 +511,7 @@ while IFS=$'\x1f' read -r ft route skip lane; do
     echo "already-filed: $ft (firstmate $fm)"
     if [ "$MODE" = file ]; then
       if needs_hold "$route" "$fm" "$lane"; then
-        if [ "$route" = captain ]; then hold_captain "$ft" "$row"; else hold_deferred "$ft" "$row"; fi \
+        if [ "$route" = captain ]; then hold_captain "$fm" "$row"; else hold_deferred "$fm" "$row"; fi \
           || { failed=$((failed + 1)); continue; }
         echo "held: $ft (firstmate $fm; an earlier run filed it without its hold)"
       fi
@@ -477,11 +528,19 @@ while IFS=$'\x1f' read -r ft route skip lane; do
     echo "would-file: $ft as $route $fm - $(jq -r '.title // ""' <<<"$row" | one_line | cut -c1-120)"
     continue
   fi
+  # The list is a snapshot: re-read the row just before filing, so one claimed,
+  # linked or moved since is left alone.
+  if ! fresh=$(still_fileable "$ft" "$lane"); then
+    echo "skipped: $ft ($fresh)"
+    skipped=$((skipped + 1))
+    orphans=$((orphans - 1))
+    continue
+  fi
   rc=0
   case "$route" in
-    captain) file_captain "$ft" "$row" || rc=1 ;;
-    noticed | idea) file_noticed "$ft" "$row" "$route" || rc=1 ;;
-    *) file_task "$ft" "$row" || rc=1 ;;
+    captain) file_captain "$fm" "$row" || rc=1 ;;
+    noticed | idea) file_noticed "$fm" "$row" "$route" || rc=1 ;;
+    *) file_task "$fm" "$row" || rc=1 ;;
   esac
   if [ "$rc" != 0 ] || ! known "$fm" "$ft" || [ "$KNOWN_MARKED" != 1 ]; then
     [ "$rc" != 0 ] || echo "error: $ft filing reported success but $fm does not read back with its Fleet Tasks line"

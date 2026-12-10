@@ -1,7 +1,7 @@
 ---
 name: bootstrap-diagnostics
 description: >-
-  Load when the session-start digest's bootstrap or network-checks section, or a standalone bin/fm-bootstrap.sh or bin/fm-startup-network.sh run, prints an actionable diagnostic line - MISSING, MISSING_MANUAL, OUTDATED, PRESENTATION_UNAVAILABLE, BACKEND_INVALID, NEEDS_GH_AUTH, TANGLE, STARTUP_MEMORY_BUDGET, CREW_DISPATCH invalid, FLEET_SYNC, NETWORK_CHECKS, HOME_SUMMARY, BACKLOG_RECONCILE, SECONDMATE_SYNC, SECONDMATE_LIVENESS, SECONDMATE_HANDOFF, NUDGE_SECONDMATES, RECORD_HYGIENE, CONFIG_REREAD, FMX, or LAVISH_PATCH - or reports that an interrupted backlog cleanup may have left an endpoint or local copy.
+  Load when the session-start digest's bootstrap or network-checks section, or a standalone bin/fm-bootstrap.sh or bin/fm-startup-network.sh run, prints an actionable diagnostic line - MISSING, MISSING_MANUAL, OUTDATED, PRESENTATION_UNAVAILABLE, BACKEND_INVALID, NEEDS_GH_AUTH, TANGLE, STARTUP_MEMORY_BUDGET, CREW_DISPATCH invalid, FLEET_SYNC, NETWORK_CHECKS, HOME_SUMMARY, BACKLOG_RECONCILE, SECONDMATE_SYNC, SECONDMATE_LIVENESS, SECONDMATE_HANDOFF, NUDGE_SECONDMATES, RECORD_HYGIENE, CONFIG_REREAD, FMX, LAVISH_PATCH, or FT_ORPHANS - or reports that an interrupted backlog cleanup may have left an endpoint or local copy.
   A silent bootstrap section (folded as `BOOTSTRAP (silent - all good)` on the digest's `Folded, nothing to report:` line), or any other BOOTSTRAP_INFO fact, means no skill load.
 user-invocable: false
 metadata:
@@ -87,5 +87,10 @@ When any diagnostic needs captain attention, report the plain consequence and re
   It does not block any work: file a firstmate task to update the overlay for that Lavish version.
   A reason naming `id="sidebarToggle"` means the installed Lavish predates its own panel collapse, which the overlay relies on, so upgrade lavish-axi instead.
   `LAVISH_PATCH: failed: ...` means the write itself failed; read the named path and error, fix the permission or disk problem, and rerun bootstrap.
+- `FT_ORPHANS: ...` - [`bin/fm-ft-orphans.sh`](../../../bin/fm-ft-orphans.sh) carries rows agents filed only in Fleet Tasks into this backlog, and its header owns every line it prints.
+  `FT_ORPHANS: filed: <ft-id> as <route> <fm-id>` is a new row in this backlog: treat it as ordinary intake (a captain call there is already held for him).
+  `FT_ORPHANS: error: ...` names a row that did not file, hold or mark; the next session start retries it, so act only when the same row errors again.
+  `FT_ORPHANS: skipped: <ft-id> (...check it by hand)` or `(...dependency links...)` is a row the script will not move: compare the named rows, or carry the Fleet Tasks row and its links into this backlog by hand.
+  `FT_ORPHANS: Fleet Tasks at <url> is unreachable ...` or `... answered HTTP <code> ...` means nothing was checked this time; it blocks nothing, and the next session start retries.
 - `FMX: X mode on ...` / `FMX: X mode off ...` - bootstrap confirmed or removed the local Relay poll artifacts (`docs/configuration.md` "Relay (.env)"); the emitted line still carries Relay's former `X mode` wording.
   Only when a running watcher needs the cadence transition applied immediately, restart the home-scoped watcher through the emitted harness supervision protocol; bootstrap deliberately never restarts the watcher itself.

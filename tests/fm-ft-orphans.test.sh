@@ -26,7 +26,9 @@ unset FLEET_TASKS_TOKEN FM_FT_URL FM_FT_AUTH_CMD TASKS_AXI_FILE TASKS_AXI_BACKEN
 
 # A stand-in for Fleet Tasks' HTTP API (apps/tasks), run as
 # `python3 -I "$STUB" <tasks.json> <port-file> <request-log>`. It serves
-# GET /api/tasks from the open rows of <tasks.json> and answers
+# GET /api/tasks from the open rows of <tasks.json>, GET /api/tasks/<id> as
+# {task, claim, deps} (a row's _claim_on_show field is a claim taken after the
+# list was read), and answers
 # POST /api/tasks/<id>/done the way the real store answers an operator: a
 # captain row is refused 403 captain_only, a lane other than expected_lane 409
 # lane_mismatch, and an accepted close moves the row to lane done. Every
@@ -79,6 +81,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/api/tasks?"):
             rows = [t for t in load()["tasks"] if t["lane"] not in ("done", "dropped")]
             self.reply(200, {"count": len(rows), "tasks": rows})
+            return
+        if self.path.startswith("/api/tasks/"):
+            row = next((t for t in load()["tasks"] if t["id"] == self.path.split("/")[3]), None)
+            if row is None:
+                self.reply(404, {"error": "not_found", "message": "task not found"})
+                return
+            # _claim_on_show stands for a claim taken after the list was read.
+            claim = row.get("_claim_on_show") or row.get("claim")
+            self.reply(200, {"task": row, "claim": claim, "deps": [], "events": []})
             return
         self.reply(404, {"error": "not_found", "message": "no route"})
 
@@ -320,6 +331,26 @@ test_interrupted_captain_filing_is_finished_next_run() {
   pass "a captain filing cut off before its own hold is finished on the next run, once"
 }
 
+test_awkward_rows_still_file() {
+  local home out shown raced
+  home=$(make_home awkward)
+  raced=$(row ft-9999a017 inbox task '{"_claim_on_show": {"claimed_by": "operator", "lease_expires_at": "2099-01-01T00:00:00.000Z"}}')
+  start_stub "$home" "{\"tasks\": [$(row ft-aaaa0018 inbox task '{"title": "[2026-12-15] renew the cert", "due_at": "2026-12-15"}'),
+    $(row noticed-Launchpad_cutover inbox noticed), $raced]}"
+
+  out=$(run_orphans "$home" --file) || fail "--file run failed: $out"
+  shown=$(show_task "$home" ft-aaaa0018)
+  printf '%s\n' "$shown" | grep -q '^  title: renew the cert$' || fail "a dated title was not cleaned: $shown"
+  printf '%s\n' "$shown" | grep -q 'Fleet Tasks title: \[2026-12-15\] renew the cert' || fail "the original title was lost: $shown"
+  [ "$(FM_HOME="$home" "$ROOT/bin/fm-tasks-axi.sh" due ft-aaaa0018)" = 2026-12-15 ] || fail "the due date was not recorded: $shown"
+  printf '%s\n' "$out" | grep -qx 'filed: noticed-Launchpad_cutover as noticed noticed-launchpad-cutover' \
+    || fail "an id the noticed queue refuses was not mapped to a slug: $out"
+  printf '%s\n' "$out" | grep -q '^skipped: ft-9999a017 (claimed by operator since the list was read)' \
+    || fail "a row claimed after the list was read was filed: $out"
+  show_task "$home" ft-9999a017 | grep -q 'Fleet Tasks row' && fail "the raced row was filed"
+  pass "dated titles, due dates and odd ids file cleanly, and a row claimed mid-run is left alone"
+}
+
 test_api_down_warns_and_files_nothing() {
   local home out rc=0
   home=$(make_home down)
@@ -375,5 +406,6 @@ fm_test_run \
   test_deferred_rows_stay_out_of_dispatch \
   test_interrupted_deferred_filing_is_held_next_run \
   test_interrupted_captain_filing_is_finished_next_run \
+  test_awkward_rows_still_file \
   test_api_down_warns_and_files_nothing \
   test_session_start_hook
