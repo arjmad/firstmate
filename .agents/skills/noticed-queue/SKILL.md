@@ -11,7 +11,9 @@ metadata:
 Arjun's design of 2026-10-27 ([`docs/fork-decisions/2026-10-27-noticed-queue.md`](../../../docs/fork-decisions/2026-10-27-noticed-queue.md); brain fact 9064 on `systems/platform/firstmate`), funnelled on 2026-11-08: agents stay on task, what they notice is kept, and only what needs him reaches him.
 A **noticed** item is something broken outside the task that noticed it.
 An **idea** is something that could make the ecosystem better.
-A noticed item is the fleet's own work from the start unless it needs his decision or review (see Acting first); that item, and every idea, is a captain hold, so filing never dispatches it and a pick starts only from his answer.
+A noticed item is the fleet's own work from the start unless it needs his decision or review (see Acting first); that item, and every idea, waits in the intake lane (Arjun, 2026-12-10 weekly triage, "Approve"; [`docs/fork-decisions/2026-12-10-noticed-intake-lane.md`](../../../docs/fork-decisions/2026-12-10-noticed-intake-lane.md)).
+Intake is no captain hold: filing never dispatches it, it stays off his call list, the digest's live calls and Launchpad's Work page, and only the Monday triage brings it to him.
+Every idea stays his build or skip (his "Keep as is", 2026-12-10), so firstmate never builds or drops one itself; work on an intake item starts only from his answer.
 `bin/fm-noticed.sh --help` owns the mechanics; this file owns the judgment.
 
 One funnel: workers, Cade, Codex and the second mate hand what they notice to firstmate, never to Arjun directly; an agent already in a live chat with him may add one line at the end of that reply.
@@ -20,10 +22,10 @@ One funnel: workers, Cade, Codex and the second mate hand what they notice to fi
 
 Firstmate is the only writer.
 Teardown, which firstmate runs, files two kinds itself, so nothing waits on someone reading its output: a row, or a recorded first sighting the Monday re-check reads.
-A task's closing `Idea:` line becomes a held `idea-left-by-<task>` row, and its closing `Noticed:` line a routine `noticed-left-by-<task>` row only on its second sighting (`bin/fm-noticed.sh collect`), each named in a `noticed-queue: filed:` (or `recorded:`, `matched:`, `handed-up:`) line.
+A task's closing `Idea:` line becomes an intake `idea-left-by-<task>` row, and its closing `Noticed:` line a routine `noticed-left-by-<task>` row only on its second sighting (`bin/fm-noticed.sh collect`), each named in a `noticed-queue: filed:` (or `recorded:`, `matched:`, `handed-up:`) line.
 On a `recorded:` line, a first sighting with no row yet, match it as [`references/feedback-loop.md`](references/feedback-loop.md#drain-before-discover) says.
 On a `filed:` or `matched:` line, check the row as steps 1 and 2 below check an item: when it repeats an open item, file that item's slug with the row's line as evidence and close the row with `bin/fm-noticed.sh close <row> --evidence "same as <id>"`; refile it under its own slug with `--now` or `--call` when it needs one.
-A `noticed-queue: unfiled:` line, which a supervision branch or park outcome carries on, is one teardown could not file: file an `Idea:` line by hand, match a `Noticed:` line as a `recorded:` one and, with no match, file it by hand under its own slug, passing the `[repo=<name>]` it opens with as `--repo`, because no sighting holds it, or hold the idea row it names as added but not held.
+A `noticed-queue: unfiled:` line, which a supervision branch or park outcome carries on, is one teardown could not file: file an `Idea:` line by hand, match a `Noticed:` line as a `recorded:` one and, with no match, file it by hand under its own slug, passing the `[repo=<name>]` it opens with as `--repo`, because no sighting holds it, or file again the idea row it names as added but not put in intake.
 The other kind is `noticed-kept-checkout-<task>`, a scratch checkout it kept in `data/<task>/`.
 Settle that row by proving each checkout landed, deleting only those and any whose discard the captain himself recorded, and holding the rest for the captain as one `--call ask-first` discard list, because deleting unlanded work is ask-first.
 Items arrive five ways: a teardown's `noticed-queue:` lines, a fleet-handoff notice in the inbox (`[<agent>] notice: ...`), a secondmate's `needs-decision [key=noticed-queue-<id>]: noticed-queue <kind> <id> ...` parent-channel line, a scout report's findings (its closing `Noticed:` and `Idea:` lines are teardown's, above), and what firstmate itself notices.
@@ -34,7 +36,7 @@ Each task yields at most one noticed and one idea; `none` and an empty section a
    Reuse its slug when one matches, so `file` attaches the new evidence instead of filing a duplicate.
    A `similar:` hint after a new `filed:` line names rows citing the same file path or quoted case: open here, closed here in the last 7 days, or queued in a remote secondmate's cached summary, and each line says how to fold into it; when one is the same problem, fold the new row as the hint says.
 2. File with `bin/fm-noticed.sh file noticed|idea <slug> --title <one line> --why <why it may matter> --from <task or agent> [--repo <repo>] [--evidence <pointer>] [--now] [--call ask-first|ruling|retire|machinery]`.
-   A noticed item files as routine; add `--call` with its kind only to one Acting first holds for him, and filing an open routine item's slug again with `--call` holds it unless its record shows his hold or answer (`bin/fm-noticed.sh`'s header owns which records do).
+   A noticed item files as routine; add `--call` with its kind only to one Acting first keeps for him, and filing an open routine item's slug again with `--call` puts it in intake unless its record shows his hold or answer (`bin/fm-noticed.sh`'s header owns which records do).
    A `reopened` line that says it lifted an earlier captain hold means the item was his call before it closed; if it still needs him, file it again with `--call`, and when `file` says his earlier answer stands, act on that answer rather than holding it again.
    Capture the observation and why it may matter; leave value unknown until the triage.
    In a secondmate home, `file` hands each idea and each `--call` item to the main home on the parent channel itself, prints `handed-up: <id>`, and keeps no local row, because the main home's answer and defer tools work only its own backlog ([`docs/secondmate-parent-channel.md`](../../../docs/secondmate-parent-channel.md#ideas-and-captain-calls-belong-to-the-main-home)); routine noticed items still file locally, and the main home's Monday sweep triages them (Mate queues, below).
@@ -48,8 +50,9 @@ Mining transcripts for items is out of scope.
 ## Acting first
 
 Firstmate settles what it can before anything reaches Arjun (Arjun, 2026-11-11, rule 1 of the calls-grouping board).
-A noticed item is held for him only when it needs his decision or review, and its `--call` kind names which: `ask-first` (an ask-first item), `ruling` (a rule or ruling), `retire` (retiring a part), or `machinery` (an addition of new machinery).
-An item with no `--call` is routine, so every hold filed since 2026-11-17 names the call it needs (Arjun, 2026-11-17); an older noticed hold names no kind and is still his call.
+A noticed item waits in intake for him only when it needs his decision or review, and its `--call` kind names which: `ask-first` (an ask-first item), `ruling` (a rule or ruling), `retire` (retiring a part), or `machinery` (an addition of new machinery).
+An item with no `--call` is routine, so every call filed since 2026-11-17 names the call it needs (Arjun, 2026-11-17); an older noticed hold names no kind and is still his call.
+A captain hold an older filing left moves to intake through `bin/fm-noticed-intake-migrate.sh`, whose `--help` owns which rows move and how `--reverse` restores them.
 
 - **Routine.** Every other noticed item is the fleet's to fix or drop, provided the change can be undone and stays inside firstmate's authority (a broken test, a stale doc, a small bug, a finding that turns out moot).
   File it without `--call`, so it is fleet work rather than a call, and either dispatch that row as its fix or drop it.
@@ -57,7 +60,7 @@ An item with no `--call` is routine, so every hold filed since 2026-11-17 names 
   Once the fix lands, close it with `bin/fm-noticed.sh close <id> --evidence <what changed> --fixed --pr <PR URL>` (the PR is required); to drop it, close it with `--dropped` and the reason.
   Both record it for the Monday "Handled for you" list (Arjun, 2026-11-08: "i want to be made aware of noticed changes you make").
 - **Duplicate.** A repeat sighting is matched to its open item at filing and never becomes a second one.
-- **Below the bar.** An idea that fails the idea bar stays filed and unshown.
+- **Below the bar.** An idea that fails the idea bar stays in intake, unshown.
 
 ## What reaches him
 
@@ -87,7 +90,7 @@ Add nine duties to that scout's brief:
 - **Dependabot.** List the open Dependabot alerts of each repository with alerts on (`gh api --paginate "repos/arjmad/<repo>/dependabot/alerts?state=open&per_page=100"`; on 2026-12-01 apps, sites, jobs, firstmate, skills, fleet, sapna, nova and cade; an HTTP 403 "disabled" answer means alerts are off there).
   Return one noticed line per repository and package with a runtime-scope alert (`dependency.scope` is `runtime`), slug `dependabot-<repo>-<package>` with the package name lowercased, each run of other characters turned into one `-`, and a leading or trailing `-` dropped, naming the package as written, its alert numbers, advisories and highest severity, so next week's run matches the open row; list each development-scope alert in one line only.
   This only reads the alerts Arjun turned on on 2026-11-27 (audit item a4-20); it builds nothing new and does not reopen his 2026-11-12 "drop these followups".
-- **Ideas.** Check every open idea (`bin/fm-noticed.sh list idea`) filed in the 7 days before the sweep against the idea bar below, and return each one that passes as one line.
+- **Ideas.** Check every intake idea (`bin/fm-noticed.sh intake`) filed in the 7 days before the sweep against the idea bar below, and return each one that passes as one line, plus each older one an earlier triage brought (its row records a snooze or a keep), which passed already.
 - **Corrections as fields.** Return each correction to a row's title, batch, hold, back-on date or ask as an entry in one list for `bin/fm-tasks-axi.sh apply <file>` (its header owns the format), never as a body note, so firstmate lands them with `apply <file> --check` and then `apply <file>`.
 - **Usage.** Run `node ~/code/apps/apps/launchpad/server/usage-summary.js --json --days 7` (Arjun, 2026-11-25, a4-02): per kind, its `never` lists the desk's fixed surfaces with no use that week and its `quiet` lists those used before the week but not in it.
   Check each page or whole feature among them against the idea bar below as a "landed but unused" idea candidate, never one idea per tap, and return one triage line: the week's events and active days, the never and quiet counts, and at most five page-level names.
@@ -98,6 +101,8 @@ Add nine duties to that scout's brief:
 The weekly `triage-weekly` backlog row is where the result reaches him.
 Open it with the health review's scorecard line, then a "Handled for you" list: one line per `fixed` or `dropped` row of `bin/fm-noticed.sh unseen`, naming the item, what changed or why it was dropped, and the PR URL of a fix, followed by the sweep's usage and effort split lines.
 Then bring only the items from `unseen` and the sweep that need his call, the health review's rulings among them, each with a recommendation and a one-tap answer and each passing idea in one line, and park everything else.
+An intake item (`bin/fm-noticed.sh intake`) comes inside this one call, never as a call of its own: each passing idea and each `--call` item still needing him as build or skip, and each row whose ask reads `keep-or-drop` as its one keep-or-drop question instead.
+Record each answer he gives with `bin/fm-noticed.sh answer <id> build|skip|keep|drop --words "<his words>"`, and each brought item he left unanswered with `bin/fm-noticed.sh snooze <id>...`, whose `keep-or-drop:` line names the item next week asks keep or drop (`--help` owns the count).
 Then add a "Waiting 2+ weeks" section (Arjun, 2026-11-11, rule 3): one line per call `bin/fm-noticed.sh waiting` prints, a call held 14 days with no date, each with Keep, Drop or a date.
 No call is re-asked or closed by itself: Keep leaves it in its group, Drop closes it through `bin/fm-captain-hold.sh answer`, and a date defers it through `defer`, each only on his answer.
 Then mark every unseen item the triage covered, brought or parked, with `bin/fm-noticed.sh shown <id>...`, and every waiting call it listed with `bin/fm-noticed.sh waiting --shown <id>...`, so each shows there once.
