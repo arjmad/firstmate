@@ -180,6 +180,9 @@ refresh() {  # <mate> <key> <note> <until>
   reason=${note#"captain hold $id: "}
   [ -n "$reason" ] || return 0
   show=$(fm_backlog_row_show "$DATA_ABS" "$id" --full 2>/dev/null) || return 0
+  # A Fleet Tasks mirror keeps its choices as options_json; compare the
+  # reason they stand for.
+  show=$(fm_ft_show_reason "$DATA_ABS" "$id" "$show")
   stored=$(printf '%s\n' "$show" | sed -n 's/^  hold_reason: //p' | head -n 1)
   case "$stored" in \"*\") stored=$(printf '%s' "$stored" | jq -r . 2>/dev/null) || return 0 ;; esac
   [ "$(fm_hold_reason_decode "$stored" 2>/dev/null)" != "$(stored_form "$reason")" ] || return 0

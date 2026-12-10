@@ -46,6 +46,7 @@ tasks-axi answer --help 2>&1 | grep -q -- '--words-file' || FLEET_CAPABLE=0
 # and x-fleet-* and Authorization headers.
 cat > "$STUB" <<'PY'
 import json
+import os
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -142,6 +143,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if captain_call(row) and body["lane"] != "captain" and not has_words(body):
                 self.reply(400, words_needed)
+                return
+            if body["lane"] == "parked" and os.path.exists(TASKS + ".fail-parked"):
+                self.reply(503, {"error": "unavailable", "message": "store briefly down"})
                 return
             row["lane"] = body["lane"]
             row["wake_at"] = body.get("wake_at")
@@ -302,17 +306,16 @@ test_fleet_home_snapshot_parses_to_the_store_rows() {
   pass "a fleet-tasks home reads a snapshot that parses back to the store's rows"
 }
 
-test_fleet_home_unreachable_removes_the_snapshot() {
+test_fleet_home_unreachable_fails_the_read() {
   local home
   home=$(make_home ft-down fleet-tasks)
   STUB_URL=http://127.0.0.1:9
   printf '## In flight\n\n## Queued\n\n- [ ] stale-1 - Stale\n\n## Done\n' > "$home/state/backlog.fleet-tasks.md"
   read_file "$home"
   [ "$READ_STATUS" -ne 0 ] || fail "an unreachable store read succeeded"
-  [ ! -e "$home/state/backlog.fleet-tasks.md" ] || fail "the stale snapshot survived a failed read"
+  [ -z "$READ_OUT" ] || fail "a failed read handed out a path: $READ_OUT"
   [ -s "$home/read.err" ] || fail "a failed read named no reason"
-  [ "$READ_OUT" = "$home/state/backlog.fleet-tasks.md" ] || fail "a failed read printed $READ_OUT"
-  pass "an unreachable store removes the stale snapshot and fails"
+  pass "an unreachable store fails the read and hands out no snapshot"
 }
 
 test_translations_round_trip() {
@@ -406,15 +409,45 @@ test_captain_answers_relay_his_words() {
 }
 
 test_captain_call_closes_only_with_his_words() {
-  local home out
-  start_stub "{\"tasks\": [$(row ft-0040 captain captain '{"owner":"arjun","options_json":{"ask":"Go?"}}')]}"
+  local home before
+  start_stub "{\"tasks\": [$(row ft-0040 ready task)]}"
   home=$(make_home ft-nowords fleet-tasks)
-  out=$(cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token \
-    TASKS_AXI_FLEET_TASKS_URL="$STUB_URL" "$ROOT/bin/fm-tasks-axi.sh" "done" ft-0040 2>&1) \
-    && fail "a captain call closed without his words: $out"
+  hold_run "$home" hold ft-0040 --reason "Call ft-0040" --kind arjun-only --ask "Go?" || fail "hold failed: $HOLD_OUT"
+  hold_run "$home" bind board-1 || fail "the board source was not bound: $HOLD_OUT"
+  printf 'ft-0040\n' | hold_run "$home" reconcile-requests --source-id board-1 --source test-board \
+    || fail "the reconcile request was not filed: $HOLD_OUT"
+  printf 'The PR merged, so the call is moot.\n' > "$home/evidence.txt"
+  before=$(wc -l < "$STUB_DIR/requests.log")
+  hold_run "$home" reconcile close ft-0040 --evidence-file "$home/evidence.txt" \
+    && fail "evidence closed a captain call without his words: $HOLD_OUT"
+  printf '%s\n' "$HOLD_OUT" | grep -q 'only his own words resolve it' \
+    || fail "the reconcile close failed for another reason: $HOLD_OUT"
   [ "$(stub_row ft-0040 .lane)" = '"captain"' ] || fail "the refused close moved the call: $(stub_row ft-0040 .)"
-  ! jq -e 'select(.method == "POST")' "$STUB_DIR/requests.log" >/dev/null || fail "the refused close wrote to the store"
-  pass "a Fleet Tasks captain call does not close without his words"
+  ! tail -n +"$((before + 1))" "$STUB_DIR/requests.log" | jq -e 'select(.method == "POST")' >/dev/null \
+    || fail "the refused close wrote to the store: $(tail -n +"$((before + 1))" "$STUB_DIR/requests.log")"
+  pass "evidence alone does not resolve a Fleet Tasks captain call"
+}
+
+test_mirror_handoff_resumes_after_a_cut() {
+  local home
+  start_stub "{\"tasks\": [$(row ft-0050 ready task)]}"
+  home=$(make_home ft-mirror fleet-tasks)
+  printf 'Secondmate call: five-mate captain-hold-ft-0050-1\nHanded off to: five-mate\n\nOwner: fleet\n' > "$home/mirror-body.txt"
+  (cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token \
+    TASKS_AXI_FLEET_TASKS_URL="$STUB_URL" "$ROOT/bin/fm-tasks-axi.sh" update ft-0050 --body-file "$home/mirror-body.txt" >/dev/null) \
+    || fail "could not write the mirror body"
+  hold_run "$home" hold ft-0050 --reason "Mirror call" --kind arjun-only --ask "Go?" || fail "hold failed: $HOLD_OUT"
+  printf 'Answer: Go\nHand it to five-mate.\n' > "$home/mirror.txt"
+  : > "$STUB_DIR/tasks.json.fail-parked"
+  hold_run "$home" answer ft-0050 --decision-file "$home/mirror.txt" \
+    && fail "the hand-off claimed success with its hold refused: $HOLD_OUT"
+  [ "$(stub_row ft-0050 '[.lane, .proof_json.captain_words]')" = '["ready","Answer: Go\nHand it to five-mate."]' ] \
+    || fail "the cut hand-off did not stop after the release: $(stub_row ft-0050 .)"
+  rm -f -- "$STUB_DIR/tasks.json.fail-parked"
+  hold_run "$home" answer ft-0050 --decision-file "$home/mirror.txt" || fail "the same answer did not finish the hand-off: $HOLD_OUT"
+  [ "$(stub_row ft-0050 '[.lane, .options_json.hold_kind]')" = '["parked","external"]' ] \
+    || fail "the resumed hand-off did not hold the mirror for five-mate: $(stub_row ft-0050 .)"
+  pass "a Fleet Tasks mirror hand-off cut after its release finishes on the same answer"
 }
 
 test_markdown_home_reads_its_file
@@ -422,11 +455,12 @@ test_markdown_home_missing_file_is_printed_verbatim
 test_translations_round_trip
 if [ "$FLEET_CAPABLE" = 1 ]; then
   test_fleet_home_snapshot_parses_to_the_store_rows
-  test_fleet_home_unreachable_removes_the_snapshot
+  test_fleet_home_unreachable_fails_the_read
   test_wrapper_due_sets_the_column
   test_captain_hold_writes_structured_options
   test_captain_answers_relay_his_words
   test_captain_call_closes_only_with_his_words
+  test_mirror_handoff_resumes_after_a_cut
 else
   echo "skip: this tasks-axi has no update --meta; the fleet-tasks cases need the step 2 build"
 fi

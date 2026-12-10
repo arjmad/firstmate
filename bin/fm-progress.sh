@@ -377,8 +377,9 @@ BACKLOG_FILE="${FM_DATA_OVERRIDE:-$FM_HOME/data}/backlog.md"
 # shellcheck disable=SC1091  # Sourced in a subshell to keep this script's shell state.
 BACKLOG_READ=$(. "$SCRIPT_DIR/fm-tasks-axi-lib.sh" && . "$SCRIPT_DIR/fm-backlog-transition-lib.sh" \
   && . "$SCRIPT_DIR/fm-backlog-read-lib.sh" \
-  && fm_backlog_read_file "${FM_DATA_OVERRIDE:-$FM_HOME/data}" "$STATE" "$BACKLOG_FILE" 2>/dev/null) || :
-[ -z "$BACKLOG_READ" ] || BACKLOG_FILE=$BACKLOG_READ
+  && fm_backlog_read_file "${FM_DATA_OVERRIDE:-$FM_HOME/data}" "$STATE" "$BACKLOG_FILE" 2>/dev/null) || BACKLOG_READ=''
+# An unreadable store shows no claims rather than a stale file's.
+BACKLOG_FILE=$BACKLOG_READ
 if [ -f "$BACKLOG_FILE" ] && [ -r "$BACKLOG_FILE" ]; then
   CLAIMS=$(awk '
     function flush() {

@@ -558,6 +558,34 @@ stage_body() {  # <body>
     i=$((i + 1))
   done
   ARGS=(${out[@]+"${out[@]}"} --body-file "$OWNER_BODY_FILE")
+  add_fleet_columns "$1"
+}
+
+# On a fleet-tasks home, an add or update that writes a body also sets the
+# Fleet Tasks columns its Due:, Batch: and Asked: lines mirror (due_at,
+# batch_tag, asked_person), so the server and Launchpad read the same values;
+# on update a line the body lacks clears its column. A column the caller
+# passed its own --meta for is left to it. Owner is not mirrored: the store
+# derives it from the lane (a captain-lane row is arjun's, a ready, inbox or
+# active row the fleet's) and refuses an owner edit that disagrees.
+add_fleet_columns() {  # <body>
+  local verb=${ARGS[0]:-} field column value i
+  [ "${FM_BACKLOG_AXI_BACKEND:-}" = fleet-tasks ] || return 0
+  case "$verb" in add|create|update|edit) ;; *) return 0 ;; esac
+  for field in due batch asked; do
+    case "$field" in
+      due) column=due_at ;;
+      batch) column=batch_tag ;;
+      asked) column=asked_person ;;
+    esac
+    value=$(fm_backlog_row_field_of_body "$field" "$1")
+    value=${value%% *}
+    case "$verb" in add|create) [ -n "$value" ] || continue ;; esac
+    for ((i = 0; i + 1 < ${#ARGS[@]}; i++)); do
+      [ "${ARGS[$i]}" != --meta ] || case "${ARGS[$((i + 1))]}" in "$column="*) continue 2 ;; esac
+    done
+    ARGS+=(--meta "$column=$value")
+  done
 }
 
 # The current read of row <id> into SHOWN_ROW and its decoded body into
@@ -819,16 +847,6 @@ prepare_update_owner() {
   fi
 }
 
-# On a fleet-tasks home, also set the Fleet Tasks column a wrapper body line
-# mirrors (due_at, batch_tag, asked_person), so the server and Launchpad read
-# the same value; an empty value clears it. Owner is not mirrored: the store
-# derives it from the lane (a captain-lane row is arjun's, a ready, inbox or
-# active row the fleet's) and refuses an owner edit that disagrees.
-add_fleet_column() {  # <column> <value>
-  [ "${FM_BACKLOG_AXI_BACKEND:-}" = fleet-tasks ] || return 0
-  ARGS+=(--meta "$1=$2")
-}
-
 # The wrapper-only `owner <id> [arjun|fleet]` subcommand.
 command_owner() {
   local id=${ARGS[1]:-} want=${ARGS[2]:-} recorded
@@ -885,6 +903,13 @@ command_row_field() {  # <due|batch|asked|handoff-failed>
   fi
   [ "$want" != - ] || want=
   if [ "$recorded" = "$want" ]; then
+    # The body agrees; on a fleet-tasks home the column may still lag it
+    # (a body written before it was mirrored), so set it anyway.
+    if [ "${FM_BACKLOG_AXI_BACKEND:-}" = fleet-tasks ] && [ "$field" != handoff-failed ]; then
+      ARGS=(update "$id")
+      add_fleet_columns "$SHOWN_BODY"
+      axi_write "${ARGS[@]}" >/dev/null || fail "could not record $field ${want:--} on $id"
+    fi
     printf 'ok: %s %s already %s\n' "$field" "$id" "${want:--}"
     return 0
   fi
@@ -893,11 +918,6 @@ command_row_field() {  # <due|batch|asked|handoff-failed>
   [ -z "$owner" ] || body=$(fm_backlog_owner_body_with "$body" "$owner")
   ARGS=(update "$id")
   stage_body "$body"
-  case "$field" in
-    due) add_fleet_column due_at "$want" ;;
-    batch) add_fleet_column batch_tag "$want" ;;
-    asked) add_fleet_column asked_person "${want%% *}" ;;
-  esac
   if ! axi_write "${ARGS[@]}" >/dev/null; then
     rm -f -- "$OWNER_BODY_FILE"
     fail "could not record $field ${want:--} on $id"

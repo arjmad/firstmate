@@ -15,10 +15,11 @@
 #   <cache-dir>/backlog.fleet-tasks.md (written whole, then renamed into
 #   place) and prints that path. The snapshot is read-only: no writer may
 #   take it as the store, and a tasks-axi read of it passes --backend
-#   markdown. A read that fails or passes FM_BACKLOG_ROW_TIMEOUT_SECS
-#   (default 10) removes any earlier snapshot, names the reason on stderr,
-#   prints the snapshot path (now absent) and returns 1, so no reader parses
-#   stale rows.
+#   markdown. A backend configuration that cannot be read, or a read that
+#   fails or passes FM_BACKLOG_ROW_TIMEOUT_SECS (default 10), names the
+#   reason on stderr, prints no path and returns 1,
+#   so no reader parses stale rows; it leaves an earlier snapshot in place,
+#   because another reader may have just been handed it.
 #
 #   The snapshot uses the grammar bin/fm-tasks-axi.sh's markdown backend
 #   writes: `## In flight`, `## Queued` and `## Done` sections; `- [ ] <id> -`
@@ -132,7 +133,13 @@ fm_ft_render_backlog() {
     sub line {
       my ($t) = @_;
       my $done = $t->{state} eq "done";
-      my @parts = ($t->{title});
+      # A link the title does not already carry is appended to it, the way
+      # the markdown grammar keeps links in the title prose.
+      my $title = $t->{title};
+      for my $l (@{ $t->{links} || [] }) {
+        $title .= " $l->{url}" if defined $l->{url} && index($title, $l->{url}) < 0;
+      }
+      my @parts = ($title);
       for my $d (@{ $t->{deps} || [] }) {
         push @parts, "$d->{type}: $d->{id}" unless defined $d->{reason};
       }
@@ -173,8 +180,13 @@ fm_backlog_read_file() {  # <data-dir> <cache-dir> [<markdown-path>]
   local secs=${FM_BACKLOG_ROW_TIMEOUT_SECS:-10}
   case "$secs" in ''|*[!0-9]*) secs=10 ;; esac
   [ "$secs" -gt 0 ] 2>/dev/null || secs=10
+  # A backend configuration that cannot be read may name fleet-tasks, so it
+  # fails the read rather than fall back to a backlog file that may be stale.
   if root=$(fm_backlog_root "$data" 2>/dev/null); then
-    backend=$(fm_tasks_axi_backend "$root" 2>/dev/null) || backend=''
+    backend=$(fm_tasks_axi_backend "$root") || {
+      printf 'fm-backlog-read: the backlog backend of %s cannot be resolved\n' "$root" >&2
+      return 1
+    }
   fi
   if [ "$backend" != fleet-tasks ]; then
     printf '%s\n' "$markdown"
@@ -185,8 +197,6 @@ fm_backlog_read_file() {  # <data-dir> <cache-dir> [<markdown-path>]
   if ! mkdir -p -- "$cache" 2>/dev/null \
       || ! tmp=$(mktemp "$cache/.backlog.fleet-tasks.XXXXXX" 2>/dev/null); then
     printf 'fm-backlog-read: cannot write a snapshot in %s\n' "$cache" >&2
-    rm -f -- "$snapshot" 2>/dev/null
-    printf '%s\n' "$snapshot"
     return 1
   fi
   # shellcheck disable=SC2016  # Expansion is deliberately deferred to the child shell.
@@ -206,7 +216,28 @@ fm_backlog_read_file() {  # <data-dir> <cache-dir> [<markdown-path>]
     printf 'fm-backlog-read: the fleet-tasks backlog could not be read: %s\n' \
       "$(cat "$tmp.err" "$tmp.json" 2>/dev/null | grep -m1 .)" >&2
   fi
-  rm -f -- "$tmp" "$tmp.json" "$tmp.err" "$snapshot"
-  printf '%s\n' "$snapshot"
+  rm -f -- "$tmp" "$tmp.json" "$tmp.err"
   return 1
 }
+
+# fm_ft_show_reason <data-dir> <id> <show-output>: print a `tasks-axi show`
+# TOON output, on a fleet-tasks home with a captain call's hold_reason
+# replaced by the reason its options_json stands for
+# (fm_ft_reason_from_options), so every reader compares the same prefix a
+# markdown hold stores. Any other home or row, or options with no tier,
+# choices or question, prints unchanged.
+fm_ft_show_reason() {  # <data-dir> <id> <show-output>
+  local root json options reason
+  if root=$(fm_backlog_root "$1" 2>/dev/null) \
+      && [ "$(fm_tasks_axi_backend "$root" 2>/dev/null)" = fleet-tasks ] \
+      && json=$(fm_backlog_row_show "$1" "$2" --json 2>/dev/null) \
+      && [ "$(printf '%s' "$json" | jq -r '.task.hold.kind // empty' 2>/dev/null)" = captain ] \
+      && options=$(printf '%s' "$json" | jq -c '.task.meta.options_json // empty' 2>/dev/null) \
+      && [ -n "$options" ] && reason=$(fm_ft_reason_from_options "$options"); then
+    printf '%s\n' "$3" | FM_SHOWN_REASON="  hold_reason: $(jq -n --arg r "$reason" '$r')" \
+      awk '/^  hold_reason: / { print ENVIRON["FM_SHOWN_REASON"]; next } { print }'
+    return 0
+  fi
+  printf '%s\n' "$3"
+}
+

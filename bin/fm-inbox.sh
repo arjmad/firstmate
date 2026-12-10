@@ -215,6 +215,7 @@ die() { printf 'fm-inbox: %s\n' "$*" >&2; exit 1; }
 # taking an absent row for a closed one.
 backlog_read_file() {
   (
+    # shellcheck disable=SC1091  # Sourced in a subshell to keep this script's shell state.
     . "$FM_ROOT/bin/fm-tasks-axi-lib.sh" && . "$FM_ROOT/bin/fm-backlog-transition-lib.sh" \
       && . "$FM_ROOT/bin/fm-backlog-read-lib.sh" \
       && fm_backlog_read_file "$DATA" "$STATE" "$DATA/backlog.md" 2>/dev/null
@@ -1964,13 +1965,13 @@ cmd_status() {
   printf 'inbox    %s note(s) waiting for firstmate\n' "$pending"
 
   local backlog
-  backlog=$(backlog_read_file)
+  backlog=$(backlog_read_file) || backlog=''
   if [ -f "$backlog" ]; then
     printf '\n--- in flight ---\n'
     awk '/^## In flight/{f=1;next} /^## /{f=0} f && /^- \[/{print}' \
       "$backlog" | sed 's/^- \[ \] /  /' | cut -c1-150
   else
-    printf '\n(no backlog at %s)\n' "$backlog"
+    printf '\n(no backlog at %s)\n' "${backlog:-this home: its store could not be read}"
   fi
 
   local any=0
