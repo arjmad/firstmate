@@ -1089,7 +1089,9 @@ fi
 CUE_LABEL='READ CUE'
 [ "$REEMIT" -eq 0 ] || CUE_LABEL='RE-EMIT CUE'
 printf '%s: if this output ends with "Output too large ... Full output saved to <path>",\n' "$CUE_LABEL"
-printf 'read that whole file now, before acting. Otherwise read data/captain.md, data/captain-shared.md,\n'
+SHARED_NAME=''
+[ ! -f "$DATA/captain-shared.md" ] || SHARED_NAME=' data/captain-shared.md,'
+printf 'read that whole file now, before acting. Otherwise read data/captain.md,%s\n' "$SHARED_NAME"
 printf 'and data/learnings.md under %s now if any of them is missing below.\n' "$DATA"
 if [ -n "${FM_SESSION_START_DIGEST_COPY:-}" ]; then
   printf 'It is also saved at %s; when it is cut to a preview, every other tool is refused until one of them is read in full.\n' \
@@ -1339,7 +1341,7 @@ This re-emit prints in full: lock, role, bootstrap, the wake queue and its OPEN
 DECISIONS, the in-flight and blocked backlog rows and live captain calls (a
 live idea call as id and title only; $IDEA_LIST_COMMAND
 reads them in full), one line per live worker with its newest status line, unread inbox notes, AFK,
-public commitments, network checks, data/captain.md, data/captain-shared.md,
+public commitments, network checks, data/captain.md,$SHARED_NAME
 and data/learnings.md. Do NOT re-read those, and do NOT bulk-read
 data/backlog.md or state/*.status.
 
@@ -1353,13 +1355,13 @@ CHECKS are still IN PROGRESS (bin/fm-startup-network.sh report), or when a
 STARTUP TRUNCATED banner or a read cue for a cut-short output names it.
 EOF
 else
-cat <<'EOF'
+cat <<EOF
 Everything below is printed in full for this session start: every state/*.meta,
 a compact data/backlog.md listing (a live idea call as id and title only;
 bin/fm-tasks-axi.sh list --state held --kind idea --fields blocked_by,hold_kind,hold_reason,hold_until
 reads them in full), a bounded tail of every state/*.status,
 the unread inbox notes (oldest 10), data/projects.md, data/secondmates.md,
-data/captain.md, data/captain-shared.md, and data/learnings.md.
+data/captain.md,$SHARED_NAME and data/learnings.md.
 Do NOT re-read any of them after reading this digest, and do NOT bulk-read
 data/backlog.md or state/*.status: re-reading everything defeats the entire
 point of this command.
@@ -1597,10 +1599,6 @@ else
     [ -z "$NETWORK_OUT" ] || printf '%s\n' "$NETWORK_OUT"
   fi
 fi
-# Absence is the one fact this file's section would print, so it folds too; the
-# READ CUE's "missing below" and the read-once contract's "flagged it ABSENT"
-# both still find it named on the line below.
-[ -f "$DATA/captain-shared.md" ] || FOLDED+=("data/captain-shared.md (ABSENT)")
 if [ "${#FOLDED[@]}" -gt 0 ]; then
   FOLDED_LINE=$(printf '%s; ' "${FOLDED[@]}")
   printf '\nFolded, nothing to report: %s.\n' "${FOLDED_LINE%; }"

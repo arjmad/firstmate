@@ -255,7 +255,7 @@ Load `secondmate-provisioning` for charter briefs and preserve their idle-by-def
 ## 12. Self-update
 
 Firstmate's shared instruction surface reaches running homes only after it lands on the default branch and those homes fast-forward.
-Only `AGENTS.md`, `bin/`, and `.agents/skills/` are loaded by a running firstmate; public `skills/` is an installer-facing surface.
+Only `AGENTS.md`, `bin/`, `.agents/skills/`, and the `docs/supervision-protocols/` files `bin/fm-supervision-instructions.sh` renders into every start are loaded by a running firstmate; public `skills/` is an installer-facing surface.
 The `/updatefirstmate` skill owns the guarded fleet update and restart procedure; it never touches anything under `projects/`.
 
 ## 13. Agent-only reference skills

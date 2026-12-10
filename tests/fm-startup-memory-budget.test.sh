@@ -242,7 +242,14 @@ test_budget_report_measures_the_newest_saved_digest() {
   assert_contains "$out" 'digest_status=inline' "a digest under the cap was not inline"
   assert_contains "$out" 'digest_forced_read_chunks=0' "an inline digest needed forced reads"
 
+  # A newer re-emit copy does not hide the full start it shortens.
+  printf 'RE-EMIT CUE: x\n' > "$home/state/.digest-read/reemit.txt"
+  out=$(FM_HOME="$home" "$BUDGET" report)
+  assert_contains "$out" 'digest_copy=state/.digest-read/new.txt' "a newer re-emit hid the full-start digest"
   rm -f "$home/state/.digest-read/new.txt"
+  out=$(FM_HOME="$home" "$BUDGET" report)
+  assert_contains "$out" 'digest_copy=state/.digest-read/old.txt' "report did not prefer the older full start over a re-emit"
+  rm -f "$home/state/.digest-read/reemit.txt"
   out=$(FM_HOME="$home" FM_DIGEST_SPILL_BYTES=100 "$BUDGET" report)
   assert_contains "$out" 'digest_copy=state/.digest-read/old.txt' "report did not fall back to the remaining copy"
   assert_contains "$out" 'digest_inline_cap_bytes=100' "report did not follow the read check's configured cap"
