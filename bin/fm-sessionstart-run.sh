@@ -195,6 +195,10 @@ run_digest() {
     return 0
   fi
   cat "$copy"
+  # A compaction re-emit overwrites the copy, so a full start is also kept
+  # beside it for bin/fm-startup-memory-budget.sh report.
+  [ "$reemit" -eq 1 ] || { cp -f "$copy" "$out" && mv -f "$out" "$dir/$SESSION_ID.full.txt"; } 2>/dev/null \
+    || rm -f "$out" 2>/dev/null || true
   if [ "$reemit" -eq 0 ] && [ -s "$supervision" ]; then
     "$SCRIPT_DIR/fm-digest-read-check.sh" arm "$SESSION_ID" "$copy" "$supervision" >/dev/null 2>&1 || true
   else

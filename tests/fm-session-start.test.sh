@@ -863,15 +863,16 @@ EOF
   assert_contains "$out" "fm-role: user (default)" "digest did not report the home's firstmate-repository role"
 
   assert_contains "$out" "data/captain.md" "digest did not label the captain.md section"
-  # An absent shared file folds into the one folded-sections line, which
-  # still names it ABSENT for the read cue and the read-once contract.
-  assert_not_contains "$out" "data/captain-shared.md (shared, main-authoritative, read-only in secondmate homes)" \
-    "an absent shared captain file still printed its own section"
-  assert_contains "$out" "data/captain-shared.md (ABSENT)" "the folded line did not name the absent shared captain file"
+  # An absent shared file is never named: not in a section, the read cue, the
+  # read-once contract, or the folded line.
+  assert_not_contains "$out" "captain-shared.md" "an absent shared captain file was still named"
   printf '%s\n' "SHARED-RULE-LINE" > "$home/data/captain-shared.md"
-  assert_contains "$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")" "data/captain-shared.md (shared, main-authoritative, read-only in secondmate homes)
+  shared_out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_contains "$shared_out" "data/captain-shared.md (shared, main-authoritative, read-only in secondmate homes)
 --------------------------------------------------------------------------------
 SHARED-RULE-LINE" "a present shared captain file did not print its section"
+  assert_contains "$shared_out" "Otherwise read data/captain.md, data/captain-shared.md," "the read cue did not name a present shared captain file"
+  assert_contains "$shared_out" "data/captain.md, data/captain-shared.md, and data/learnings.md." "the read-once contract did not name a present shared captain file"
   rm -f "$home/data/captain-shared.md"
 
   assert_contains "$out" "data/secondmates.md" "digest did not label the secondmates.md section"
@@ -3356,9 +3357,9 @@ EOF
   out=$(FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
   folded=$(printf '%s\n' "$out" | grep '^Folded, nothing to report: ')
   [ "$(printf '%s\n' "$folded" | grep -c .)" -eq 1 ] || fail "a full start did not print exactly one folded-sections line: $out"
-  assert_contains "$folded" "Folded, nothing to report: BOOTSTRAP (silent - all good); unread inbox notes (none); AFK (absent); public commitments (none); " \
+  assert_contains "$folded" "Folded, nothing to report: BOOTSTRAP (silent - all good); unread inbox notes (none); AFK (absent); public commitments (none)" \
     "the folded line did not name each empty section in digest order"
-  assert_contains "$folded" "data/captain-shared.md (ABSENT)." "the folded line did not name the absent shared captain file as ABSENT"
+  assert_not_contains "$folded" "captain-shared.md" "the folded line named the absent shared captain file"
   for heading in BOOTSTRAP AFK 'Unread inbox notes (state/inbox)' 'Public commitments' 'data/captain-shared.md (shared, main-authoritative, read-only in secondmate homes)'; do
     printf '%s\n' "$out" | grep -Fxq "$heading" && fail "the folded section '$heading' still printed its heading"
   done
@@ -3381,7 +3382,7 @@ EOF
     assert_contains "$folded" "BOOTSTRAP (silent - all good); unread inbox notes (none); AFK (absent); public commitments (none); " \
       "a re-emit did not fold its empty sections"
     case "$folded" in
-      *'NETWORK CHECKS (silent - no problems found); data/captain-shared.md (ABSENT).')
+      *'NETWORK CHECKS (silent - no problems found).')
         printf '%s\n' "$reemit" | grep -Fxq 'NETWORK CHECKS' && fail "a folded NETWORK CHECKS still printed its heading"
         network_folded=1
         break

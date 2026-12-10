@@ -262,6 +262,7 @@ SH
       bash "$fixture/bin/fm-sessionstart-run.sh" --claude 2>/dev/null)
   [ -f "$copy" ] || fail "the Claude runner did not save the digest"
   assert_equals "$(cat "$copy")" "$out" "the printed digest differs from its saved copy"
+  assert_equals "$(cat "$fixture/state/.digest-read/$SID.full.txt")" "$out" "a full start did not keep its full-start copy"
   assert_contains "$(printf '%s' "$out" | head -n 1)" "copy=$copy" "the digest cue does not name its saved copy"
   [ -f "$pending" ] || fail "the Claude runner did not arm a spilled-size digest"
   assert_not_contains "$out" "COPY VISIBLE WHILE WRITING" "the saved copy was visible before the digest was complete"
@@ -317,6 +318,11 @@ test_runner_reemit_saves_but_does_not_force_the_supervision_copy() {
       FAKE_DIGEST_LINES=400 bash "$fixture/bin/fm-sessionstart-run.sh" --claude 2>/dev/null)
   [ -f "$pending" ] || fail "a spilled re-emit did not arm its digest read"
   assert_not_contains "$(cat "$pending")" "doc " "a re-emit forced the read of its supervision copy"
+  printf 'FULL START\n' > "$fixture/state/.digest-read/$SID.full.txt"
+  out=$(printf '{"source":"compact","session_id":"%s"}' "$SID" |
+    env -u CLAUDE_ENV_FILE FM_HOME="$fixture" FM_ROOT_OVERRIDE="$fixture" FM_GATE_REFUSE_BYPASS=1 \
+      FAKE_DIGEST_LINES=5 bash "$fixture/bin/fm-sessionstart-run.sh" --claude 2>/dev/null)
+  assert_equals "$(cat "$fixture/state/.digest-read/$SID.full.txt")" "FULL START" "a re-emit overwrote the kept full-start copy"
 
   # Because a re-emit's copy is not forced, the short form the digest carries
   # must hold the BRANCH OUTCOMES rule itself and leave it off the read-first
