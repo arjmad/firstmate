@@ -209,6 +209,16 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 
 die() { printf 'fm-inbox: %s\n' "$*" >&2; exit 1; }
 
+# The backlog file this script's row checks parse: data/backlog.md, or a
+# fleet-tasks home's snapshot (bin/fm-backlog-read-lib.sh owns which).
+backlog_read_file() {
+  (
+    . "$FM_ROOT/bin/fm-tasks-axi-lib.sh" && . "$FM_ROOT/bin/fm-backlog-transition-lib.sh" \
+      && . "$FM_ROOT/bin/fm-backlog-read-lib.sh" \
+      && fm_backlog_read_file "$DATA" "$STATE" "$DATA/backlog.md" 2>/dev/null
+  )
+}
+
 # First non-comment, non-blank line of a config file, or nothing.
 read_setting() {  # <file-name>
   local path="$CONFIG/$1" line
@@ -1261,7 +1271,7 @@ handed_in_sweep() {
     row=${record##*/}
     handed_in_id_valid "$row" || continue
     seen="$HANDED_IN/.seen-$row"
-    if grep -qF -- "- [ ] $row - " "$DATA/backlog.md" 2>/dev/null; then
+    if grep -qF -- "- [ ] $row - " "$(backlog_read_file)" 2>/dev/null; then
       rm -f "$seen"
       continue
     fi
@@ -1447,14 +1457,15 @@ handed_off_answered() {  # <note-id-or-empty>
 # backlog, `held` when it is closed but still carries its hold, `failed` when
 # it is closed as `Failed at secondmate <mate>`, else nothing.
 forwarding_row_state() {  # <item> <mate>
-  local row
-  row=$(fm_backlog_forwarding_row "$DATA/backlog.md" "$1") || return 0
+  local row backlog
+  backlog=$(backlog_read_file)
+  row=$(fm_backlog_forwarding_row "$backlog" "$1") || return 0
   [ "${row%% *}" = "$2" ] || return 0
   case "$row" in
     *' open '*) printf 'open' ;;
     *' done held') printf 'held' ;;
     *' done unheld')
-      if grep -qF -- "- [x] $1 - Failed at secondmate $2: " "$DATA/backlog.md"; then
+      if grep -qF -- "- [x] $1 - Failed at secondmate $2: " "$backlog"; then
         printf 'failed'
       fi
       ;;
@@ -1511,7 +1522,7 @@ close_forwarding_row() {  # <item> <mate> <state> <done|removed> <pr> <report> <
     # (once), brings the handoff title back, and clears the failure line last,
     # so a failed step leaves it failed and retried. Anything else ends the watch.
     [ "$how" = "done" ] || return 0
-    if ! grep -qE -- "^- \[x\] $item - .*\(merged [^()]*\)[[:space:]]*$" "$DATA/backlog.md"; then
+    if ! grep -qE -- "^- \[x\] $item - .*\(merged [^()]*\)[[:space:]]*$" "$(backlog_read_file)"; then
       close_forwarding_done "$item" "$mate" "$pr" "$report" "$reply" "$text" || return 1
     fi
     title=$(forwarding_row_title "$item") || return 1
@@ -1945,12 +1956,14 @@ cmd_status() {
   printf 'time     %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   printf 'inbox    %s note(s) waiting for firstmate\n' "$pending"
 
-  if [ -f "$DATA/backlog.md" ]; then
+  local backlog
+  backlog=$(backlog_read_file)
+  if [ -f "$backlog" ]; then
     printf '\n--- in flight ---\n'
     awk '/^## In flight/{f=1;next} /^## /{f=0} f && /^- \[/{print}' \
-      "$DATA/backlog.md" | sed 's/^- \[ \] /  /' | cut -c1-150
+      "$backlog" | sed 's/^- \[ \] /  /' | cut -c1-150
   else
-    printf '\n(no backlog at %s)\n' "$DATA/backlog.md"
+    printf '\n(no backlog at %s)\n' "$backlog"
   fi
 
   local any=0

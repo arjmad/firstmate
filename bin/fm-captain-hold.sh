@@ -486,6 +486,9 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 # shellcheck source=bin/fm-backlog-transition-lib.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
+# shellcheck source=bin/fm-backlog-read-lib.sh
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/fm-backlog-read-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-wake-lib.sh"
@@ -644,9 +647,73 @@ tasks_axi() {
   if [ "$backend" = markdown ]; then
     file=$(fm_backlog_file "$data") || fail "$FM_BACKLOG_TRANSITION_ERROR"
     (cd "$root" && fm_tasks_axi_retry_locked tasks-axi "$@" --file "$file")
+  elif [ "$backend" = fleet-tasks ]; then
+    if [ "${1:-}" = hold ] && fleet_tasks_captain_hold_args "$@"; then
+      fleet_tasks_captain_hold "$root" "$@"
+      return
+    fi
+    (cd "$root" && fm_backlog_fleet_tasks_client "$root" && fm_tasks_axi_retry_locked tasks-axi "$@")
   else
     (cd "$root" && fm_tasks_axi_retry_locked tasks-axi "$@")
   fi
+}
+
+# A Fleet Tasks captain call keeps its kind, choices and question as
+# structured options_json, the shape the Fleet Tasks importer writes and
+# Launchpad reads, not as the encoded reason string a markdown hold stores.
+# So on a fleet-tasks home a captain `hold` is written as the lane move with a
+# placeholder reason, then the whole options_json built from the decoded
+# reason (bin/fm-backlog-read-lib.sh fm_ft_options_from_reason), and
+# task_show puts the rebuilt reason back (fleet_tasks_shown_reason).
+FLEET_HOLD_ID='' FLEET_HOLD_REASON='' FLEET_HOLD_UNTIL=''
+fleet_tasks_captain_hold_args() {  # hold <id> [flags]
+  local kind=''
+  FLEET_HOLD_ID=${2:-} FLEET_HOLD_REASON='' FLEET_HOLD_UNTIL=''
+  shift 2 || return 1
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --reason) FLEET_HOLD_REASON=${2:-}; shift ;;
+      --kind) kind=${2:-}; shift ;;
+      --until) FLEET_HOLD_UNTIL=${2:-}; shift ;;
+      *) return 1 ;;
+    esac
+    shift
+  done
+  [ "$kind" = captain ] && [ -n "$FLEET_HOLD_ID" ] && [ -n "$FLEET_HOLD_REASON" ]
+}
+
+fleet_tasks_captain_hold() {  # <root> hold <id> [flags]
+  local root=$1 data json current options
+  data=$(fm_backlog_data_absolute "$DATA") || return 1
+  json=$(fm_backlog_row_show "$data" "$FLEET_HOLD_ID" --json) || return 1
+  current=$(printf '%s' "$json" | jq -c '.task.meta.options_json // {}') || return 1
+  options=$(fm_ft_options_from_reason "$(fm_hold_reason_decode "$FLEET_HOLD_REASON")" "$current") || return 1
+  (
+    cd "$root" && fm_backlog_fleet_tasks_client "$root" || exit 1
+    if [ -n "$FLEET_HOLD_UNTIL" ]; then
+      fm_tasks_axi_retry_locked tasks-axi hold "$FLEET_HOLD_ID" --reason "captain call" --kind captain --until "$FLEET_HOLD_UNTIL"
+    else
+      fm_tasks_axi_retry_locked tasks-axi hold "$FLEET_HOLD_ID" --reason "captain call" --kind captain
+    fi && fm_tasks_axi_retry_locked tasks-axi update "$FLEET_HOLD_ID" --meta "options_json=$options"
+  )
+}
+
+# On a fleet-tasks home, replace the shown hold_reason of a captain call with
+# the reason its options_json stands for (fm_ft_reason_from_options), so every
+# reader here parses the same prefix a markdown hold stores.
+fleet_tasks_shown_reason() {  # <resolved-data-dir> <id>
+  local root backend json options reason
+  root=$(fm_backlog_root "$1") || return 0
+  backend=$(fm_tasks_axi_backend "$root" 2>/dev/null) || return 0
+  [ "$backend" = fleet-tasks ] || return 0
+  json=$(fm_backlog_row_show "$1" "$2" --json 2>/dev/null) || return 0
+  [ "$(printf '%s' "$json" | jq -r '.task.hold.kind // empty')" = captain ] || return 0
+  options=$(printf '%s' "$json" | jq -c '.task.meta.options_json // empty') || return 0
+  [ -n "$options" ] || return 0
+  reason=$(fm_ft_reason_from_options "$options") || return 0
+  TASK_SHOW_OUTPUT=$(printf '%s\n' "$TASK_SHOW_OUTPUT" \
+    | FM_SHOWN_REASON="  hold_reason: $(jq -n --arg r "$reason" '$r')" \
+      awk '/^  hold_reason: / { print ENVIRON["FM_SHOWN_REASON"]; next } { print }')
 }
 
 require_tasks_axi() {
@@ -668,6 +735,7 @@ task_show() {  # <id>; sets TASK_SHOW_OUTPUT
   local data status=0 reason
   data=$(fm_backlog_data_absolute "$DATA") || fail "data directory cannot be resolved: $DATA"
   TASK_SHOW_OUTPUT=$(fm_backlog_row_show "$data" "$1" --full 2>/dev/null) || status=$?
+  [ "$status" -ne 0 ] || fleet_tasks_shown_reason "$data" "$1"
   if [ "$status" -eq 124 ]; then
     reason=${TASK_SHOW_OUTPUT%%$'\n'*}
     printf 'fm-captain-hold: %s\n' \

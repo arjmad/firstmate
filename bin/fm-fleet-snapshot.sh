@@ -2113,6 +2113,12 @@ scout_report_lines() {
     | jq -s 'sort_by(.id)'
 }
 
+# A fleet-tasks home reads a markdown snapshot of the store instead
+# (bin/fm-backlog-read-lib.sh); a markdown home keeps $DATA/backlog.md.
+# shellcheck disable=SC1091  # Sourced in a subshell to keep this collector's shell state.
+BACKLOG_READ=$(. "$SCRIPT_DIR/fm-tasks-axi-lib.sh" && . "$SCRIPT_DIR/fm-backlog-transition-lib.sh" \
+  && . "$SCRIPT_DIR/fm-backlog-read-lib.sh" && fm_backlog_read_file "$DATA" "$STATE" "$BACKLOG" 2>/dev/null) || :
+[ -z "$BACKLOG_READ" ] || BACKLOG=$BACKLOG_READ
 BACKLOG_JSON=$(backlog_json) || { echo "fm-fleet-snapshot: backlog read failed" >&2; exit 1; }
 contribution_tasks_json() {
   local meta id merge_authority

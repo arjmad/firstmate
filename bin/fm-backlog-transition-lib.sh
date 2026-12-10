@@ -297,12 +297,15 @@ fm_backlog_source_present() {  # <data-dir> <authorized-data-dir> [root authoriz
 # <data>/backlog.md so the change lands in the home that owns the task
 # regardless of the caller's working directory; any other configured adapter
 # is addressed by that root alone, because --file would override the adapter's
-# own workspace path. The caller invokes fm_tasks_axi inside its own subshell
+# own workspace path. FM_BACKLOG_AXI_BACKEND records the resolved backend. A
+# fleet-tasks backend also gets its client identity
+# (fm_backlog_fleet_tasks_client). The caller invokes fm_tasks_axi inside its own subshell
 # - the bound wrapper execs, so a nested subshell here would add a process
 # layer between tasks-axi and the caller, which the lock-holding callers'
 # interruption contract counts on not existing.
 fm_backlog_tasks_axi_addressing() {  # <data-dir>
   FM_BACKLOG_AXI_FILE=
+  FM_BACKLOG_AXI_BACKEND=
   local data root backend
   data=$(fm_backlog_data_absolute "$1") || return $?
   root=$(fm_backlog_root "$data") || return $?
@@ -311,9 +314,28 @@ fm_backlog_tasks_axi_addressing() {  # <data-dir>
     return 2
   }
   FM_BACKLOG_AXI_ROOT=$root
+  # shellcheck disable=SC2034  # Output global, read by the sourcing caller.
+  FM_BACKLOG_AXI_BACKEND=$backend
   if [ "$backend" = markdown ]; then
     FM_BACKLOG_AXI_FILE=$(fm_backlog_file "$data") || return 1
   fi
+  [ "$backend" != fleet-tasks ] || fm_backlog_fleet_tasks_client "$root"
+}
+
+# Who a fleet-tasks tasks-axi call speaks as, for every call this home makes:
+# the shared operator token FLEET_TASKS_TOKEN (the one bin/fm-ft-orphans.sh
+# uses), the home's directory name as the actor, and `firstmate` as the
+# harness, each only where the caller has not set the TASKS_AXI_FLEET_TASKS_*
+# value itself. TASKS_AXI_FLEET_TASKS_SESSION passes through when set. The
+# token is never put on a command line.
+fm_backlog_fleet_tasks_client() {  # <root>
+  if [ -z "${TASKS_AXI_FLEET_TASKS_TOKEN:-}" ] && [ -n "${FLEET_TASKS_TOKEN:-}" ]; then
+    export TASKS_AXI_FLEET_TASKS_TOKEN="$FLEET_TASKS_TOKEN"
+  fi
+  local home=${1%/}
+  home=${home##*/}
+  [ -n "${TASKS_AXI_FLEET_TASKS_ACTOR:-}" ] || export TASKS_AXI_FLEET_TASKS_ACTOR="${home:-firstmate}"
+  [ -n "${TASKS_AXI_FLEET_TASKS_HARNESS:-}" ] || export TASKS_AXI_FLEET_TASKS_HARNESS=firstmate
 }
 
 fm_backlog_transition_applies() {  # <config-dir> <data-dir> <kind>

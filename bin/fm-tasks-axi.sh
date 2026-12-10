@@ -820,6 +820,16 @@ prepare_update_owner() {
 }
 
 # The wrapper-only `owner <id> [arjun|fleet]` subcommand.
+# On a fleet-tasks home, also set the Fleet Tasks column a wrapper body line
+# mirrors (due_at, batch_tag, asked_person), so the server and Launchpad read
+# the same value; an empty value clears it. Owner is not mirrored: the store
+# derives it from the lane (a captain-lane row is arjun's, a ready, inbox or
+# active row the fleet's) and refuses an owner edit that disagrees.
+add_fleet_column() {  # <column> <value>
+  [ "${FM_BACKLOG_AXI_BACKEND:-}" = fleet-tasks ] || return 0
+  ARGS+=(--meta "$1=$2")
+}
+
 command_owner() {
   local id=${ARGS[1]:-} want=${ARGS[2]:-} recorded
   case "$id" in ''|-*) fail "usage: owner <id> [arjun|fleet]" ;; esac
@@ -883,6 +893,11 @@ command_row_field() {  # <due|batch|asked|handoff-failed>
   [ -z "$owner" ] || body=$(fm_backlog_owner_body_with "$body" "$owner")
   ARGS=(update "$id")
   stage_body "$body"
+  case "$field" in
+    due) add_fleet_column due_at "$want" ;;
+    batch) add_fleet_column batch_tag "$want" ;;
+    asked) add_fleet_column asked_person "${want%% *}" ;;
+  esac
   if ! axi_write "${ARGS[@]}" >/dev/null; then
     rm -f -- "$OWNER_BODY_FILE"
     fail "could not record $field ${want:--} on $id"

@@ -89,6 +89,8 @@ export FM_HOME
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
 # shellcheck source=bin/fm-backlog-transition-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
+# shellcheck source=bin/fm-backlog-read-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-backlog-read-lib.sh"
 # shellcheck source=bin/fm-backlog-row-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-backlog-row-lib.sh"
 # shellcheck source=bin/fm-hold-reason-lib.sh disable=SC1091
@@ -348,7 +350,7 @@ sync_mate() {  # <mate>
         elif [ "${binding%% *}" = "$mate" ]; then
           mirror "$mate" "$key" "$(line_note "$line")" "$until" "$row"
         elif [ "$binding" = - ] && [ "$state" != "done" ] \
-          && [ "$(fm_backlog_forwarding_row "$DATA_ABS/backlog.md" "$id" 2>/dev/null | cut -d' ' -f1)" = "$mate" ]; then
+          && [ "$(fm_backlog_forwarding_row "$(fm_backlog_read_file "$DATA_ABS" "$STATE" "$DATA_ABS/backlog.md" 2>/dev/null)" "$id" 2>/dev/null | cut -d' ' -f1)" = "$mate" ]; then
           mirror "$mate" "$key" "$(line_note "$line")" "$until" "$row"
         else
           printf 'conflict: %s (secondmate %s, %s): this backlog holds another row under that id (%s)\n' \
@@ -368,7 +370,7 @@ EOF
     key_valid "$key" || continue
     printf '%s\n' "$open" | cut -f1 | grep -qxF -- "$key" && continue
     id=$(key_task "$key")
-    fwd=$(fm_backlog_forwarding_row "$DATA_ABS/backlog.md" "$id" 2>/dev/null || true)
+    fwd=$(fm_backlog_forwarding_row "$(fm_backlog_read_file "$DATA_ABS" "$STATE" "$DATA_ABS/backlog.md" 2>/dev/null)" "$id" 2>/dev/null || true)
     [ "${fwd%% *}" = "$mate" ] || printf '%s\n' "$ids" | grep -qxF -- "$id" || continue
     row=$(row_read "$id")
     case "$row" in unreadable*) continue ;; esac
