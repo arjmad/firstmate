@@ -18,29 +18,39 @@
 #
 # Each native row is routed by what it is:
 #   captain call (lane captain, kind captain or owner arjun)
-#       bin/fm-captain-hold.sh hold <ft-id> --title ... --reason ... --kind ...,
-#       carrying its options_json choices as --options/--recommend/--ask when
-#       they fit that command's limits (2-3 choices of at most 60 bytes, no
-#       `|`, `;` or `]`); otherwise the hold is filed without choices and the
-#       options stay verbatim in the body. A tier of arjun-only or reversible
-#       becomes --kind; any other tier, or none, files arjun-only.
+#       bin/fm-tasks-axi.sh add <ft-id> --kind captain with its whole body
+#       (the add itself holds it for the captain), then bin/fm-captain-hold.sh hold <ft-id> --reason ... --kind ...
+#       (--until its wake date when scheduled). Its options_json choices ride
+#       along as --options/--recommend/--ask only when the source names a
+#       recommendation among them, and a set the hold command refuses is held
+#       again without them; the options always stay verbatim in the body. A
+#       tier of arjun-only or reversible becomes --kind; any other tier, or
+#       none, files arjun-only.
 #   noticed / idea
 #       bin/fm-noticed.sh file noticed|idea <ft-id> (row noticed-<ft-id> or
 #       idea-<ft-id>), so the noticed queue keeps its books.
 #   ship / task / scout
-#       bin/fm-tasks-axi.sh add <ft-id> --kind <kind> --priority <0-3>.
+#       bin/fm-tasks-axi.sh add <ft-id> --kind <kind> --priority <0-3>; a
+#       scheduled row is then held --kind future --until its wake date and a
+#       parked row --kind parked --until 30 days out, so neither becomes
+#       dispatchable here.
 # Every filed row names the Fleet Tasks id on a `Fleet Tasks row: <ft-id>`
 # body line. Keeping the Fleet Tasks id as the firstmate id means the step-4
 # re-import, which matches by id, meets the same row instead of a second one.
 #
-# Not filed, only reported: a row with a live claim (another session is
-# working it; filing it here would invite a second dispatch), and a row in
-# Sapna's domain or asked of her (her work stays outside this backlog).
+# Not filed, only reported: a row with any claim, live or expired (another
+# session holds it, and the operator token cannot close it until the claim is
+# released or reaped); a row with a Fleet Tasks dependency on either end
+# (closing it there would release its dependents while the work waits here,
+# and the filing would drop the link); and a row in Sapna's domain or asked of
+# her (her work stays outside this backlog).
 #
 # A second run files nothing twice. A row is already filed when its firstmate
 # id shows in this backlog (open or Done) or as an archived `- [x] <id> ` row in
-# the Done archive. After filing, and on any later run that finds the filed
-# row carrying its `Fleet Tasks row:` line, --file marks the Fleet Tasks row:
+# the Done archive. A filed scheduled or parked work row still missing its
+# hold (a run cut off between add and hold) is held on the next --file run.
+# After filing, and on any later run that finds the
+# filed row carrying its `Fleet Tasks row:` line, --file marks the Fleet Tasks row:
 # POST /api/tasks/<id>/done with a reason naming the firstmate row and
 # expected_lane set to the lane just read. That is the only Fleet Tasks write.
 # The operator token cannot close a captain row, so a captain call stays open
@@ -51,6 +61,8 @@
 #   would-file: <ft-id> as <route> <fm-id> - <title>     (read-only run)
 #   filed: <ft-id> as <route> <fm-id>
 #   already-filed: <ft-id> (firstmate <fm-id>)
+#   held: <ft-id> (<why>)                                (a retried hold)
+#   note: <ft-id> <what changed>
 #   marked: <ft-id> done in Fleet Tasks (firstmate <fm-id>)
 #   left-open: <ft-id> (<why>)
 #   skipped: <ft-id> (<why>)
@@ -66,7 +78,6 @@
 #                   otherwise the request goes unauthenticated
 #   FM_FT_AUTH_CMD  replaces that fleet-api-key command (JSON object of headers)
 #   FM_FT_TIMEOUT   curl --max-time seconds per request (default 10)
-#   FM_FT_NOW       epoch seconds used for live-claim checks (tests)
 # The token only ever travels in a 0600 header file curl reads (-H @file),
 # never on a command line.
 #
@@ -174,12 +185,11 @@ cp "$WORK/resp" "$WORK/list.json"
 total=$(jq '.tasks | length' "$WORK/list.json")
 [ "$total" -lt 2000 ] || echo "FT_ORPHANS: warning: Fleet Tasks returned its 2000-row limit; rows past it were not checked"
 
-now=${FM_FT_NOW:-$(date +%s)}
 # One line per native row, oldest first: id, route, skip reason, lane, split
 # by the unit separator (a tab would collapse an empty skip field).
-jq -r --argjson now "$now" '
-  def epoch: (sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601? // 0);
-  .tasks
+jq -r '
+  [.tasks[] | (.blocked_by // [])[]] as $blockers
+  | .tasks
   | map(select((.legacy_id // null) == null and (.created_by // "") != "legacy-import"))
   | sort_by(.created_at // "")
   | .[]
@@ -188,8 +198,10 @@ jq -r --argjson now "$now" '
      elif .kind == "idea" then "idea"
      else "task" end) as $route
   | (if .domain == "sapna" or .asked_person == "sapna" then "Sapna'"'"'s domain; not filed here"
-     elif .claim != null and ((.claim.lease_expires_at // "") | epoch) > $now
-       then "live claim by \(.claim.claimed_by // "unknown"); not filed while it is worked"
+     elif .claim != null
+       then "claimed by \(.claim.claimed_by // "unknown"); not filed until its claim is released or reaped"
+     elif ((.blocked_by // []) | length) > 0 or (.id | IN($blockers[]))
+       then "it has Fleet Tasks dependency links this filing would lose; left in Fleet Tasks"
      else "" end) as $skip
   | [.id, $route, $skip, .lane] | join("\u001f")
 ' "$WORK/list.json" > "$WORK/native.rows" || { echo "FT_ORPHANS: could not read Fleet Tasks' task list"; exit 3; }
@@ -219,7 +231,13 @@ known() {
     return 0
   fi
   if [ -n "$ARCHIVE" ] && [ -f "$ARCHIVE" ] && grep -qF -- "- [x] $id " "$ARCHIVE"; then
-    grep -qF -- "Fleet Tasks row: $ft" "$ARCHIVE" && KNOWN_MARKED=1
+    # The marker must sit in that same archived row: from its `- [x] <id> `
+    # line up to the next row or section.
+    awk -v head="- [x] $id " -v mark="Fleet Tasks row: $ft" '
+      index($0, head) == 1 { inrow = 1 }
+      inrow && /^(- \[|## )/ && index($0, head) != 1 { inrow = 0 }
+      inrow && index($0, mark) { found = 1; exit }
+      END { exit !found }' "$ARCHIVE" && KNOWN_MARKED=1
     return 0
   fi
   return 1
@@ -246,44 +264,93 @@ write_body() {  # <row-json> <file>
   ' <<<"$1" > "$2"
 }
 
-choice_ok() {  # <text>: fits fm-captain-hold.sh --options limits
-  [ -n "$1" ] && [ "${#1}" -le 60 ] && [ "$(printf '%s' "$1" | wc -c | tr -d ' ')" -le 60 ] || return 1
-  case "$1" in *'|'* | *';'* | *']'*) return 1 ;; esac
-  return 0
-}
+wake_date() { jq -r '(.wake_at // "") | .[0:10]' <<<"$1"; }
 
-file_captain() {  # <ft-id> <row-json>
-  local ft=$1 row=$2 title reason tier kind repo n opt rec ask joined='' ok=1
-  local -a args
-  title=$(safe_title "$(jq -r '.title // ""' <<<"$row")")
+# hold_captain <ft-id> <row-json>: hold the filed row for the captain. Its
+# choices ride along only when the source names a recommendation among them;
+# fm-captain-hold.sh owns their limits, so a refused set of choices is held
+# again without them (the body already carries the options verbatim).
+hold_captain() {
+  local ft=$1 row=$2 reason tier kind until joined rec ask
+  local -a base args
   reason=$(jq -r '.options_json.note // .options_json.ask // .title // "Fleet Tasks captain call"' <<<"$row" 2>/dev/null | one_line)
   case "$reason" in '['*) reason="Fleet Tasks: $reason" ;; esac
   tier=$(jq -r '.options_json.tier // ""' <<<"$row" 2>/dev/null)
   case "$tier" in arjun-only | reversible) kind=$tier ;; *) kind=arjun-only ;; esac
-  repo=$(jq -r '.repo // "firstmate"' <<<"$row")
-  args=(hold "$ft" --title "$title" --reason "$reason" --repo "$repo" --kind "$kind")
-  n=$(jq -r '[.options_json.options // [] | .[] | if type == "string" then . else (.label // .title // .text // "") end] | length' <<<"$row" 2>/dev/null)
-  if [ "${n:-0}" -ge 2 ] && [ "${n:-0}" -le 3 ]; then
-    while IFS= read -r opt; do
-      choice_ok "$opt" || ok=0
-      joined=${joined:+$joined|}$opt
-    done < <(jq -r '.options_json.options[] | if type == "string" then . else (.label // .title // .text // "") end | gsub("[\r\n\t]"; " ")' <<<"$row")
-    if [ "$ok" = 1 ]; then
-      rec=$(jq -r '.options_json.recommended // (.options_json.recommend // "")' <<<"$row" | one_line)
-      case "|$joined|" in *"|$rec|"*) ;; *) rec=${joined%%|*} ;; esac
-      args+=(--options "$joined" --recommend "$rec")
-      ask=$(jq -r '.options_json.ask // ""' <<<"$row" | one_line)
-      case "$ask" in '' | *']'* | *';'* | *'|'*) ;; *) args+=(--ask "$ask") ;; esac
-    fi
+  base=(hold "$ft" --reason "$reason" --kind "$kind")
+  until=$(wake_date "$row")
+  [ "$(jq -r .lane <<<"$row")" != scheduled ] || [ -z "$until" ] || base+=(--until "$until")
+  joined=$(jq -r '[.options_json.options // [] | .[] | if type == "string" then . else (.label // .title // .text // "") end
+    | gsub("[\r\n\t]"; " ")] | join("|")' <<<"$row" 2>/dev/null)
+  rec=$(jq -r '.options_json.recommended // .options_json.recommend // ""' <<<"$row" 2>/dev/null | one_line)
+  args=("${base[@]}")
+  case "|$joined|" in
+    '||') ;;
+    *"|$rec|"*)
+      if [ -n "$rec" ]; then
+        args+=(--options "$joined" --recommend "$rec")
+        ask=$(jq -r '.options_json.ask // ""' <<<"$row" | one_line)
+        [ -z "$ask" ] || args+=(--ask "$ask")
+      fi
+      ;;
+  esac
+  "$CAPTAIN_HOLD" "${args[@]}" >"$WORK/out" 2>&1 && return 0
+  if [ "${#args[@]}" != "${#base[@]}" ]; then
+    echo "note: $ft choices did not fit a captain hold ($(one_line < "$WORK/out" | cut -c1-200)); held without them, options kept in the body"
+    "$CAPTAIN_HOLD" "${base[@]}" >"$WORK/out" 2>&1 && return 0
   fi
-  "$CAPTAIN_HOLD" "${args[@]}" >"$WORK/out" 2>&1 || { echo "error: $ft captain hold failed: $(one_line < "$WORK/out" | cut -c1-300)"; return 1; }
-  # The hold created the row with its own body lines; append the Fleet Tasks block.
-  local current
-  current=$(shown_body "$ft") || { echo "error: $ft was held but could not be read back"; return 1; }
-  write_body "$row" "$WORK/block"
-  { printf '%s\n\n' "$current"; cat "$WORK/block"; } > "$WORK/body"
-  "$TASKS_AXI" update "$ft" --body-file "$WORK/body" >"$WORK/out" 2>&1 \
-    || { echo "error: $ft was held but its Fleet Tasks body could not be recorded: $(one_line < "$WORK/out" | cut -c1-300)"; return 1; }
+  echo "error: $ft captain hold failed: $(one_line < "$WORK/out" | cut -c1-300); the next run retries the hold"
+  return 1
+}
+
+# The row is added with its whole body first. fm-tasks-axi.sh holds a new
+# captain-kind row for the captain on add (its filing hold), so a run cut off
+# before hold_captain still leaves the call held; hold_captain then records
+# the call's own kind, reason and choices.
+file_captain() {  # <ft-id> <row-json>
+  local ft=$1 row=$2 title repo prio
+  title=$(safe_title "$(jq -r '.title // ""' <<<"$row")")
+  repo=$(jq -r '.repo // "firstmate"' <<<"$row")
+  prio=$(jq -r '(.priority // "p2") | ltrimstr("p")' <<<"$row")
+  case "$prio" in [0-3]) ;; *) prio=2 ;; esac
+  write_body "$row" "$WORK/body"
+  printf '\nOwner: arjun\n' >> "$WORK/body"
+  "$TASKS_AXI" add "$ft" "$title" --kind captain --repo "$repo" --priority "$prio" --body-file "$WORK/body" >"$WORK/out" 2>&1 \
+    || { echo "error: $ft add failed: $(one_line < "$WORK/out" | cut -c1-300)"; return 1; }
+  hold_captain "$ft" "$row"
+}
+
+# hold_deferred <ft-id> <row-json>: a scheduled or parked work row stays out of
+# dispatch here as it was there.
+# Every hold here needs a back-on date: a scheduled row's wake date, else (a
+# parked row, or a scheduled one with none) a review 30 days out.
+hold_deferred() {
+  local ft=$1 row=$2 lane until review
+  lane=$(jq -r .lane <<<"$row")
+  review=$(jq -rn 'now + 30 * 86400 | strftime("%Y-%m-%d")')
+  case "$lane" in
+    scheduled)
+      until=$(wake_date "$row")
+      if [ -n "$until" ]; then
+        "$TASKS_AXI" hold "$ft" --reason "scheduled in Fleet Tasks until $until" --kind future --until "$until" >"$WORK/out" 2>&1
+      else
+        "$TASKS_AXI" hold "$ft" --reason "scheduled in Fleet Tasks with no wake date" --kind parked --until "$review" >"$WORK/out" 2>&1
+      fi
+      ;;
+    parked) "$TASKS_AXI" hold "$ft" --reason "parked in Fleet Tasks" --kind parked --until "$review" >"$WORK/out" 2>&1 ;;
+    *) return 0 ;;
+  esac || { echo "error: $ft deferral hold failed: $(one_line < "$WORK/out" | cut -c1-300); the next run retries the hold"; return 1; }
+}
+
+# needs_hold <route> <fm-id> <lane>: 0 when a filed scheduled or parked work
+# row still lacks the hold its filing owes (a run cut off between add and
+# hold). A captain row never does: its add already holds it.
+needs_hold() {
+  local route=$1 fm=$2 lane=$3 show
+  [ "$route" = task ] || return 1
+  case "$lane" in scheduled | parked) ;; *) return 1 ;; esac
+  show=$("$TASKS_AXI" show "$fm" --full 2>/dev/null) || return 1
+  printf '%s\n' "$show" | grep -q '^  state: queued$' && printf '%s\n' "$show" | grep -q '^  held: no$'
 }
 
 file_noticed() {  # <ft-id> <row-json> <noticed|idea>
@@ -316,6 +383,7 @@ file_task() {  # <ft-id> <row-json>
   repo=$(jq -r '.repo // ""' <<<"$row")
   [ -z "$repo" ] || args+=(--repo "$repo")
   "$TASKS_AXI" "${args[@]}" >"$WORK/out" 2>&1 || { echo "error: $ft add failed: $(one_line < "$WORK/out" | cut -c1-300)"; return 1; }
+  hold_deferred "$ft" "$row"
 }
 
 mark() {  # <ft-id> <fm-id> <lane>
@@ -354,6 +422,10 @@ while IFS=$'\x1f' read -r ft route skip lane; do
     fi
     echo "already-filed: $ft (firstmate $fm)"
     if [ "$MODE" = file ]; then
+      if needs_hold "$route" "$fm" "$lane"; then
+        hold_deferred "$ft" "$row" || { failed=$((failed + 1)); continue; }
+        echo "held: $ft (firstmate $fm; an earlier run filed it without its hold)"
+      fi
       if [ "$route" = captain ]; then
         echo "left-open: $ft (captain call; the operator token cannot close it in Fleet Tasks)"
       else
