@@ -40,7 +40,10 @@
 #                          entry stays
 #
 # Both directions are idempotent and resumable: a run stopped part way is run
-# again. Exit 0 when every row was settled or skipped, 1 when a row could not
+# again. A row a stopped run left with its new hold but not its owner and note
+# (forward: in intake with no `Moved to intake` line; reverse: held for the
+# captain again with another owner than the file records) is finished, as a
+# `move:` or `restore:` line saying so. Exit 0 when every row was settled or skipped, 1 when a row could not
 # be read or written (named on stderr), 2 for a bad argument.
 set -u
 case "${1:-}" in -h | --help | help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;; esac
@@ -233,7 +236,12 @@ forward_one() {  # <id>
   verdict=$(forward_verdict "$show")
   [ -n "$verdict" ] || return 0
   case "$verdict" in
-    "already "*) printf 'already: %s (%s)\n' "$id" "${verdict#already }"; return 0 ;;
+    "already "*)
+      if manifest_has "$id" && ! has_move_note "$(shown_field "$show" body)"; then
+        finish_forward "$id"
+        return
+      fi
+      printf 'already: %s (%s)\n' "$id" "${verdict#already }"; return 0 ;;
     "skipped "*) printf 'skipped: %s (%s)\n' "$id" "${verdict#skipped }"; return 0 ;;
   esac
   call=${verdict#move }
@@ -261,6 +269,34 @@ forward_one() {  # <id>
   printf 'move: %s (%s)\n' "$id" "$note"
 }
 
+manifest_has() {  # <id>
+  [ -f "$MANIFEST" ] && awk -F "$TAB" -v id="$1" '$1 == id { found = 1 } END { exit !found }' "$MANIFEST"
+}
+
+has_move_note() {  # <body>
+  printf '%s\n' "$1" | grep -q '^Moved to intake .*bin/fm-noticed-intake-migrate\.sh'
+}
+
+# finish_forward <id>: a row an earlier run put in intake but stopped before
+# its owner and move note were written; write them now.
+finish_forward() {
+  local id=$1 show body
+  if [ "$apply" = 0 ]; then
+    printf 'move: %s (finishing an earlier run: its owner and move note)\n' "$id"
+    return 0
+  fi
+  row_lock "$id" || return 1
+  show=$(raw_axi show "$id" --full) || { row_unlock; warn "could not read $id"; return 1; }
+  body=$(shown_field "$show" body)
+  if [ "$(forward_verdict "$show")" != "already in intake" ] || has_move_note "$body"; then
+    row_unlock; warn "$id changed while it was read; run again"; return 1
+  fi
+  write_body "$id" "$(body_with_note "$body" "$MOVED_NOTE" fleet)" \
+    || { row_unlock; warn "$id is in intake, but its owner and move note were not written; run again"; return 1; }
+  row_unlock
+  printf 'move: %s (finished an earlier run: its owner and move note)\n' "$id"
+}
+
 reverse_one() {  # <manifest line>
   local id raw until owner show body
   IFS=$TAB read -r id raw until owner _ <<< "$1"
@@ -269,6 +305,24 @@ reverse_one() {  # <manifest line>
   [ "$owner" != - ] || owner=arjun
   show=$(raw_axi show "$id" --full 2>/dev/null) || { printf 'skipped: %s (no longer in the backlog)\n' "$id"; return 0; }
   if [ "$(shown_field "$show" hold_kind)" = captain ] && [ "$(shown_field "$show" hold_reason)" = "$raw" ]; then
+    body=$(shown_field "$show" body)
+    # An earlier run that restored the hold but stopped before the owner and
+    # note: finish it before the entry goes.
+    if has_move_note "$body" && [ "$(fm_backlog_owner_of_body "$body")" != "$owner" ]; then
+      if [ "$apply" = 0 ]; then
+        printf 'restore: %s (finishing an earlier run: its owner and note)\n' "$id"
+        return 0
+      fi
+      row_lock "$id" || return 1
+      show=$(raw_axi show "$id" --full) || { row_unlock; warn "could not read $id"; return 1; }
+      body=$(shown_field "$show" body)
+      write_body "$id" "$(body_with_note "$body" "$BACK_NOTE" "$owner")" \
+        || { row_unlock; warn "$id is held for the captain again, but its owner and note were not written; run again"; return 1; }
+      row_unlock
+      manifest_drop "$id" || { warn "$id is restored, but $MANIFEST still names it"; return 1; }
+      printf 'restore: %s (finished an earlier run: its owner and note)\n' "$id"
+      return 0
+    fi
     [ "$apply" = 0 ] || manifest_drop "$id" || { warn "could not update $MANIFEST"; return 1; }
     printf 'already: %s\n' "$id"
     return 0
@@ -301,8 +355,7 @@ reverse_check() {
   fm_backlog_intake_hold "$(shown_field "$show" hold_kind)" "$(shown_field "$show" hold_reason)" "$(shown_field "$show" hold_until)" \
     || { REVERSE_WHY="no longer in intake"; return 1; }
   body=$(shown_field "$show" body)
-  printf '%s\n' "$body" | grep -q '^Moved to intake .*bin/fm-noticed-intake-migrate\.sh' \
-    || { REVERSE_WHY="no move note in its body"; return 1; }
+  has_move_note "$body" || { REVERSE_WHY="no move note in its body"; return 1; }
   if printf '%s\n' "$body" | awk '/^Moved to intake .*bin\/fm-noticed-intake-migrate\.sh/ { moved = 1; answered = 0; next } moved && /^Intake answer / { answered = 1 } END { exit !answered }'; then
     REVERSE_WHY="his answer is recorded since the move"
     return 1

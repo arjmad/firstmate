@@ -1305,7 +1305,7 @@ snapshot_rows() {
 # The intake lane (2026-12-10): an idea and a --call item are no captain call
 # anywhere the call list is read, and only fm-noticed writes the intake hold.
 test_intake_is_no_captain_call() {
-  local home out rc=0
+  local home out rc=0 verb
   home=$(make_home intake)
   noticed "$home" file idea bundle --title "Bundle slow movers" --why "frees cash" --from t1 >/dev/null \
     || fail "could not file the idea"
@@ -1326,7 +1326,14 @@ test_intake_is_no_captain_call() {
     --reason "intake: waits for the Monday triage" 2>&1) || rc=$?
   expect_code 2 "$rc" "the wrapper took a dated intake hold"
   assert_contains "$out" "the intake hold is an undated external hold" "the dated refusal does not say why"
-  pass "an intake idea or call is held out of dispatch, is no captain call, and only fm-noticed writes its hold"
+  # Nothing but his triage answer lifts or closes an intake row.
+  for verb in unhold "done"; do
+    rc=0
+    out=$(tasks "$home" "$verb" idea-bundle 2>&1) || rc=$?
+    expect_code 2 "$rc" "a plain $verb reached an intake idea"
+    assert_contains "$out" "waits in intake" "the $verb refusal does not name intake"
+  done
+  pass "an intake idea or call is held out of dispatch, is no captain call, and only fm-noticed writes or lifts its hold"
 }
 
 # Snooze and answer (2026-12-10): a triage with no answer counts one snooze a
@@ -1385,6 +1392,9 @@ keep-or-drop: idea-bundle (snoozed 3 times: ask him once, keep or drop)" "$out" 
   # Skip closes an idea for good.
   out=$(noticed "$home" answer idea-bundle skip --words "Not now")
   assert_equals "closed: idea-bundle (the captain answered skip)" "$out" "skip did not close the idea"
+  rc=0
+  noticed "$home" answer idea-bundle build --words "Do it" >/dev/null 2>&1 || rc=$?
+  expect_code 1 "$rc" "an answer reached a closed idea"
   out=$(noticed "$home" file idea bundle --title "Bundle slow movers" --why "again" --from t3)
   assert_equals "skipped: idea-bundle (answered earlier)" "$out" "a skipped idea was asked again"
   # A duplicate idea folds into another row without his answer.

@@ -1338,13 +1338,15 @@ cmd_waiting() {
   done <<< "$rows"
 }
 
-# intake_ids: the ids of every queued noticed or idea row, one per line; fails
-# when a listing fails.
+# intake_ids: the ids of every open (queued or in flight) noticed or idea row,
+# one per line; fails when a listing fails.
 intake_ids() {
-  local kind listing
-  for kind in noticed idea; do
-    listing=$("$TASKS" list --state queued --kind "$kind" --fields hold_kind --limit 1000000) || return 1
-    printf '%s\n' "$listing" | awk '/^tasks\[[0-9]+\]\{/ { rows = 1; next } rows && /^  / { id = substr($0, 3); sub(/,.*/, "", id); gsub(/"/, "", id); print id; next } { rows = 0 }'
+  local state kind listing
+  for state in queued in_flight; do
+    for kind in noticed idea; do
+      listing=$("$TASKS" list --state "$state" --kind "$kind" --fields hold_kind --limit 1000000) || return 1
+      printf '%s\n' "$listing" | awk '/^tasks\[[0-9]+\]\{/ { rows = 1; next } rows && /^  / { id = substr($0, 3); sub(/,.*/, "", id); gsub(/"/, "", id); print id; next } { rows = 0 }'
+    done
   done
 }
 
@@ -1367,6 +1369,8 @@ intake_call() {
 # intake_show <id>: read an open intake row into INTAKE_SHOW, or say why not.
 intake_show() {
   INTAKE_SHOW=$("$TASKS" show "$1" --full 2>/dev/null) || { echo "fm-noticed: could not read $1" >&2; return 1; }
+  # A closed row keeps its hold fields, so it is refused first.
+  [ "$(shown_field "$INTAKE_SHOW" state)" != "done" ] || { echo "fm-noticed: $1 is closed" >&2; return 1; }
   [ "$(hold_record "$INTAKE_SHOW")" = intake ] || { echo "fm-noticed: $1 is not in intake" >&2; return 1; }
 }
 
