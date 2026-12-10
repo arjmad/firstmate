@@ -625,6 +625,7 @@ prose naming the backend is not a backend choice^fleet-tasks^plain^  --backend <
 a trailing-slash data directory resolves the same root^fleet-tasks^slash^  --backend <name>^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
 a relative data directory resolves the same root^fleet-tasks^relative^  --backend <name>^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
 the data directory's own parent selects the backend^fleet-tasks^separate^  --backend <name>^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
+two declarations on one line are both read^fleet-tasks^plain^  --backend <markdown|fleet-tasks> | tasks-axi --backend <name>^
 a later backend declaration lists it after a usage line^fleet-tasks^plain^usage: tasks-axi [--backend <name>]\n  --backend <markdown|fleet-tasks> (after command)^
 ROWS
 

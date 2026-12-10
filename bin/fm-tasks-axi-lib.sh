@@ -157,7 +157,7 @@ fm_tasks_axi_has_backend() {  # <backend-name>
     case "|$choices|" in
       *"|$1|"*) return 0 ;;
     esac
-  done < <(printf '%s\n' "$output" | sed -n 's/.*--backend <\([^>]*\)>.*/\1/p')
+  done < <(printf '%s\n' "$output" | grep -o -- '--backend <[^>]*>' | sed 's/^--backend <//; s/>$//')
   return 1
 }
 
