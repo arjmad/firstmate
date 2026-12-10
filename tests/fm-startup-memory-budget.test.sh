@@ -227,11 +227,11 @@ test_budget_report_measures_the_newest_saved_digest() {
   assert_contains "$out" 'budget_status=within-budget' "a missing digest changed the three-file verdict"
 
   mkdir -p "$home/state/.digest-read"
-  for i in $(seq 1 1300); do printf 'line %s\n' "$i"; done > "$home/state/.digest-read/old.txt"
+  { printf 'READ CUE: 1\n'; for i in $(seq 2 1300); do printf 'line %s\n' "$i"; done; } > "$home/state/.digest-read/old.txt"
   old_stamp=$(( $(date +%s) - 7200 ))
   TZ=UTC touch -t "$(date -u -r "$old_stamp" +%Y%m%d%H%M.%S 2>/dev/null || date -u -d "@$old_stamp" +%Y%m%d%H%M.%S)" \
     "$home/state/.digest-read/old.txt"
-  printf 'abcdefghi\nj\n' > "$home/state/.digest-read/new.txt"
+  printf 'READ CUE: \n\n' >"$home/state/.digest-read/new.txt"
 
   out=$(FM_HOME="$home" "$BUDGET" report)
   assert_contains "$out" 'digest_copy=state/.digest-read/new.txt' "report did not pick the newest saved digest"
@@ -249,7 +249,13 @@ test_budget_report_measures_the_newest_saved_digest() {
   rm -f "$home/state/.digest-read/new.txt"
   out=$(FM_HOME="$home" "$BUDGET" report)
   assert_contains "$out" 'digest_copy=state/.digest-read/old.txt' "report did not prefer the older full start over a re-emit"
+  rm -f "$home/state/.digest-read/old.txt"
+  out=$(FM_HOME="$home" "$BUDGET" report)
+  assert_contains "$out" 'digest_copy=none' "report measured a re-emit as the full start"
   rm -f "$home/state/.digest-read/reemit.txt"
+  { printf 'READ CUE: 1\n'; for i in $(seq 2 1300); do printf 'line %s\n' "$i"; done; } > "$home/state/.digest-read/old.txt"
+  TZ=UTC touch -t "$(date -u -r "$old_stamp" +%Y%m%d%H%M.%S 2>/dev/null || date -u -d "@$old_stamp" +%Y%m%d%H%M.%S)" \
+    "$home/state/.digest-read/old.txt"
   out=$(FM_HOME="$home" FM_DIGEST_SPILL_BYTES=100 "$BUDGET" report)
   assert_contains "$out" 'digest_copy=state/.digest-read/old.txt' "report did not fall back to the remaining copy"
   assert_contains "$out" 'digest_inline_cap_bytes=100' "report did not follow the read check's configured cap"

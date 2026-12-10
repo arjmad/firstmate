@@ -8,7 +8,7 @@
 # config/startup-memory-budget.  `report` prints the stable local estimate for
 # data/captain.md, data/captain-shared.md, and data/learnings.md together, then
 # the whole session-start digest as this home last printed it: the newest
-# full-start (else re-emit) saved copy under state/.digest-read/ measured in bytes against the hook
+# full-start saved copy under state/.digest-read/ measured in bytes against the hook
 # output cap bin/fm-digest-read-check.sh enforces, with the forced-read chunk
 # count when it spills (digest_status=inline|spills, or unmeasured with
 # digest_copy=none when no Claude session start saved one).  The digest lines
@@ -57,20 +57,16 @@ file_mtime() {
 # harness, or no session start since the two-day prune), never an error.
 report_digest() {
   local dir="$STATE/.digest-read" f m newest='' newest_m=-1 limits line
-  local full newest_full=-1
   local cap='' chunk='' bytes lines age chunks status
   for f in "$dir"/*.txt; do
     [ -f "$f" ] && [ ! -L "$f" ] || continue
     m=$(file_mtime "$f") || continue
     case "$m" in ''|*[!0-9]*) continue ;; esac
-    # A re-emit prints a shorter digest, so the newest full start wins.
-    full=1
-    grep -q '^RE-EMIT CUE: ' "$f" 2>/dev/null && full=0
-    if [ "$full" -gt "$newest_full" ] \
-      || { [ "$full" -eq "$newest_full" ] && [ "$m" -gt "$newest_m" ]; }; then
+    # A re-emit prints a shorter digest, so only full starts are measured.
+    head -n 1 "$f" 2>/dev/null | grep -q '^READ CUE: ' || continue
+    if [ "$m" -gt "$newest_m" ]; then
       newest=$f
       newest_m=$m
-      newest_full=$full
     fi
   done
   if [ -z "$newest" ]; then
