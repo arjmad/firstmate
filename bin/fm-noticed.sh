@@ -47,8 +47,8 @@
 # it records a snooze (`snooze`), one `Intake snoozed <date>.` body line; from
 # the third snooze since its last keep, its one question becomes keep or
 # drop (no longer build or skip), and each later triage carries that same
-# question, uncounted, until he answers it. His answer is one `Intake answer <date>: <verb> - <his words>` body
-# line (`answer`). Nothing here ever starts work, and firstmate never builds
+# question, uncounted, until he answers it. His answer is one
+# `Intake answer <date>: <verb> - <his words>` body line (`answer`). Nothing here ever starts work, and firstmate never builds
 # or drops an idea itself: `close` refuses an open idea unless it folds a
 # duplicate or his answer is recorded.
 #
@@ -1446,22 +1446,22 @@ cmd_snooze() {
 }
 
 cmd_answer() {
-  local id=${1:-} verb=${2:-} words='' line
+  local id=${1:-} verb=${2:-} his_words='' line
   [ $# -ge 2 ] || refuse "answer needs an id and build, skip, keep or drop"
   shift 2
   while [ $# -gt 0 ]; do
     case "$1" in
-      --words) words=${2-}; shift ;;
+      --words) his_words=${2-}; shift ;;
       *) refuse "unknown option $1" ;;
     esac
     shift
   done
   case "$verb" in build | skip | keep | drop) ;; *) refuse "answer takes build, skip, keep or drop (got $verb)" ;; esac
   case "$id" in noticed-* | idea-*) ;; *) refuse "answer takes a noticed- or idea- id (got $id)" ;; esac
-  one_line --words "$words"
+  one_line --words "$his_words"
   lock_state
   intake_show "$id" || exit 1
-  line="$INTAKE_ANSWER $TODAY: $verb - $words"
+  line="$INTAKE_ANSWER $TODAY: $verb - $his_words"
   append_body "$id" "$line" || { echo "fm-noticed: could not record the answer on $id" >&2; exit 1; }
   case "$verb" in
     keep)
