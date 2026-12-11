@@ -18,7 +18,8 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 TMP_ROOT=$(fm_test_tmproot fm-backlog-read-lib)
-STUB="$TMP_ROOT/fleet-tasks-stub.py"
+# The Fleet Tasks stand-in the store cases serve (its header says what it serves).
+STUB="$ROOT/tests/assets/fleet-tasks-stub.py"
 
 command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
 command -v tasks-axi >/dev/null 2>&1 || { echo "skip: tasks-axi not found"; exit 0; }
@@ -34,148 +35,6 @@ unset FLEET_TASKS_TOKEN TASKS_AXI_FILE TASKS_AXI_BACKEND TASKS_AXI_FLEET_TASKS_U
 FLEET_CAPABLE=1
 tasks-axi update --help 2>&1 | grep -q -- '--meta' || FLEET_CAPABLE=0
 tasks-axi answer --help 2>&1 | grep -q -- '--words-file' || FLEET_CAPABLE=0
-
-# A stand-in for Fleet Tasks' HTTP API (apps/tasks) as a superuser token
-# sees it, run as `python3 -I "$STUB" <tasks.json> <port-file> <request-log>`.
-# It serves GET /api/tasks (rows filtered by ?lane=) and GET /api/tasks/<id>
-# as {task, claim, deps, events}, and the superuser writes the store's rules
-# allow: POST /api/tasks/<id>/edit merges the editable fields; /lane moves a
-# row (409 lane_mismatch off its expected_lane; the captain lane sets owner
-# arjun); /answer closes, releases or defers a captain call. A captain call
-# (captain lane, kind captain or owner arjun) leaves the captain lane, or is
-# answered, only with captain_words (400 captain_words_required), as rule (c)
-# says. Every request is logged as one JSON line with its method, path, body
-# and x-fleet-* and Authorization headers.
-cat > "$STUB" <<'PY'
-import json
-import sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
-from urllib.parse import parse_qs, urlparse
-
-TASKS, PORT_FILE, LOG = sys.argv[1], sys.argv[2], sys.argv[3]
-EDITABLE = ("title", "body", "priority", "repo", "owner", "due_at", "batch_tag",
-            "asked_person", "options_json")
-
-
-def load():
-    with open(TASKS, encoding="utf-8") as fh:
-        return json.load(fh)
-
-
-def save(data):
-    with open(TASKS, "w", encoding="utf-8") as fh:
-        json.dump(data, fh)
-
-
-def captain_call(row):
-    return row["lane"] == "captain" or row["kind"] == "captain" or row.get("owner") == "arjun"
-
-
-def has_words(body):
-    return isinstance(body.get("captain_words"), str) and body["captain_words"].strip() != ""
-
-
-class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *_args):
-        pass
-
-    def reply(self, status, obj):
-        body = json.dumps(obj).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def record(self, body=""):
-        headers = {k.lower(): v for k, v in self.headers.items()
-                   if k.lower().startswith("x-fleet-") or k.lower() == "authorization"}
-        with open(LOG, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"method": self.command, "path": self.path,
-                                 "body": body, "headers": headers}) + "\n")
-
-    def row(self, tid):
-        return next((t for t in load()["tasks"] if t["id"] == tid), None)
-
-    def do_GET(self):
-        self.record()
-        url = urlparse(self.path)
-        if url.path == "/api/tasks":
-            lane = parse_qs(url.query).get("lane", [None])[0]
-            rows = [t for t in load()["tasks"]
-                    if (t["lane"] == lane if lane else t["lane"] not in ("done", "dropped"))]
-            self.reply(200, {"count": len(rows), "tasks": rows})
-            return
-        parts = url.path.split("/")
-        if len(parts) == 4 and parts[1:3] == ["api", "tasks"]:
-            row = self.row(parts[3])
-            if row is None:
-                self.reply(404, {"error": "not_found", "message": "task not found"})
-                return
-            self.reply(200, {"task": row, "claim": row.get("claim"), "deps": [], "events": []})
-            return
-        self.reply(404, {"error": "not_found", "message": "no route"})
-
-    def do_POST(self):
-        length = int(self.headers.get("Content-Length") or 0)
-        raw = self.rfile.read(length).decode() if length else ""
-        self.record(raw)
-        parts = urlparse(self.path).path.split("/")
-        if len(parts) != 5 or parts[1:3] != ["api", "tasks"] or parts[4] not in ("edit", "lane", "answer"):
-            self.reply(404, {"error": "not_found", "message": "no route"})
-            return
-        data = load()
-        row = next((t for t in data["tasks"] if t["id"] == parts[3]), None)
-        if row is None:
-            self.reply(404, {"error": "not_found", "message": "task not found"})
-            return
-        body = json.loads(raw or "{}")
-        words_needed = {"error": "captain_words_required", "message": "captain_words required"}
-        if parts[4] == "edit":
-            if "owner" in body and row.get("owner") == "arjun" and body["owner"] != "arjun" and not has_words(body):
-                self.reply(400, words_needed)
-                return
-            for key in EDITABLE:
-                if key in body:
-                    row[key] = body[key]
-        elif parts[4] == "lane":
-            if body.get("expected_lane") and body["expected_lane"] != row["lane"]:
-                self.reply(409, {"error": "lane_mismatch", "message": "lane moved"})
-                return
-            if captain_call(row) and body["lane"] != "captain" and not has_words(body):
-                self.reply(400, words_needed)
-                return
-            row["lane"] = body["lane"]
-            row["wake_at"] = body.get("wake_at")
-            if body["lane"] == "captain":
-                row["owner"] = "arjun"
-        else:
-            if not captain_call(row):
-                self.reply(409, {"error": "not_captain_call", "message": "not a captain call"})
-                return
-            if not has_words(body):
-                self.reply(400, words_needed)
-                return
-            action = body.get("action", "close")
-            if action == "defer":
-                row.update(lane="scheduled", owner="arjun", wake_at=body["wake_at"])
-            elif action == "release":
-                row.update(lane="ready", owner="fleet")
-                if row["kind"] == "captain":
-                    row["kind"] = "task"
-            else:
-                row.update(lane="done", closed_at="2026-12-10T12:00:00.000Z")
-            row["proof_json"] = {"captain_decision": body.get("decision"),
-                                 "captain_words": body["captain_words"]}
-        save(data)
-        self.reply(200, {"task": row})
-
-
-server = HTTPServer(("127.0.0.1", 0), Handler)
-with open(PORT_FILE, "w", encoding="utf-8") as fh:
-    fh.write(str(server.server_address[1]))
-server.serve_forever()
-PY
 
 STUB_PIDS=()
 stop_stubs() {
@@ -525,12 +384,6 @@ test_home_local_backend_reaches_the_store() {
   { [ "$status" -eq 2 ] && printf '%s\n' "$out" | grep -q 'is read-only: the tasks-axi backend switch'; } \
     || fail "a --backend markdown write was not refused: $status $out"
   [ "$(cksum < "$home/data/backlog.md")" = "$sum" ] || fail "a fleet-tasks write changed data/backlog.md"
-
-  status=0
-  out=$(cd "$TMP_ROOT" && FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" some-mate md-1 2>&1) || status=$?
-  { [ "$status" -eq 1 ] && printf '%s\n' "$out" | grep -q 'handoffs run between markdown homes only'; } \
-    || fail "a handoff from the fleet-tasks home was not refused: $status $out"
-  [ "$(cksum < "$home/data/backlog.md")" = "$sum" ] || fail "the refused handoff changed data/backlog.md"
 
   (cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" TASKS_AXI_BACKEND=markdown \
     "$ROOT/bin/fm-tasks-axi.sh" add md-3 "Switch set back" >"$home/back.out" 2>&1) \

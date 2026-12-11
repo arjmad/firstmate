@@ -102,6 +102,30 @@
 # --resume-pending also records, local or remote, each row this home still
 # watches that a mate holds from a handoff made before the mate recorded
 # handed-in rows (adopt_handed_off_rows).
+#
+# A sender whose backend switch selects fleet-tasks (bin/fm-tasks-axi-lib.sh
+# fm_tasks_axi_backend) keeps its rows in the Fleet Tasks store, which has no
+# move, delete or dependency removal. Its rows are read through the one read
+# seam (bin/fm-backlog-read-lib.sh fm_backlog_read_file) into a private
+# markdown snapshot, which every check above reads; the same `tasks-axi mv`
+# moves the rows out of a copy of it, through the stage below, into the
+# destination, and data/backlog.md is never read or written. The store row itself becomes the forwarding row in place, under
+# the row control locks the move holds: before the move it is held `external`
+# with the forwarding row's reason (the parked lane), so it leaves dispatch
+# before any copy lands, and that hold is this handoff's durable record (its
+# copy, as read before the hold, waits in state/.backlog-handoff-<id>.stage.md
+# until the move takes it, so a rerun keeps the row's own hold); after
+# the move it is retitled and given the forwarding body, and each due_at,
+# batch_tag or asked_person column whose Due:, Batch: or Asked: line moved with
+# the copy is cleared (a column with no such line stays). A rerun or
+# --resume-pending finishes a row so held whose copy is in the outbox or
+# delivered; a copy whose store row is not so held is another row under the
+# same id and is left alone, with a warning, as is a key the store lacks. Nothing is removed from the store. The row keeps its kind, repo,
+# priority and any dependency edges, which the store cannot change or drop. A
+# captain call or an idea refuses before anything moves, because the store
+# holds the first only through his answer and closes the second only with his
+# words, and so does a row an unfinished handoff to another secondmate holds. The receiver must still keep a markdown backlog, whatever
+# TASKS_AXI_BACKEND says.
 # Usage: fm-backlog-handoff.sh <secondmate-id> <item-key>...
 #        fm-backlog-handoff.sh --resume-pending
 set -eu
@@ -121,16 +145,40 @@ MAIN_BACKLOG="$DATA/backlog.md"
 SUB_HOME=
 # shellcheck source=bin/fm-tasks-axi-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
-# Handoffs move rows between markdown backlog files (`tasks-axi mv`). A
-# fleet-tasks home keeps its rows in the Fleet Tasks store, so until handoff
-# moves rows there it refuses before any write rather than move rows out of a
-# frozen backlog file. An unreadable backend configuration refuses too.
-# The backend is read from the backlog root, the data directory's parent, as
-# every backlog path does (bin/fm-backlog-transition-lib.sh fm_backlog_root).
+# The sender's backend, read from the backlog root, the data directory's
+# parent, as every backlog path does (bin/fm-backlog-transition-lib.sh
+# fm_backlog_root): markdown or fleet-tasks (the header's store sender). An
+# unreadable configuration or any other backend refuses before any write.
+# The transition and read libraries are sourced only in subshells, so the
+# Fleet Tasks client identity they export (TASKS_AXI_BACKEND among it) never
+# reaches the receive, wake or handed-in children this script runs.
 # shellcheck disable=SC1091  # Sourced in a subshell to keep this script's shell state.
-if [ "$(. "$SCRIPT_DIR/fm-backlog-transition-lib.sh" && fm_tasks_axi_backend "$(fm_backlog_root "$DATA")" 2>/dev/null || printf unreadable)" != markdown ]; then
-  printf '%s: this home does not keep its backlog in markdown (bin/fm-tasks-axi-lib.sh fm_tasks_axi_backend); handoffs run between markdown homes only\n' "$(basename "$0")" >&2
+STORE_ROOT=$(. "$SCRIPT_DIR/fm-backlog-transition-lib.sh" && fm_backlog_root "$DATA" 2>/dev/null) || STORE_ROOT=
+SENDER_BACKEND=$(fm_tasks_axi_backend "$STORE_ROOT" 2>/dev/null) || SENDER_BACKEND=unreadable
+[ -n "$STORE_ROOT" ] || SENDER_BACKEND=unreadable
+case "$SENDER_BACKEND" in
+markdown | fleet-tasks) ;;
+*)
+  printf '%s: this home keeps its backlog in neither markdown nor Fleet Tasks (bin/fm-tasks-axi-lib.sh fm_tasks_axi_backend: %s); nothing was handed off\n' \
+    "$(basename "$0")" "$SENDER_BACKEND" >&2
   exit 1
+  ;;
+esac
+# How messages name the sender's backlog.
+MAIN_LABEL=$MAIN_BACKLOG
+STORE_CACHE=
+if [ "$SENDER_BACKEND" = fleet-tasks ]; then
+  STORE_CACHE=$(
+    umask 077
+    mktemp -d "${TMPDIR:-/tmp}/fm-handoff-store.XXXXXX"
+  ) || {
+    echo "error: no scratch directory for the Fleet Tasks snapshot; nothing was handed off" >&2
+    exit 1
+  }
+  # The private snapshot store_snapshot_refresh writes; until the first read
+  # it does not exist, so no check can fall back to data/backlog.md.
+  MAIN_BACKLOG="$STORE_CACHE/backlog.fleet-tasks.md"
+  MAIN_LABEL='the Fleet Tasks store'
 fi
 # shellcheck source=bin/fm-secondmate-registry-lib.sh
 . "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
@@ -149,6 +197,168 @@ ACTIVE_HANDOFF_LOCK=
 ACTIVE_REGISTRY_LOCK=
 RECEIVER_WAKE_IGNORE_ID=
 MOVE_ROW_LOCKS=()
+
+# A store sender's rows, read again into its private snapshot ($MAIN_BACKLOG),
+# so a check that follows a store write sees the store as it now is.
+store_snapshot_refresh() {
+  local path
+  # shellcheck disable=SC1091  # Sourced in a subshell to keep this script's shell state.
+  path=$(. "$SCRIPT_DIR/fm-backlog-transition-lib.sh" && . "$SCRIPT_DIR/fm-backlog-read-lib.sh" \
+    && fm_backlog_read_file "$DATA" "$STORE_CACHE") || {
+    echo "error: the Fleet Tasks store could not be read; nothing more was handed off" >&2
+    return 1
+  }
+  [ "$path" = "$MAIN_BACKLOG" ] || {
+    echo "error: the Fleet Tasks snapshot landed at $path, not $MAIN_BACKLOG" >&2
+    return 1
+  }
+}
+
+# Run one tasks-axi write against the store sender's Fleet Tasks rows, with
+# this home's client identity, in a subshell (see the backend check above).
+# Its output comes back only on failure.
+store_axi() {  # <tasks-axi args...>
+  local out
+  # shellcheck disable=SC1091  # Sourced in a subshell to keep this script's shell state.
+  if out=$(. "$SCRIPT_DIR/fm-backlog-transition-lib.sh" && cd "$STORE_ROOT" \
+    && fm_backlog_fleet_tasks_client "$STORE_ROOT" && unset TASKS_AXI_FILE \
+    && tasks-axi "$@" --backend fleet-tasks 2>&1); then
+    return 0
+  fi
+  [ -z "$out" ] || printf '%s\n' "$out" | head -n 3 >&2
+  return 1
+}
+
+# The hold reason of a forwarding row for secondmate <id>.
+forwarding_reason() {  # <secondmate-id>
+  printf 'handed off to secondmate %s, closes when it reports the outcome' "$1"
+}
+
+# Whether <file> holds <key> open under the forwarding row's external hold for
+# secondmate <id>: in the store snapshot, the record that this handoff took
+# the row; in a moved copy, a hold the copy must not keep.
+row_handoff_held() {  # <file> <key> <secondmate-id>
+  awk -v key="$2" -v hold="(hold: $(forwarding_reason "$3"))" '
+    /^- \[ \] / {
+      rest = $0
+      sub(/^- \[ \] +/, "", rest)
+      id = rest
+      sub(/[ \t].*/, "", id)
+      if (id != key) next
+      found = (index($0, hold) > 0 && index($0, "(hold-kind: external)") > 0)
+      exit
+    }
+    END { exit !found }
+  ' "$1"
+}
+
+# A store sender's move source: the durable per-mate stage that keeps each
+# row's copy as it read before this handoff held it (store_hold_for_move);
+# a markdown sender moves out of its backlog file.
+move_source() {  # <secondmate-id>
+  if [ "$SENDER_BACKEND" = fleet-tasks ]; then
+    printf '%s\n' "$STATE/.backlog-handoff-$1.stage.md"
+  else
+    printf '%s\n' "$MAIN_BACKLOG"
+  fi
+}
+
+# Stage each store row a move takes, then hold it with the forwarding row's
+# reason, so it leaves dispatch before any copy lands. Staging is a tasks-axi
+# mv out of a scratch copy of the snapshot into the stage, so a refusal (a
+# dependency it would strand) comes before any row is held, and the staged
+# copy keeps the row's own hold. A row an earlier run already staged and
+# held keeps that copy; a staged copy whose store row is not held for this
+# handoff is stale and is staged again. A failed hold leaves the rows staged
+# and held so far for a rerun of the handoff.
+store_hold_for_move() {  # <secondmate-id> <keys...>
+  local id=$1 key trial out stage
+  local -a fresh=()
+  shift
+  [ "$SENDER_BACKEND" = fleet-tasks ] || return 0
+  stage=$(move_source "$id")
+  validate_backlog_file "handoff stage" "$stage" || return 1
+  seed_backlog_scaffold "$stage"
+  for key in "$@"; do
+    if backlog_key_section "$stage" "$key" >/dev/null 2>&1; then
+      ! row_handoff_held "$MAIN_BACKLOG" "$key" "$id" || continue
+      tasks-axi rm "$key" --file "$stage" --backend markdown >/dev/null 2>&1 || {
+        echo "error: a stale staged copy of $key could not be cleared from $stage; nothing was moved" >&2
+        return 1
+      }
+    fi
+    fresh+=("$key")
+  done
+  if [ "${#fresh[@]}" -gt 0 ]; then
+    trial=$(
+      umask 077
+      mktemp -d "${TMPDIR:-/tmp}/fm-handoff-trial.XXXXXX"
+    ) || return 1
+    if ! cp -- "$MAIN_BACKLOG" "$trial/source.md" ||
+      ! out=$(tasks-axi mv "${fresh[@]}" --file "$trial/source.md" --to "$stage" --backend markdown 2>&1); then
+      rm -rf -- "$trial"
+      [ -z "${out:-}" ] || printf '%s\n' "$out" >&2
+      echo "error: the move out of the Fleet Tasks store would fail; nothing was held or moved" >&2
+      return 1
+    fi
+    rm -rf -- "$trial"
+  fi
+  for key in "$@"; do
+    store_axi hold "$key" --kind external --reason "$(forwarding_reason "$id")" || {
+      printf 'error: %s could not be held in the Fleet Tasks store; nothing was moved (rows staged and held so far wait for a rerun of this handoff)\n' "$key" >&2
+      return 1
+    }
+  done
+}
+
+# The stage goes once the move has taken every row out of it.
+release_stage() {  # <secondmate-id>
+  local stage
+  [ "$SENDER_BACKEND" = fleet-tasks ] || return 0
+  stage=$(move_source "$1")
+  [ ! -f "$stage" ] || [ "$(outbox_item_count "$stage")" -gt 0 ] || rm -f -- "$stage"
+}
+
+# A copy taken after its store row was held keeps that hold, which only a
+# lost stage leaves to happen; the moved work must not keep it, so it is
+# lifted in <dest>.
+strip_handoff_holds() {  # <secondmate-id> <dest> <keys...>
+  local id=$1 dest=$2 key
+  shift 2
+  [ "$SENDER_BACKEND" = fleet-tasks ] || return 0
+  for key in "$@"; do
+    row_handoff_held "$dest" "$key" "$id" || continue
+    tasks-axi unhold "$key" --file "$dest" --backend markdown >/dev/null 2>&1 || {
+      echo "error: the copy of $key in $dest kept its handoff hold" >&2
+      return 1
+    }
+  done
+}
+
+# Why the store cannot hand <key> to secondmate <id>, or nothing: a captain
+# call's hold changes only through his answer, and an idea closes only with
+# his words, so the way back could not close it; and a row an unfinished
+# handoff to another secondmate holds is that handoff's to finish.
+store_row_refusal() {  # <key> <secondmate-id>
+  [ "$SENDER_BACKEND" = fleet-tasks ] || return 0
+  awk -v key="$1" -v mate="$2" '
+    /^- \[[ x]\] / {
+      rest = $0
+      sub(/^- \[[ x]\] +/, "", rest)
+      id = rest
+      sub(/[ \t].*/, "", id)
+      if (id != key) next
+      if ($0 ~ /\(hold-kind: captain\)/ || $0 ~ /\(kind: captain\)/) print "it is a captain call, whose hold changes only through his answer"
+      else if ($0 ~ /\(kind: idea\)/) print "it is an idea, which the store closes only with his words"
+      else if (match($0, /\(hold: handed off to secondmate [A-Za-z0-9._-]+, closes when it reports the outcome\)/)) {
+        other = substr($0, RSTART + 32)
+        sub(/,.*/, "", other)
+        if (other != mate) print "an unfinished handoff to secondmate " other " holds it; rerun that handoff"
+      }
+      exit
+    }
+  ' "$MAIN_BACKLOG"
+}
 # The rows a move takes hold their control locks (the ones bin/fm-tasks-axi.sh
 # claim takes) from the claim re-check through the mv, so an operator's claim
 # lands either before the check, which refuses it, or after the move.
@@ -163,6 +373,22 @@ lock_rows_for_move() {  # <keys...>
     fi
     MOVE_ROW_LOCKS+=("$STATE/.control-$key.lock")
   done < <(printf '%s\n' "$@" | LC_ALL=C sort -u)
+  # A store sender's snapshot predates the locks, so it is read again and
+  # each row must still be queued ordinary work, as the classification found.
+  if [ "$SENDER_BACKEND" = fleet-tasks ]; then
+    store_snapshot_refresh || {
+      release_move_row_locks
+      return 1
+    }
+    for key in "$@"; do
+      if [ "$(backlog_key_section "$MAIN_BACKLOG" "$key" 2>/dev/null || true)" != '## Queued' ] ||
+        fm_backlog_forwarding_row "$MAIN_BACKLOG" "$key" >/dev/null || [ -n "$(store_row_refusal "$key" "$ID")" ]; then
+        printf 'error: %s changed in the Fleet Tasks store since it was read; nothing was moved\n' "$key" >&2
+        release_move_row_locks
+        return 1
+      fi
+    done
+  fi
   for key in "$@"; do
     if claimer=$(backlog_key_claimed "$MAIN_BACKLOG" "$key"); then
       printf 'error: refusing to hand off %s: it is claimed by %s, whose work it is until it is released; nothing was moved\n' "$key" "$claimer" >&2
@@ -189,7 +415,11 @@ release_remote_locks() {
     ACTIVE_REGISTRY_LOCK=
   fi
 }
-trap release_remote_locks EXIT
+on_exit() {
+  release_remote_locks
+  [ -z "$STORE_CACHE" ] || rm -rf -- "$STORE_CACHE"
+}
+trap on_exit EXIT
 trap 'exit 1'"$FM_TRAP_SUBST_CLOSE" HUP INT TERM
 
 sha256_file() {
@@ -897,7 +1127,8 @@ mark_handed_off() { # <secondmate-id> <new|keep> <keys...>
 # reports the outcome on its parent channel; a copy no longer open there is
 # not recorded, because the poll would report it removed.
 record_handed_in() { # <home> <key>
-  FM_HOME="$1" FM_STATE_OVERRIDE="$1/state" FM_DATA_OVERRIDE="$1/data" FM_CONFIG_OVERRIDE="$1/config" \
+  # The mate's own backend decides, not a TASKS_AXI_BACKEND that chose this home's.
+  env -u TASKS_AXI_BACKEND FM_HOME="$1" FM_STATE_OVERRIDE="$1/state" FM_DATA_OVERRIDE="$1/data" FM_CONFIG_OVERRIDE="$1/config" \
     "$SCRIPT_DIR/fm-inbox.sh" handed-in --if-open "$2" >/dev/null 2>&1 && return 0
   echo "warning: could not record $2 as handed in to $1; its forwarding row will not close on its own until --resume-pending records it" >&2
   return 1
@@ -958,9 +1189,13 @@ show_field() { # <show-output> <field>
 # moved copy is already
 # closed gets none, and a key this home still holds as ordinary work (an
 # interrupted remote move the duplicate cleanup has not removed) gets none,
-# with a warning, because that row still stands for the work here.
+# with a warning, because that row still stands for the work here. A store
+# sender's row is that ordinary work until this converts it in place (the
+# header's store sender), even when the moved copy is already closed.
 ensure_forwarding_row() { # <secondmate-id> <moved-file> <key>
   local id=$1 moved=$2 key=$3 fwd mate show title kind repo body requests stage
+  local reason
+  reason=$(forwarding_reason "$1")
   local -a add_flags
   if fwd=$(fm_backlog_forwarding_row "$MAIN_BACKLOG" "$key"); then
     read -r mate _ <<<"$fwd"
@@ -971,8 +1206,12 @@ ensure_forwarding_row() { # <secondmate-id> <moved-file> <key>
     case "$fwd" in
     *' done unheld') return 0 ;;
     *' open unheld')
-      tasks-axi hold "$key" --kind external --reason "handed off to secondmate $id, closes when it reports the outcome" \
-        --file "$MAIN_BACKLOG" --backend markdown >/dev/null 2>&1 || {
+      if [ "$SENDER_BACKEND" = fleet-tasks ]; then
+        store_axi hold "$key" --kind external --reason "$reason"
+      else
+        tasks-axi hold "$key" --kind external --reason "$reason" \
+          --file "$MAIN_BACKLOG" --backend markdown >/dev/null 2>&1
+      fi || {
         echo "error: forwarding row $key could not be held" >&2
         return 1
       }
@@ -981,7 +1220,18 @@ ensure_forwarding_row() { # <secondmate-id> <moved-file> <key>
     mark_handed_off "$id" keep "$key"
     return 0
   fi
-  if backlog_key_section "$MAIN_BACKLOG" "$key" >/dev/null 2>&1; then
+  # In the store the row stays under its id; only one this handoff held
+  # (store_hold_for_move) is converted below.
+  if [ "$SENDER_BACKEND" = fleet-tasks ]; then
+    backlog_key_section "$MAIN_BACKLOG" "$key" >/dev/null 2>&1 || {
+      echo "warning: $key is not in the Fleet Tasks store, so no forwarding row was written for it" >&2
+      return 0
+    }
+    row_handoff_held "$MAIN_BACKLOG" "$key" "$id" || {
+      echo "warning: $key is still ordinary work in the Fleet Tasks store, not held for this handoff; no forwarding row was written" >&2
+      return 0
+    }
+  elif backlog_key_section "$MAIN_BACKLOG" "$key" >/dev/null 2>&1; then
     echo "warning: $key is still ordinary work in $MAIN_BACKLOG; no forwarding row was written" >&2
     return 0
   fi
@@ -989,7 +1239,11 @@ ensure_forwarding_row() { # <secondmate-id> <moved-file> <key>
     echo "error: the moved copy of $key could not be read from $moved; no forwarding row was written" >&2
     return 1
   }
-  [ "$(show_field "$show" state)" != "done" ] || return 0
+  if [ "$(show_field "$show" state)" = "done" ]; then
+    # A markdown row left with its move; the store's would stay ready work.
+    [ "$SENDER_BACKEND" = fleet-tasks ] || return 0
+    echo "warning: secondmate $id already closed its copy of $key, so no report will close its forwarding row; close it by hand" >&2
+  fi
   title=$(show_field "$show" title) || return 1
   kind=$(show_field "$show" kind) || return 1
   repo=$(show_field "$show" repo) || return 1
@@ -1007,12 +1261,31 @@ ensure_forwarding_row() { # <secondmate-id> <moved-file> <key>
     [ -z "$requests" ] || printf '%s\n' "$requests"
     printf '\nOwner: fleet\n'
   } >"$stage/body"
+  if [ "$SENDER_BACKEND" = fleet-tasks ]; then
+    # Held before the move already; a failed retitle leaves it held, and a
+    # rerun finishes it. A column whose body line moved is carried there.
+    local -a columns=()
+    local field
+    for field in due:due_at batch:batch_tag asked:asked_person; do
+      [ -z "$(fm_backlog_row_field_of_body "${field%%:*}" "$body")" ] || columns+=(--meta "${field#*:}=")
+    done
+    if ! store_axi update "$key" --title "Handed off to secondmate $id: $title" --body-file "$stage/body" \
+      ${columns[@]+"${columns[@]}"}; then
+      rm -rf -- "$stage"
+      echo "error: forwarding row $key could not be written to $MAIN_LABEL" >&2
+      return 1
+    fi
+    rm -rf -- "$stage"
+    log_handoff_placement "$id" "$key" "$kind" "$repo"
+    mark_handed_off "$id" new "$key"
+    return 0
+  fi
   add_flags=(--body-file "$stage/body")
   [ -z "$kind" ] || add_flags+=(--kind "$kind")
   [ -z "$repo" ] || add_flags+=(--repo "$repo")
   if ! tasks-axi add "$key" "Handed off to secondmate $id: $title" "${add_flags[@]}" \
     --file "$stage/backlog.md" --backend markdown >/dev/null 2>&1 ||
-    ! tasks-axi hold "$key" --kind external --reason "handed off to secondmate $id, closes when it reports the outcome" \
+    ! tasks-axi hold "$key" --kind external --reason "$reason" \
       --file "$stage/backlog.md" --backend markdown >/dev/null 2>&1 ||
     ! tasks-axi mv "$key" --file "$stage/backlog.md" --to "$MAIN_BACKLOG" --backend markdown >/dev/null 2>&1; then
     rm -rf -- "$stage"
@@ -1027,6 +1300,12 @@ ensure_forwarding_row() { # <secondmate-id> <moved-file> <key>
 ensure_forwarding_rows() { # <secondmate-id> <moved-file> <keys...>
   local id=$1 moved=$2 key failed=0
   shift 2
+  if [ "$SENDER_BACKEND" = fleet-tasks ]; then
+    # Every route passes here before it delivers or wakes, so a copy taken
+    # after its store row was held loses that hold first.
+    strip_handoff_holds "$id" "$moved" "$@" || return 1
+    store_snapshot_refresh || return 1
+  fi
   for key in "$@"; do
     ensure_forwarding_row "$id" "$moved" "$key" || failed=1
   done
@@ -1041,6 +1320,8 @@ backlog_file_ids() { # <path>
 remove_interrupted_source_duplicates() { # <outbox> <keys...>
   local outbox=$1 key progress remaining pass=0
   shift
+  # A store row is never removed: ensure_forwarding_row converts it in place.
+  [ "$SENDER_BACKEND" != fleet-tasks ] || return 0
   while :; do
     remaining=0
     progress=0
@@ -1131,6 +1412,12 @@ remote_handoff() { # <secondmate-id> <keys...>
       echo "       nothing new was staged." >&2
       return 1
     fi
+    fwd=$(store_row_refusal "$key" "$id")
+    if [ -n "$fwd" ]; then
+      printf 'error: refusing to hand off %s from the Fleet Tasks store: %s\n' "$key" "$fwd" >&2
+      echo "       nothing new was staged." >&2
+      return 1
+    fi
     while IFS= read -r line; do
       printf 'error: refusing to hand off %s: non-2-space continuation line: %s\n' "$key" "$line" >&2
       return 1
@@ -1151,10 +1438,22 @@ remote_handoff() { # <secondmate-id> <keys...>
   seed_backlog_scaffold "$outbox"
   if [ "${#to_move[@]}" -gt 0 ]; then
     lock_rows_for_move "${to_move[@]}" || return 1
-    if ! mv_out=$(tasks-axi mv "${to_move[@]}" --file "$MAIN_BACKLOG" --to "$outbox" --backend markdown 2>&1); then
+    store_hold_for_move "$id" "${to_move[@]}" || {
+      release_move_row_locks
+      return 1
+    }
+    if ! mv_out=$(tasks-axi mv "${to_move[@]}" --file "$(move_source "$id")" --to "$outbox" --backend markdown 2>&1); then
       release_move_row_locks
       [ -z "$mv_out" ] || printf '%s\n' "$mv_out" >&2
       echo "error: atomic outbox staging failed; nothing new was handed off" >&2
+      return 1
+    fi
+    release_stage "$id"
+    # A store row the move only copied becomes its forwarding row under the
+    # same locks.
+    if [ "$SENDER_BACKEND" = fleet-tasks ] && ! ensure_forwarding_rows "$id" "$outbox" "${to_move[@]}"; then
+      release_move_row_locks
+      echo "error: forwarding rows for the handoff to $id could not be written; outbox preserved at $outbox" >&2
       return 1
     fi
     release_move_row_locks
@@ -1257,6 +1556,9 @@ if [ "$RESUME_PENDING" -eq 1 ]; then
   exit "$FAILED"
 fi
 
+# A store sender classifies from a first read of the store; the move reads it
+# again under the row locks (lock_rows_for_move).
+if [ "$SENDER_BACKEND" = fleet-tasks ]; then store_snapshot_refresh || exit 1; fi
 ACTIVE_REGISTRY_LOCK=$(secondmate_registry_lock_path "$STATE")
 fm_lock_acquire_wait "$ACTIVE_REGISTRY_LOCK"
 REMOTE=$(secondmate_registry_field "$REG" "$ID" remote 2>/dev/null || true)
@@ -1278,10 +1580,10 @@ RAW_HOME=$(secondmate_home "$ID") || exit 1
   exit 1
 }
 SUB_HOME=$(validate_secondmate_home "$ID" "$RAW_HOME") || exit 1
-# The receiver must keep its backlog in markdown too, or the moved rows would
+# The receiver must keep its backlog in markdown, or the moved rows would
 # land in a file its readers no longer read.
-if [ "$(fm_tasks_axi_backend "$SUB_HOME" 2>/dev/null || printf unreadable)" != markdown ]; then
-  echo "error: secondmate $ID does not keep its backlog in markdown; handoffs run between markdown homes only" >&2
+if [ "$(unset TASKS_AXI_BACKEND; fm_tasks_axi_backend "$SUB_HOME" 2>/dev/null || printf unreadable)" != markdown ]; then
+  echo "error: secondmate $ID does not keep its backlog in markdown; handoffs deliver into markdown homes only" >&2
   exit 1
 fi
 SUB_BACKLOG="$SUB_HOME/data/backlog.md"
@@ -1333,7 +1635,7 @@ if [ "${#NOT_QUEUED[@]}" -gt 0 ]; then
   FAILED=1
 fi
 if [ "${#MISSING[@]}" -gt 0 ]; then
-  echo "error: no backlog item matched these keys in $MAIN_BACKLOG: ${MISSING[*]}" >&2
+  echo "error: no backlog item matched these keys in $MAIN_LABEL: ${MISSING[*]}" >&2
   FAILED=1
 fi
 if [ "$FAILED" -ne 0 ]; then
@@ -1348,18 +1650,26 @@ REQUESTED_BATCH=$(receiver_wake_batch_id "$@") || {
 
 if [ "${#TO_MOVE[@]}" -eq 0 ]; then
   WAKE_PENDING_MARKER="$STATE/.backlog-handoff-$ID.wake-pending"
+  PROMOTE=0
   case "$(cat "$WAKE_PENDING_MARKER" 2>/dev/null || true)" in
-  prepared:*:"$REQUESTED_BATCH") receiver_wake_promote_prepared "$ID" "$REQUESTED_BATCH" || exit 1 ;;
+  prepared:*:"$REQUESTED_BATCH") PROMOTE=1 ;;
   prepared:*)
     echo "error: a prepared receiver wake for secondmate $ID belongs to a different routed batch; retry that original handoff before handling ${ALREADY[*]}" >&2
     exit 1
     ;;
   esac
+  # Rebuild a forwarding row an interrupted run did not finish. A store
+  # sender's wake stays prepared for this batch until its store rows are
+  # forwarding rows, so no other handoff sends it first.
+  FORWARD_FAILED=0
+  if [ "$SENDER_BACKEND" = fleet-tasks ] && ! ensure_forwarding_rows "$ID" "$SUB_BACKLOG" "$@"; then
+    echo "error: a store row is not yet its forwarding row, so secondmate $ID was not woken; rerun this handoff to finish it" >&2
+    exit 1
+  fi
+  [ "$PROMOTE" -eq 0 ] || receiver_wake_promote_prepared "$ID" "$REQUESTED_BATCH" || exit 1
   [ "${#ALREADY[@]}" -eq 0 ] || echo "nothing to move: ${ALREADY[*]} already present in $SUB_BACKLOG"
   [ "${#FORWARDED[@]}" -eq 0 ] || echo "nothing to move: ${FORWARDED[*]} already handed off to $ID (forwarding row present)"
-  # Rebuild a forwarding row an interrupted run did not finish.
-  FORWARD_FAILED=0
-  ensure_forwarding_rows "$ID" "$SUB_BACKLOG" "$@" || FORWARD_FAILED=1
+  [ "$SENDER_BACKEND" = fleet-tasks ] || ensure_forwarding_rows "$ID" "$SUB_BACKLOG" "$@" || FORWARD_FAILED=1
   wake_pending_secondmate_receiver "$ID" || exit 1
   exit "$FORWARD_FAILED"
 fi
@@ -1368,6 +1678,11 @@ FAILED=0
 for key in "${TO_MOVE[@]}"; do
   if claimer=$(backlog_key_claimed "$MAIN_BACKLOG" "$key"); then
     printf 'error: refusing to hand off %s: it is claimed by %s, whose work it is until it is released\n' "$key" "$claimer" >&2
+    FAILED=1
+  fi
+  REFUSAL=$(store_row_refusal "$key" "$ID")
+  if [ -n "$REFUSAL" ]; then
+    printf 'error: refusing to hand off %s from the Fleet Tasks store: %s\n' "$key" "$REFUSAL" >&2
     FAILED=1
   fi
   while IFS= read -r line; do
@@ -1425,7 +1740,10 @@ fi
 # together and, on any failure, neither backlog's content changes - the only
 # cleanup is a scaffold we just created. tasks-axi writes both its success and
 # error output to stdout, so capture it and surface it only on failure.
-if ! MV_OUT=$(tasks-axi mv "${TO_MOVE[@]}" --file "$MAIN_BACKLOG" --to "$SUB_BACKLOG" --backend markdown 2>&1); then
+# A store row leaves dispatch before its copy lands (the header's store sender).
+MV_OUT=
+if ! store_hold_for_move "$ID" "${TO_MOVE[@]}" ||
+  ! MV_OUT=$(tasks-axi mv "${TO_MOVE[@]}" --file "$(move_source "$ID")" --to "$SUB_BACKLOG" --backend markdown 2>&1); then
   if [ "$SUB_CREATED" -eq 1 ]; then
     rm -f "$SUB_BACKLOG"
   fi
@@ -1439,9 +1757,16 @@ if ! MV_OUT=$(tasks-axi mv "${TO_MOVE[@]}" --file "$MAIN_BACKLOG" --to "$SUB_BAC
   echo "error: tasks-axi mv failed; nothing was moved." >&2
   exit 1
 fi
+release_stage "$ID"
 
 FORWARD_FAILED=0
 ensure_forwarding_rows "$ID" "$SUB_BACKLOG" "$@" || FORWARD_FAILED=1
+# The receiver is not woken to work whose store row is not yet its forwarding
+# row; the prepared wake waits for the rerun of this batch.
+if [ "$FORWARD_FAILED" -ne 0 ] && [ "$SENDER_BACKEND" = fleet-tasks ]; then
+  echo "error: the work moved, but its store row is not yet its forwarding row, so secondmate $ID was not woken; rerun this handoff to finish it" >&2
+  exit 1
+fi
 release_move_row_locks
 echo "handed off ${#TO_MOVE[@]} item(s) to $ID: ${TO_MOVE[*]}"
 echo "  into $SUB_BACKLOG"
