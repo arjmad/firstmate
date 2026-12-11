@@ -324,10 +324,14 @@ fm_backlog_tasks_axi_addressing() {  # <data-dir>
 
 # Who a fleet-tasks tasks-axi call speaks as, for every call this home makes:
 # the shared operator token FLEET_TASKS_TOKEN (the one bin/fm-ft-orphans.sh
-# uses), the home's directory name as the actor, and `firstmate` as the
-# harness, each only where the caller has not set the TASKS_AXI_FLEET_TASKS_*
-# value itself. TASKS_AXI_FLEET_TASKS_SESSION passes through when set. The
-# token is never put on a command line.
+# uses), the home's directory name as the actor, `firstmate` as the harness,
+# and a session, each only where the caller has not set the
+# TASKS_AXI_FLEET_TASKS_* value itself. Fleet Tasks grants the operator token
+# its superuser rights (lane moves, captain answers) only to a request that
+# names its session, actor and harness, so the session defaults to
+# `<home>:<id>`: the harness's own session id (CLAUDE_CODE_SESSION_ID) where it
+# publishes one, else `pid-<the calling process id>`. The token is never put on
+# a command line or into the session.
 fm_backlog_fleet_tasks_client() {  # <root>
   if [ -z "${TASKS_AXI_FLEET_TASKS_TOKEN:-}" ] && [ -n "${FLEET_TASKS_TOKEN:-}" ]; then
     export TASKS_AXI_FLEET_TASKS_TOKEN="$FLEET_TASKS_TOKEN"
@@ -336,6 +340,11 @@ fm_backlog_fleet_tasks_client() {  # <root>
   home=${home##*/}
   [ -n "${TASKS_AXI_FLEET_TASKS_ACTOR:-}" ] || export TASKS_AXI_FLEET_TASKS_ACTOR="${home:-firstmate}"
   [ -n "${TASKS_AXI_FLEET_TASKS_HARNESS:-}" ] || export TASKS_AXI_FLEET_TASKS_HARNESS=firstmate
+  if [ -z "${TASKS_AXI_FLEET_TASKS_SESSION:-}" ]; then
+    local id=${CLAUDE_CODE_SESSION_ID:-}
+    case "$id" in '' | *[!A-Za-z0-9._-]*) id="pid-$PPID" ;; esac
+    export TASKS_AXI_FLEET_TASKS_SESSION="${home:-firstmate}:$id"
+  fi
 }
 
 fm_backlog_transition_applies() {  # <config-dir> <data-dir> <kind>
