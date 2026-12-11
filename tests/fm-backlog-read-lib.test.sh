@@ -8,7 +8,9 @@
 # the client identity headers sent; an unreachable store removes the stale
 # snapshot and fails; the options_json and reason translations round-trip;
 # and the wrapper's `due` verb sets the Fleet Tasks due_at column beside its
-# body line. The fleet-tasks cases run against the Python stub written
+# body line; and a home that keeps the tracked markdown .tasks.toml but
+# names fleet-tasks in its local config/tasks-axi-backend reads and writes the
+# store, never data/backlog.md. The fleet-tasks cases run against the Python stub written
 # below on an ephemeral loopback port, never a real Fleet Tasks service.
 set -u
 
@@ -478,13 +480,13 @@ test_home_local_backend_precedence() {
   printf 'fleet tasks\n' > "$home/config/tasks-axi-backend"
   status=0
   out=$(resolve_backend "$home") || status=$?
-  [ "$status" -eq 2 ] && printf '%s\n' "$out" | grep -q 'config/tasks-axi-backend must name one backend' \
+  { [ "$status" -eq 2 ] && printf '%s\n' "$out" | grep -q 'config/tasks-axi-backend must name one backend'; } \
     || fail "an override naming two words was not refused: $status $out"
   rm -f "$home/config/tasks-axi-backend"
   ln -s "$home/config/absent" "$home/config/tasks-axi-backend"
   status=0
   out=$(resolve_backend "$home") || status=$?
-  [ "$status" -eq 2 ] && printf '%s\n' "$out" | grep -q 'cannot be read at .*config/tasks-axi-backend' \
+  { [ "$status" -eq 2 ] && printf '%s\n' "$out" | grep -q 'cannot be read at .*config/tasks-axi-backend'; } \
     || fail "a dangling override was not refused: $status $out"
   pass "config/tasks-axi-backend ranks below TASKS_AXI_BACKEND and above .tasks.toml, and fails closed"
 }
@@ -520,13 +522,13 @@ test_home_local_backend_reaches_the_store() {
   out=$(cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token \
     TASKS_AXI_FLEET_TASKS_URL="$STUB_URL" "$ROOT/bin/fm-tasks-axi.sh" add md-2 "Past the switch" --backend markdown 2>&1) \
     || status=$?
-  [ "$status" -eq 2 ] && printf '%s\n' "$out" | grep -q 'is read-only: the tasks-axi backend switch' \
+  { [ "$status" -eq 2 ] && printf '%s\n' "$out" | grep -q 'is read-only: the tasks-axi backend switch'; } \
     || fail "a --backend markdown write was not refused: $status $out"
   [ "$(cksum < "$home/data/backlog.md")" = "$sum" ] || fail "a fleet-tasks write changed data/backlog.md"
 
   status=0
   out=$(cd "$TMP_ROOT" && FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" some-mate md-1 2>&1) || status=$?
-  [ "$status" -eq 1 ] && printf '%s\n' "$out" | grep -q 'handoffs run between markdown homes only' \
+  { [ "$status" -eq 1 ] && printf '%s\n' "$out" | grep -q 'handoffs run between markdown homes only'; } \
     || fail "a handoff from the fleet-tasks home was not refused: $status $out"
   [ "$(cksum < "$home/data/backlog.md")" = "$sum" ] || fail "the refused handoff changed data/backlog.md"
 
