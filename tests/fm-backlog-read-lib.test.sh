@@ -642,6 +642,13 @@ lib_run() {
     eval "$3"' _ "$ROOT" "$home" "$2" 2>&1) || LIB_STATUS=$?
 }
 
+wrapper_run() {  # <home> <bin/fm-tasks-axi.sh args...> -> its output
+  local home=$1
+  shift
+  (cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token \
+    TASKS_AXI_FLEET_TASKS_URL="$STUB_URL" "$ROOT/bin/fm-tasks-axi.sh" "$@" 2>&1)
+}
+
 stub_bodies() {  # <path suffix> -> each logged POST body to it, one per line
   jq -r --arg suffix "$1" 'select(.method == "POST" and (.path | endswith($suffix))) | .body' "$STUB_DIR/requests.log"
 }
@@ -651,9 +658,10 @@ stub_bodies() {  # <path suffix> -> each logged POST body to it, one per line
 # retires the record; a retained row releases with it; a generation the store
 # reports lost is dropped and the close retried without it; and a markdown home
 # keeps no record.
+# shellcheck disable=SC2016 # lib_run evaluates its script in the library's shell.
 test_fleet_tasks_claim_lifecycle() {
   local home record gen mode out
-  start_stub "{\"tasks\": [$(row ft-0080 ready ship), $(row ft-0081 ready task), $(row ft-0082 ready ship), $(row ft-0083 ready ship)]}"
+  start_stub "{\"tasks\": [$(row ft-0080 ready ship), $(row ft-0081 ready task), $(row ft-0082 ready ship), $(row ft-0083 ready ship), $(row ft-0084 ready task)]}"
   home=$(make_home ft-claims fleet-tasks)
   record="$home/state/ft-0080.ft-claim"
   : > "$home/state/ft-0080.meta"
@@ -697,11 +705,17 @@ test_fleet_tasks_claim_lifecycle() {
 
   # A row started through the wrapper (bin/fm-capture-land.sh, or by hand)
   # keeps its generation too, and the wrapper still prints the confirmation.
-  out=$(cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token \
-    TASKS_AXI_FLEET_TASKS_URL="$STUB_URL" "$ROOT/bin/fm-tasks-axi.sh" start ft-0083 2>&1) \
-    || fail "a wrapper start failed: $out"
+  out=$(wrapper_run "$home" start ft-0083) || fail "a wrapper start failed: $out"
   printf '%s\n' "$out" | grep -q '^ok: start ft-0083 -> In flight (claim gen4)$' || fail "the wrapper hid the start's confirmation: $out"
   [ "$(cat "$home/state/ft-0083.ft-claim" 2>&1)" = gen4 ] || fail "a wrapper start kept no claim record"
+  # Its close and release through the wrapper carry that generation and retire it.
+  out=$(wrapper_run "$home" 'done' ft-0083 --pr https://github.com/example/repo/pull/7) || fail "a wrapper close failed: $out"
+  [ "$(stub_bodies /ft-0083/done | jq -r .generation)" = gen4 ] || fail "a wrapper close did not carry the generation: $(stub_bodies /ft-0083/done)"
+  [ ! -e "$home/state/ft-0083.ft-claim" ] || fail "a wrapper close kept the claim record"
+  out=$(wrapper_run "$home" start ft-0084) || fail "a wrapper start failed: $out"
+  out=$(wrapper_run "$home" reopen ft-0084) || fail "a wrapper release failed: $out"
+  [ "$(stub_bodies /ft-0084/release | jq -r .generation)" = gen5 ] || fail "a wrapper release did not carry the generation: $(stub_bodies /ft-0084/release)"
+  [ ! -e "$home/state/ft-0084.ft-claim" ] || fail "a wrapper release kept the claim record"
 
   home=$(make_home md-claims markdown)
   lib_run "$home" 'fm_backlog_start "$H/data" md-1 "$H/state" || { echo "$FM_BACKLOG_TRANSITION_ERROR"; exit 1; }'
@@ -712,6 +726,7 @@ test_fleet_tasks_claim_lifecycle() {
 
 # The watcher's heartbeat renews each kept claim, retires one the store reports
 # gone, keeps one it could not reach, and never prints a generation.
+# shellcheck disable=SC2016 # lib_run evaluates its script in the library's shell.
 test_fleet_tasks_lease_renewal() {
   local home out
   start_stub "{\"tasks\": [$(row ft-0090 ready task), $(row ft-0091 ready task)]}"

@@ -1112,6 +1112,23 @@ axi_write() {
   fm_tasks_axi_retry_locked tasks-axi "$@"
 }
 
+# A close or release of a row whose fleet-tasks claim this home keeps (a
+# dispatch, or this wrapper's `start`) carries its generation and retires the
+# record once it lands (FLEET TASKS CLAIMS in bin/fm-backlog-transition-lib.sh).
+# A generation the caller set is used as given. A claim the store reports lost
+# keeps its record until the watcher's renewal finds it gone.
+axi_write_claimed() {  # <id> <tasks-axi args...>
+  local id=$1
+  shift
+  case "$id" in ''|-*) axi_write "$@"; return ;; esac
+  if [ "${FM_BACKLOG_AXI_BACKEND:-}" != fleet-tasks ] || [ -n "${TASKS_AXI_FLEET_TASKS_CLAIM:-}" ]; then
+    axi_write "$@"
+    return
+  fi
+  FM_BACKLOG_TRANSITION_ERROR=
+  fm_backlog_with_ft_claim "$STATE" "$id" retire axi_write "$@"
+}
+
 # Whether the row last read by shown_body is one only the helm may take; prints
 # why. See the header's claim section for the list.
 helm_only_why() {  # <id>
@@ -1978,7 +1995,7 @@ case "${1:-}" in
     fi
     # Captured, so a refusal of a row retention already archived reads as done.
     status=0
-    closed=$(axi_write ${ARGS[@]+"${ARGS[@]}"}) || status=$?
+    closed=$(axi_write_claimed "${ARGS[1]:-}" ${ARGS[@]+"${ARGS[@]}"}) || status=$?
     # A claim's close lifts its hold once the row is closed, as a forwarding
     # row's close does, so the row is never open and unheld in between.
     if [ "$status" -eq 0 ] && [ -n "$CLAIM_CLOSE" ]; then
@@ -2026,5 +2043,9 @@ if [ -n "$TASK_LOCK" ]; then
   axi_write ${ARGS[@]+"${ARGS[@]}"} || status=$?
   task_unlock
   exit "$status"
+fi
+if [ "${1:-}" = reopen ] && [ "${FM_BACKLOG_AXI_BACKEND:-}" = fleet-tasks ]; then
+  axi_write_claimed "${ARGS[1]:-}" ${ARGS[@]+"${ARGS[@]}"}
+  exit
 fi
 exec tasks-axi ${ARGS[@]+"${ARGS[@]}"}

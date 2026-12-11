@@ -72,8 +72,10 @@ for record in "$STATE"/*.ft-claim; do
   elif fm_backlog_with_ft_claim "$STATE" "$id" keep fm_backlog_mutate "$DATA" renew "$id"; then
     :
   else
+    # Only a refusal that proves this claim gone retires it: a 404 counts only
+    # as the store's own missing row, never a missing route or a proxy's 404.
     case "$FM_BACKLOG_TRANSITION_ERROR" in
-      *"(409 lease_expired:"* | *"(409 not_claimed:"* | *"(409 claim_generation_mismatch:"* | *"(404 not_found:"*)
+      *"(409 lease_expired:"* | *"(409 not_claimed:"* | *"(409 claim_generation_mismatch:"* | *"(404 not_found: task not found"*)
         fm_backlog_ft_claim_remove "$STATE" "$id"
         printf 'FT_LEASE: %s: its Fleet Tasks claim is gone (%s); the record is retired, and its row may read queued while its worker runs\n' \
           "$id" "$FM_BACKLOG_TRANSITION_ERROR"
