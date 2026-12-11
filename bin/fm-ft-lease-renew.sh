@@ -69,7 +69,7 @@ for record in "$STATE"/*.ft-claim; do
     :
   else
     case "$FM_BACKLOG_TRANSITION_ERROR" in
-      *lease_expired* | *not_claimed* | *claim_generation_mismatch*)
+      *"(409 lease_expired:"* | *"(409 not_claimed:"* | *"(409 claim_generation_mismatch:"*)
         fm_backlog_ft_claim_remove "$STATE" "$id"
         printf 'FT_LEASE: %s: its Fleet Tasks claim is gone (%s); the record is retired, and its row may read queued while its worker runs\n' \
           "$id" "$FM_BACKLOG_TRANSITION_ERROR"

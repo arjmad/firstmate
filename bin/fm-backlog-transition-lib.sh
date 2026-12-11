@@ -349,9 +349,10 @@ fm_backlog_tasks_axi_addressing() {  # <data-dir>
 # (default 10) so a slow Bitwarden read cannot hang the caller; an empty value
 # turns the fallback off, as tests/lib.sh does), the home's directory name as
 # the actor, `firstmate` as the harness,
-# a session, and a FM_BACKLOG_FT_LEASE_MINUTES (one day) claim lease, each only
-# where the caller has not set the TASKS_AXI_FLEET_TASKS_* value itself. Fleet
-# Tasks grants the operator token its superuser rights (lane moves, captain
+# and a session, each only where the caller has not set the
+# TASKS_AXI_FLEET_TASKS_* value itself, and always a FM_BACKLOG_FT_LEASE_MINUTES
+# (one day) claim lease, which the heartbeat renewal depends on. Fleet Tasks
+# grants the operator token its superuser rights (lane moves, captain
 # answers) only to a request that names its session, actor and harness, so the
 # session defaults to
 # `<home>:<id>`: the harness's own session id (CLAUDE_CODE_SESSION_ID) where it
@@ -365,8 +366,7 @@ fm_backlog_tasks_axi_addressing() {  # <data-dir>
 # fm_tasks_axi_backend_resolve).
 fm_backlog_fleet_tasks_client() {  # <root>
   export TASKS_AXI_BACKEND=fleet-tasks
-  [ -n "${TASKS_AXI_FLEET_TASKS_LEASE_MINUTES:-}" ] \
-    || export TASKS_AXI_FLEET_TASKS_LEASE_MINUTES="$FM_BACKLOG_FT_LEASE_MINUTES"
+  export TASKS_AXI_FLEET_TASKS_LEASE_MINUTES="$FM_BACKLOG_FT_LEASE_MINUTES"
   if [ -z "${TASKS_AXI_FLEET_TASKS_TOKEN:-}" ] && [ -n "${FLEET_TASKS_TOKEN:-}" ]; then
     export TASKS_AXI_FLEET_TASKS_TOKEN="$FLEET_TASKS_TOKEN"
   elif [ -z "${TASKS_AXI_FLEET_TASKS_TOKEN:-}" ]; then
@@ -692,11 +692,11 @@ fm_backlog_with_ft_claim() {  # <state-dir> <id> <keep|retire> <command...>
   [ "$after" = retire ] || return "$command_status"
   if [ "$command_status" -ne 0 ]; then
     case "$FM_BACKLOG_TRANSITION_ERROR" in
-      *claim_lost*) ;;
+      *"(409 claim_lost:"*) ;;
       *) return "$command_status" ;;
     esac
     fm_backlog_ft_claim_remove "$state" "$id"
-    "$@"
+    TASKS_AXI_FLEET_TASKS_CLAIM='' "$@"
     return
   fi
   fm_backlog_ft_claim_remove "$state" "$id"
