@@ -1700,6 +1700,15 @@ detect_local_tools() {
   fi
 }
 
+# Whether this home's backlog backend resolves to fleet-tasks. The root is the
+# backlog data directory's parent, as the backlog wrappers use; a backend
+# that cannot be resolved is not fleet-tasks here.
+backlog_is_fleet_tasks() {
+  local root
+  root=$(fm_backlog_root "$DATA" 2>/dev/null) || return 1
+  [ "$(fm_tasks_axi_backend "$root" 2>/dev/null)" = fleet-tasks ]
+}
+
 # Prints what this home's backend needs that the installed tasks-axi lacks
 # (`the fleet-tasks backend`; `the fleet-tasks answer command` for a build
 # that has the backend but not the captain answer relay; or `the fleet-tasks
@@ -1707,12 +1716,9 @@ detect_local_tools() {
 # drop or build; or `the fleet-tasks renew command` for one that cannot keep a
 # claim's lease from lapsing), and fails when it lacks nothing. Only fleet-tasks is checked: it is the backend the
 # FM_TASKS_AXI_PACKAGE source supplies, so its upgrade line is a real remedy.
-# The root is the backlog data directory's parent, as the backlog wrappers use.
 tasks_axi_missing_backend() {
-  local root backend
-  root=$(fm_backlog_root "$DATA" 2>/dev/null) || return 1
-  backend=$(fm_tasks_axi_backend "$root" 2>/dev/null) || return 1
-  [ "$backend" = fleet-tasks ] || return 1
+  local backend=fleet-tasks
+  backlog_is_fleet_tasks || return 1
   if ! fm_tasks_axi_has_backend "$backend"; then
     printf 'the %s backend\n' "$backend"
   elif ! fm_tasks_axi_has_command answer; then
@@ -2048,8 +2054,10 @@ if [ "${FM_BOOTSTRAP_DETECT_ONLY:-0}" != 1 ]; then
     # (bin/fm-ft-orphans.sh's header owns what it files and its one Fleet Tasks
     # write). Opt-in through config/fleet-tasks-orphans, so only the home that
     # owns the fleet backlog runs it. An unreachable Fleet Tasks prints a
-    # warning and blocks nothing; the next session start retries.
-    if [ -e "$CONFIG/fleet-tasks-orphans" ] && network_sweep_authorized 'Fleet Tasks orphan filing'; then
+    # warning and blocks nothing; the next session start retries. A home whose
+    # backlog is the Fleet Tasks store has no orphans, so it skips the check.
+    if [ -e "$CONFIG/fleet-tasks-orphans" ] && ! backlog_is_fleet_tasks \
+      && network_sweep_authorized 'Fleet Tasks orphan filing'; then
       __fm_timing_stamp=$(fm_timing_now_ms)
       {
         ft_rc=0

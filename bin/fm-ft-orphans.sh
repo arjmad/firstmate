@@ -91,6 +91,12 @@
 # Session start runs `--file` in its deferred half when config/fleet-tasks-orphans
 # exists (bin/fm-bootstrap.sh); an unreachable Fleet Tasks there is a warning.
 #
+# A home whose backlog backend is fleet-tasks (bin/fm-tasks-axi-lib.sh
+# fm_tasks_axi_backend) keeps its rows in Fleet Tasks itself, so no row there
+# is an orphan: the script prints one `FT_ORPHANS: not needed` line, reads and
+# writes nothing, and exits 0, and session start does not run it. A backend
+# that cannot be resolved checks nothing and exits 3.
+#
 # Exit: 0 done (also nothing to do); 1 at least one row failed to file or
 # mark; 2 usage; 3 Fleet Tasks unreachable or answered unusably (nothing filed).
 set -u
@@ -117,6 +123,20 @@ export FM_HOME
 TASKS_AXI="$SCRIPT_DIR/fm-tasks-axi.sh"
 CAPTAIN_HOLD="$SCRIPT_DIR/fm-captain-hold.sh"
 NOTICED="$SCRIPT_DIR/fm-noticed.sh"
+
+# shellcheck source=bin/fm-tasks-axi-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+# shellcheck source=bin/fm-backlog-transition-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
+if ! backlog_root=$(fm_backlog_root "${FM_DATA_OVERRIDE:-$FM_HOME/data}" 2>/dev/null) \
+  || ! backend=$(fm_tasks_axi_backend "$backlog_root" 2>/dev/null); then
+  echo "FT_ORPHANS: this home's backlog backend cannot be resolved; orphan rows were not checked"
+  exit 3
+fi
+if [ "$backend" = fleet-tasks ]; then
+  echo "FT_ORPHANS: not needed: this home's backlog is the Fleet Tasks store, so no row there is an orphan"
+  exit 0
+fi
 
 command -v jq >/dev/null 2>&1 || { echo "FT_ORPHANS: jq is not installed; Fleet Tasks was not checked"; exit 3; }
 command -v curl >/dev/null 2>&1 || { echo "FT_ORPHANS: curl is not installed; Fleet Tasks was not checked"; exit 3; }
