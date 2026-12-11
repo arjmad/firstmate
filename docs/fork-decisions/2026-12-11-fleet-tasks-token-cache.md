@@ -1,0 +1,9 @@
+2026-12-11: The helm rolled back the first Fleet Tasks cutover because the token fallback read Bitwarden on every backlog call, and a slow, then failing Bitwarden failed every read and write; firstmate briefed the fix.
+Decision: the fallback reads the key through ~/nix `fleet-api-key`'s opt-in cache (`--cache 10m`), at most once per shell, with stdin from `/dev/null`.
+Why: the cache serves a recent copy through a short Bitwarden outage, one fetch per run stops a burst of calls, and under Launchpad a socket stdin made the nix bash that `fm_run_timed` starts reset PATH, so the command was not found.
+This changes the default command of the token-fallback row in [the home-local backend record](2026-12-11-fleet-tasks-home-local-backend.md), which named `fleet-api-key fleet-tasks --raw`.
+
+| What | Files or functions | Upstream code touched | Status | Last checked sync |
+| --- | --- | --- | --- | --- |
+| The Fleet Tasks token fallback runs `fleet-api-key fleet-tasks --raw --cache 10m` with stdin from `/dev/null`, at most once per shell, remembering a failed run in the unexported `FM_BACKLOG_FT_TOKEN_TRIED` | `bin/fm-backlog-transition-lib.sh` (`fm_backlog_fleet_tasks_token`, `fm_backlog_fleet_tasks_client`), `docs/configuration.md` ("Backlog backend"), `tests/fm-backlog-read-lib.test.sh` (`test_fleet_tasks_token_once_per_process`) | `bin/fm-backlog-transition-lib.sh`, `docs/configuration.md` | carried | ac3e1a56 |
+| Scripts that read and write a Fleet Tasks home in subshells fetch the token once in their own shell first; the handoff keeps it in an unexported variable shared by its store subshells | `bin/fm-captain-hold.sh` (prefetch before the command dispatch, not for the binding commands), `bin/fm-noticed-intake-migrate.sh` (prefetch for `raw_axi`), `bin/fm-backlog-handoff.sh` (`store_token`, `store_token_use`) | `bin/fm-captain-hold.sh`, `bin/fm-backlog-handoff.sh` | carried | ac3e1a56 |
