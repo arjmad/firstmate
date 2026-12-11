@@ -1025,9 +1025,20 @@ shown_claim() {
 }
 
 # Whether the row last read by shown_body is a secondmate forwarding row
-# (bin/fm-backlog-row-lib.sh owns the record; a markdown backlog only).
+# (bin/fm-backlog-row-lib.sh owns the record). Another backend's row, such as
+# a Fleet Tasks forwarding row bin/fm-backlog-handoff.sh converted in place,
+# is checked from its shown body, set out as a one-row backlog for that reader.
 shown_forwarding_row() {  # <id>
-  [ -n "$FM_BACKLOG_AXI_FILE" ] && fm_backlog_forwarding_row "$FM_BACKLOG_AXI_FILE" "$1" >/dev/null
+  local one status=0
+  if [ -n "$FM_BACKLOG_AXI_FILE" ]; then
+    fm_backlog_forwarding_row "$FM_BACKLOG_AXI_FILE" "$1" >/dev/null
+    return
+  fi
+  one=$(mktemp "${TMPDIR:-/tmp}/fm-tasks-axi-row.XXXXXX") || return 1
+  { printf -- '- [ ] %s - row\n' "$1"; printf '%s\n' "$SHOWN_BODY" | sed 's/^/  /'; } > "$one"
+  fm_backlog_forwarding_row "$one" "$1" >/dev/null || status=$?
+  rm -f -- "$one"
+  return "$status"
 }
 
 # Whether this write comes from a script that owns closing or lifting a
