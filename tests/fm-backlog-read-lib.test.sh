@@ -661,7 +661,7 @@ stub_bodies() {  # <path suffix> -> each logged POST body to it, one per line
 # shellcheck disable=SC2016 # lib_run evaluates its script in the library's shell.
 test_fleet_tasks_claim_lifecycle() {
   local home record gen mode out
-  start_stub "{\"tasks\": [$(row ft-0080 ready ship), $(row ft-0081 ready task), $(row ft-0082 ready ship), $(row ft-0083 ready ship), $(row ft-0084 ready task)]}"
+  start_stub "{\"tasks\": [$(row ft-0080 ready ship), $(row ft-0081 ready task), $(row ft-0082 ready ship), $(row ft-0083 ready ship), $(row ft-0084 ready task), $(row ft-0085 ready ship)]}"
   home=$(make_home ft-claims fleet-tasks)
   record="$home/state/ft-0080.ft-claim"
   : > "$home/state/ft-0080.meta"
@@ -708,6 +708,8 @@ test_fleet_tasks_claim_lifecycle() {
   out=$(wrapper_run "$home" start ft-0083) || fail "a wrapper start failed: $out"
   printf '%s\n' "$out" | grep -q '^ok: start ft-0083 -> In flight (claim gen4)$' || fail "the wrapper hid the start's confirmation: $out"
   [ "$(cat "$home/state/ft-0083.ft-claim" 2>&1)" = gen4 ] || fail "a wrapper start kept no claim record"
+  wrapper_run "$home" 'done' ft-0083 --help >/dev/null || fail "a close's help failed"
+  [ -f "$home/state/ft-0083.ft-claim" ] || fail "a close's help retired the claim record"
   # Its close and release through the wrapper carry that generation and retire it.
   out=$(wrapper_run "$home" 'done' ft-0083 --pr https://github.com/example/repo/pull/7) || fail "a wrapper close failed: $out"
   [ "$(stub_bodies /ft-0083/done | jq -r .generation)" = gen4 ] || fail "a wrapper close did not carry the generation: $(stub_bodies /ft-0083/done)"
@@ -716,6 +718,17 @@ test_fleet_tasks_claim_lifecycle() {
   out=$(wrapper_run "$home" reopen ft-0084) || fail "a wrapper release failed: $out"
   [ "$(stub_bodies /ft-0084/release | jq -r .generation)" = gen5 ] || fail "a wrapper release did not carry the generation: $(stub_bodies /ft-0084/release)"
   [ ! -e "$home/state/ft-0084.ft-claim" ] || fail "a wrapper release kept the claim record"
+  # A --json start keeps its generation; a reaped claim's close through the
+  # wrapper drops it, lands without it, and prints only the landed close.
+  out=$(wrapper_run "$home" start ft-0085 --json) || fail "a wrapper --json start failed: $out"
+  [ "$(cat "$home/state/ft-0085.ft-claim" 2>&1)" = gen6 ] || fail "a wrapper --json start kept no claim record: $out"
+  jq '(.tasks[] | select(.id == "ft-0085")) |= (.lane = "ready" | .claim = null) | del(.generations["ft-0085"])' \
+    "$STUB_DIR/tasks.json" > "$STUB_DIR/tasks.next" && mv "$STUB_DIR/tasks.next" "$STUB_DIR/tasks.json"
+  out=$(wrapper_run "$home" 'done' ft-0085 --pr https://github.com/example/repo/pull/8) || fail "a wrapper close after the reap failed: $out"
+  [ "$(stub_bodies /ft-0085/done | jq -s -c 'map(.generation)')" = '["gen6",null]' ] \
+    || fail "a wrapper close was not retried without the lost generation: $(stub_bodies /ft-0085/done)"
+  printf '%s\n' "$out" | grep -q claim_lost && fail "a wrapper close printed the refusal it recovered from: $out"
+  [ ! -e "$home/state/ft-0085.ft-claim" ] || fail "a wrapper close kept the lost generation's record"
 
   home=$(make_home md-claims markdown)
   lib_run "$home" 'fm_backlog_start "$H/data" md-1 "$H/state" || { echo "$FM_BACKLOG_TRANSITION_ERROR"; exit 1; }'
