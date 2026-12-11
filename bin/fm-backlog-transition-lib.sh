@@ -349,9 +349,11 @@ fm_backlog_fleet_tasks_client() {  # <root>
     export TASKS_AXI_FLEET_TASKS_TOKEN="$FLEET_TASKS_TOKEN"
   elif [ -z "${TASKS_AXI_FLEET_TASKS_TOKEN:-}" ]; then
     local token_cmd=${FM_FLEET_TASKS_TOKEN_CMD-fleet-api-key fleet-tasks --raw} token=''
+    local bound=${FM_FLEET_TASKS_TOKEN_TIMEOUT_SECS:-10}
+    case "$bound" in ''|0|*[!0-9]*) bound=10 ;; esac
     # shellcheck disable=SC2086  # The command is a word list by contract.
     if [ -n "$token_cmd" ] && command -v "${token_cmd%% *}" >/dev/null 2>&1 \
-        && token=$(fm_run_timed "${FM_FLEET_TASKS_TOKEN_TIMEOUT_SECS:-10}" $token_cmd 2>/dev/null) && [ -n "$token" ]; then
+        && token=$(fm_run_timed "$bound" $token_cmd 2>/dev/null) && [ -n "$token" ]; then
       export TASKS_AXI_FLEET_TASKS_TOKEN="$token"
     fi
   fi
