@@ -327,6 +327,7 @@ test_mirror_handoff_answer_relays_his_words_and_reparks() {
   # The answer landed but the re-park was cut short: the same words finish it.
   out=$(jq '(.tasks[] | select(.id == "ft-0050")) |= (.lane = "ready" | .options_json = (.options_json | del(.hold_kind, .note)))' \
     "$STUB_DIR/tasks.json") && printf '%s\n' "$out" > "$STUB_DIR/tasks.json"
+  hold_run "$home" mate-answer ft-0050 && fail "mate-answer delivered before the row was back on its handoff hold: $HOLD_OUT"
   hold_run "$home" answer ft-0050 --decision-file "$home/mirror.txt" || fail "the cut-short hand-off answer did not finish: $HOLD_OUT"
   [ "$HOLD_OUT" = "answered: ft-0050" ] && [ "$(stub_row ft-0050 '[.lane, .options_json.hold_kind]')" = '["parked","external"]' ] \
     || fail "the cut-short hand-off answer did not re-park the row: $HOLD_OUT $(stub_row ft-0050 .)"

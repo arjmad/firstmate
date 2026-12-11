@@ -2102,7 +2102,7 @@ rehold_forwarding_row() {  # <task-id> <secondmate-id>
 }
 
 close_answered() {  # <task-id> <release-0-or-1>
-  local mate
+  local mate body
   # A Fleet Tasks captain call closes or releases only through his answer,
   # relayed with his words (fleet_tasks_answer). A forwarding mirror's answer
   # is relayed as a release, the store's only answer that leaves the row open,
@@ -2114,7 +2114,11 @@ close_answered() {  # <task-id> <release-0-or-1>
         fleet_tasks_answer "$1" release >/dev/null || return 1
         write_owner "$1" fleet
         return 0
-      elif mate=$(forwarding_mirror_mate "$1"); then
+      fi
+      # Read from the row just fetched, so a failed second read never lets
+      # the answer close a forwarding row.
+      body=$(printf '%s' "$FLEET_ROW_JSON" | jq -r '.task.body // ""') || return 1
+      if mate=$(forwarding_mirror_mate_of_body "$body"); then
         fleet_tasks_answer "$1" release >/dev/null || return 1
         rehold_forwarding_row "$1" "$mate"
         return
@@ -2347,8 +2351,10 @@ command_answer() {
     [ "$(recorded_decision_digest "$body" || true)" = "$DECISION_DIGEST" ] \
       || fail "task $id records a different captain decision with mode ${recorded_mode:-unknown}"
     # On Fleet Tasks his answer to a forwarding mirror lands before the row
-    # goes back on the handoff's hold; the same words finish a cut-short one.
-    if [ "$recorded_mode" = answered ] && [ "$release" = 0 ] && [ -z "$hold_kind" ] \
+    # goes back on the handoff's hold; the same words finish a cut-short one,
+    # including one cut after the hold but before its owner line.
+    if [ "$recorded_mode" = answered ] && [ "$release" = 0 ] \
+      && { [ -z "$hold_kind" ] || [ "$hold_kind" = external ]; } \
       && fleet_tasks_home && mate=$(forwarding_mirror_mate "$id"); then
       expect_occurrence "$id" $((occurrence - 1))
       rehold_forwarding_row "$id" "$mate" || fail "could not put forwarding row $id back on its handoff hold"
@@ -3968,9 +3974,9 @@ command_carried() {  # <task-id> --by <follow-up-task-id>
   owner=$(fm_backlog_owner_of_body "$body")
   # Fleet Tasks turns a released call's kind captain into task, so there the
   # store's own answer record on a task row stands for the kind.
-  if [ "$kind" = task ] && fleet_tasks_home && fleet_tasks_row "$id" \
-    && [ -n "$(printf '%s' "$FLEET_ROW_JSON" | jq -r '.task.meta.proof_json.captain_decision // empty')" ]; then
-    kind=captain
+  if [ "$kind" = task ] && fleet_tasks_home; then
+    fleet_tasks_row "$id" || fail "task $id could not be read from this home's Fleet Tasks store"
+    [ -z "$(printf '%s' "$FLEET_ROW_JSON" | jq -r '.task.meta.proof_json.captain_decision // empty')" ] || kind=captain
   fi
   if [ "$id" = "$by" ]; then why="it is the follow-up's own row"
   elif [ "$state" != queued ]; then why="it is $state, not queued"
@@ -4025,12 +4031,17 @@ mate_call_binding() {  # <decoded-body>
 # The secondmate a mirror of its call was handed off to, when the row is both
 # (its `Secondmate call:` and `Handed off to:` lines name the same one).
 forwarding_mirror_mate() {  # <task-id>
-  local show decoded bound
+  local show decoded
   task_show "$1" || return 1
   show=$TASK_SHOW_OUTPUT
   decoded=$(decode_shown_value "$(show_field "$show" body)") || return 1
-  bound=$(mate_call_binding "$decoded")
-  [ -n "$bound" ] && printf '%s\n' "$decoded" | grep -qxF -- "Handed off to: ${bound%% *}" || return 1
+  forwarding_mirror_mate_of_body "$decoded"
+}
+
+forwarding_mirror_mate_of_body() {  # <decoded-body>
+  local bound
+  bound=$(mate_call_binding "$1")
+  [ -n "$bound" ] && printf '%s\n' "$1" | grep -qxF -- "Handed off to: ${bound%% *}" || return 1
   printf '%s' "${bound%% *}"
 }
 
@@ -4197,7 +4208,12 @@ command_mate_answer() {  # <task-id>
     # Answered: closed, or (a forwarding row) back on its external hold; a
     # row still held for him is a close in progress.
     answered:done|repaired:done) ;;
-    answered:*|repaired:*) [ "$hold_kind" != captain ] || return 1 ;;
+    # A forwarding row is answered only once it is back on its handoff hold
+    # (on Fleet Tasks the answer lands first, then the re-park).
+    answered:*|repaired:*)
+      [ "$hold_kind" != captain ] || return 1
+      ! forwarding_mirror_mate_of_body "$decoded" >/dev/null || [ "$hold_kind" = external ] || return 1
+      ;;
     *:done)
       printf 'fm-captain-hold: %s closed %s, not with his words, so there is nothing to deliver\n' "$id" "${mode:+as $mode}${mode:-with no recorded answer to ${binding#* }}" >&2
       return 5

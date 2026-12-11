@@ -84,6 +84,8 @@ run_archive() {  # <task-id>
 
 run_sync() {
   local data=${FM_DATA_OVERRIDE:-$FM_HOME/data} cache path rc=0
+  # Only the snapshot read below may name one; never a caller's environment.
+  unset FM_RECORD_EXPORT_BACKLOG_SNAPSHOT
   record_export_configured || return 0
   require_python
   # The physical path: the engine opens every component without following links.
