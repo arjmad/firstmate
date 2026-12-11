@@ -121,6 +121,14 @@ MAIN_BACKLOG="$DATA/backlog.md"
 SUB_HOME=
 # shellcheck source=bin/fm-tasks-axi-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+# Handoffs move rows between markdown backlog files (`tasks-axi mv`). A
+# fleet-tasks home keeps its rows in the Fleet Tasks store, so until handoff
+# moves rows there it refuses before any write rather than move rows out of a
+# frozen backlog file. An unreadable backend configuration refuses too.
+if [ "$(fm_tasks_axi_backend "$FM_HOME" 2>/dev/null || printf unreadable)" != markdown ]; then
+  printf '%s: this home does not keep its backlog in markdown (bin/fm-tasks-axi-lib.sh fm_tasks_axi_backend); handoffs run between markdown homes only\n' "$(basename "$0")" >&2
+  exit 1
+fi
 # shellcheck source=bin/fm-secondmate-registry-lib.sh
 . "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh

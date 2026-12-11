@@ -46,7 +46,6 @@ tasks-axi answer --help 2>&1 | grep -q -- '--words-file' || FLEET_CAPABLE=0
 # and x-fleet-* and Authorization headers.
 cat > "$STUB" <<'PY'
 import json
-import os
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -143,9 +142,6 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if captain_call(row) and body["lane"] != "captain" and not has_words(body):
                 self.reply(400, words_needed)
-                return
-            if body["lane"] == "parked" and os.path.exists(TASKS + ".fail-parked"):
-                self.reply(503, {"error": "unavailable", "message": "store briefly down"})
                 return
             row["lane"] = body["lane"]
             row["wake_at"] = body.get("wake_at")
@@ -428,8 +424,8 @@ test_captain_call_closes_only_with_his_words() {
   pass "evidence alone does not resolve a Fleet Tasks captain call"
 }
 
-test_mirror_handoff_resumes_after_a_cut() {
-  local home
+test_mirror_handoff_is_refused_before_any_write() {
+  local home before
   start_stub "{\"tasks\": [$(row ft-0050 ready task)]}"
   home=$(make_home ft-mirror fleet-tasks)
   printf 'Secondmate call: five-mate captain-hold-ft-0050-1\nHanded off to: five-mate\n\nOwner: fleet\n' > "$home/mirror-body.txt"
@@ -438,16 +434,14 @@ test_mirror_handoff_resumes_after_a_cut() {
     || fail "could not write the mirror body"
   hold_run "$home" hold ft-0050 --reason "Mirror call" --kind arjun-only --ask "Go?" || fail "hold failed: $HOLD_OUT"
   printf 'Answer: Go\nHand it to five-mate.\n' > "$home/mirror.txt"
-  : > "$STUB_DIR/tasks.json.fail-parked"
+  before=$(wc -l < "$STUB_DIR/requests.log")
   hold_run "$home" answer ft-0050 --decision-file "$home/mirror.txt" \
-    && fail "the hand-off claimed success with its hold refused: $HOLD_OUT"
-  [ "$(stub_row ft-0050 '[.lane, .proof_json.captain_words]')" = '["ready","Answer: Go\nHand it to five-mate."]' ] \
-    || fail "the cut hand-off did not stop after the release: $(stub_row ft-0050 .)"
-  rm -f -- "$STUB_DIR/tasks.json.fail-parked"
-  hold_run "$home" answer ft-0050 --decision-file "$home/mirror.txt" || fail "the same answer did not finish the hand-off: $HOLD_OUT"
-  [ "$(stub_row ft-0050 '[.lane, .options_json.hold_kind]')" = '["parked","external"]' ] \
-    || fail "the resumed hand-off did not hold the mirror for five-mate: $(stub_row ft-0050 .)"
-  pass "a Fleet Tasks mirror hand-off cut after its release finishes on the same answer"
+    && fail "a Fleet Tasks home handed a call off: $HOLD_OUT"
+  printf '%s\n' "$HOLD_OUT" | grep -q 'does not hand calls off yet' || fail "the answer failed for another reason: $HOLD_OUT"
+  [ "$(stub_row ft-0050 .lane)" = '"captain"' ] || fail "the refused hand-off moved the call: $(stub_row ft-0050 .)"
+  ! tail -n +"$((before + 1))" "$STUB_DIR/requests.log" | jq -e 'select(.method == "POST")' >/dev/null \
+    || fail "the refused hand-off wrote to the store"
+  pass "a Fleet Tasks home refuses a hand-off answer before any write"
 }
 
 test_markdown_home_reads_its_file
@@ -460,7 +454,7 @@ if [ "$FLEET_CAPABLE" = 1 ]; then
   test_captain_hold_writes_structured_options
   test_captain_answers_relay_his_words
   test_captain_call_closes_only_with_his_words
-  test_mirror_handoff_resumes_after_a_cut
+  test_mirror_handoff_is_refused_before_any_write
 else
   echo "skip: this tasks-axi has no update --meta; the fleet-tasks cases need the step 2 build"
 fi

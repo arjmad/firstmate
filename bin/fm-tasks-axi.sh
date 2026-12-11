@@ -562,25 +562,32 @@ stage_body() {  # <body>
 }
 
 # On a fleet-tasks home, an add or update that writes a body also sets the
-# Fleet Tasks columns its Due:, Batch: and Asked: lines mirror (due_at,
-# batch_tag, asked_person), so the server and Launchpad read the same values;
-# on update a line the body lacks clears its column. A column the caller
-# passed its own --meta for is left to it. Owner is not mirrored: the store
-# derives it from the lane (a captain-lane row is arjun's, a ready, inbox or
-# active row the fleet's) and refuses an owner edit that disagrees.
+# Fleet Tasks column each of its Due:, Batch: and Asked: lines mirrors
+# (due_at, batch_tag, asked_person), so the server and Launchpad read the same
+# value. A line the body lacks leaves its column alone, since Launchpad may
+# have set it; only `due|batch|asked <id> -` clears one (command_row_field).
+# A column the caller passed its own --meta for is left to it. Owner is not
+# mirrored: the store derives it from the lane (a captain-lane row is
+# arjun's, a ready, inbox or active row the fleet's) and refuses an owner
+# edit that disagrees.
+fleet_column_of() {  # <due|batch|asked>
+  case "$1" in
+    due) printf due_at ;;
+    batch) printf batch_tag ;;
+    asked) printf asked_person ;;
+    *) return 1 ;;
+  esac
+}
+
 add_fleet_columns() {  # <body>
   local verb=${ARGS[0]:-} field column value i
   [ "${FM_BACKLOG_AXI_BACKEND:-}" = fleet-tasks ] || return 0
   case "$verb" in add|create|update|edit) ;; *) return 0 ;; esac
   for field in due batch asked; do
-    case "$field" in
-      due) column=due_at ;;
-      batch) column=batch_tag ;;
-      asked) column=asked_person ;;
-    esac
+    column=$(fleet_column_of "$field")
     value=$(fm_backlog_row_field_of_body "$field" "$1")
     value=${value%% *}
-    case "$verb" in add|create) [ -n "$value" ] || continue ;; esac
+    [ -n "$value" ] || continue
     for ((i = 0; i + 1 < ${#ARGS[@]}; i++)); do
       [ "${ARGS[$i]}" != --meta ] || case "${ARGS[$((i + 1))]}" in "$column="*) continue 2 ;; esac
     done
@@ -844,6 +851,8 @@ prepare_update_owner() {
   elif [ "$GIVEN_BODY_STDIN" = 1 ] || [ "$carried" = 1 ]; then
     # Standard input is already read, so hand tasks-axi the body as a file.
     stage_body "$body"
+  else
+    add_fleet_columns "$body"
   fi
 }
 
@@ -904,11 +913,9 @@ command_row_field() {  # <due|batch|asked|handoff-failed>
   [ "$want" != - ] || want=
   if [ "$recorded" = "$want" ]; then
     # The body agrees; on a fleet-tasks home the column may still lag it
-    # (a body written before it was mirrored), so set it anyway.
-    if [ "${FM_BACKLOG_AXI_BACKEND:-}" = fleet-tasks ] && [ "$field" != handoff-failed ]; then
-      ARGS=(update "$id")
-      add_fleet_columns "$SHOWN_BODY"
-      axi_write "${ARGS[@]}" >/dev/null || fail "could not record $field ${want:--} on $id"
+    # (a body written before it was mirrored, or set in Launchpad), so set it.
+    if [ "${FM_BACKLOG_AXI_BACKEND:-}" = fleet-tasks ] && column=$(fleet_column_of "$field"); then
+      axi_write update "$id" --meta "$column=${want%% *}" >/dev/null || fail "could not record $field ${want:--} on $id"
     fi
     printf 'ok: %s %s already %s\n' "$field" "$id" "${want:--}"
     return 0
@@ -918,6 +925,10 @@ command_row_field() {  # <due|batch|asked|handoff-failed>
   [ -z "$owner" ] || body=$(fm_backlog_owner_body_with "$body" "$owner")
   ARGS=(update "$id")
   stage_body "$body"
+  # A cleared line clears its column too.
+  if [ -z "$want" ] && [ "${FM_BACKLOG_AXI_BACKEND:-}" = fleet-tasks ] && column=$(fleet_column_of "$field"); then
+    ARGS+=(--meta "$column=")
+  fi
   if ! axi_write "${ARGS[@]}" >/dev/null; then
     rm -f -- "$OWNER_BODY_FILE"
     fail "could not record $field ${want:--} on $id"
@@ -941,6 +952,10 @@ command_asked() {
   recorded=$(fm_backlog_row_field_of_body asked "$SHOWN_BODY")
   read -r r_person _ r_ref <<<"$recorded"
   if [ -n "$recorded" ] && [ "$r_person" = "$person" ] && [ "$r_ref" = "$ref" ]; then
+    # As in command_row_field: a fleet-tasks column may lag the body.
+    if [ "${FM_BACKLOG_AXI_BACKEND:-}" = fleet-tasks ]; then
+      axi_write update "$id" --meta "asked_person=$person" >/dev/null || fail "could not record asked $recorded on $id"
+    fi
     printf 'ok: asked %s already %s\n' "$id" "$recorded"
     return 0
   fi

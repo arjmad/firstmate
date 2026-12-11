@@ -136,8 +136,11 @@ fm_ft_render_backlog() {
       # A link the title does not already carry is appended to it, the way
       # the markdown grammar keeps links in the title prose.
       my $title = $t->{title};
+      my %words = map { $_ => 1 } split /\s+/, $title;
       for my $l (@{ $t->{links} || [] }) {
-        $title .= " $l->{url}" if defined $l->{url} && index($title, $l->{url}) < 0;
+        next unless defined $l->{url} && !$words{$l->{url}};
+        $title .= " $l->{url}";
+        $words{$l->{url}} = 1;
       }
       my @parts = ($title);
       for my $d (@{ $t->{deps} || [] }) {
@@ -182,11 +185,16 @@ fm_backlog_read_file() {  # <data-dir> <cache-dir> [<markdown-path>]
   [ "$secs" -gt 0 ] 2>/dev/null || secs=10
   # A backend configuration that cannot be read may name fleet-tasks, so it
   # fails the read rather than fall back to a backlog file that may be stale.
+  # So does a data directory that cannot be resolved while the environment
+  # names another backend.
   if root=$(fm_backlog_root "$data" 2>/dev/null); then
     backend=$(fm_tasks_axi_backend "$root") || {
       printf 'fm-backlog-read: the backlog backend of %s cannot be resolved\n' "$root" >&2
       return 1
     }
+  elif [ "${TASKS_AXI_BACKEND:-markdown}" != markdown ]; then
+    printf 'fm-backlog-read: the data directory %s cannot be resolved\n' "$data" >&2
+    return 1
   fi
   if [ "$backend" != fleet-tasks ]; then
     printf '%s\n' "$markdown"

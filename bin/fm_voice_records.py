@@ -285,8 +285,8 @@ def backlog_read_path(home):
     """Return the backlog file to parse: data/backlog.md, or the snapshot a
     fleet-tasks home renders of its store. bin/fm-backlog-read-lib.sh owns
     that choice; a markdown home gets data/backlog.md back unchanged. A store
-    that cannot be read raises RecordError, so no answer says nothing is
-    queued when the queue was not read."""
+    that cannot be read, or a seam that cannot run, raises RecordError, so
+    no answer says nothing is queued when the queue was not read."""
     data = data_dir(home)
     markdown = os.path.join(data, "backlog.md")
     bindir = os.path.dirname(os.path.abspath(__file__))
@@ -300,12 +300,12 @@ def backlog_read_path(home):
             ["bash", "-c", script, "_", bindir, data, state_dir(home), markdown],
             capture_output=True, text=True, timeout=30, check=False,
         )
-    except (OSError, subprocess.SubprocessError):
-        return markdown
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RecordError("the backlog could not be read") from exc
     out = done.stdout.strip()
-    if done.returncode != 0:
-        raise RecordError("the Fleet Tasks backlog could not be read")
-    return out.splitlines()[-1] if out else markdown
+    if done.returncode != 0 or not out:
+        raise RecordError("the backlog could not be read")
+    return out.splitlines()[-1]
 
 
 def _parse_backlog(path):

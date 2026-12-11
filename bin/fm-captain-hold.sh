@@ -731,8 +731,15 @@ fleet_tasks_answer() {  # <id> <close|release|defer> [<until>]
       "$id" "$action" >&2
     return 1
   fi
-  decision=$(printf '%s\n' "$text" \
-    | sed -n -e 's/^Answer as shown to the captain: //p' -e 's/^Answer: //p' | tail -n 1)
+  # answer-batch --recommended adds a `Choice picked:` line under his words;
+  # that line is firstmate's, so it is the decision and not his words.
+  decision=$(printf '%s\n' "$text" | sed -n 's/^Choice picked: //p' | tail -n 1)
+  if [ -n "$decision" ]; then
+    text=$(printf '%s\n' "$text" | grep -v '^Choice picked: ')
+  else
+    decision=$(printf '%s\n' "$text" \
+      | sed -n -e 's/^Answer as shown to the captain: //p' -e 's/^Answer: //p' | tail -n 1)
+  fi
   [ -n "$decision" ] || decision=$(printf '%s\n' "$text" | sed -n '/[^[:space:]]/{p;q;}')
   decision=$(printf '%s' "$decision" | cut -c1-300)
   case "$action" in
@@ -778,7 +785,8 @@ fleet_tasks_captain_hold_args() {  # hold <id> [flags]
 }
 
 fleet_tasks_captain_hold() {  # <root>
-  local root=$1 current options lane until
+  local root=$1 current options lane until body field value
+  local -a columns=()
   fleet_tasks_row "$FLEET_HOLD_ID" || return 1
   current=$(printf '%s' "$FLEET_ROW_JSON" | jq -c '.task.meta.options_json // {}') || return 1
   options=$(fm_ft_options_from_reason "$(fm_hold_reason_decode "$FLEET_HOLD_REASON")" "$current") || return 1
@@ -804,7 +812,17 @@ fleet_tasks_captain_hold() {  # <root>
   else
     fleet_tasks_axi "$root" hold "$FLEET_HOLD_ID" --reason "captain call" --kind captain >/dev/null || return 1
   fi
-  fleet_tasks_axi "$root" update "$FLEET_HOLD_ID" --meta "options_json=$options"
+  # The call's Due: and Batch: lines also set the Fleet Tasks columns
+  # Launchpad groups and dates calls by (as bin/fm-tasks-axi.sh writes them).
+  body=$(printf '%s' "$FLEET_ROW_JSON" | jq -r '.task.body // ""')
+  for field in due batch; do
+    value=$(fm_backlog_row_field_of_body "$field" "$body")
+    [ -z "$value" ] || case "$field" in
+      due) columns+=(--meta "due_at=$value") ;;
+      batch) columns+=(--meta "batch_tag=$value") ;;
+    esac
+  done
+  fleet_tasks_axi "$root" update "$FLEET_HOLD_ID" --meta "options_json=$options" ${columns[@]+"${columns[@]}"}
 }
 
 # On a fleet-tasks home, show a captain call's reason as its options_json
@@ -1629,8 +1647,21 @@ epoch_to_utc_iso() {  # <epoch>
     || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null
 }
 
+# The wake_at of a Fleet Tasks hold until <date>: local midnight, as tasks-axi
+# places one (01:00 where a daylight-saving jump skips midnight).
+fleet_tasks_wake_at() {  # <YYYY-MM-DD>
+  local at epoch
+  for at in 00:00:00 01:00:00; do
+    epoch=$(date -j -f '%Y-%m-%d %H:%M:%S' "$1 $at" +%s 2>/dev/null || date -d "$1 $at" +%s 2>/dev/null) \
+      && epoch_to_utc_iso "$epoch" && return 0
+  done
+  return 1
+}
+
 command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
+  local fleet_wake
+  local -a create_meta=()
   local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
   local decision_kind='' existing_reason='' due='' recorded_due batch='' recorded_batch
   local options='' options_given=0 recommend='' recommend_given=0 ask='' ask_given=0 keep_choices=0 claim
@@ -1803,7 +1834,15 @@ command_hold() {
     # tasks-axi add never passes --due. Beads due.required would refuse this
     # create, and captain holds have no due semantics, so waive it for this
     # call only. --kind captain stays metadata; Beads native type is task.
-    BD_DUE_REQUIRED=false tasks_axi add "$id" "$title" --kind captain --repo "$repo" --body "$body" >/dev/null \
+    # A Fleet Tasks captain call is created in the captain lane; a dated one
+    # is created already scheduled, since moving a call out of that lane is
+    # his answer.
+    if [ -n "$until" ] && fleet_tasks_home; then
+      fleet_wake=$(fleet_tasks_wake_at "$until") || fail "cannot place task $id on $until"
+      create_meta=(--meta "wake_at=$fleet_wake" --meta owner=arjun)
+    fi
+    BD_DUE_REQUIRED=false tasks_axi add "$id" "$title" --kind captain --repo "$repo" --body "$body" \
+      ${create_meta[@]+"${create_meta[@]}"} >/dev/null \
       || fail "could not create task $id"
   fi
   # A repeated hold may ask a different question even if it keeps its timestamp.
@@ -2024,16 +2063,11 @@ release_attended() {
   ! fm_afk_contract_away_present "$STATE"
 }
 
-# Hold a forwarding mirror open on its secondmate's outcome.
-hold_for_mate() {  # <task-id> <mate>
-  tasks_axi hold "$1" --kind external --reason "handed off to secondmate $2, closes when it reports the outcome" >/dev/null
-}
-
 close_answered() {  # <task-id> <release-0-or-1>
   local mate
-  # A Fleet Tasks captain call closes, releases or is handed off only through
-  # his answer, relayed with his words (fleet_tasks_answer); the hand-off
-  # releases it first, then holds it for the secondmate.
+  # A Fleet Tasks captain call closes or releases only through his answer,
+  # relayed with his words (fleet_tasks_answer). A forwarding mirror is not
+  # handed off there (command_answer refuses it first).
   if fleet_tasks_home; then
     fleet_tasks_row "$1" || return 1
     if [ "$FLEET_ROW_CAPTAIN" = 1 ]; then
@@ -2041,11 +2075,8 @@ close_answered() {  # <task-id> <release-0-or-1>
         fleet_tasks_answer "$1" release >/dev/null || return 1
         write_owner "$1" fleet
         return 0
-      elif mate=$(forwarding_mirror_mate "$1"); then
-        fleet_tasks_answer "$1" release >/dev/null || return 1
-        hold_for_mate "$1" "$mate" || return 1
-        write_owner "$1" fleet
-        return 0
+      elif forwarding_mirror_mate "$1" >/dev/null; then
+        return 1
       fi
       apply_pending_retained_artifact "$1" || return 1
       fleet_tasks_answer "$1" close >/dev/null || return 1
@@ -2059,7 +2090,8 @@ close_answered() {  # <task-id> <release-0-or-1>
   elif mate=$(forwarding_mirror_mate "$1"); then
     # A mirror that is the handoff's forwarding row stays open on the
     # secondmate's outcome (bin/fm-inbox.sh close-handed-off closes it).
-    hold_for_mate "$1" "$mate" || return 1
+    tasks_axi hold "$1" --kind external --reason "handed off to secondmate $mate, closes when it reports the outcome" >/dev/null \
+      || return 1
     write_owner "$1" fleet
   else
     apply_pending_retained_artifact "$1" || return 1
@@ -2215,6 +2247,11 @@ command_answer() {
   fi
 
   if [ "$hold_kind" = captain ]; then
+    # A Fleet Tasks home runs no handoffs (bin/fm-backlog-handoff.sh), so a
+    # forwarding mirror there takes no answer: refused before any record.
+    if [ "$release" = 0 ] && fleet_tasks_home && mate=$(forwarding_mirror_mate "$id"); then
+      fail "task $id is handed off to secondmate $mate; a Fleet Tasks home does not hand calls off yet, so answer it where the handoff runs"
+    fi
     # Actively the captain's item (a date-expired hold keeps its annotations
     # and stays answerable). A matching record means an interrupted close to
     # finish; a different digest is a NEW answer on a re-held task and gets
@@ -2272,20 +2309,6 @@ command_answer() {
     recorded_mode=$(recorded_resolution_mode "$body" || true)
     [ "$(recorded_decision_digest "$body" || true)" = "$DECISION_DIGEST" ] \
       || fail "task $id records a different captain decision with mode ${recorded_mode:-unknown}"
-    # A Fleet Tasks hand-off releases the call with his words, then holds it
-    # for the secondmate (close_answered); the same answer finishes one cut
-    # off between the two.
-    if [ "$recorded_mode" = answered ] && [ "$release" = 0 ] && fleet_tasks_home \
-      && mate=$(forwarding_mirror_mate "$id"); then
-      expect_occurrence "$id" $((occurrence - 1))
-      remove_interrupted_answer_stamp "$id"
-      [ "$hold_kind" = external ] || hold_for_mate "$id" "$mate" \
-        || fail "task $id is released, but its hold for secondmate $mate could not be written; repeat the answer"
-      write_owner "$id" fleet || fail "task $id is handed off, but its owner could not be handed back to the fleet; repeat the answer"
-      publish_parent_resolution_then_retire "$id" $((occurrence - 1)) answered
-      printf 'answered: %s\n' "$id"
-      return 0
-    fi
     [ "$recorded_mode" = released ] && [ "$release" = 1 ] \
       || fail "task $id records this answer with mode ${recorded_mode:-unknown}; replay requires matching --release"
     expect_occurrence "$id" $((occurrence - 1))
