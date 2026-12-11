@@ -13,11 +13,13 @@
 # inside a one-day lease. A record whose meta lock is held (a spawn or teardown
 # of that task is running) is left for the next heartbeat.
 #
-# A claim the store refuses as gone (lease expired, released, reaped, or held
-# under another generation) can never act again, so its record is retired and
-# the task is reported: its row may read queued while its worker still runs.
-# A transient failure (the store unreachable, a timeout) keeps the record for
-# the next heartbeat. A markdown home, or one with no records, does nothing.
+# A claim the store refuses as gone (lease_expired, not_claimed: released or
+# reaped, or claim_generation_mismatch: claimed again under another
+# generation) can never act again, so its record is retired and the task is
+# reported: its row may read queued while its worker still runs. Any other
+# failure (the store unreachable, a timeout, a refusal that may mean the wrong
+# store or actor) keeps the record, since the close still needs it, and is
+# reported for the next heartbeat. A markdown home, or one with no records, does nothing.
 #
 # Output: one `FT_LEASE: <id>: ...` line per claim that did not renew, and
 # nothing when every claim renewed. The generation is never printed.
@@ -67,7 +69,7 @@ for record in "$STATE"/*.ft-claim; do
     :
   else
     case "$FM_BACKLOG_TRANSITION_ERROR" in
-      *lease_expired* | *not_claimed* | *claim_lost* | *claim_generation_mismatch* | *claim_owner_mismatch* | *not_found* | *NOT_FOUND*)
+      *lease_expired* | *not_claimed* | *claim_generation_mismatch*)
         fm_backlog_ft_claim_remove "$STATE" "$id"
         printf 'FT_LEASE: %s: its Fleet Tasks claim is gone (%s); the record is retired, and its row may read queued while its worker runs\n' \
           "$id" "$FM_BACKLOG_TRANSITION_ERROR"

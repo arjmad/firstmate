@@ -1,4 +1,4 @@
-2026-12-10: Arjun asked to push the Launchpad Fleet Tasks cutover now ("Push the cutover now"), and firstmate briefed cutover gate G3, the in-flight rows that lose their lease.
+2026-12-11: Arjun asked to push the Launchpad Fleet Tasks cutover now ("Push the cutover now", 2026-12-10), and firstmate briefed cutover gate G3, the in-flight rows that lose their lease.
 Decision: on a fleet-tasks home firstmate claims a dispatched row with a one-day lease, keeps the claim's one-time generation in `state/<id>.ft-claim`, hands it to the close and the release, and renews every kept claim at each watcher heartbeat through the store's existing heartbeat route (`tasks-axi renew`, fleet-tasks-v4).
 Why: the store's default lease is 60 minutes and firstmate never renewed it, so a worker running longer read as queued and any operator could claim its row again; the store also refuses a close or release of a live claim without its generation, which firstmate never kept.
 
