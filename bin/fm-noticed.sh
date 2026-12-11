@@ -1503,7 +1503,7 @@ cmd_answer() {
       ;;
     build)
       FM_TASKS_AXI_CALLER=fm-noticed "$TASKS" unhold "$id" ${relay[@]+"${relay[@]}"} >/dev/null \
-        || { echo "fm-noticed: $id records his build, but its intake hold could not be lifted; run FM_TASKS_AXI_CALLER=fm-noticed bin/fm-tasks-axi.sh unhold $id${relay[*]:+ --words-file <his words>}" >&2; exit 1; }
+        || { echo "fm-noticed: $id records his build, but its intake hold could not be lifted; run FM_TASKS_AXI_CALLER=fm-noticed bin/fm-tasks-axi.sh unhold $id${relay[*]:+ --words-file <a private file holding his quoted words>}" >&2; exit 1; }
       printf 'built: %s (out of intake, ready to dispatch)\n' "$id"
       ;;
     skip | drop)
