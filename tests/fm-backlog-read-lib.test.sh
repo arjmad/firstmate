@@ -429,6 +429,7 @@ test_fleet_tasks_token_once_per_process() {
   cat > "$home/fakebin/fleet-api-key" <<'STUB'
 #!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_KEY_LOG"
+cat >> "$FAKE_KEY_LOG.stdin"
 [ -z "${FAKE_KEY_FAIL:-}" ] || exit 1
 printf stub-token
 STUB
@@ -440,8 +441,11 @@ STUB
     fm_backlog_fleet_tasks_client "$2"
     printf "token=%s\n" "${TASKS_AXI_FLEET_TASKS_TOKEN:-none}"
     bash -c ". \"\$1/bin/fm-tasks-axi-lib.sh\" && . \"\$1/bin/fm-backlog-transition-lib.sh\" && unset TASKS_AXI_FLEET_TASKS_TOKEN && fm_backlog_fleet_tasks_client \"\$2\"" _ "$1" "$2"'
-  out=$(cd "$TMP_ROOT" && env -u FM_FLEET_TASKS_TOKEN_CMD PATH="$home/fakebin:$PATH" FAKE_KEY_LOG="$home/key.log" \
-    bash -c "$script" _ "$ROOT" "$home" 2>&1) || fail "the client calls failed: $out"
+  # The caller's stdin never reaches the token command: under Launchpad it is
+  # a socket, which makes a nix bash reset PATH.
+  out=$(cd "$TMP_ROOT" && printf 'caller-payload' | env -u FM_FLEET_TASKS_TOKEN_CMD PATH="$home/fakebin:$PATH" \
+    FAKE_KEY_LOG="$home/key.log" bash -c "$script" _ "$ROOT" "$home" 2>&1) || fail "the client calls failed: $out"
+  [ ! -s "$home/key.log.stdin" ] || fail "the token command read the caller's stdin: $(cat "$home/key.log.stdin")"
   calls=$(cat "$home/key.log")
   [ "$calls" = $'fleet-tasks --raw --cache 10m\nfleet-tasks --raw --cache 10m' ] \
     || fail "the default token command ran other than once in the shell and once in its child: $calls"
