@@ -1540,7 +1540,7 @@ backlog_record_reconcile() {
       # already owns. A held row is the captain's to move, and a closed row is a
       # contradiction this sweep must not resolve by resurrecting the item.
       if [ "$row" = "queued no no" ]; then
-        if fm_backlog_start "$DATA" "$id"; then
+        if fm_backlog_start "$DATA" "$id" "$STATE"; then
           echo "BOOTSTRAP_INFO: marked $id in flight to match the worker this home already owns"
         else
           echo "BACKLOG_RECONCILE: $id: worker record exists but its backlog item could not be moved to In flight: $FM_BACKLOG_TRANSITION_ERROR"
@@ -1704,7 +1704,8 @@ detect_local_tools() {
 # (`the fleet-tasks backend`; `the fleet-tasks answer command` for a build
 # that has the backend but not the captain answer relay; or `the fleet-tasks
 # done --words-file` for one that cannot relay his words on an idea's skip,
-# drop or build), and fails when it lacks nothing. Only fleet-tasks is checked: it is the backend the
+# drop or build; or `the fleet-tasks renew command` for one that cannot keep a
+# claim's lease from lapsing), and fails when it lacks nothing. Only fleet-tasks is checked: it is the backend the
 # FM_TASKS_AXI_PACKAGE source supplies, so its upgrade line is a real remedy.
 # The root is the backlog data directory's parent, as the backlog wrappers use.
 tasks_axi_missing_backend() {
@@ -1718,6 +1719,8 @@ tasks_axi_missing_backend() {
     printf 'the %s answer command\n' "$backend"
   elif ! fm_tasks_axi_done_has_words_file; then
     printf 'the %s done --words-file\n' "$backend"
+  elif ! fm_tasks_axi_has_command renew; then
+    printf 'the %s renew command\n' "$backend"
   else
     return 1
   fi

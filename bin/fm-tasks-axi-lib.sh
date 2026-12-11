@@ -39,13 +39,15 @@
 # that command among its `(none)=...` commands, and
 # fm_tasks_axi_done_has_words_file whether `done --help` lists --words-file.
 # bin/fm-bootstrap.sh requires fleet-tasks, the backend this source supplies,
-# the `answer` command that relays a captain's words on it, and the
+# the `answer` command that relays a captain's words on it, the
 # `done`/`unhold --words-file` that relays his words on an idea's skip, drop or
-# build (bin/fm-noticed.sh answer), only for a home that resolves fleet-tasks,
-# so it never changes the compatibility verdict above. The fleet-tasks-v1, -v2
-# and -v3 releases all say 0.2.6, so FM_TASKS_AXI_MIN cannot tell them apart;
-# only v2 and later have `answer`, and only v3 has --words-file on `done`,
-# which is why the command and the flag, not the version, are probed.
+# build (bin/fm-noticed.sh answer), and the `renew` command that keeps a claim's
+# lease from lapsing (bin/fm-ft-lease-renew.sh), only for a home that resolves
+# fleet-tasks, so it never changes the compatibility verdict above. The
+# fleet-tasks-v1 to -v4 releases all say 0.2.6, so FM_TASKS_AXI_MIN cannot tell
+# them apart; only v2 and later have `answer`, only v3 and later have
+# --words-file on `done`, and only v4 has `renew`, which is why the commands
+# and the flag, not the version, are probed.
 #
 # COMPATIBILITY VERDICT REUSE. fm_tasks_axi_compatible costs three tasks-axi
 # subprocesses, and one session start needs the same verdict twice: once in
@@ -77,7 +79,7 @@
 
 FM_TASKS_AXI_MIN=0.2.6
 # shellcheck disable=SC2034  # read by bin/fm-bootstrap.sh, which sources this file
-FM_TASKS_AXI_PACKAGE=https://github.com/arjmad/tasks-axi/releases/download/fleet-tasks-v3/tasks-axi-0.2.6.tgz
+FM_TASKS_AXI_PACKAGE=https://github.com/arjmad/tasks-axi/releases/download/fleet-tasks-v4/tasks-axi-0.2.6.tgz
 
 FM_TASKS_AXI_COMPATIBLE_MEMO=${FM_TASKS_AXI_COMPATIBLE:-}
 unset FM_TASKS_AXI_COMPATIBLE

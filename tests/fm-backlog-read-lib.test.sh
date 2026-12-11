@@ -30,10 +30,13 @@ unset FLEET_TASKS_TOKEN TASKS_AXI_FILE TASKS_AXI_BACKEND TASKS_AXI_FLEET_TASKS_U
   FM_ROOT_OVERRIDE FM_DATA_OVERRIDE FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE
 
 # The seam's fleet-tasks path needs a tasks-axi with `list --json`,
-# `update --meta` and `answer`; an older pinned build skips those cases.
+# `update --meta` and `answer`; an older pinned build skips those cases, and
+# the claim cases also need `renew` (fleet-tasks-v4).
 FLEET_CAPABLE=1
 tasks-axi update --help 2>&1 | grep -q -- '--meta' || FLEET_CAPABLE=0
 tasks-axi answer --help 2>&1 | grep -q -- '--words-file' || FLEET_CAPABLE=0
+RENEW_CAPABLE=$FLEET_CAPABLE
+tasks-axi renew --help 2>&1 | grep -q -- 'usage: tasks-axi renew' || RENEW_CAPABLE=0
 
 # A stand-in for Fleet Tasks' HTTP API (apps/tasks) as a superuser token
 # sees it, run as `python3 -I "$STUB" <tasks.json> <port-file> <request-log>`.
@@ -44,11 +47,18 @@ tasks-axi answer --help 2>&1 | grep -q -- '--words-file' || FLEET_CAPABLE=0
 # arjun); /answer closes, releases or defers a captain call. A captain call
 # (captain lane, kind captain or owner arjun) leaves the captain lane, or is
 # answered, only with captain_words (400 captain_words_required), as rule (c)
-# says. Every request is logged as one JSON line with its method, path, body
-# and x-fleet-* and Authorization headers.
+# says. Claims follow the store's lease rules: /claim takes a ready row
+# (lease_minutes, else 60), and its generation, printed only by the claim and
+# the heartbeat, is required by /heartbeat (which extends the lease), /release
+# and /done on a claimed row (409 claim_generation_mismatch); /done naming a
+# generation on a row with no claim is 409 claim_lost, and a claim the fixture
+# marks "gone" answers /heartbeat with 409 not_claimed. Every request is logged
+# as one JSON line with its method, path, body and x-fleet-* and Authorization
+# headers.
 cat > "$STUB" <<'PY'
 import json
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -121,7 +131,8 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length).decode() if length else ""
         self.record(raw)
         parts = urlparse(self.path).path.split("/")
-        if len(parts) != 5 or parts[1:3] != ["api", "tasks"] or parts[4] not in ("edit", "lane", "answer"):
+        if len(parts) != 5 or parts[1:3] != ["api", "tasks"] or parts[4] not in (
+                "edit", "lane", "answer", "claim", "heartbeat", "done", "release"):
             self.reply(404, {"error": "not_found", "message": "no route"})
             return
         data = load()
@@ -131,6 +142,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         body = json.loads(raw or "{}")
         words_needed = {"error": "captain_words_required", "message": "captain_words required"}
+        if parts[4] in ("claim", "heartbeat", "done", "release"):
+            self.claims(data, row, parts[4], body)
+            return
         if parts[4] == "edit":
             if "owner" in body and row.get("owner") == "arjun" and body["owner"] != "arjun" and not has_words(body):
                 self.reply(400, words_needed)
@@ -167,6 +181,59 @@ class Handler(BaseHTTPRequestHandler):
                 row.update(lane="done", closed_at="2026-12-10T12:00:00.000Z")
             row["proof_json"] = {"captain_decision": body.get("decision"),
                                  "captain_words": body["captain_words"]}
+        save(data)
+        self.reply(200, {"task": row})
+
+    def claims(self, data, row, action, body):
+        gens = data.setdefault("generations", {})
+        gen = gens.get(row["id"])
+        claim = row.get("claim")
+
+        def lease():
+            minutes = int(body.get("lease_minutes") or 60)
+            return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() + minutes * 60))
+
+        def conflict(code):
+            self.reply(409, {"error": code, "message": code.replace("_", " ")})
+
+        if action == "claim":
+            if claim or row["lane"] != "ready":
+                conflict("already_claimed" if claim else "not_claimable")
+                return
+            data["seq"] = data.get("seq", 0) + 1
+            gen = "gen%d" % data["seq"]
+            gens[row["id"]] = gen
+            row["lane"] = "active"
+            row["claim"] = {"claimed_by": self.headers.get("x-fleet-actor"), "lease_expires_at": lease()}
+            save(data)
+            self.reply(200, {"task": row, "claim": dict(row["claim"], generation=gen)})
+            return
+        if action == "heartbeat":
+            if not claim or claim.get("gone"):
+                conflict("not_claimed")
+            elif body.get("generation") != gen:
+                conflict("claim_generation_mismatch")
+            else:
+                claim["lease_expires_at"] = lease()
+                save(data)
+                self.reply(200, {"claim": dict(claim, generation=gen, session_ref="s")})
+            return
+        if claim and body.get("generation") != gen:
+            conflict("claim_generation_mismatch")
+            return
+        if action == "release":
+            if not claim:
+                conflict("not_claimed")
+                return
+            row["lane"] = "ready"
+        else:
+            if not claim and body.get("generation"):
+                conflict("claim_lost")
+                return
+            row.update(lane="done", closed_at="2026-12-10T12:00:00.000Z",
+                       proof_json=body.get("proof") or {})
+        row["claim"] = None
+        gens.pop(row["id"], None)
         save(data)
         self.reply(200, {"task": row})
 
@@ -562,6 +629,114 @@ test_fleet_tasks_token_fallback() {
   pass "a fleet-tasks call with no token in its environment uses FM_FLEET_TASKS_TOKEN_CMD, which tests turn off"
 }
 
+# lib_run <home> <commands>: run <commands> in bash with the backlog libraries
+# sourced, $H as the home, against the stub; status in LIB_STATUS, output in
+# LIB_OUT.
+lib_run() {
+  local home=$1
+  LIB_STATUS=0
+  LIB_OUT=$(cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token \
+    TASKS_AXI_FLEET_TASKS_URL="${STUB_URL:-}" bash -c '
+    . "$1/bin/fm-tasks-axi-lib.sh" && . "$1/bin/fm-backlog-transition-lib.sh" || exit 9
+    H=$2
+    eval "$3"' _ "$ROOT" "$home" "$2" 2>&1) || LIB_STATUS=$?
+}
+
+stub_bodies() {  # <path suffix> -> each logged POST body to it, one per line
+  jq -r --arg suffix "$1" 'select(.method == "POST" and (.path | endswith($suffix))) | .body' "$STUB_DIR/requests.log"
+}
+
+# Gate G3 of the Fleet Tasks cutover: a dispatch claims with a one-day lease and
+# keeps the generation the store prints once; completion closes with it and
+# retires the record; a retained row releases with it; a generation the store
+# reports lost is dropped and the close retried without it; and a markdown home
+# keeps no record.
+test_fleet_tasks_claim_lifecycle() {
+  local home record gen mode
+  start_stub "{\"tasks\": [$(row ft-0080 ready ship), $(row ft-0081 ready task), $(row ft-0082 ready ship)]}"
+  home=$(make_home ft-claims fleet-tasks)
+  record="$home/state/ft-0080.ft-claim"
+  : > "$home/state/ft-0080.meta"
+  lib_run "$home" 'fm_backlog_atomic_transition dispatch "$H/state/ft-0080.meta" "$H/data" ft-0080 "$H/state" || { echo "$FM_BACKLOG_TRANSITION_ERROR"; exit 1; }'
+  [ "$LIB_STATUS" -eq 0 ] || fail "the dispatch did not claim: $LIB_OUT"
+  [ "$(stub_bodies /ft-0080/claim | jq -r .lease_minutes)" = 1440 ] \
+    || fail "the claim did not ask for a one-day lease: $(stub_bodies /ft-0080/claim)"
+  gen=$(jq -r '.generations["ft-0080"]' "$STUB_DIR/tasks.json")
+  [ -f "$record" ] && [ "$(cat "$record")" = "$gen" ] || fail "the claim's generation was not kept: $(cat "$record" 2>&1) vs $gen"
+  mode=$(stat -c %a "$record" 2>/dev/null || stat -f %Lp "$record")
+  [ "$mode" = 600 ] || fail "the claim record is mode $mode, not 600"
+  printf '%s\n' "$LIB_OUT" | grep -qF "$gen" && fail "the dispatch printed the generation: $LIB_OUT"
+
+  # A relaunch finds the row in flight: it claims nothing and keeps the record.
+  lib_run "$home" 'fm_backlog_start "$H/data" ft-0080 "$H/state" || { echo "$FM_BACKLOG_TRANSITION_ERROR"; exit 1; }'
+  [ "$LIB_STATUS" -eq 0 ] && [ "$(cat "$record")" = "$gen" ] || fail "an in-flight start lost the record: $LIB_OUT"
+
+  rm -f "$home/state/ft-0080.meta"
+  lib_run "$home" 'fm_backlog_atomic_transition close "" "$H/state/ft-0080.backlog-close" "$H/data" ft-0080 "$H/state" --pr https://github.com/o/r/pull/1 || { echo "$FM_BACKLOG_TRANSITION_ERROR"; exit 1; }'
+  [ "$LIB_STATUS" -eq 0 ] || fail "the close with the kept generation failed: $LIB_OUT"
+  [ "$(stub_bodies /ft-0080/done | jq -r .generation)" = "$gen" ] || fail "the close did not carry the generation: $(stub_bodies /ft-0080/done)"
+  [ "$(stub_row ft-0080 .lane)" = '"done"' ] && [ ! -e "$record" ] || fail "the close did not land and retire the record: $(stub_row ft-0080 .lane)"
+
+  # A retained row releases its claim with the generation.
+  lib_run "$home" 'fm_backlog_start "$H/data" ft-0081 "$H/state" && fm_backlog_atomic_transition retain "" "$H/state/ft-0081.backlog-close" "$H/data" ft-0081 "$H/state" || { echo "$FM_BACKLOG_TRANSITION_ERROR"; exit 1; }'
+  [ "$LIB_STATUS" -eq 0 ] || fail "the retain did not release: $LIB_OUT"
+  [ "$(stub_bodies /ft-0081/release | jq -r .generation)" = gen2 ] \
+    || fail "the release did not carry the generation: $(stub_bodies /ft-0081/release)"
+  [ "$(stub_row ft-0081 .lane)" = '"ready"' ] && [ ! -e "$home/state/ft-0081.ft-claim" ] || fail "the release did not land and retire the record"
+
+  # The gardener reaped this claim: the kept generation is lost, so the close
+  # drops it and lands without one.
+  lib_run "$home" 'fm_backlog_start "$H/data" ft-0082 "$H/state"'
+  jq '(.tasks[] | select(.id == "ft-0082")) |= (.lane = "ready" | .claim = null) | del(.generations["ft-0082"])' \
+    "$STUB_DIR/tasks.json" > "$STUB_DIR/tasks.next" && mv "$STUB_DIR/tasks.next" "$STUB_DIR/tasks.json"
+  lib_run "$home" 'fm_backlog_atomic_transition close "" "$H/state/ft-0082.backlog-close" "$H/data" ft-0082 "$H/state" --pr https://github.com/o/r/pull/2 || { echo "$FM_BACKLOG_TRANSITION_ERROR"; exit 1; }'
+  [ "$LIB_STATUS" -eq 0 ] && [ "$(stub_row ft-0082 .lane)" = '"done"' ] || fail "a close after the reap did not land: $LIB_OUT"
+  [ "$(stub_bodies /ft-0082/done | jq -s -c 'map(.generation)')" = '["gen3",null]' ] \
+    || fail "the close was not retried without the lost generation: $(stub_bodies /ft-0082/done)"
+  [ ! -e "$home/state/ft-0082.ft-claim" ] || fail "the lost generation's record was kept"
+
+  home=$(make_home md-claims markdown)
+  lib_run "$home" 'fm_backlog_start "$H/data" md-1 "$H/state" || { echo "$FM_BACKLOG_TRANSITION_ERROR"; exit 1; }'
+  [ "$LIB_STATUS" -eq 0 ] || fail "a markdown start failed: $LIB_OUT"
+  [ -z "$(find "$home/state" -name '*.ft-claim')" ] || fail "a markdown home kept a claim record"
+  pass "a fleet-tasks dispatch claims a one-day lease and keeps its generation for the close or release, and drops one the store lost"
+}
+
+# The watcher's heartbeat renews each kept claim, retires one the store reports
+# gone, keeps one it could not reach, and never prints a generation.
+test_fleet_tasks_lease_renewal() {
+  local home out
+  start_stub "{\"tasks\": [$(row ft-0090 ready task), $(row ft-0091 ready task)]}"
+  home=$(make_home ft-renew fleet-tasks)
+  lib_run "$home" 'fm_backlog_start "$H/data" ft-0090 "$H/state" && fm_backlog_start "$H/data" ft-0091 "$H/state"'
+  [ "$LIB_STATUS" -eq 0 ] || fail "the claims failed: $LIB_OUT"
+  jq '(.tasks[] | select(.id == "ft-0091") | .claim) |= (.gone = true)' \
+    "$STUB_DIR/tasks.json" > "$STUB_DIR/tasks.next" && mv "$STUB_DIR/tasks.next" "$STUB_DIR/tasks.json"
+  out=$(cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token \
+    TASKS_AXI_FLEET_TASKS_URL="$STUB_URL" "$ROOT/bin/fm-ft-lease-renew.sh" 2>&1) || fail "the renewal failed: $out"
+  [ "$(stub_bodies /ft-0090/heartbeat | jq -c .)" = '{"generation":"gen1","lease_minutes":1440}' ] \
+    || fail "the live claim was not renewed for a day: $(stub_bodies /ft-0090/heartbeat)"
+  [ -f "$home/state/ft-0090.ft-claim" ] || fail "a renewed claim's record was retired"
+  printf '%s\n' "$out" | grep -q '^FT_LEASE: ft-0091: its Fleet Tasks claim is gone' \
+    || fail "the gone claim was not reported: $out"
+  [ ! -e "$home/state/ft-0091.ft-claim" ] || fail "the gone claim's record was kept"
+  printf '%s\n' "$out" | grep -q 'ft-0090' && fail "a renewed claim was reported: $out"
+  printf '%s\n' "$out" | grep -q 'gen[0-9]' && fail "the renewal printed a generation: $out"
+
+  out=$(cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token \
+    TASKS_AXI_FLEET_TASKS_URL=http://127.0.0.1:9 "$ROOT/bin/fm-ft-lease-renew.sh" 2>&1) || fail "an unreachable renewal failed: $out"
+  printf '%s\n' "$out" | grep -q '^FT_LEASE: ft-0090: the claim was not renewed .*the next heartbeat retries' \
+    || fail "an unreachable store was not reported as a retry: $out"
+  [ -f "$home/state/ft-0090.ft-claim" ] || fail "an unreachable store retired the record"
+
+  home=$(make_home md-renew markdown)
+  printf 'gen9\n' > "$home/state/md-1.ft-claim"
+  out=$(cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-ft-lease-renew.sh" 2>&1) \
+    || fail "a markdown renewal failed: $out"
+  [ -z "$out" ] && [ -f "$home/state/md-1.ft-claim" ] || fail "a markdown home renewed or retired a claim: $out"
+  pass "each heartbeat renews kept Fleet Tasks claims for a day, retires a gone one, and keeps one it could not reach"
+}
+
 test_markdown_home_reads_its_file
 test_markdown_home_missing_file_is_printed_verbatim
 test_translations_round_trip
@@ -576,6 +751,12 @@ if [ "$FLEET_CAPABLE" = 1 ]; then
   test_captain_answers_relay_his_words
   test_captain_call_closes_only_with_his_words
   test_mirror_handoff_is_refused_before_any_write
+  if [ "$RENEW_CAPABLE" = 1 ]; then
+    test_fleet_tasks_claim_lifecycle
+    test_fleet_tasks_lease_renewal
+  else
+    echo "skip: this tasks-axi has no renew; the claim cases need the fleet-tasks-v4 build"
+  fi
 else
   echo "skip: this tasks-axi has no update --meta; the fleet-tasks cases need the step 2 build"
 fi

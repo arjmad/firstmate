@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# fm-ft-lease-renew.sh - keep this home's Fleet Tasks claims from lapsing.
+#
+# Usage: fm-ft-lease-renew.sh
+#
+# On a home whose tasks-axi backend resolves to fleet-tasks, renews every claim
+# whose generation is kept in a state/<id>.ft-claim record, through
+# `tasks-axi renew`, to a fresh lease of TASKS_AXI_FLEET_TASKS_LEASE_MINUTES
+# from now. bin/fm-backlog-transition-lib.sh ("FLEET TASKS CLAIMS") owns the
+# record, the lease length and why a lapsed lease matters: it reads as queued,
+# so the row could be dispatched a second time. bin/fm-watch.sh runs this at
+# every heartbeat, which comes at least every FM_HEARTBEAT_MAX seconds, well
+# inside a one-day lease. A record whose meta lock is held (a spawn or teardown
+# of that task is running) is left for the next heartbeat.
+#
+# A claim the store refuses as gone (lease expired, released, reaped, or held
+# under another generation) can never act again, so its record is retired and
+# the task is reported: its row may read queued while its worker still runs.
+# A transient failure (the store unreachable, a timeout) keeps the record for
+# the next heartbeat. A markdown home, or one with no records, does nothing.
+#
+# Output: one `FT_LEASE: <id>: ...` line per claim that did not renew, and
+# nothing when every claim renewed. The generation is never printed.
+# Exit: 0, also when a claim did not renew; 2 usage.
+set -u
+
+case "${1:-}" in
+  -h | --help | help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
+  '') ;;
+  *) echo "fm-ft-lease-renew: unknown argument: $1 (see --help)" >&2; exit 2 ;;
+esac
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
+STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
+DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
+# shellcheck source=bin/fm-wake-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-tasks-axi-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+# shellcheck source=bin/fm-backlog-transition-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
+
+[ -d "$STATE" ] || exit 0
+root=$(fm_backlog_root "$DATA" 2>/dev/null) || exit 0
+[ "$(fm_tasks_axi_backend "$root" 2>/dev/null)" = fleet-tasks ] || exit 0
+
+LOCK=
+LOCK_HELD=0
+# shellcheck disable=SC2329 # EXIT trap owns cleanup.
+renew_cleanup() {
+  [ "$LOCK_HELD" = 0 ] || fm_lock_release "$LOCK" || true
+}
+trap renew_cleanup EXIT
+
+for record in "$STATE"/*.ft-claim; do
+  [ -f "$record" ] && [ ! -L "$record" ] || continue
+  id=${record##*/}
+  id=${id%.ft-claim}
+  LOCK=$(fm_meta_lock_path "$STATE/$id.meta") || continue
+  fm_lock_try_acquire "$LOCK" || continue
+  LOCK_HELD=1
+  if [ -z "$(fm_backlog_ft_claim_read "$STATE" "$id")" ]; then
+    :
+  elif fm_backlog_with_ft_claim "$STATE" "$id" keep fm_backlog_mutate "$DATA" renew "$id"; then
+    :
+  else
+    case "$FM_BACKLOG_TRANSITION_ERROR" in
+      *lease_expired* | *not_claimed* | *claim_lost* | *claim_generation_mismatch* | *claim_owner_mismatch* | *not_found* | *NOT_FOUND*)
+        fm_backlog_ft_claim_remove "$STATE" "$id"
+        printf 'FT_LEASE: %s: its Fleet Tasks claim is gone (%s); the record is retired, and its row may read queued while its worker runs\n' \
+          "$id" "$FM_BACKLOG_TRANSITION_ERROR"
+        ;;
+      *)
+        printf 'FT_LEASE: %s: the claim was not renewed (%s); the next heartbeat retries\n' \
+          "$id" "$FM_BACKLOG_TRANSITION_ERROR"
+        ;;
+    esac
+  fi
+  fm_lock_release "$LOCK" || true
+  LOCK_HELD=0
+done
+exit 0
