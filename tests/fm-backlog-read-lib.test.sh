@@ -415,7 +415,11 @@ test_deferred_call_comes_back_early() {
     | jq -c -s 'map(select(.method == "POST" and (.path | test("/(lane|answer)$"))) | [.path, (.body | fromjson | [.lane, .expected_lane, has("captain_words")])])')
   [ "$lanes" = '[["/api/tasks/ft-0070/lane",["captain","scheduled",false]]]' ] \
     || fail "the bring-back was not one wordless lane move: $lanes"
-  # A late replay of the deferral it brought back does not defer it again.
+  # The bring-back retires the deferral it undid, so a late replay of it does
+  # not defer the call again.
+  stub_row ft-0070 .body | grep -q 'Captain deferrals replaced: until 2026-12-28 #' \
+    || fail "the bring-back did not retire its deferral: $(stub_row ft-0070 .body)"
+  ! stub_row ft-0070 .body | grep -q 'Captain deferred:' || fail "the undone deferral is still current: $(stub_row ft-0070 .body)"
   hold_run "$home" defer ft-0070 --until 2026-12-28 --decision-file "$home/defer.txt" || fail "the defer replay failed: $HOLD_OUT"
   [ "$(stub_row ft-0070 .lane)" = '"captain"' ] || fail "a defer replay deferred the call again: $(stub_row ft-0070 .)"
   # A `choices` edit read before a deferral never brings the call back early.
