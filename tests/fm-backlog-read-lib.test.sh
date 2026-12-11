@@ -351,6 +351,11 @@ test_mirror_handoff_answer_relays_his_words_and_reparks() {
   hold_run "$home" answers --source test-board < "$home/keyed.txt" || fail "the keyed replay did not finish the re-park: $HOLD_OUT"
   [ "$(stub_row ft-0051 '[.lane, .options_json.hold_kind]')" = '["parked","external"]' ] \
     || fail "the keyed replay did not re-park the row: $HOLD_OUT $(stub_row ft-0051 .)"
+  # A finished re-park is not held again by a later replay.
+  before=$(stub_row ft-0051 .)
+  hold_run "$home" answers --source test-board < "$home/keyed.txt"
+  case "$HOLD_OUT" in *"skipped: ft-0051 (not held for the captain)"*) ;; *) fail "a replay re-held a finished re-park: $HOLD_OUT" ;; esac
+  [ "$(stub_row ft-0051 .)" = "$before" ] || fail "a replay changed a finished re-park: $(stub_row ft-0051 .)"
   pass "a Fleet Tasks home relays his answer to a handed-off call and puts it back on its handoff hold"
 }
 

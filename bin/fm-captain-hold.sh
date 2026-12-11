@@ -2101,6 +2101,18 @@ rehold_forwarding_row() {  # <task-id> <secondmate-id>
   write_owner "$1" fleet
 }
 
+# Whether an answered forwarding mirror's re-park is unfinished: not yet back on
+# a hold (tasks-axi moves the lane before it records the external kind, so a
+# cut there reads parked), or on the external hold before its owner line went
+# back to fleet. A finished one is left to the plain replay rules.
+forwarding_repark_unfinished() {  # <hold-kind> <shown-body>
+  case "$1" in
+    '' | parked) return 0 ;;
+    external) [ "$(fm_backlog_owner_of_body "$(decode_shown_value "$2" 2>/dev/null || printf '%s' "$2")")" != fleet ] ;;
+    *) return 1 ;;
+  esac
+}
+
 close_answered() {  # <task-id> <release-0-or-1>
   local mate body
   # A Fleet Tasks captain call closes or releases only through his answer,
@@ -2351,12 +2363,9 @@ command_answer() {
     [ "$(recorded_decision_digest "$body" || true)" = "$DECISION_DIGEST" ] \
       || fail "task $id records a different captain decision with mode ${recorded_mode:-unknown}"
     # On Fleet Tasks his answer to a forwarding mirror lands before the row
-    # goes back on the handoff's hold; the same words finish a cut-short one,
-    # including one cut after the hold but before its owner line.
-    # (tasks-axi parks the row before it records the external kind, so a cut
-    # there reads parked.)
+    # goes back on the handoff's hold; the same words finish a cut-short one.
     if [ "$recorded_mode" = answered ] && [ "$release" = 0 ] \
-      && { [ -z "$hold_kind" ] || [ "$hold_kind" = external ] || [ "$hold_kind" = parked ]; } \
+      && forwarding_repark_unfinished "$hold_kind" "$body" \
       && fleet_tasks_home && mate=$(forwarding_mirror_mate "$id"); then
       expect_occurrence "$id" $((occurrence - 1))
       rehold_forwarding_row "$id" "$mate" || fail "could not put forwarding row $id back on its handoff hold"
@@ -3094,7 +3103,7 @@ command_answers() {
       # On Fleet Tasks his answer to a forwarding mirror lands before the row
       # goes back on the handoff's hold; a replay finishes a cut-short one
       # through `answer`, with the very words recorded.
-      if [ -z "$release_flag" ] && [ "$state" != "done" ] && [ "$hold_kind" != captain ] \
+      if [ -z "$release_flag" ] && [ "$state" != "done" ] && forwarding_repark_unfinished "$hold_kind" "$body" \
         && [ "$recorded_mode" = answered ] && { [ "$recorded_digest" = "$digest" ] || [ "$recorded_digest" = "$replay_digest" ]; } \
         && fleet_tasks_home && forwarding_mirror_mate "$id" >/dev/null; then
         [ "$recorded_digest" = "$digest" ] \

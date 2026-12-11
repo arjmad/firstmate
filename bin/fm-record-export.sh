@@ -91,6 +91,14 @@ run_sync() {
   # The physical path: the engine opens every component without following links.
   cache=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/fm-record-export.XXXXXX") \
     || die "cannot stage the backlog read for record export"
+  # The snapshot holds the whole backlog, so every exit removes it.
+  SYNC_CACHE=$cache
+  # shellcheck source=bin/fm-trap-lib.sh
+  . "$SCRIPT_DIR/fm-trap-lib.sh"
+  trap 'rm -rf -- "$SYNC_CACHE"' EXIT
+  trap 'exit 129'"$FM_TRAP_SUBST_CLOSE" HUP
+  trap 'exit 130'"$FM_TRAP_SUBST_CLOSE" INT
+  trap 'exit 143'"$FM_TRAP_SUBST_CLOSE" TERM
   cache=$(CDPATH='' cd -- "$cache" && pwd -P) \
     || die "cannot stage the backlog read for record export"
   # shellcheck disable=SC1091  # Sourced in a subshell to keep this script's shell state.
