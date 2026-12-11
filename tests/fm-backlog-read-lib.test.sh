@@ -337,6 +337,20 @@ test_mirror_handoff_answer_relays_his_words_and_reparks() {
   done
   printf 'Answer: Stop\nSomething else.\n' > "$home/other.txt"
   hold_run "$home" answer ft-0050 --decision-file "$home/other.txt" && fail "other words landed on an answered mirror: $HOLD_OUT"
+
+  # A keyed answer (Launchpad's route for a mirrored call) cut short the same
+  # way is finished by its replay.
+  out=$(jq '.tasks += [.tasks[] | select(.id == "ft-0050") | .id = "ft-0051" | .lane = "ready" | .options_json = null | .proof_json = null
+    | .body = "Secondmate call: five-mate captain-hold-ft-0051-1\nHanded off to: five-mate\n\nOwner: fleet\n"]' \
+    "$STUB_DIR/tasks.json") && printf '%s\n' "$out" > "$STUB_DIR/tasks.json"
+  hold_run "$home" hold ft-0051 --reason "Mirror call" --kind arjun-only --ask "Go?" || fail "hold ft-0051 failed: $HOLD_OUT"
+  printf 'ft-0051\tGo\tGo\tcall=captain-hold-ft-0051-1\n' > "$home/keyed.txt"
+  hold_run "$home" answers --source test-board < "$home/keyed.txt" || fail "the keyed hand-off answer failed: $HOLD_OUT"
+  out=$(jq '(.tasks[] | select(.id == "ft-0051")) |= (.lane = "ready" | .options_json = (.options_json | del(.hold_kind, .note)))' \
+    "$STUB_DIR/tasks.json") && printf '%s\n' "$out" > "$STUB_DIR/tasks.json"
+  hold_run "$home" answers --source test-board < "$home/keyed.txt" || fail "the keyed replay did not finish the re-park: $HOLD_OUT"
+  [ "$(stub_row ft-0051 '[.lane, .options_json.hold_kind]')" = '["parked","external"]' ] \
+    || fail "the keyed replay did not re-park the row: $HOLD_OUT $(stub_row ft-0051 .)"
   pass "a Fleet Tasks home relays his answer to a handed-off call and puts it back on its handoff hold"
 }
 

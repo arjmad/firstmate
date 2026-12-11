@@ -3091,6 +3091,25 @@ command_answers() {
         closed=$((closed + 1))
         continue
       fi
+      # On Fleet Tasks his answer to a forwarding mirror lands before the row
+      # goes back on the handoff's hold; a replay finishes a cut-short one
+      # through `answer`, with the very words recorded.
+      if [ -z "$release_flag" ] && [ "$state" != "done" ] && [ "$hold_kind" != captain ] \
+        && [ "$recorded_mode" = answered ] && { [ "$recorded_digest" = "$digest" ] || [ "$recorded_digest" = "$replay_digest" ]; } \
+        && fleet_tasks_home && forwarding_mirror_mate "$id" >/dev/null; then
+        [ "$recorded_digest" = "$digest" ] \
+          || keyed_decision_text "$source" "$id" "$answer" "$label" "$recorded_pick" > "$tmp" \
+          || fail "cannot stage the captain decision for $id"
+        if FM_CAPTAIN_HOLD_EXPECT_CALL=$call "$0" answer "$id" --decision-file "$tmp" </dev/null >/dev/null 2>"$err"; then
+          [ ! -s "$err" ] || cat "$err" >&2
+          printf 'closed: %s\n' "$id"
+          closed=$((closed + 1))
+        else
+          printf 'skipped: %s (%s)\n' "$id" "$(tr -d '\n' < "$err" | sed 's/^fm-captain-hold: //')"
+          skipped=$((skipped + 1))
+        fi
+        continue
+      fi
     fi
     if [ "$state" = "done" ]; then
       printf 'skipped: %s (already closed)\n' "$id"
