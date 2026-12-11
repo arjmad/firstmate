@@ -2094,10 +2094,15 @@ fleet_tasks_add_body_line() {  # <id> <line>
 
 # A mirror that is the handoff's forwarding row stays open on the secondmate's
 # outcome (bin/fm-inbox.sh close-handed-off closes it): once answered it goes
-# back on the handoff's external hold, owned by the fleet.
+# back on the handoff's external hold, owned by the fleet. On Fleet Tasks the
+# row waits in the ready lane between the two steps, so a session can claim it
+# there, and a claimed row cannot be held: the failure says how to finish.
 rehold_forwarding_row() {  # <task-id> <secondmate-id>
-  tasks_axi hold "$1" --kind external --reason "handed off to secondmate $2, closes when it reports the outcome" >/dev/null \
-    || return 1
+  if ! tasks_axi hold "$1" --kind external --reason "handed off to secondmate $2, closes when it reports the outcome" >/dev/null; then
+    ! fleet_tasks_home \
+      || printf 'fm-captain-hold: his answer to %s landed, but the row is not back on its handoff hold; if a session claimed it, release that claim, then run the same answer again\n' "$1" >&2
+    return 1
+  fi
   write_owner "$1" fleet
 }
 
