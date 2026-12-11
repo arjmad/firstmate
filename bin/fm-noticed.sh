@@ -1457,7 +1457,7 @@ cmd_snooze() {
 backlog_backend() {
   local data root
   data=$(fm_backlog_data_absolute "$DATA") || { echo "fm-noticed: data directory cannot be resolved: $DATA" >&2; return 1; }
-  root=$(fm_backlog_root "$data") || { echo "fm-noticed: $FM_BACKLOG_TRANSITION_ERROR" >&2; return 1; }
+  root=$(fm_backlog_root "$data") || { echo "fm-noticed: the backlog root cannot be resolved for $data" >&2; return 1; }
   fm_tasks_axi_backend "$root" || return 1
 }
 
