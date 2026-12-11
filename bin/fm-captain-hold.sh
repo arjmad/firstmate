@@ -4249,8 +4249,11 @@ command_mate_answer() {  # <task-id>
     # forwarding row is answered only once that re-park has finished.
     answered:*|repaired:*)
       [ "$hold_kind" != captain ] || return 1
-      ! fleet_tasks_home || ! forwarding_mirror_mate_of_body "$decoded" >/dev/null \
-        || { [ "$hold_kind" = external ] && ! forwarding_repark_unfinished "$hold_kind" "$decoded"; } || return 1
+      if fleet_tasks_home && forwarding_mirror_mate_of_body "$decoded" >/dev/null \
+        && ! { [ "$hold_kind" = external ] && ! forwarding_repark_unfinished "$hold_kind" "$decoded"; }; then
+        printf 'fm-captain-hold: his answer to %s landed, but the row is not back on its handoff hold; run the same answer again (after releasing any claim on it)\n' "$id" >&2
+        return 1
+      fi
       ;;
     *:done)
       printf 'fm-captain-hold: %s closed %s, not with his words, so there is nothing to deliver\n' "$id" "${mode:+as $mode}${mode:-with no recorded answer to ${binding#* }}" >&2
