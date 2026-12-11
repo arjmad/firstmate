@@ -1409,10 +1409,12 @@ task_show_archived() {  # <id>; sets TASK_SHOW_OUTPUT
     # The replayed archive read gets the same bound as a live backlog read, so a
     # wedged tasks-axi cannot hang verify, or complete while it holds the origin
     # metadata lock. A bound hit is not absence, so it stops loudly with 124.
+    # The replay is a markdown file whatever the home's backend, so the read
+    # pins --backend markdown over a TASKS_AXI_BACKEND a fleet-tasks call exported.
     # shellcheck disable=SC2016  # Expansion is deliberately deferred to the child shell.
     TASK_SHOW_OUTPUT=$(fm_run_timed "$secs" bash -c \
       'cd "$1" 2>/dev/null || exit 1; shift; exec tasks-axi show "$@"' \
-      _ "$dir" "$id" --full --file "$dir/backlog.md" 2>/dev/null)
+      _ "$dir" "$id" --full --file "$dir/backlog.md" --backend markdown 2>/dev/null)
     status=$?
     if [ "$status" -eq 124 ]; then
       printf 'fm-captain-hold: tasks-axi show %s exceeded its %ss Done-archive read bound\n' "$id" "$secs" >&2

@@ -540,12 +540,35 @@ test_home_local_backend_reaches_the_store() {
   pass "a home-local fleet-tasks override reaches the store from every writer and leaves data/backlog.md alone"
 }
 
+# A caller with no token in its environment (a launchd job) authenticates with
+# the key FM_FLEET_TASKS_TOKEN_CMD prints; tests/lib.sh turns that fallback off.
+test_fleet_tasks_token_fallback() {
+  local home headers
+  start_stub "{\"tasks\": [$(row ft-0070 ready task)]}"
+  home=$(make_home ft-token markdown)
+  printf 'fleet-tasks\n' > "$home/config/tasks-axi-backend"
+  (cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_FLEET_TASKS_TOKEN_CMD='printf fallback-token' \
+    TASKS_AXI_FLEET_TASKS_URL="$STUB_URL" "$ROOT/bin/fm-tasks-axi.sh" list >"$home/list.out" 2>&1) \
+    || fail "a list with the token fallback failed: $(cat "$home/list.out")"
+  headers=$(jq -s -c 'map(select(.method == "GET"))[-1].headers' "$STUB_DIR/requests.log")
+  [ "$(printf '%s' "$headers" | jq -r '.authorization')" = 'Bearer fallback-token' ] \
+    || fail "the fallback token was not sent: $headers"
+  : > "$STUB_DIR/requests.log"
+  (cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" \
+    TASKS_AXI_FLEET_TASKS_URL="$STUB_URL" "$ROOT/bin/fm-tasks-axi.sh" list >"$home/list.out" 2>&1) || true
+  headers=$(jq -s -c 'map(select(.method == "GET"))[-1].headers // {}' "$STUB_DIR/requests.log")
+  [ "$(printf '%s' "$headers" | jq -r '.authorization // "none"')" = none ] \
+    || fail "tests/lib.sh did not turn the token fallback off: $headers"
+  pass "a fleet-tasks call with no token in its environment uses FM_FLEET_TASKS_TOKEN_CMD, which tests turn off"
+}
+
 test_markdown_home_reads_its_file
 test_markdown_home_missing_file_is_printed_verbatim
 test_translations_round_trip
 test_home_local_backend_precedence
 if [ "$FLEET_CAPABLE" = 1 ]; then
   test_home_local_backend_reaches_the_store
+  test_fleet_tasks_token_fallback
   test_fleet_home_snapshot_parses_to_the_store_rows
   test_fleet_home_unreachable_fails_the_read
   test_wrapper_due_sets_the_column

@@ -323,8 +323,11 @@ fm_backlog_tasks_axi_addressing() {  # <data-dir>
 }
 
 # Who a fleet-tasks tasks-axi call speaks as, for every call this home makes:
-# the shared operator token FLEET_TASKS_TOKEN (the one bin/fm-ft-orphans.sh
-# uses), the home's directory name as the actor, `firstmate` as the harness,
+# the shared operator token FLEET_TASKS_TOKEN, else the one
+# FM_FLEET_TASKS_TOKEN_CMD prints (default `fleet-api-key fleet-tasks --raw`,
+# the key bin/fm-ft-orphans.sh reads, so a launchd caller with no token in its
+# environment still authenticates; an empty value turns the fallback off, as
+# tests/lib.sh does), the home's directory name as the actor, `firstmate` as the harness,
 # and a session, each only where the caller has not set the
 # TASKS_AXI_FLEET_TASKS_* value itself. Fleet Tasks grants the operator token
 # its superuser rights (lane moves, captain answers) only to a request that
@@ -342,6 +345,13 @@ fm_backlog_fleet_tasks_client() {  # <root>
   export TASKS_AXI_BACKEND=fleet-tasks
   if [ -z "${TASKS_AXI_FLEET_TASKS_TOKEN:-}" ] && [ -n "${FLEET_TASKS_TOKEN:-}" ]; then
     export TASKS_AXI_FLEET_TASKS_TOKEN="$FLEET_TASKS_TOKEN"
+  elif [ -z "${TASKS_AXI_FLEET_TASKS_TOKEN:-}" ]; then
+    local token_cmd=${FM_FLEET_TASKS_TOKEN_CMD-fleet-api-key fleet-tasks --raw} token=''
+    # shellcheck disable=SC2086  # The command is a word list by contract.
+    if [ -n "$token_cmd" ] && command -v "${token_cmd%% *}" >/dev/null 2>&1 \
+        && token=$($token_cmd 2>/dev/null) && [ -n "$token" ]; then
+      export TASKS_AXI_FLEET_TASKS_TOKEN="$token"
+    fi
   fi
   local home=${1%/}
   home=${home##*/}

@@ -578,6 +578,7 @@ The local, gitignored `config/tasks-axi-backend` selects the adapter for this ho
 It ranks below `TASKS_AXI_BACKEND` and above the tracked `.tasks.toml`, so one home can move to Fleet Tasks while every other clone of this repository, a remote secondmate home included, keeps the tracked markdown default.
 tasks-axi itself does not read the file, so firstmate passes a fleet-tasks choice on to each tasks-axi call as `TASKS_AXI_BACKEND`; a bare `tasks-axi` run by hand from the home still reads the tracked default ([backend resolution contract](../bin/fm-tasks-axi-lib.sh)).
 A file naming nothing is ignored, and one that cannot be read or names more than one word refuses backlog work until it is repaired.
+A fleet-tasks call authenticates with `FLEET_TASKS_TOKEN` when set, else with the key `fleet-api-key fleet-tasks --raw` prints, so a launchd job with no token in its environment still reaches the store ([client identity](../bin/fm-backlog-transition-lib.sh)).
 
 ### Captain holds on Beads
 
