@@ -745,12 +745,13 @@ if tasks-axi update --help 2>&1 | grep -q -- '--meta' && command -v python3 >/de
   store_posts() {  # <log-line-offset>: the writes logged after it
     tail -n +"$(($1 + 1))" "$STORE_DIR/requests.log" | jq -c 'select(.method == "POST")'
   }
-  printf '{"tasks": [%s, %s, %s, %s, %s]}\n' \
+  printf '{"tasks": [%s, %s, %s, %s, %s, %s, %s]}\n' \
     "$(store_row ft-a ready ship '{"body":"Ship it.\n\njade-request: j-7\nDue: 2026-12-20\nBatch: wk51\n\nOwner: fleet","due_at":"2026-12-20","batch_tag":"wk51","asked_person":"sapna"}')" \
     "$(store_row ft-b parked task '{"options_json":{"note":"handed off to secondmate ios, closes when it reports the outcome","hold_kind":"external"}}')" \
     "$(store_row ft-cap captain captain '{"owner":"arjun","options_json":{"ask":"Which?"}}')" \
     "$(store_row ft-idea ready idea)" \
     "$(store_row ft-other parked task '{"options_json":{"note":"handed off to secondmate design, closes when it reports the outcome","hold_kind":"external"}}')" \
+    "$(store_row ft-p ready task)" "$(store_row ft-q ready task '{"blocked_by":["ft-p"]}')" \
     > "$STORE_DIR/tasks.json"
   : > "$STORE_DIR/requests.log"
   python3 -I "$ROOT/tests/assets/fleet-tasks-stub.py" "$STORE_DIR/tasks.json" "$STORE_DIR/port" "$STORE_DIR/requests.log" &
@@ -774,18 +775,22 @@ if tasks-axi update --help 2>&1 | grep -q -- '--meta' && command -v python3 >/de
   write_backlog '- [ ] md-frozen - the frozen file is never read (repo: alpha)'
   frozen_sum=$(cksum < "$PARENT/data/backlog.md")
 
-  for refused in ft-cap ft-idea ft-other; do
+  # ft-p alone would strand its dependent ft-q, so the move refuses before
+  # any hold.
+  for refused in ft-cap ft-idea ft-other ft-p; do
     before=$(wc -l < "$STORE_DIR/requests.log")
     set +e
     store_env handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios "$refused" > "$TMP_ROOT/store-refused.out" 2>&1
     rc=$?
     set -e
     [ "$rc" -ne 0 ] || fail "a store handoff of $refused was not refused"
-    assert_grep 'from the Fleet Tasks store' "$TMP_ROOT/store-refused.out" "$refused was refused for another reason"
+    assert_grep 'Fleet Tasks store' "$TMP_ROOT/store-refused.out" "$refused was refused for another reason: $(cat "$TMP_ROOT/store-refused.out")"
     [ -z "$(store_posts "$before")" ] || fail "the refused handoff of $refused wrote to the store: $(store_posts "$before")"
-    assert_absent "$PARENT/data/handoff/ios.outbox.md" "the refused handoff of $refused staged an outbox"
+    # A refused move may leave the empty outbox scaffold, as a markdown one does.
+    [ ! -e "$PARENT/data/handoff/ios.outbox.md" ] \
+      || assert_no_regex '^- \[' "$PARENT/data/handoff/ios.outbox.md" "the refused handoff of $refused staged a row"
   done
-  pass "a store handoff refuses a captain call, an idea and a row another handoff holds before any write"
+  pass "a store handoff refuses a captain call, an idea, a row another handoff holds and a split dependency before any write"
 
   # The transfer fails, so the row stays staged in the outbox; the store row
   # is already the held forwarding row, with its work's columns cleared.
