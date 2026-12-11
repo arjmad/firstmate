@@ -574,10 +574,10 @@ The script's own header and `--help` own its CLI, exit codes, and the checked ta
 
 The tracked `.tasks.toml` pins the default `tasks-axi` markdown backend to `data/backlog.md`, with `done_keep = 10`; it names no archive, so tasks-axi keeps `done-archive.md` beside whichever backlog it is writing, which is `data/done-archive.md` in the single-home layout and the active home's own `data/` everywhere else.
 A home may instead select another tasks-axi adapter such as Beads through its own `.tasks.toml` or `TASKS_AXI_BACKEND`; firstmate still uses only tasks-axi verbs for routine backlog reads and mutations, and the adapter maps `start` and evidence-bearing `done` transitions to its native statuses and evidence fields.
-The local, gitignored `config/tasks-axi-backend` selects the adapter for this home alone: `fleet-tasks` or `markdown`, beside the home's `.tasks.toml`.
+The local, gitignored `config/tasks-axi-backend` selects the adapter for this home alone: it names `fleet-tasks`, beside the home's `.tasks.toml`.
 It ranks below `TASKS_AXI_BACKEND` and above the tracked `.tasks.toml`, so one home can move to Fleet Tasks while every other clone of this repository, a remote secondmate home included, keeps the tracked markdown default.
 tasks-axi itself does not read the file, so firstmate passes a fleet-tasks choice on to each tasks-axi call as `TASKS_AXI_BACKEND`; a bare `tasks-axi` run by hand from the home still reads the tracked default ([backend resolution contract](../bin/fm-tasks-axi-lib.sh)).
-A file naming nothing is ignored, and one that cannot be read or names anything else refuses backlog work until it is repaired.
+A file naming nothing is ignored, and one that cannot be read or names anything else refuses backlog work until it is repaired; removing the file returns the home to its `.tasks.toml` adapter.
 A fleet-tasks call authenticates with `FLEET_TASKS_TOKEN` when set, else with the key `fleet-api-key fleet-tasks --raw` prints, so a launchd job with no token in its environment still reaches the store ([client identity](../bin/fm-backlog-transition-lib.sh)).
 
 ### Captain holds on Beads

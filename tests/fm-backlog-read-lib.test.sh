@@ -477,10 +477,10 @@ test_home_local_backend_precedence() {
     || fail "TASKS_AXI_BACKEND did not outrank config/tasks-axi-backend"
   printf '# names nothing\n\n' > "$home/config/tasks-axi-backend"
   [ "$(resolve_backend "$home")" = markdown ] || fail "an override naming nothing did not fall through to .tasks.toml"
-  printf 'beads\n' > "$home/config/tasks-axi-backend"
+  printf 'markdown\n' > "$home/config/tasks-axi-backend"
   status=0
   out=$(resolve_backend "$home") || status=$?
-  { [ "$status" -eq 2 ] && printf '%s\n' "$out" | grep -q 'config/tasks-axi-backend must name fleet-tasks or markdown'; } \
+  { [ "$status" -eq 2 ] && printf '%s\n' "$out" | grep -q 'config/tasks-axi-backend must name fleet-tasks, or be removed'; } \
     || fail "an override naming an adapter tasks-axi would not follow was accepted: $status $out"
   rm -f "$home/config/tasks-axi-backend"
   ln -s "$home/config/absent" "$home/config/tasks-axi-backend"

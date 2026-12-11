@@ -355,6 +355,9 @@ fm_backlog_fleet_tasks_client() {  # <root>
     if [ -n "$token_cmd" ] && command -v "${token_cmd%% *}" >/dev/null 2>&1 \
         && token=$(fm_run_timed "$bound" $token_cmd 2>/dev/null) && [ -n "$token" ]; then
       export TASKS_AXI_FLEET_TASKS_TOKEN="$token"
+    elif [ -n "$token_cmd" ]; then
+      printf 'fm-backlog: no Fleet Tasks token: FM_FLEET_TASKS_TOKEN_CMD (%s) gave none within %ss; the call goes out without one\n' \
+        "${token_cmd%% *}" "$bound" >&2
     fi
   fi
   local home=${1%/}
