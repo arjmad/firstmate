@@ -1098,6 +1098,8 @@ code_review_run() {
   prompt=$CODE_REVIEW_RUN/prompt.md
   code_review_prompt "$prompt" "$rules" || { echo "error: could not read the title and description of $FM_PR_URL, so no review ran" >&2; return 1; }
   core=$(code_review_core)
+  CODE_REVIEW_KIT="the fleet core, this repository's AGENTS.md as on $CODE_REVIEW_BASE, and the change"
+  [ -n "$core" ] || CODE_REVIEW_KIT="this repository's AGENTS.md as on $CODE_REVIEW_BASE and the change, without the fleet core, whose render this host lacks"
   CODE_REVIEW_RUN_ID=$(date +%s)-$RANDOM
   for family in $reviewers; do
     nrev=$((nrev + 1))
@@ -1162,10 +1164,10 @@ code_review_post_run() {  # <family> <model> <findings> <tier>
     [ -z "$CODE_REVIEW_FAMILY_ARG" ] || against="the author's own family, as --family $CODE_REVIEW_FAMILY_ARG asked"
   fi
   # shellcheck disable=SC2016  # the backticks are Markdown, not expansion
-  if ! printf '<!-- fm-code-review-run v1 run=%s reviewer=%s model=%s head=%s findings=%s author=%s tier=%s -->\nMerge-gate review by %s at `%s`: %s. The reviewer is %s (%s, from %s), on %s tier, with the shared review prompt and the lean kit: the fleet core, this repository'"'"'s AGENTS.md as on %s, and the change.\n' \
+  if ! printf '<!-- fm-code-review-run v1 run=%s reviewer=%s model=%s head=%s findings=%s author=%s tier=%s -->\nMerge-gate review by %s at `%s`: %s. The reviewer is %s (%s, from %s), on %s tier, with the shared review prompt and the lean kit: %s.\n' \
     "$CODE_REVIEW_RUN_ID" "$1" "$2" "$CODE_REVIEW_LOCAL_HEAD" "$3" "$CODE_REVIEW_AUTHOR" "$4" \
     "$(code_review_family_label "$1") \`$2\`" "${CODE_REVIEW_LOCAL_HEAD:0:12}" "$found" "$against" \
-    "$(code_review_family_label "$CODE_REVIEW_AUTHOR")" "$CODE_REVIEW_AUTHOR_SOURCE" "$4" "$CODE_REVIEW_BASE" \
+    "$(code_review_family_label "$CODE_REVIEW_AUTHOR")" "$CODE_REVIEW_AUTHOR_SOURCE" "$4" "$CODE_REVIEW_KIT" \
     | gh pr comment "$FM_PR_NUMBER" --repo "$FM_PR_OWNER/$FM_PR_REPO" --body-file - >/dev/null; then
     return 1
   fi

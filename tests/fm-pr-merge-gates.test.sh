@@ -1935,7 +1935,7 @@ test_tier_table_never_exempts_a_merge_from_review() {
   run_review_case "$case_dir" 86
   expect_code 1 "$RC" "review-tinker: a PR the table calls tinker must be refused without a review"
   assert_grep "is not an Infinitary pull request, so it is reviewed whatever it changes" "$case_dir/stderr" "review-tinker: refusal did not say why"
-  assert_grep "run $ROOT/bin/fm-code-review.sh review https://github.com/example/repo/pull/86 --model claude-opus-5-5," "$case_dir/stderr" "review-tinker: refusal did not name the resolved review command"
+  assert_grep "run $ROOT/bin/fm-code-review.sh review https://github.com/example/repo/pull/86 --model claude-opus-5-5 --author <family>," "$case_dir/stderr" "review-tinker: refusal did not name the resolved review command"
   assert_grep "then run $ROOT/bin/fm-code-review.sh record https://github.com/example/repo/pull/86," "$case_dir/stderr" "review-tinker: refusal did not name the record command"
   assert_no_grep 'pr merge' "$case_dir/gh.log" "review-tinker: gh pr merge ran without a review"
 

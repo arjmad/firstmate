@@ -1065,6 +1065,8 @@ test_review_runs_the_other_family() {
   jq -r '.[-1].body' "$dir/comments.json" | sed -n 1p \
     | grep -qx "<!-- fm-code-review-run v1 run=[0-9-]* reviewer=codex model=gpt-test-sol head=$head findings=1 author=claude tier=standard -->" \
     || fail "family-codex: the run comment is wrong: $(jq -r '.[-1].body' "$dir/comments.json")"
+  assert_contains "$(jq -r '.[-1].body' "$dir/comments.json")" "the lean kit: the fleet core, this repository's AGENTS.md as on main, and the change." \
+    "family-codex: the run comment does not name the kit it loaded"
   run_case "$dir" record "$URL"
   expect_code 0 "$RC" "family-codex: the record should post: $ERR"
   body=$(jq -r '.[-1].body' "$dir/comments.json")
@@ -1175,6 +1177,19 @@ SH
   expect_code 0 "$RC" "run-comment-fails: an unposted run comment must not fail the posted review: $ERR"
   assert_contains "$ERR" 'the run comment of the claude review did not post' "run-comment-fails: the missing run comment was not warned about"
   [ "$(jq length "$dir/inline.json")" = 1 ] || fail "run-comment-fails: the finding did not post"
+
+  # A host without the fleet core render reviews without it and says so, in
+  # its warning and its run comment.
+  dir=$(make_case run-no-core bin/tool.sh)
+  make_claude "$dir"
+  printf '```json\n[]\n```\n' > "$dir/claude-out"
+  rm "$dir/core.md"
+  run_review "$dir" "$URL" --model claude-opus-5-5
+  expect_code 0 "$RC" "run-no-core: a review without the core render should run: $ERR"
+  assert_contains "$ERR" 'warning: no fleet core render at' "run-no-core: the missing render was not warned about"
+  ! grep -q -- '--append-system-prompt-file' "$dir/claude.log" || fail "run-no-core: the Claude run was handed a core file that does not exist"
+  assert_contains "$(jq -r '.[-1].body' "$dir/comments.json")" 'without the fleet core, whose render this host lacks' \
+    "run-no-core: the run comment claims a fleet core the review did not load"
 
   dir=$(make_case run-interleaved bin/tool.sh)
   jq -n --arg h "$HEAD_SHA" '[
