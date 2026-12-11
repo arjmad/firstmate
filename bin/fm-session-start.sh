@@ -1396,6 +1396,11 @@ section "FLEET STATE"
 # A fleet-tasks home reads a markdown snapshot of the store
 # (bin/fm-backlog-read-lib.sh), parsed as markdown whatever the home selects.
 if BACKLOG_READ=$(fm_backlog_read_file "$DATA" "$STATE" "$DATA/backlog.md" 2>&1); then
+  # The path is the last line; a warning before it (a Fleet Tasks call that
+  # got no token) is shown, not read as part of the path.
+  case "$BACKLOG_READ" in
+    *$'\n'*) printf '%s\n' "${BACKLOG_READ%$'\n'*}"; BACKLOG_READ=${BACKLOG_READ##*$'\n'} ;;
+  esac
   if [ "$BACKLOG_READ" = "$DATA/backlog.md" ]; then
     print_backlog_compact "$BACKLOG_READ" "data/backlog.md"
   else
