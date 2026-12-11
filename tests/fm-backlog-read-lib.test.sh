@@ -652,8 +652,8 @@ stub_bodies() {  # <path suffix> -> each logged POST body to it, one per line
 # reports lost is dropped and the close retried without it; and a markdown home
 # keeps no record.
 test_fleet_tasks_claim_lifecycle() {
-  local home record gen mode
-  start_stub "{\"tasks\": [$(row ft-0080 ready ship), $(row ft-0081 ready task), $(row ft-0082 ready ship)]}"
+  local home record gen mode out
+  start_stub "{\"tasks\": [$(row ft-0080 ready ship), $(row ft-0081 ready task), $(row ft-0082 ready ship), $(row ft-0083 ready ship)]}"
   home=$(make_home ft-claims fleet-tasks)
   record="$home/state/ft-0080.ft-claim"
   : > "$home/state/ft-0080.meta"
@@ -695,6 +695,14 @@ test_fleet_tasks_claim_lifecycle() {
     || fail "the close was not retried without the lost generation: $(stub_bodies /ft-0082/done)"
   [ ! -e "$home/state/ft-0082.ft-claim" ] || fail "the lost generation's record was kept"
 
+  # A row started through the wrapper (bin/fm-capture-land.sh, or by hand)
+  # keeps its generation too, and the wrapper still prints the confirmation.
+  out=$(cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token \
+    TASKS_AXI_FLEET_TASKS_URL="$STUB_URL" "$ROOT/bin/fm-tasks-axi.sh" start ft-0083 2>&1) \
+    || fail "a wrapper start failed: $out"
+  printf '%s\n' "$out" | grep -q '^ok: start ft-0083 -> In flight (claim gen4)$' || fail "the wrapper hid the start's confirmation: $out"
+  [ "$(cat "$home/state/ft-0083.ft-claim" 2>&1)" = gen4 ] || fail "a wrapper start kept no claim record"
+
   home=$(make_home md-claims markdown)
   lib_run "$home" 'fm_backlog_start "$H/data" md-1 "$H/state" || { echo "$FM_BACKLOG_TRANSITION_ERROR"; exit 1; }'
   [ "$LIB_STATUS" -eq 0 ] || fail "a markdown start failed: $LIB_OUT"
@@ -712,6 +720,7 @@ test_fleet_tasks_lease_renewal() {
   [ "$LIB_STATUS" -eq 0 ] || fail "the claims failed: $LIB_OUT"
   jq '(.tasks[] | select(.id == "ft-0091") | .claim) |= (.gone = true)' \
     "$STUB_DIR/tasks.json" > "$STUB_DIR/tasks.next" && mv "$STUB_DIR/tasks.next" "$STUB_DIR/tasks.json"
+  printf 'gen7\n' > "$home/state/ft-0099.ft-claim"  # a row since deleted from the store
   out=$(cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token \
     TASKS_AXI_FLEET_TASKS_URL="$STUB_URL" "$ROOT/bin/fm-ft-lease-renew.sh" 2>&1) || fail "the renewal failed: $out"
   [ "$(stub_bodies /ft-0090/heartbeat | jq -c .)" = '{"generation":"gen1","lease_minutes":1440}' ] \
@@ -720,6 +729,7 @@ test_fleet_tasks_lease_renewal() {
   printf '%s\n' "$out" | grep -q '^FT_LEASE: ft-0091: its Fleet Tasks claim is gone' \
     || fail "the gone claim was not reported: $out"
   [ ! -e "$home/state/ft-0091.ft-claim" ] || fail "the gone claim's record was kept"
+  [ ! -e "$home/state/ft-0099.ft-claim" ] || fail "a deleted row's record was kept: $out"
   printf '%s\n' "$out" | grep -q 'ft-0090' && fail "a renewed claim was reported: $out"
   printf '%s\n' "$out" | grep -q 'gen[0-9]' && fail "the renewal printed a generation: $out"
 

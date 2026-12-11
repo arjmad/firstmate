@@ -61,8 +61,9 @@
 # `renew` (its heartbeat), and whose lease, once lapsed, reads as queued so any
 # operator may claim the row again. Every call asks for a
 # TASKS_AXI_FLEET_TASKS_LEASE_MINUTES lease (fm_backlog_fleet_tasks_client), and
-# fm_backlog_start keeps the generation it printed in `state/<id>.ft-claim`
-# (mode 600, one line, never logged). fm_backlog_with_ft_claim hands it to the
+# fm_backlog_start (and bin/fm-tasks-axi.sh `start`, through
+# fm_backlog_ft_claim_keep) keeps the generation it printed in
+# `state/<id>.ft-claim` (mode 600, one line, never logged). fm_backlog_with_ft_claim hands it to the
 # close, retain and renew calls and retires the record once the store took the
 # close or release; the record outlives the meta, so a replayed close still
 # carries it. A generation the store reports lost (the gardener reaped the
@@ -625,17 +626,25 @@ fm_backlog_mutate() {  # <data-dir> <verb> <id> [flag...]
   return "$command_status"
 }
 
-# A fresh fleet-tasks claim's generation is printed once, on the confirmation
-# line; with a state directory, keep it in that task's claim record. A start
-# that found the row already in flight prints none and keeps the record.
+# With a state directory, keep a fresh claim's generation in that task's claim
+# record (FLEET TASKS CLAIMS).
 fm_backlog_start() {  # <data-dir> <id> [state-dir]
-  local generation
   fm_backlog_mutate "$1" start "$2" || return
-  [ -n "${3:-}" ] && [ "${FM_BACKLOG_AXI_BACKEND:-}" = fleet-tasks ] || return 0
-  generation=$(printf '%s\n' "$FM_BACKLOG_MUTATE_OUTPUT" \
+  [ -n "${3:-}" ] || return 0
+  fm_backlog_ft_claim_keep "$3" "$2" "$FM_BACKLOG_MUTATE_OUTPUT"
+}
+
+# A fresh fleet-tasks claim's generation is printed once, on the start's
+# confirmation line; keep it. A start that found the row already in flight
+# prints none and leaves the record as it was. bin/fm-tasks-axi.sh `start`
+# calls this too, so a row started by hand is closed like a dispatched one.
+fm_backlog_ft_claim_keep() {  # <state-dir> <id> <start output>
+  local generation
+  [ "${FM_BACKLOG_AXI_BACKEND:-}" = fleet-tasks ] || return 0
+  generation=$(printf '%s\n' "$3" \
     | sed -n 's/^ok: start [^ ]* -> .* (claim \([A-Za-z0-9._-]\{1,200\}\))$/\1/p' | head -1)
   [ -n "$generation" ] || return 0
-  fm_backlog_ft_claim_write "$3" "$2" "$generation"
+  fm_backlog_ft_claim_write "$1" "$2" "$generation"
 }
 
 fm_backlog_ft_claim_path() {  # <state-dir> <id>

@@ -1953,7 +1953,15 @@ case "${1:-}" in
       fail "a live captain call goes through bin/fm-captain-hold.sh hold, which needs no date; or pass --until YYYY-MM-DD for when it comes back"
     fi
     status=0
-    axi_write ${ARGS[@]+"${ARGS[@]}"} || status=$?
+    if [ "$1" = start ] && [ "${FM_BACKLOG_AXI_BACKEND:-}" = fleet-tasks ]; then
+      # Keep the claim's one-time generation for its close (FLEET TASKS CLAIMS
+      # in bin/fm-backlog-transition-lib.sh).
+      started=$(axi_write ${ARGS[@]+"${ARGS[@]}"}) || status=$?
+      [ -z "$started" ] || printf '%s\n' "$started"
+      [ "$status" -ne 0 ] || fm_backlog_ft_claim_keep "$STATE" "${ARGS[1]:-}" "$started"
+    else
+      axi_write ${ARGS[@]+"${ARGS[@]}"} || status=$?
+    fi
     task_unlock
     exit "$status"
     ;;

@@ -48,6 +48,10 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 root=$(fm_backlog_root "$DATA" 2>/dev/null) || exit 0
 [ "$(fm_tasks_axi_backend "$root" 2>/dev/null)" = fleet-tasks ] || exit 0
 
+# Each renewal is bounded on its own, so one slow call cannot use up the
+# watcher's whole bound for the pass and starve the records after it.
+export FM_TASKS_AXI_TIMEOUT="${FM_TASKS_AXI_TIMEOUT:-15}"
+
 LOCK=
 LOCK_HELD=0
 # shellcheck disable=SC2329 # EXIT trap owns cleanup.
@@ -69,7 +73,7 @@ for record in "$STATE"/*.ft-claim; do
     :
   else
     case "$FM_BACKLOG_TRANSITION_ERROR" in
-      *"(409 lease_expired:"* | *"(409 not_claimed:"* | *"(409 claim_generation_mismatch:"*)
+      *"(409 lease_expired:"* | *"(409 not_claimed:"* | *"(409 claim_generation_mismatch:"* | *"(404 not_found:"*)
         fm_backlog_ft_claim_remove "$STATE" "$id"
         printf 'FT_LEASE: %s: its Fleet Tasks claim is gone (%s); the record is retired, and its row may read queued while its worker runs\n' \
           "$id" "$FM_BACKLOG_TRANSITION_ERROR"
