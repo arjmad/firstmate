@@ -269,7 +269,7 @@ test_fleet_home_snapshot_parses_to_the_store_rows() {
   start_stub "{\"tasks\": [$(row ft-0001 active task), $(row ft-0002 ready task '{"priority":"p0"}'),
     $(row ft-0003 captain captain "{\"owner\":\"arjun\",\"options_json\":$options}"),
     $(row ft-0004 parked task '{"options_json":{"note":"waiting on a vendor (Nora)","hold_kind":"external"}}'),
-    $(row ft-0005 done task '{"closed_at":"2026-12-10T13:00:00.000Z"}')]}"
+    $(row ft-0005 "done" task '{"closed_at":"2026-12-10T13:00:00.000Z"}')]}"
   home=$(make_home ft fleet-tasks)
   read_file "$home"
   [ "$READ_STATUS" -eq 0 ] || fail "fleet-tasks read failed: $(cat "$home/read.err")"
