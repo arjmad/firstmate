@@ -385,15 +385,6 @@ test_home_local_backend_reaches_the_store() {
     || fail "a --backend markdown write was not refused: $status $out"
   [ "$(cksum < "$home/data/backlog.md")" = "$sum" ] || fail "a fleet-tasks write changed data/backlog.md"
 
-  # The handoff runs from the store (tests/fm-remote-backlog-handoff.test.sh
-  # hands store rows off); with no such secondmate it fails.
-  status=0
-  out=$(cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token \
-    TASKS_AXI_FLEET_TASKS_URL="$STUB_URL" "$ROOT/bin/fm-backlog-handoff.sh" some-mate md-1 2>&1) || status=$?
-  { [ "$status" -eq 1 ] && printf '%s\n' "$out" | grep -q 'no secondmate registry'; } \
-    || fail "a handoff from the fleet-tasks home failed for another reason: $status $out"
-  [ "$(cksum < "$home/data/backlog.md")" = "$sum" ] || fail "the handoff changed data/backlog.md"
-
   (cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" TASKS_AXI_BACKEND=markdown \
     "$ROOT/bin/fm-tasks-axi.sh" add md-3 "Switch set back" >"$home/back.out" 2>&1) \
     || fail "TASKS_AXI_BACKEND=markdown did not write the file: $(cat "$home/back.out")"

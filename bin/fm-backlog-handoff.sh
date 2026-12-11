@@ -120,7 +120,8 @@
 # and strips that hold from a copy taken after it; a copy whose store row is
 # not so held is another row under the same id and is left alone, with a
 # warning. Nothing is removed from the store. The row keeps its kind, repo,
-# priority and any dependency edges, which the store cannot change or drop. A
+# priority and any dependency edges, which the store cannot change or drop;
+# the read seam renders no edges, so none move with the copy. A
 # captain call or an idea refuses before anything moves, because the store
 # holds the first only through his answer and closes the second only with his
 # words. The receiver must still keep a markdown backlog, whatever
@@ -252,7 +253,9 @@ row_handoff_held() {  # <file> <key> <secondmate-id>
 }
 
 # Hold each store row a move takes with the forwarding row's reason, before
-# the move copies it; a failure leaves the rows held so far for a rerun.
+# the move copies it; a failure leaves the rows held so far for a rerun, as a
+# failed move after the holds does. The read seam's rows carry no dependency
+# edges, so the move cannot refuse a split set.
 store_hold_for_move() {  # <secondmate-id> <keys...>
   local id=$1 key
   shift
@@ -280,12 +283,13 @@ strip_handoff_holds() {  # <secondmate-id> <dest> <keys...>
   done
 }
 
-# Why the store cannot keep <key> as a forwarding row, or nothing: a captain
+# Why the store cannot hand <key> to secondmate <id>, or nothing: a captain
 # call's hold changes only through his answer, and an idea closes only with
-# his words, so the way back could not close it.
-store_row_refusal() {  # <key>
+# his words, so the way back could not close it; and a row an unfinished
+# handoff to another secondmate holds is that handoff's to finish.
+store_row_refusal() {  # <key> <secondmate-id>
   [ "$SENDER_BACKEND" = fleet-tasks ] || return 0
-  awk -v key="$1" '
+  awk -v key="$1" -v mate="$2" '
     /^- \[[ x]\] / {
       rest = $0
       sub(/^- \[[ x]\] +/, "", rest)
@@ -294,6 +298,11 @@ store_row_refusal() {  # <key>
       if (id != key) next
       if ($0 ~ /\(hold-kind: captain\)/ || $0 ~ /\(kind: captain\)/) print "it is a captain call, whose hold changes only through his answer"
       else if ($0 ~ /\(kind: idea\)/) print "it is an idea, which the store closes only with his words"
+      else if (match($0, /\(hold: handed off to secondmate [A-Za-z0-9._-]+, closes when it reports the outcome\)/)) {
+        other = substr($0, RSTART + 32)
+        sub(/,.*/, "", other)
+        if (other != mate) print "an unfinished handoff to secondmate " other " holds it; rerun that handoff"
+      }
       exit
     }
   ' "$MAIN_BACKLOG"
@@ -321,7 +330,7 @@ lock_rows_for_move() {  # <keys...>
     }
     for key in "$@"; do
       if [ "$(backlog_key_section "$MAIN_BACKLOG" "$key" 2>/dev/null || true)" != '## Queued' ] ||
-        fm_backlog_forwarding_row "$MAIN_BACKLOG" "$key" >/dev/null; then
+        fm_backlog_forwarding_row "$MAIN_BACKLOG" "$key" >/dev/null || [ -n "$(store_row_refusal "$key" "$ID")" ]; then
         printf 'error: %s changed in the Fleet Tasks store since it was read; nothing was moved\n' "$key" >&2
         release_move_row_locks
         return 1
@@ -1239,7 +1248,12 @@ ensure_forwarding_row() { # <secondmate-id> <moved-file> <key>
 ensure_forwarding_rows() { # <secondmate-id> <moved-file> <keys...>
   local id=$1 moved=$2 key failed=0
   shift 2
-  if [ "$SENDER_BACKEND" = fleet-tasks ]; then store_snapshot_refresh || return 1; fi
+  if [ "$SENDER_BACKEND" = fleet-tasks ]; then
+    # Every route passes here before it delivers or wakes, so a copy taken
+    # after its store row was held loses that hold first.
+    strip_handoff_holds "$id" "$moved" "$@" || return 1
+    store_snapshot_refresh || return 1
+  fi
   for key in "$@"; do
     ensure_forwarding_row "$id" "$moved" "$key" || failed=1
   done
@@ -1346,7 +1360,7 @@ remote_handoff() { # <secondmate-id> <keys...>
       echo "       nothing new was staged." >&2
       return 1
     fi
-    fwd=$(store_row_refusal "$key")
+    fwd=$(store_row_refusal "$key" "$id")
     if [ -n "$fwd" ]; then
       printf 'error: refusing to hand off %s from the Fleet Tasks store: %s\n' "$key" "$fwd" >&2
       echo "       nothing new was staged." >&2
@@ -1384,8 +1398,7 @@ remote_handoff() { # <secondmate-id> <keys...>
     fi
     # A store row the move only copied becomes its forwarding row under the
     # same locks.
-    if [ "$SENDER_BACKEND" = fleet-tasks ] && { ! strip_handoff_holds "$id" "$outbox" "${to_move[@]}" ||
-      ! ensure_forwarding_rows "$id" "$outbox" "${to_move[@]}"; }; then
+    if [ "$SENDER_BACKEND" = fleet-tasks ] && ! ensure_forwarding_rows "$id" "$outbox" "${to_move[@]}"; then
       release_move_row_locks
       echo "error: forwarding rows for the handoff to $id could not be written; outbox preserved at $outbox" >&2
       return 1
@@ -1596,6 +1609,10 @@ if [ "${#TO_MOVE[@]}" -eq 0 ]; then
   # Rebuild a forwarding row an interrupted run did not finish.
   FORWARD_FAILED=0
   ensure_forwarding_rows "$ID" "$SUB_BACKLOG" "$@" || FORWARD_FAILED=1
+  if [ "$FORWARD_FAILED" -ne 0 ] && [ "$SENDER_BACKEND" = fleet-tasks ]; then
+    echo "error: a store row is not yet its forwarding row, so secondmate $ID was not woken; rerun this handoff to finish it" >&2
+    exit 1
+  fi
   wake_pending_secondmate_receiver "$ID" || exit 1
   exit "$FORWARD_FAILED"
 fi
@@ -1606,7 +1623,7 @@ for key in "${TO_MOVE[@]}"; do
     printf 'error: refusing to hand off %s: it is claimed by %s, whose work it is until it is released\n' "$key" "$claimer" >&2
     FAILED=1
   fi
-  REFUSAL=$(store_row_refusal "$key")
+  REFUSAL=$(store_row_refusal "$key" "$ID")
   if [ -n "$REFUSAL" ]; then
     printf 'error: refusing to hand off %s from the Fleet Tasks store: %s\n' "$key" "$REFUSAL" >&2
     FAILED=1
@@ -1685,8 +1702,13 @@ if ! store_hold_for_move "$ID" "${TO_MOVE[@]}" ||
 fi
 
 FORWARD_FAILED=0
-strip_handoff_holds "$ID" "$SUB_BACKLOG" "${TO_MOVE[@]}" || FORWARD_FAILED=1
 ensure_forwarding_rows "$ID" "$SUB_BACKLOG" "$@" || FORWARD_FAILED=1
+# The receiver is not woken to work whose store row is not yet its forwarding
+# row; the prepared wake waits for the rerun of this batch.
+if [ "$FORWARD_FAILED" -ne 0 ] && [ "$SENDER_BACKEND" = fleet-tasks ]; then
+  echo "error: the work moved, but its store row is not yet its forwarding row, so secondmate $ID was not woken; rerun this handoff to finish it" >&2
+  exit 1
+fi
 release_move_row_locks
 echo "handed off ${#TO_MOVE[@]} item(s) to $ID: ${TO_MOVE[*]}"
 echo "  into $SUB_BACKLOG"
@@ -1703,10 +1725,6 @@ if [ "${#FORWARDED[@]}" -gt 0 ]; then
 fi
 warn_stale_public_commitments "$ID" "${TO_MOVE[@]}"
 if [ "$FORWARD_FAILED" -ne 0 ]; then
-  if [ "$SENDER_BACKEND" = fleet-tasks ]; then
-    echo "error: the work moved, but its store row is not yet its forwarding row; rerun this handoff to finish it" >&2
-  else
-    echo "error: the work moved, but a forwarding row is missing; rerun this handoff to write it" >&2
-  fi
+  echo "error: the work moved, but a forwarding row is missing; rerun this handoff to write it" >&2
   exit 1
 fi

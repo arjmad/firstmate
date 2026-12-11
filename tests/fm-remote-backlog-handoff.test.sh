@@ -745,11 +745,13 @@ if tasks-axi update --help 2>&1 | grep -q -- '--meta' && command -v python3 >/de
   store_posts() {  # <log-line-offset>: the writes logged after it
     tail -n +"$(($1 + 1))" "$STORE_DIR/requests.log" | jq -c 'select(.method == "POST")'
   }
-  printf '{"tasks": [%s, %s, %s, %s]}\n' \
+  printf '{"tasks": [%s, %s, %s, %s, %s]}\n' \
     "$(store_row ft-a ready ship '{"body":"Ship it.\n\njade-request: j-7\nDue: 2026-12-20\nBatch: wk51\n\nOwner: fleet","due_at":"2026-12-20","batch_tag":"wk51","asked_person":"sapna"}')" \
     "$(store_row ft-b parked task '{"options_json":{"note":"handed off to secondmate ios, closes when it reports the outcome","hold_kind":"external"}}')" \
     "$(store_row ft-cap captain captain '{"owner":"arjun","options_json":{"ask":"Which?"}}')" \
-    "$(store_row ft-idea ready idea)" > "$STORE_DIR/tasks.json"
+    "$(store_row ft-idea ready idea)" \
+    "$(store_row ft-other parked task '{"options_json":{"note":"handed off to secondmate design, closes when it reports the outcome","hold_kind":"external"}}')" \
+    > "$STORE_DIR/tasks.json"
   : > "$STORE_DIR/requests.log"
   python3 -I "$ROOT/tests/assets/fleet-tasks-stub.py" "$STORE_DIR/tasks.json" "$STORE_DIR/port" "$STORE_DIR/requests.log" &
   STORE_STUB_PID=$!
@@ -772,7 +774,7 @@ if tasks-axi update --help 2>&1 | grep -q -- '--meta' && command -v python3 >/de
   write_backlog '- [ ] md-frozen - the frozen file is never read (repo: alpha)'
   frozen_sum=$(cksum < "$PARENT/data/backlog.md")
 
-  for refused in ft-cap ft-idea; do
+  for refused in ft-cap ft-idea ft-other; do
     before=$(wc -l < "$STORE_DIR/requests.log")
     set +e
     store_env handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios "$refused" > "$TMP_ROOT/store-refused.out" 2>&1
@@ -783,7 +785,7 @@ if tasks-axi update --help 2>&1 | grep -q -- '--meta' && command -v python3 >/de
     [ -z "$(store_posts "$before")" ] || fail "the refused handoff of $refused wrote to the store: $(store_posts "$before")"
     assert_absent "$PARENT/data/handoff/ios.outbox.md" "the refused handoff of $refused staged an outbox"
   done
-  pass "a store handoff refuses a captain call and an idea before any write"
+  pass "a store handoff refuses a captain call, an idea and a row another handoff holds before any write"
 
   # The transfer fails, so the row stays staged in the outbox; the store row
   # is already the held forwarding row, with its work's columns cleared.
@@ -819,15 +821,18 @@ if tasks-axi update --help 2>&1 | grep -q -- '--meta' && command -v python3 >/de
 
   # A copy staged by a run interrupted after its store row was held for the
   # handoff but before it was converted.
+  # Its copy was taken after that hold, so it carries it.
   tasks-axi add ft-b "Row ft-b" --repo alpha --kind task --body $'First line.\nSecond line.' \
-    --file "$PARENT/data/handoff/ios.outbox.md" --backend markdown >/dev/null \
-    || fail "could not stage ft-b in the outbox"
+    --file "$PARENT/data/handoff/ios.outbox.md" --backend markdown >/dev/null || fail "could not stage ft-b in the outbox"
+  tasks-axi hold ft-b --kind external --reason 'handed off to secondmate ios, closes when it reports the outcome' \
+    --file "$PARENT/data/handoff/ios.outbox.md" --backend markdown >/dev/null || fail "could not hold ft-b in the outbox"
   [ "$(store_field ft-b .title)" = '"Row ft-b"' ] || fail "the fixture's ft-b is already converted"
   store_env handoff_env "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending > "$TMP_ROOT/store-resume.out" 2>&1 \
     || fail "--resume-pending from the store failed: $(cat "$TMP_ROOT/store-resume.out")"
   assert_absent "$PARENT/data/handoff/ios.outbox.md" "--resume-pending did not deliver the store outbox"
   assert_grep 'Ship it.' "$REMOTE/data/backlog.md" "the remote mate did not receive ft-a's work"
   assert_grep '- [ ] ft-b - Row ft-b' "$REMOTE/data/backlog.md" "the remote mate did not receive ft-b"
+  assert_no_regex '^- \[ \] ft-b .*hold' "$REMOTE/data/backlog.md" "the remote mate received ft-b still held for the handoff"
   [ "$(store_field ft-b '[.lane, .options_json.hold_kind, .title]')" = '["parked","external","Handed off to secondmate ios: Row ft-b"]' ] \
     || fail "--resume-pending did not convert the staged row's store row: $(store_field ft-b .)"
   before=$(wc -l < "$STORE_DIR/requests.log")
