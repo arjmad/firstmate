@@ -415,7 +415,23 @@ test_deferred_call_comes_back_early() {
     | jq -c -s 'map(select(.method == "POST" and (.path | test("/(lane|answer)$"))) | [.path, (.body | fromjson | [.lane, .expected_lane, has("captain_words")])])')
   [ "$lanes" = '[["/api/tasks/ft-0070/lane",["captain","scheduled",false]]]' ] \
     || fail "the bring-back was not one wordless lane move: $lanes"
-  pass "an undated hold brings a deferred Fleet Tasks captain call back before its date without his words"
+  # A late replay of the deferral it brought back does not defer it again.
+  hold_run "$home" defer ft-0070 --until 2026-12-28 --decision-file "$home/defer.txt" || fail "the defer replay failed: $HOLD_OUT"
+  [ "$(stub_row ft-0070 .lane)" = '"captain"' ] || fail "a defer replay deferred the call again: $(stub_row ft-0070 .)"
+  # A `choices` edit read before a deferral never brings the call back early.
+  hold_run "$home" defer ft-0070 --until 2026-12-30 --decision-file "$home/defer.txt" || fail "the second defer failed: $HOLD_OUT"
+  FM_CAPTAIN_HOLD_EXPECT_REASON="[arjun-only; ask: Go ahead?] Call ft-0070" FM_CAPTAIN_HOLD_EXPECT_UNTIL='' \
+    hold_run "$home" hold ft-0070 --reason "Call ft-0070" --kind arjun-only --ask "Go now?" \
+    && fail "a choices re-hold read before the deferral was not refused: $HOLD_OUT"
+  case "$HOLD_OUT" in *"re-held since it was read"*) ;; *) fail "the stale choices re-hold failed for another reason: $HOLD_OUT" ;; esac
+  [ "$(stub_row ft-0070 .lane)" = '"scheduled"' ] || fail "a stale choices re-hold moved the deferred call: $(stub_row ft-0070 .)"
+  # The same read naming the date it saw goes through, so the refusal above was the date's.
+  FM_CAPTAIN_HOLD_EXPECT_REASON="[arjun-only; ask: Go ahead?] Call ft-0070" FM_CAPTAIN_HOLD_EXPECT_UNTIL=2026-12-30 \
+    hold_run "$home" hold ft-0070 --reason "Call ft-0070" --kind arjun-only --ask "Go now?" --until 2026-12-30 \
+    || fail "a current choices re-hold was refused: $HOLD_OUT"
+  [ "$(stub_row ft-0070 '[.lane, .options_json.ask]')" = '["scheduled","Go now?"]' ] \
+    || fail "a current choices re-hold did not keep the deferral: $(stub_row ft-0070 .)"
+  pass "an undated hold brings a deferred Fleet Tasks captain call back before its date without his words, and neither a defer replay nor a stale choices edit undoes either"
 }
 
 resolve_backend() {  # <home> -> the resolved backend, or its diagnostic

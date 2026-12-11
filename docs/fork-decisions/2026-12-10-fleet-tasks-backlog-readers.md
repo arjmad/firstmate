@@ -1,6 +1,7 @@
 2026-12-10: Arjun asked to push the Launchpad Fleet Tasks cutover now, and firstmate briefed its step 2.
 Decision: every firstmate script that read or wrote `data/backlog.md` directly goes through tasks-axi behind the existing backend switch (`fm_tasks_axi_backend_resolve`, markdown by default), so a markdown home behaves as before and a fleet-tasks home uses the Fleet Tasks store.
 On Fleet Tasks a captain call changes only through his answer with his own words (`tasks-axi answer`), and a path that has no words, such as an evidence close, fails closed before any record.
+A new reason on a live call, or bringing a deferred call back before its date, needs no words ([2026-12-11 gaps record](2026-12-11-fleet-tasks-firstmate-gaps.md)).
 Why: backlog.md stays the live store behind one switch until step 4, so the move must be reversible and green on both backends.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |

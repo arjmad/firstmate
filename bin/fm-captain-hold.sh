@@ -217,8 +217,9 @@
 # `Captain deferrals replaced:` line. A date may be today in the captain's own
 # time zone, so only a date before yesterday in UTC (FM_CAPTAIN_HOLD_NOW
 # overrides now) is refused. A deferral already recorded is a no-op whatever
-# its date - when it is applied, or when a newer deferral has replaced it (its
-# entry on that line), so a replayed older answer never rolls the date back.
+# its date - when it is applied, when a newer deferral has replaced it (its
+# entry on that line), or when the call woke or was brought back early since,
+# so a replayed older answer never rolls the hold back.
 # It never closes or releases anything.
 #
 # `defer-batch` defers every open captain call whose body carries `Batch:
@@ -1671,7 +1672,7 @@ command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local fleet_wake
   local -a create_meta=()
-  local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
+  local existing_hold_kind='' existing_held='' existing_until='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
   local decision_kind='' existing_reason='' due='' recorded_due batch='' recorded_batch
   local options='' options_given=0 recommend='' recommend_given=0 ask='' ask_given=0 keep_choices=0 claim
   local mate='' mate_key='' bound
@@ -1792,6 +1793,14 @@ command_hold() {
     fi
     [ -z "${FM_CAPTAIN_HOLD_EXPECT_REASON+set}" ] || [ "$existing_reason" = "$FM_CAPTAIN_HOLD_EXPECT_REASON" ] \
       || fail "task $id was re-held since it was read; read it again"
+    # `choices` also names the back-on date it read, since a deferral keeps
+    # the reason and an undated re-hold would bring the call back early.
+    if [ -n "${FM_CAPTAIN_HOLD_EXPECT_UNTIL+set}" ]; then
+      existing_until=$(show_field_value "$show" hold_until)
+      [ "$existing_until" != - ] || existing_until=''
+      [ "$existing_until" = "$FM_CAPTAIN_HOLD_EXPECT_UNTIL" ] \
+        || fail "task $id was re-held since it was read; read it again"
+    fi
     # --keep-choices: a re-hold of a call keeps the kind, choices and question
     # it records wherever the caller passes none (see the header), including
     # a call whose back-on date has passed, which reads unheld.
@@ -2390,9 +2399,10 @@ command_answer() {
 }
 
 # Set or replace the choices on a call already held for the captain. The
-# re-hold goes through `hold` with FM_CAPTAIN_HOLD_EXPECT_REASON set to the
-# reason read here, so it keeps every guard there and refuses, under that
-# path's own lock, a row answered, released, closed or re-held since this read.
+# re-hold goes through `hold` with FM_CAPTAIN_HOLD_EXPECT_REASON and
+# FM_CAPTAIN_HOLD_EXPECT_UNTIL set to the reason and back-on date read here, so
+# it keeps every guard there and refuses, under that path's own lock, a row
+# answered, released, closed, re-held or deferred since this read.
 command_choices() {
   local id=${1:-} show reason hold_until options_given=0 ask_given=0 recommend_given=0 options='' label
   local -a pass=() keep=() labels=()
@@ -2441,7 +2451,8 @@ command_choices() {
   elif [ "$options_given" = 0 ]; then
     carry_retired_default
   fi
-  FM_CAPTAIN_HOLD_EXPECT_REASON=$reason "$0" hold "$id" --reason "$HOLD_REASON_REST" "${keep[@]}" "${pass[@]}"
+  FM_CAPTAIN_HOLD_EXPECT_REASON=$reason FM_CAPTAIN_HOLD_EXPECT_UNTIL=$hold_until \
+    "$0" hold "$id" --reason "$HOLD_REASON_REST" "${keep[@]}" "${pass[@]}"
 }
 
 # The deferral record in a decoded body (see `defer` in the header). With
@@ -2587,12 +2598,12 @@ command_defer() {
   fi
   case "$decoded" in
     *"$marker"*)
-      # Recorded before: a no-op when it is applied or a newer deferral has
-      # replaced it, so a replayed older answer never rolls the date back.
-      if [ "$latest" != "$marker" ] || [ "$hold_until" = "$until" ]; then
-        printf 'deferred: %s until %s\n' "$id" "$until"
-        return 0
-      fi
+      # Recorded before: a no-op. The record lands only once its re-hold
+      # stood, so a hold that differs now was changed since (a newer
+      # deferral, a wake on its date, or an early bring-back), and a replayed
+      # older answer never rolls that back.
+      printf 'deferred: %s until %s\n' "$id" "$until"
+      return 0
       ;;
     *)
       [[ ! "$until" < "$earliest" ]] \
