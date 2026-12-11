@@ -88,7 +88,8 @@ run_sync() {
   require_python
   # The physical path: the engine opens every component without following links.
   cache=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/fm-record-export.XXXXXX") \
-    && cache=$(CDPATH='' cd -- "$cache" && pwd -P) \
+    || die "cannot stage the backlog read for record export"
+  cache=$(CDPATH='' cd -- "$cache" && pwd -P) \
     || die "cannot stage the backlog read for record export"
   # shellcheck disable=SC1091  # Sourced in a subshell to keep this script's shell state.
   if ! path=$(. "$SCRIPT_DIR/fm-tasks-axi-lib.sh" && . "$SCRIPT_DIR/fm-backlog-transition-lib.sh" \
