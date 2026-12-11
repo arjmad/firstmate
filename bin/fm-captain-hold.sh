@@ -744,7 +744,8 @@ fleet_tasks_answer() {  # <id> <close|release|defer> [<until>]
       | sed -n -e 's/^Answer as shown to the captain: //p' -e 's/^Answer: //p' | tail -n 1)
   fi
   [ -n "$decision" ] || decision=$(printf '%s\n' "$text" | sed -n '/[^[:space:]]/{p;q;}')
-  decision=$(printf '%s' "$decision" | cut -c1-300)
+  # 300 characters, not bytes: a byte cut could split one of his letters.
+  decision=$(printf '%s' "$decision" | perl -CS -0777 -ne 'print substr($_, 0, 300)')
   case "$action" in
     release) flags+=(--release) ;;
     defer) flags+=(--until "$until") ;;
@@ -808,6 +809,15 @@ fleet_tasks_captain_hold() {  # <root>
       :
     elif [ -n "$FLEET_HOLD_UNTIL" ]; then
       fleet_tasks_answer "$FLEET_HOLD_ID" defer "$FLEET_HOLD_UNTIL" >/dev/null || return 1
+    elif [ "$lane" = "done" ] || [ "$lane" = dropped ]; then
+      printf 'fm-captain-hold: %s is a closed Fleet Tasks captain call; reopening it is his answer\n' \
+        "$FLEET_HOLD_ID" >&2
+      return 1
+    elif [ "$lane" != scheduled ]; then
+      # Only a deferred call waits in scheduled; a captain row in any other
+      # open lane is placed in front of him like any row, and the store
+      # refuses a lane it cannot leave.
+      fleet_tasks_axi "$root" hold "$FLEET_HOLD_ID" --reason "captain call" --kind captain >/dev/null || return 1
     else
       printf 'fm-captain-hold: %s is a deferred Fleet Tasks captain call; bringing it back before its date is his answer\n' \
         "$FLEET_HOLD_ID" >&2

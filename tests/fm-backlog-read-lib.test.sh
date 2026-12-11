@@ -268,7 +268,8 @@ test_fleet_home_snapshot_parses_to_the_store_rows() {
   options='{"tier":"reversible","default":"Keep","releases":"2026-12-12T09:00:00Z","options":["Keep","Drop"],"recommended":"Keep","ask":"Keep the row?","note":"From the sweep"}'
   start_stub "{\"tasks\": [$(row ft-0001 active task), $(row ft-0002 ready task '{"priority":"p0"}'),
     $(row ft-0003 captain captain "{\"owner\":\"arjun\",\"options_json\":$options}"),
-    $(row ft-0004 parked task '{"options_json":{"note":"waiting on a vendor (Nora)","hold_kind":"external"}}')]}"
+    $(row ft-0004 parked task '{"options_json":{"note":"waiting on a vendor (Nora)","hold_kind":"external"}}'),
+    $(row ft-0005 done task '{"closed_at":"2026-12-10T13:00:00.000Z"}')]}"
   home=$(make_home ft fleet-tasks)
   read_file "$home"
   [ "$READ_STATUS" -eq 0 ] || fail "fleet-tasks read failed: $(cat "$home/read.err")"
@@ -284,6 +285,9 @@ test_fleet_home_snapshot_parses_to_the_store_rows() {
   grep -q '^- \[ \] ft-0001 - Row ft-0001' "$snap" \
     || fail "the active row is not in flight: $(cat "$snap")"
   grep -q '^  First line\.$' "$snap" || fail "the row body is not indented under its row: $(cat "$snap")"
+  # A bare list reads the closed lanes too, so a done row reaches ## Done.
+  sed -n '/^## Done/,$p' "$snap" | grep -q '^- \[x\] ft-0005 - Row ft-0005' \
+    || fail "the done row is not under Done: $(cat "$snap")"
 
   captain=$(cd "$TMP_ROOT" && tasks-axi show ft-0003 --backend markdown --file "$snap" --json)
   [ "$(printf '%s' "$captain" | jq -r '.task.hold.kind')" = captain ] || fail "the captain row lost its hold kind: $captain"
