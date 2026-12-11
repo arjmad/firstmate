@@ -4309,6 +4309,14 @@ command_mate_stale() {  # <task-id> --key <key> --why <text>
   printf 'stale: %s\n' "$id"
 }
 
+# Reads and writes run in subshells and command substitutions, so a Fleet
+# Tasks home's token is fetched once here, in this shell, for all of them;
+# the binding commands and usage read no backlog and fetch nothing.
+case "${1:-}" in
+  bind | unbind | binding | -h | --help | '') ;;
+  *) ! fleet_tasks_home || fm_backlog_fleet_tasks_token ;;
+esac
+
 case "${1:-}" in
   hold) shift; command_hold "$@" ;;
   mate-stale) shift; command_mate_stale "$@" ;;

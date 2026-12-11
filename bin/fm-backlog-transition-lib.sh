@@ -343,14 +343,49 @@ fm_backlog_tasks_axi_addressing() {  # <data-dir>
   [ "$backend" != fleet-tasks ] || fm_backlog_fleet_tasks_client "$root"
 }
 
+# The operator token a fleet-tasks call sends, exported as
+# TASKS_AXI_FLEET_TASKS_TOKEN: the caller's own, else FLEET_TASKS_TOKEN, else
+# the one FM_FLEET_TASKS_TOKEN_CMD prints. Its default, `fleet-api-key
+# fleet-tasks --raw --cache 10m`, reads the key bin/fm-ft-orphans.sh reads
+# from ~/nix's short-lived cache, which serves a recent copy through a
+# Bitwarden outage (~/nix bin/fleet-api-key, "Cache"), so a launchd caller
+# with no token in its environment still authenticates. The command is bounded
+# by FM_FLEET_TASKS_TOKEN_TIMEOUT_SECS (default 10) so a slow Bitwarden read
+# cannot hang the caller, and an empty value turns the fallback off, as
+# tests/lib.sh does. It runs at most once per shell: a token it got is
+# exported, and a failed run is remembered in FM_BACKLOG_FT_TOKEN_TRIED (never
+# exported, so a child process tries again), so its one warning is not
+# repeated. A caller that runs fleet-tasks calls in subshells calls this first
+# in its own shell, so the subshells inherit the result.
+FM_BACKLOG_FT_TOKEN_TRIED=${FM_BACKLOG_FT_TOKEN_TRIED:-}
+fm_backlog_fleet_tasks_token() {
+  [ -z "${TASKS_AXI_FLEET_TASKS_TOKEN:-}" ] || return 0
+  if [ -n "${FLEET_TASKS_TOKEN:-}" ]; then
+    export TASKS_AXI_FLEET_TASKS_TOKEN="$FLEET_TASKS_TOKEN"
+    return 0
+  fi
+  [ -z "${FM_BACKLOG_FT_TOKEN_TRIED:-}" ] || return 0
+  FM_BACKLOG_FT_TOKEN_TRIED=1
+  local token_cmd=${FM_FLEET_TASKS_TOKEN_CMD-fleet-api-key fleet-tasks --raw --cache 10m} token=''
+  local bound=${FM_FLEET_TASKS_TOKEN_TIMEOUT_SECS:-10}
+  case "$bound" in ''|0|*[!0-9]*) bound=10 ;; esac
+  # Its stdin is /dev/null: under Launchpad (Node) stdin is a socket, which
+  # makes the nix bash fm_run_timed starts source /etc/bashrc and reset PATH,
+  # so a command found only on the caller's PATH is not found.
+  # shellcheck disable=SC2086  # The command is a word list by contract.
+  if [ -n "$token_cmd" ] && command -v "${token_cmd%% *}" >/dev/null 2>&1 \
+      && token=$(fm_run_timed "$bound" $token_cmd </dev/null 2>/dev/null) && [ -n "$token" ]; then
+    export TASKS_AXI_FLEET_TASKS_TOKEN="$token"
+  elif [ -n "$token_cmd" ]; then
+    printf 'fm-backlog: no Fleet Tasks token: FM_FLEET_TASKS_TOKEN_CMD (%s) gave none within %ss; the call goes out without one\n' \
+      "${token_cmd%% *}" "$bound" >&2
+  fi
+  return 0
+}
+
 # Who a fleet-tasks tasks-axi call speaks as, for every call this home makes:
-# the shared operator token FLEET_TASKS_TOKEN, else the one
-# FM_FLEET_TASKS_TOKEN_CMD prints (default `fleet-api-key fleet-tasks --raw`,
-# the key bin/fm-ft-orphans.sh reads, so a launchd caller with no token in its
-# environment still authenticates, bounded by FM_FLEET_TASKS_TOKEN_TIMEOUT_SECS
-# (default 10) so a slow Bitwarden read cannot hang the caller; an empty value
-# turns the fallback off, as tests/lib.sh does), the home's directory name as
-# the actor, `firstmate` as the harness,
+# the operator token fm_backlog_fleet_tasks_token exports, the home's
+# directory name as the actor, `firstmate` as the harness,
 # and a session, each only where the caller has not set the
 # TASKS_AXI_FLEET_TASKS_* value itself, and always a FM_BACKLOG_FT_LEASE_MINUTES
 # (one day) claim lease, which the heartbeat renewal depends on. Fleet Tasks
@@ -369,21 +404,7 @@ fm_backlog_tasks_axi_addressing() {  # <data-dir>
 fm_backlog_fleet_tasks_client() {  # <root>
   export TASKS_AXI_BACKEND=fleet-tasks
   export TASKS_AXI_FLEET_TASKS_LEASE_MINUTES="$FM_BACKLOG_FT_LEASE_MINUTES"
-  if [ -z "${TASKS_AXI_FLEET_TASKS_TOKEN:-}" ] && [ -n "${FLEET_TASKS_TOKEN:-}" ]; then
-    export TASKS_AXI_FLEET_TASKS_TOKEN="$FLEET_TASKS_TOKEN"
-  elif [ -z "${TASKS_AXI_FLEET_TASKS_TOKEN:-}" ]; then
-    local token_cmd=${FM_FLEET_TASKS_TOKEN_CMD-fleet-api-key fleet-tasks --raw} token=''
-    local bound=${FM_FLEET_TASKS_TOKEN_TIMEOUT_SECS:-10}
-    case "$bound" in ''|0|*[!0-9]*) bound=10 ;; esac
-    # shellcheck disable=SC2086  # The command is a word list by contract.
-    if [ -n "$token_cmd" ] && command -v "${token_cmd%% *}" >/dev/null 2>&1 \
-        && token=$(fm_run_timed "$bound" $token_cmd 2>/dev/null) && [ -n "$token" ]; then
-      export TASKS_AXI_FLEET_TASKS_TOKEN="$token"
-    elif [ -n "$token_cmd" ]; then
-      printf 'fm-backlog: no Fleet Tasks token: FM_FLEET_TASKS_TOKEN_CMD (%s) gave none within %ss; the call goes out without one\n' \
-        "${token_cmd%% *}" "$bound" >&2
-    fi
-  fi
+  fm_backlog_fleet_tasks_token
   local home=${1%/}
   home=${home##*/}
   [ -n "${TASKS_AXI_FLEET_TASKS_ACTOR:-}" ] || export TASKS_AXI_FLEET_TASKS_ACTOR="${home:-firstmate}"

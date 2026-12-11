@@ -118,6 +118,13 @@ raw_axi() {
   fi
 }
 
+# Every raw_axi call runs in a command substitution, so a Fleet Tasks home's
+# token is fetched once here, in this shell, for all of them to inherit.
+if raw_root=$(fm_backlog_root "$DATA" 2>/dev/null) \
+    && [ "$(fm_tasks_axi_backend "$raw_root" 2>/dev/null)" = fleet-tasks ]; then
+  fm_backlog_fleet_tasks_token
+fi
+
 # shown_field <show-output> <field>: the decoded value of one shown field,
 # empty for tasks-axi's `-` marker.
 shown_field() {
