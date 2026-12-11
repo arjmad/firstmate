@@ -145,6 +145,11 @@ if [ "\${1:-}" = --help ]; then
   printf '%b\n' '$help'
   exit 0
 fi
+# A fleet-tasks home's backlog readers read the store as JSON; an empty one.
+if [ "\${1:-}" = list ] && [ "\${2:-}" = --json ]; then
+  printf '%s\n' '{"tasks":[]}'
+  exit 0
+fi
 exit 0
 SH
   chmod +x "$fakebin/tasks-axi"
