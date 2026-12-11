@@ -309,15 +309,6 @@ fm_tasks_axi_backend() {  # <tasks-axi-working-directory>
 # cutover: the rows live in Fleet Tasks, readers may still read the file, and
 # every writer refuses it with fm_tasks_axi_markdown_frozen_reason. On the
 # default markdown backend nothing is frozen.
-# fm_tasks_axi_markdown_frozen <root> succeeds when the file is frozen, returns
-# 1 when it is not, and returns 2 with the resolver's diagnostic on stderr when
-# the backend configuration cannot be read, so a caller fails closed.
-fm_tasks_axi_markdown_frozen() {  # <tasks-axi-working-directory>
-  local backend
-  backend=$(fm_tasks_axi_backend_resolve "$1") || return 2
-  [ "$backend" = fleet-tasks ]
-}
-
 fm_tasks_axi_markdown_frozen_reason() {  # <backlog-path>
   printf '%s is read-only: the tasks-axi backend switch (TASKS_AXI_BACKEND, then the .tasks.toml backend; bin/fm-tasks-axi-lib.sh fm_tasks_axi_backend_resolve) selects fleet-tasks, so its rows live in Fleet Tasks; write without --backend markdown\n' "$1"
 }

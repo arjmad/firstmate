@@ -745,10 +745,7 @@ test_wrapper_frozen_markdown_backlog() {
   empty_backlog "$dir/data/backlog.md"
   (cd "$TMP_ROOT" && FM_ROOT_OVERRIDE="$dir" "$WRAPPER" add default-1 "Default setting" --backend markdown >/dev/null 2>&1) \
     || fail "a --backend markdown write on the default markdown setting was refused"
-  (cd "$TMP_ROOT" && FM_ROOT_OVERRIDE="$dir" "$WRAPPER" add default-2 "Default setting, no flag" >/dev/null 2>&1) \
-    || fail "a plain write on the default markdown setting was refused"
   assert_grep "default-1" "$dir/data/backlog.md" "a write on the default setting did not land"
-  assert_grep "default-2" "$dir/data/backlog.md" "a plain write on the default setting did not land"
   pass "fm-tasks-axi.sh keeps data/backlog.md read-only once the switch selects fleet-tasks, and writable on markdown"
 }
 

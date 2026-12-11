@@ -77,9 +77,9 @@
 # that same root.
 #
 # On a home whose backend switch selects fleet-tasks, data/backlog.md is
-# read-only (bin/fm-tasks-axi-lib.sh fm_tasks_axi_markdown_frozen): a command
-# naming `--backend markdown` is refused unless it is a read (the dashboard,
-# list, show, view, ready, or a --help).
+# read-only (bin/fm-tasks-axi-lib.sh fm_tasks_axi_markdown_frozen_reason): a
+# command naming `--backend markdown` is refused unless it is a read (the
+# dashboard, list, show, view or ready).
 #
 # `show` (including `view`) and `list` decode stored captain-hold reasons
 # through bin/fm-hold-reason-lib.sh, which owns the field-only decoding contract.
@@ -1820,11 +1820,13 @@ close_reply() {  # <verb>
 
 # A command that names the markdown backend reaches data/backlog.md even when
 # this home's switch selects fleet-tasks, where that file is the cutover's
-# read-only copy (bin/fm-tasks-axi-lib.sh fm_tasks_axi_markdown_frozen): a read
-# of it (the dashboard, list, show, view, ready, or any --help) still runs, and
-# every other command is refused before it writes.
+# read-only copy (bin/fm-tasks-axi-lib.sh fm_tasks_axi_markdown_frozen_reason):
+# a read of it (the dashboard, list, show, view or ready) still runs, and every
+# other command is refused before it writes. FM_BACKLOG_AXI_BACKEND is the
+# switch as fm_backlog_tasks_axi_addressing resolved it.
 guard_frozen_markdown() {  # <the command line as given>
-  local verb=${1:-} arg value_next=0 named=0 status
+  local verb=${1:-} arg value_next=0 named=0
+  [ "${FM_BACKLOG_AXI_BACKEND:-}" = fleet-tasks ] || return 0
   [ "$verb" != task ] || verb=${2:-}
   case "$verb" in '' | list | show | view | ready) return 0 ;; esac
   for arg in "$@"; do
@@ -1835,16 +1837,11 @@ guard_frozen_markdown() {  # <the command line as given>
     fi
     case "$arg" in
       --) break ;;
-      -h | --help) return 0 ;;
       --backend) value_next=1 ;;
       --backend=markdown) named=1 ;;
     esac
   done
   [ "$named" = 1 ] || return 0
-  fm_tasks_axi_markdown_frozen "$FM_BACKLOG_AXI_ROOT"
-  status=$?
-  [ "$status" -ne 1 ] || return 0
-  [ "$status" -ne 2 ] || fail "the backlog backend configuration under $FM_BACKLOG_AXI_ROOT cannot be read, so a --backend markdown write is refused"
   fail "$(fm_tasks_axi_markdown_frozen_reason "$DATA/backlog.md")"
 }
 

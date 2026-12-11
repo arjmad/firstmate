@@ -5,5 +5,5 @@ Why: the step 2 writers already reach Fleet Tasks on a fleet-tasks home, but a c
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| One read-only test and refusal beside the switch, failing closed on an unreadable backend configuration | `bin/fm-tasks-axi-lib.sh` (`fm_tasks_axi_markdown_frozen`, `fm_tasks_axi_markdown_frozen_reason`) | `bin/fm-tasks-axi-lib.sh` | carried | ac3e1a56 |
+| One read-only refusal beside the switch | `bin/fm-tasks-axi-lib.sh` (`fm_tasks_axi_markdown_frozen_reason`) | `bin/fm-tasks-axi-lib.sh` | carried | ac3e1a56 |
 | The wrapper refuses a write naming the markdown backend on a fleet-tasks home and keeps its reads | `bin/fm-tasks-axi.sh` (`guard_frozen_markdown`), `tests/fm-tasks-axi.test.sh` (`test_wrapper_frozen_markdown_backlog`) | `bin/fm-tasks-axi.sh`, `tests/fm-tasks-axi.test.sh` | carried | ac3e1a56 |
