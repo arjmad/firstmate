@@ -171,8 +171,9 @@
 #       its diff, its title and description or its head branch could not be
 #       read, no Codex model or login is there for a Codex review (never
 #       replaced by the author's own family), it printed no findings
-#       block, did not read the whole of a diff in pieces, a finding or the
-#       run comment could not be posted, or the head moved during the review
+#       block, did not read the whole of a diff in pieces, a finding could
+#       not be posted, or the head or base moved during the review (a run
+#       comment that does not post is only a warning)
 #       (once the reviewer has run, its output is printed above the error,
 #       and nothing is retried), and 2 for a usage error or a URL that is not
 #       a GitHub pull request. The run takes many minutes, longer than a
@@ -951,7 +952,8 @@ code_review_run_claude() {  # <model> <prompt> <out> <core or empty>
   local settings rc
   local -a piped extra=()
   settings=$(jq -cn --arg home "$HOME/.claude/CLAUDE.md" --arg dir "${CLAUDE_CONFIG_DIR:+$CLAUDE_CONFIG_DIR/CLAUDE.md}" \
-    '{disableAllHooks: true, claudeMdExcludes: ([$home, $dir] | map(select(. != "")) | unique)}') || return 1
+    '{disableAllHooks: true, claudeMdExcludes: ([$home, $dir] | map(select(. != "")) | unique),
+      permissions: {deny: ["Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"]}}') || return 1
   [ -z "$4" ] || extra=(--append-system-prompt-file "$4")
   set +e
   (cd "$CODE_REVIEW_CHECKOUT" && code_review_drop_repo_env && TMPDIR=$CODE_REVIEW_RUN/tmp GOTMPDIR=$CODE_REVIEW_RUN/tmp exec claude -p --model "$1" \
@@ -1011,7 +1013,9 @@ code_review_run_codex() {  # <model> <prompt> <out> <core or empty>
     done
   } > "$home/config.toml" || return 1
   ! command -v timeout >/dev/null 2>&1 || limit=(timeout -k 10 "$CODE_REVIEW_CODEX_TIMEOUT")
-  (cd "$CODE_REVIEW_CHECKOUT" && code_review_drop_repo_env && CODEX_HOME=$home GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+  # A key in the environment would take precedence over the linked login.
+  (cd "$CODE_REVIEW_CHECKOUT" && code_review_drop_repo_env && unset OPENAI_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN \
+    && CODEX_HOME=$home GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
     TMPDIR=$CODE_REVIEW_RUN/tmp exec ${limit[@]+"${limit[@]}"} codex exec --ephemeral --skip-git-repo-check -m "$1" \
     -c 'model_reasoning_effort="high"' -c 'service_tier="default"' -C "$CODE_REVIEW_CHECKOUT" -o "$3" - \
     < "$2" > "$CODE_REVIEW_RUN/codex.log" 2>&1) || rc=$?
@@ -1092,6 +1096,9 @@ code_review_run() {
       ;;
   esac
   echo "review: $FM_PR_URL is $tier tier; its author is $CODE_REVIEW_AUTHOR (from $CODE_REVIEW_AUTHOR_SOURCE); reviewer: $reviewers${CODE_REVIEW_FAMILY_ARG:+ (--family $CODE_REVIEW_FAMILY_ARG)}"
+  # The review reads Git LFS pointers as text, so a checkout never needs the
+  # LFS service.
+  export GIT_LFS_SKIP_SMUDGE=1
   code_review_checkout || return 1
   [ "$rc" = 3 ] || rc=0
   code_review_local_target "$((rc == 3 ? 1 : 0))" || return 1
@@ -1149,7 +1156,7 @@ code_review_run() {
   for run in $posted; do
     IFS='|' read -r family model n <<< "$run"
     code_review_post_run "$family" "$model" "$n" "$tier" \
-      || echo "warning: the run comment of the $family review did not post on $FM_PR_URL; the review and its findings stand, and the record names no reviewer" >&2
+      || echo "warning: the run comment of the $family review did not post on $FM_PR_URL; the review and its findings stand, but a record names the reviewer of the pull request's last posted run comment, if any" >&2
   done
 }
 

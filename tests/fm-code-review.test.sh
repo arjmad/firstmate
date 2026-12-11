@@ -492,6 +492,8 @@ OUT
     || fail "review: claude was not run headless on the pinned model with the lean kit: $(cat "$dir/claude.log")"
   sed -n 10p "$dir/claude.log" | jq -e --arg home "$HOME/.claude/CLAUDE.md" '.disableAllHooks == true and (.claudeMdExcludes | index($home))' >/dev/null \
     || fail "review: the Claude run keeps a hook or the user CLAUDE.md: $(sed -n 10p "$dir/claude.log")"
+  sed -n 10p "$dir/claude.log" | jq -e '.permissions.deny | index("Edit") and index("Write") and index("WebFetch")' >/dev/null \
+    || fail "review: the Claude run may edit files or fetch the web: $(sed -n 10p "$dir/claude.log")"
   [ "$(sed -n 11,12p "$dir/claude.log" | tr '\n' ' ')" = "--append-system-prompt-file $dir/core.md " ] \
     || fail "review: the Claude run does not get the fleet core: $(cat "$dir/claude.log")"
   [ "$(wc -l < "$dir/claude.log" | tr -d ' ')" = 12 ] || fail "review: the prompt rides as an argument, not stdin: $(cat "$dir/claude.log")"
@@ -1002,6 +1004,7 @@ cp "$CODEX_HOME/config.toml" "$FM_TEST_DIR/codex.config"
 cp "$CODEX_HOME/AGENTS.md" "$FM_TEST_DIR/codex.agents" 2>/dev/null || true
 readlink "$CODEX_HOME/auth.json" > "$FM_TEST_DIR/codex.auth"
 printf '%s %s\n' "$GIT_CONFIG_GLOBAL" "$GIT_CONFIG_NOSYSTEM" > "$FM_TEST_DIR/codex.git"
+printf '%s %s\n' "${OPENAI_API_KEY-unset}" "${GIT_LFS_SKIP_SMUDGE-unset}" > "$FM_TEST_DIR/codex.env"
 out='' prev=''
 for arg in "$@"; do
   [ "$prev" != -o ] || out=$arg
@@ -1030,8 +1033,9 @@ test_review_runs_the_other_family() {
   make_codex "$dir"
   printf 'harness=claude\nbranch=fm/change\nmodel=claude-opus-5-5\n' > "$dir/state/change.meta"
   printf 'Checked.\n\n```json\n[{"file": "@PWD@/bin/tool.sh", "line": 2, "severity": "blocking", "summary": "wrong word", "failure_scenario": "it prints new"}]\n```\n' > "$dir/codex-out"
-  CODEX_HOME="$dir/codex-login" run_review "$dir" "$URL" --model claude-opus-5-5
+  OPENAI_API_KEY=stale CODEX_HOME="$dir/codex-login" run_review "$dir" "$URL" --model claude-opus-5-5
   expect_code 0 "$RC" "family-codex: the Codex review should succeed: $ERR"
+  [ "$(cat "$dir/codex.env")" = 'unset 1' ] || fail "family-codex: a stale API key reached Codex, or LFS smudge was left on: $(cat "$dir/codex.env")"
   [ ! -e "$dir/claude.log" ] || fail "family-codex: the author's own family reviewed a Claude pull request"
   assert_contains "$OUT" "its author is claude (from firstmate task record change (harness=claude model=claude-opus-5-5)); reviewer: codex" \
     "family-codex: the review did not read the author from the task record naming its branch"
