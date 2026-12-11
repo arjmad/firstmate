@@ -2353,8 +2353,10 @@ command_answer() {
     # On Fleet Tasks his answer to a forwarding mirror lands before the row
     # goes back on the handoff's hold; the same words finish a cut-short one,
     # including one cut after the hold but before its owner line.
+    # (tasks-axi parks the row before it records the external kind, so a cut
+    # there reads parked.)
     if [ "$recorded_mode" = answered ] && [ "$release" = 0 ] \
-      && { [ -z "$hold_kind" ] || [ "$hold_kind" = external ]; } \
+      && { [ -z "$hold_kind" ] || [ "$hold_kind" = external ] || [ "$hold_kind" = parked ]; } \
       && fleet_tasks_home && mate=$(forwarding_mirror_mate "$id"); then
       expect_occurrence "$id" $((occurrence - 1))
       rehold_forwarding_row "$id" "$mate" || fail "could not put forwarding row $id back on its handoff hold"
@@ -3972,18 +3974,20 @@ command_carried() {  # <task-id> --by <follow-up-task-id>
     at == 1 && /^Resolution mode: / { mode = substr($0, 18); next }
   ')
   owner=$(fm_backlog_owner_of_body "$body")
-  # Fleet Tasks turns a released call's kind captain into task, so there the
-  # store's own answer record on a task row stands for the kind.
-  if [ "$kind" = task ] && fleet_tasks_home; then
-    fleet_tasks_row "$id" || fail "task $id could not be read from this home's Fleet Tasks store"
-    [ -z "$(printf '%s' "$FLEET_ROW_JSON" | jq -r '.task.meta.proof_json.captain_decision // empty')" ] || kind=captain
-  fi
   if [ "$id" = "$by" ]; then why="it is the follow-up's own row"
   elif [ "$state" != queued ]; then why="it is $state, not queued"
-  elif [ "$kind" != captain ]; then why="it is not a captain call"
+  elif [ "$kind" != captain ] && [ "$kind" != task ]; then why="it is not a captain call"
   elif [ "$(show_field_value "$show" held)" = yes ] || [ -n "$(show_field_value "$show" hold_kind)" ]; then why="it is still held"
   elif ! body_has_resolution_record "$body" || [ "$mode" != released ]; then why="its newest resolution is not a release"
   elif [ "$owner" != fleet ]; then why="its owner is ${owner:-unrecorded}, not fleet"
+  elif [ "$kind" = task ]; then
+    # Fleet Tasks turns a released call's kind captain into task, so there the
+    # store's own answer record on a task row stands for the kind.
+    why="it is not a captain call"
+    if fleet_tasks_home; then
+      fleet_tasks_row "$id" || fail "task $id could not be read from this home's Fleet Tasks store"
+      [ -z "$(printf '%s' "$FLEET_ROW_JSON" | jq -r '.task.meta.proof_json.captain_decision // empty')" ] || why=''
+    fi
   fi
   if [ -n "$why" ]; then
     printf 'left: %s (%s)\n' "$id" "$why"

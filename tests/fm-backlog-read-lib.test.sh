@@ -324,13 +324,17 @@ test_mirror_handoff_answer_relays_his_words_and_reparks() {
   [ "$(printf '%s\n' "$HOLD_OUT" | head -1)" = "answered five-mate captain-hold-ft-0050-1" ] \
     || fail "mate-answer did not hand on his answer: $HOLD_OUT"
 
-  # The answer landed but the re-park was cut short: the same words finish it.
-  out=$(jq '(.tasks[] | select(.id == "ft-0050")) |= (.lane = "ready" | .options_json = (.options_json | del(.hold_kind, .note)))' \
-    "$STUB_DIR/tasks.json") && printf '%s\n' "$out" > "$STUB_DIR/tasks.json"
-  hold_run "$home" mate-answer ft-0050 && fail "mate-answer delivered before the row was back on its handoff hold: $HOLD_OUT"
-  hold_run "$home" answer ft-0050 --decision-file "$home/mirror.txt" || fail "the cut-short hand-off answer did not finish: $HOLD_OUT"
-  [ "$HOLD_OUT" = "answered: ft-0050" ] && [ "$(stub_row ft-0050 '[.lane, .options_json.hold_kind]')" = '["parked","external"]' ] \
-    || fail "the cut-short hand-off answer did not re-park the row: $HOLD_OUT $(stub_row ft-0050 .)"
+  # The answer landed but the re-park was cut short, before the lane move
+  # (ready) or after it but before the external kind (parked): the same words
+  # finish it, and mate-answer waits until they have.
+  for lane in ready parked; do
+    out=$(jq --arg lane "$lane" '(.tasks[] | select(.id == "ft-0050")) |= (.lane = $lane | .options_json = (.options_json | del(.hold_kind, .note)))' \
+      "$STUB_DIR/tasks.json") && printf '%s\n' "$out" > "$STUB_DIR/tasks.json"
+    hold_run "$home" mate-answer ft-0050 && fail "mate-answer delivered from $lane before the handoff hold: $HOLD_OUT"
+    hold_run "$home" answer ft-0050 --decision-file "$home/mirror.txt" || fail "the hand-off answer cut short in $lane did not finish: $HOLD_OUT"
+    [ "$HOLD_OUT" = "answered: ft-0050" ] && [ "$(stub_row ft-0050 '[.lane, .options_json.hold_kind]')" = '["parked","external"]' ] \
+      || fail "the hand-off answer cut short in $lane did not re-park the row: $HOLD_OUT $(stub_row ft-0050 .)"
+  done
   printf 'Answer: Stop\nSomething else.\n' > "$home/other.txt"
   hold_run "$home" answer ft-0050 --decision-file "$home/other.txt" && fail "other words landed on an answered mirror: $HOLD_OUT"
   pass "a Fleet Tasks home relays his answer to a handed-off call and puts it back on its handoff hold"
@@ -344,7 +348,7 @@ test_carried_closes_a_released_store_call() {
   printf 'The fleet can do this one.\n' > "$home/release.txt"
   hold_run "$home" answer ft-0060 --decision-file "$home/release.txt" --release || fail "the release failed: $HOLD_OUT"
   hold_run "$home" carried ft-0061 --by ft-0099
-  [ "$HOLD_OUT" = "left: ft-0061 (it is not a captain call)" ] || fail "an unanswered row was carried: $HOLD_OUT"
+  [ "$HOLD_OUT" = "left: ft-0061 (its newest resolution is not a release)" ] || fail "an unanswered row was carried: $HOLD_OUT"
   hold_run "$home" carried ft-0060 --by ft-0060
   [ "$HOLD_OUT" = "left: ft-0060 (it is the follow-up's own row)" ] || fail "the follow-up's own row was carried: $HOLD_OUT"
   hold_run "$home" carried ft-0060 --by ft-0099 || fail "the released call was not carried: $HOLD_OUT"
