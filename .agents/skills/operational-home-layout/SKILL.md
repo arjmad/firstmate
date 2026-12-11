@@ -17,7 +17,7 @@ CONTRIBUTING.md      contributor workflow and repo conventions
 README.md            public overview and development notes
 .github/workflows/   shared CI and PR enforcement, committed
 .tasks.toml          tracked tasks-axi markdown backend config for the default backlog backend (section 10)
-config/tasks-axi-backend  optional backlog adapter for this home alone, such as fleet-tasks; LOCAL, gitignored, not inherited; outranks the tracked .tasks.toml; see docs/configuration.md "Backlog backend"
+config/tasks-axi-backend  optional backlog adapter for this home alone, fleet-tasks or markdown; LOCAL, gitignored, not inherited; outranks the tracked .tasks.toml; see docs/configuration.md "Backlog backend"
 .agents/skills/      firstmate-loaded internal skills, committed; each carries metadata.internal=true for installers
 .claude/skills       symlink to .agents/skills for claude compatibility
 .claude/mods/        Claude Code mods (function-hooks plugins), committed; Calm's module may load through CLAUDE_CODE_ENABLE_FUNCTION_HOOKS or tengu_plugin_hooks_modules, but activates only when CLAUDE_CODE_ENABLE_FUNCTION_HOOKS is exactly "1" and is otherwise a complete no-op (docs/calm.md)

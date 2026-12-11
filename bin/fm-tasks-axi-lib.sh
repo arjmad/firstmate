@@ -281,10 +281,12 @@ fm_tasks_axi_toml_section_entries() {  # <toml-file> <section> <key-alternation>
 }
 
 # The backend a home's own local, gitignored `config/tasks-axi-backend` names,
-# beside its .tasks.toml at <root>/config/: one backend name on one line, `#`
-# comments and blank lines ignored. Returns 1 when the file is absent or names
-# nothing, and 2 with a path diagnostic on stderr when it cannot be read or
-# holds anything but one backend name.
+# beside its .tasks.toml at <root>/config/: `fleet-tasks` or `markdown` on one
+# line, `#` comments and blank lines ignored. Only those two, because only a
+# fleet-tasks choice is passed on to tasks-axi (another adapter would leave
+# tasks-axi on the tracked markdown default) and markdown is that default.
+# Returns 1 when the file is absent or names nothing, and 2 with a path
+# diagnostic on stderr when it cannot be read or names anything else.
 fm_tasks_axi_home_backend() {  # <tasks-axi-working-directory>
   local file="$1/config/tasks-axi-backend" value
   [ -e "$file" ] || [ -L "$file" ] || return 1
@@ -298,8 +300,9 @@ fm_tasks_axi_home_backend() {  # <tasks-axi-working-directory>
   }
   [ -n "$value" ] || return 1
   case "$value" in
-    *[!a-z0-9-]*)
-      printf 'tasks-axi backend configuration at %s must name one backend, such as fleet-tasks\n' "$file" >&2
+    fleet-tasks|markdown) ;;
+    *)
+      printf 'tasks-axi backend configuration at %s must name fleet-tasks or markdown\n' "$file" >&2
       return 2
       ;;
   esac
