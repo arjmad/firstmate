@@ -731,11 +731,14 @@ fleet_tasks_answer() {  # <id> <close|release|defer> [<until>]
       "$id" "$action" >&2
     return 1
   fi
-  # answer-batch --recommended adds a `Choice picked:` line under his words;
-  # that line is firstmate's, so it is the decision and not his words.
-  decision=$(printf '%s\n' "$text" | sed -n 's/^Choice picked: //p' | tail -n 1)
-  if [ -n "$decision" ]; then
-    text=$(printf '%s\n' "$text" | grep -v '^Choice picked: ')
+  # answer-batch --recommended adds a `Choice picked: <pick>` last line under
+  # his words and names the pick in FM_CAPTAIN_HOLD_PICK; that one line is
+  # firstmate's, so it is the decision and not his words.
+  decision=''
+  if [ -n "${FM_CAPTAIN_HOLD_PICK:-}" ] \
+    && [ "$(printf '%s\n' "$text" | tail -n 1)" = "Choice picked: $FM_CAPTAIN_HOLD_PICK" ]; then
+    decision=$FM_CAPTAIN_HOLD_PICK
+    text=$(printf '%s\n' "$text" | sed '$d')
   else
     decision=$(printf '%s\n' "$text" \
       | sed -n -e 's/^Answer as shown to the captain: //p' -e 's/^Answer: //p' | tail -n 1)
@@ -784,9 +787,12 @@ fleet_tasks_captain_hold_args() {  # hold <id> [flags]
   [ "$kind" = captain ] && [ -n "$FLEET_HOLD_ID" ] && [ -n "$FLEET_HOLD_REASON" ]
 }
 
+# The Fleet Tasks columns a captain `hold` sets with its options: only the
+# --due and --batch this hold was given (command_hold), so a choices change
+# never resends an older body line over a newer Launchpad value.
+FLEET_HOLD_COLUMNS=()
 fleet_tasks_captain_hold() {  # <root>
-  local root=$1 current options lane until body field value
-  local -a columns=()
+  local root=$1 current options lane until
   fleet_tasks_row "$FLEET_HOLD_ID" || return 1
   current=$(printf '%s' "$FLEET_ROW_JSON" | jq -c '.task.meta.options_json // {}') || return 1
   options=$(fm_ft_options_from_reason "$(fm_hold_reason_decode "$FLEET_HOLD_REASON")" "$current") || return 1
@@ -812,17 +818,8 @@ fleet_tasks_captain_hold() {  # <root>
   else
     fleet_tasks_axi "$root" hold "$FLEET_HOLD_ID" --reason "captain call" --kind captain >/dev/null || return 1
   fi
-  # The call's Due: and Batch: lines also set the Fleet Tasks columns
-  # Launchpad groups and dates calls by (as bin/fm-tasks-axi.sh writes them).
-  body=$(printf '%s' "$FLEET_ROW_JSON" | jq -r '.task.body // ""')
-  for field in due batch; do
-    value=$(fm_backlog_row_field_of_body "$field" "$body")
-    [ -z "$value" ] || case "$field" in
-      due) columns+=(--meta "due_at=$value") ;;
-      batch) columns+=(--meta "batch_tag=$value") ;;
-    esac
-  done
-  fleet_tasks_axi "$root" update "$FLEET_HOLD_ID" --meta "options_json=$options" ${columns[@]+"${columns[@]}"}
+  fleet_tasks_axi "$root" update "$FLEET_HOLD_ID" --meta "options_json=$options" \
+    ${FLEET_HOLD_COLUMNS[@]+"${FLEET_HOLD_COLUMNS[@]}"}
 }
 
 # On a fleet-tasks home, show a captain call's reason as its options_json
@@ -1896,6 +1893,8 @@ command_hold() {
   fi
   # bin/fm-hold-reason-lib.sh owns the storage constraint and reversible encoding.
   stored_reason=$(fm_hold_reason_encode "$reason") || fail "could not encode the hold reason"
+  [ -z "$due" ] || FLEET_HOLD_COLUMNS+=(--meta "due_at=$due")
+  [ -z "$batch" ] || FLEET_HOLD_COLUMNS+=(--meta "batch_tag=$batch")
   if [ -n "$until" ]; then
     tasks_axi hold "$id" --reason "$stored_reason" --kind captain --until "$until" >/dev/null \
       || hold_status=$?
@@ -1932,7 +1931,8 @@ command_hold() {
 # (fleet_tasks_answer), so a record from evidence alone (reconcile close,
 # mate-resolved, a forge policy) is refused before anything is written.
 refuse_wordless_fleet_resolution() {  # <task-id> <mode>
-  if [ -n "$CAPTAIN_WORDS_DIGEST" ] && [ "$(sha256_text "$DECISION_TEXT")" = "$CAPTAIN_WORDS_DIGEST" ]; then
+  if [ -n "$CAPTAIN_WORDS_DIGEST" ] && ! is_blank "$DECISION_TEXT" \
+    && [ "$(sha256_text "$DECISION_TEXT")" = "$CAPTAIN_WORDS_DIGEST" ]; then
     return 0
   fi
   fleet_tasks_home || return 0
@@ -2725,7 +2725,7 @@ command_answer_batch() {
         fail "cannot stage the decision for $id"
       fi
     fi
-    if out=$("$0" answer "$id" --decision-file "$member_file" ${pass[@]+"${pass[@]}"} 2>&1); then
+    if out=$(FM_CAPTAIN_HOLD_PICK=${pick:-} "$0" answer "$id" --decision-file "$member_file" ${pass[@]+"${pass[@]}"} 2>&1); then
       answered=$((answered + 1))
       printf '%s\n' "$out"
     else

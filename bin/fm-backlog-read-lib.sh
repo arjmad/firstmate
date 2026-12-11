@@ -192,8 +192,8 @@ fm_backlog_read_file() {  # <data-dir> <cache-dir> [<markdown-path>]
       printf 'fm-backlog-read: the backlog backend of %s cannot be resolved\n' "$root" >&2
       return 1
     }
-  elif [ "${TASKS_AXI_BACKEND:-markdown}" != markdown ]; then
-    printf 'fm-backlog-read: the data directory %s cannot be resolved\n' "$data" >&2
+  elif [ "$(fm_tasks_axi_backend "${data%/*}" 2>/dev/null || printf unreadable)" != markdown ]; then
+    printf 'fm-backlog-read: the data directory %s cannot be resolved, and its home may not keep a markdown backlog\n' "$data" >&2
     return 1
   fi
   if [ "$backend" != fleet-tasks ]; then

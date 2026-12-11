@@ -558,14 +558,15 @@ stage_body() {  # <body>
     i=$((i + 1))
   done
   ARGS=(${out[@]+"${out[@]}"} --body-file "$OWNER_BODY_FILE")
-  add_fleet_columns "$1"
 }
 
 # On a fleet-tasks home, an add or update that writes a body also sets the
 # Fleet Tasks column each of its Due:, Batch: and Asked: lines mirrors
 # (due_at, batch_tag, asked_person), so the server and Launchpad read the same
-# value. A line the body lacks leaves its column alone, since Launchpad may
-# have set it; only `due|batch|asked <id> -` clears one (command_row_field).
+# value. An update sends only a line the write changes from <previous-body>,
+# and a line the body lacks leaves its column alone, since Launchpad may have
+# set it; `due|batch|asked <id> [<value>|-]` sets or clears its own column
+# alone (command_row_field).
 # A column the caller passed its own --meta for is left to it. Owner is not
 # mirrored: the store derives it from the lane (a captain-lane row is
 # arjun's, a ready, inbox or active row the fleet's) and refuses an owner
@@ -579,15 +580,16 @@ fleet_column_of() {  # <due|batch|asked>
   esac
 }
 
-add_fleet_columns() {  # <body>
+add_fleet_columns() {  # <body> [<previous-body>]
   local verb=${ARGS[0]:-} field column value i
   [ "${FM_BACKLOG_AXI_BACKEND:-}" = fleet-tasks ] || return 0
   case "$verb" in add|create|update|edit) ;; *) return 0 ;; esac
   for field in due batch asked; do
     column=$(fleet_column_of "$field")
     value=$(fm_backlog_row_field_of_body "$field" "$1")
-    value=${value%% *}
     [ -n "$value" ] || continue
+    [ "$#" -lt 2 ] || [ "$value" != "$(fm_backlog_row_field_of_body "$field" "$2")" ] || continue
+    value=${value%% *}
     for ((i = 0; i + 1 < ${#ARGS[@]}; i++)); do
       [ "${ARGS[$i]}" != --meta ] || case "${ARGS[$((i + 1))]}" in "$column="*) continue 2 ;; esac
     done
@@ -806,6 +808,7 @@ prepare_add_owner() {
   [ "$DUE_GIVEN" = 0 ] || body=$(fm_backlog_row_field_body_with due "$body" "$DUE")
   [ "$BATCH_GIVEN" = 0 ] || body=$(fm_backlog_row_field_body_with batch "$body" "$BATCH")
   stage_body "$(fm_backlog_owner_body_with "$body" "$OWNER")"
+  add_fleet_columns "$body"
 }
 
 # update with a new body: keep the recorded owner, due date, batch tag and
@@ -851,9 +854,8 @@ prepare_update_owner() {
   elif [ "$GIVEN_BODY_STDIN" = 1 ] || [ "$carried" = 1 ]; then
     # Standard input is already read, so hand tasks-axi the body as a file.
     stage_body "$body"
-  else
-    add_fleet_columns "$body"
   fi
+  add_fleet_columns "$body" "$SHOWN_BODY"
 }
 
 # The wrapper-only `owner <id> [arjun|fleet]` subcommand.
@@ -925,9 +927,9 @@ command_row_field() {  # <due|batch|asked|handoff-failed>
   [ -z "$owner" ] || body=$(fm_backlog_owner_body_with "$body" "$owner")
   ARGS=(update "$id")
   stage_body "$body"
-  # A cleared line clears its column too.
-  if [ -z "$want" ] && [ "${FM_BACKLOG_AXI_BACKEND:-}" = fleet-tasks ] && column=$(fleet_column_of "$field"); then
-    ARGS+=(--meta "$column=")
+  # Its own column only; an empty value clears it.
+  if [ "${FM_BACKLOG_AXI_BACKEND:-}" = fleet-tasks ] && column=$(fleet_column_of "$field"); then
+    ARGS+=(--meta "$column=${want%% *}")
   fi
   if ! axi_write "${ARGS[@]}" >/dev/null; then
     rm -f -- "$OWNER_BODY_FILE"
