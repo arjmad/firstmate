@@ -260,6 +260,9 @@
 #          line, then build lifts the intake hold so the row is fleet work
 #          ready to dispatch, skip or drop closes it (a closed idea is never
 #          asked again), and keep leaves it in intake with its snoozes reset.
+#          On a fleet-tasks home the lift or close carries his words to the
+#          store too (tasks-axi --words-file), which keeps an idea his build
+#          or skip and refuses either without them.
 #          Refuses a row not in intake (exit 1). Prints `built:`, `closed:` or
 #          `kept:` with the id.
 #
@@ -306,6 +309,10 @@ LIFTED_TAIL='was lifted; it is routine now.'
 . "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
 # shellcheck source=bin/fm-backlog-row-lib.sh
 . "$SCRIPT_DIR/fm-backlog-row-lib.sh"
+# shellcheck source=bin/fm-tasks-axi-lib.sh
+. "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+# shellcheck source=bin/fm-backlog-transition-lib.sh
+. "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
 
 usage() {
   awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
@@ -1445,8 +1452,20 @@ cmd_snooze() {
   return "$rc"
 }
 
+# The backend this home's backlog resolves to (markdown, fleet-tasks, ...),
+# or a diagnostic on stderr and status 1.
+backlog_backend() {
+  local data root
+  data=$(fm_backlog_data_absolute "$DATA") || { echo "fm-noticed: data directory cannot be resolved: $DATA" >&2; return 1; }
+  root=$(fm_backlog_root "$data") || { echo "fm-noticed: the backlog root cannot be resolved for $data" >&2; return 1; }
+  fm_tasks_axi_backend "$root" || return 1
+}
+
+# The staged copy of his words an answer relays, removed at exit.
+ANSWER_WORDS_FILE=''
 cmd_answer() {
-  local id=${1:-} verb=${2:-} his_words='' line
+  local id=${1:-} verb=${2:-} his_words='' line backend
+  local -a relay=()
   [ $# -ge 2 ] || refuse "answer needs an id and build, skip, keep or drop"
   shift 2
   while [ $# -gt 0 ]; do
@@ -1461,6 +1480,21 @@ cmd_answer() {
   one_line --words "$his_words"
   lock_state
   intake_show "$id" || exit 1
+  # A Fleet Tasks store keeps an idea his build or skip, so the close or the
+  # lift that relays his answer carries his words (--words-file, sent as the
+  # store's captain_words); a markdown backlog keeps them in the body line
+  # alone, and its tasks-axi refuses the flag.
+  if [ "$verb" != keep ]; then
+    backend=$(backlog_backend) || exit 1
+    if [ "$backend" = fleet-tasks ]; then
+      ANSWER_WORDS_FILE=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-noticed-words.XXXXXX") \
+        || { echo "fm-noticed: cannot stage the captain's words for $id" >&2; exit 1; }
+      trap 'rm -f -- "$ANSWER_WORDS_FILE"; fm_lock_release "$LOCK"' EXIT
+      printf '%s\n' "$his_words" > "$ANSWER_WORDS_FILE" \
+        || { echo "fm-noticed: cannot stage the captain's words for $id" >&2; exit 1; }
+      relay=(--words-file "$ANSWER_WORDS_FILE")
+    fi
+  fi
   line="$INTAKE_ANSWER $TODAY: $verb - $his_words"
   append_body "$id" "$line" || { echo "fm-noticed: could not record the answer on $id" >&2; exit 1; }
   case "$verb" in
@@ -1468,14 +1502,14 @@ cmd_answer() {
       printf 'kept: %s (in intake, its snoozes reset)\n' "$id"
       ;;
     build)
-      FM_TASKS_AXI_CALLER=fm-noticed "$TASKS" unhold "$id" >/dev/null \
-        || { echo "fm-noticed: $id records his build, but its intake hold could not be lifted; run FM_TASKS_AXI_CALLER=fm-noticed bin/fm-tasks-axi.sh unhold $id" >&2; exit 1; }
+      FM_TASKS_AXI_CALLER=fm-noticed "$TASKS" unhold "$id" ${relay[@]+"${relay[@]}"} >/dev/null \
+        || { echo "fm-noticed: $id records his build, but its intake hold could not be lifted; run FM_TASKS_AXI_CALLER=fm-noticed bin/fm-tasks-axi.sh unhold $id${relay[*]:+ --words-file <a private file holding his quoted words>}" >&2; exit 1; }
       printf 'built: %s (out of intake, ready to dispatch)\n' "$id"
       ;;
     skip | drop)
       append_body "$id" "Settled $TODAY: the captain answered $verb." \
         || { echo "fm-noticed: could not record the close on $id" >&2; exit 1; }
-      FM_TASKS_AXI_CALLER=fm-noticed "$TASKS" "done" "$id" >/dev/null \
+      FM_TASKS_AXI_CALLER=fm-noticed "$TASKS" "done" "$id" ${relay[@]+"${relay[@]}"} >/dev/null \
         || { echo "fm-noticed: $id records his $verb, but could not be closed" >&2; exit 1; }
       drop_unseen "$id"
       printf 'closed: %s (the captain answered %s)\n' "$id" "$verb"
