@@ -746,8 +746,8 @@ if tasks-axi update --help 2>&1 | grep -q -- '--meta' && command -v python3 >/de
     tail -n +"$(($1 + 1))" "$STORE_DIR/requests.log" | jq -c 'select(.method == "POST")'
   }
   printf '{"tasks": [%s, %s, %s, %s]}\n' \
-    "$(store_row ft-a ready ship '{"body":"Ship it.\n\njade-request: j-7\nDue: 2026-12-20\nBatch: wk51\n\nOwner: fleet","due_at":"2026-12-20","batch_tag":"wk51"}')" \
-    "$(store_row ft-b ready task)" \
+    "$(store_row ft-a ready ship '{"body":"Ship it.\n\njade-request: j-7\nDue: 2026-12-20\nBatch: wk51\n\nOwner: fleet","due_at":"2026-12-20","batch_tag":"wk51","asked_person":"sapna"}')" \
+    "$(store_row ft-b parked task '{"options_json":{"note":"handed off to secondmate ios, closes when it reports the outcome","hold_kind":"external"}}')" \
     "$(store_row ft-cap captain captain '{"owner":"arjun","options_json":{"ask":"Which?"}}')" \
     "$(store_row ft-idea ready idea)" > "$STORE_DIR/tasks.json"
   : > "$STORE_DIR/requests.log"
@@ -795,22 +795,34 @@ if tasks-axi update --help 2>&1 | grep -q -- '--meta' && command -v python3 >/de
   [ "$rc" -ne 0 ] || fail "a store handoff claimed delivery over an unreachable route"
   assert_grep 'outbox preserved' "$TMP_ROOT/store-staged.out" "the store handoff failed before staging: $(cat "$TMP_ROOT/store-staged.out")"
   assert_grep 'Ship it.' "$PARENT/data/handoff/ios.outbox.md" "the outbox lacks the store row's body"
-  [ "$(store_field ft-a '[.lane, .options_json.hold_kind, .title, .due_at, .batch_tag]')" \
-    = '["parked","external","Handed off to secondmate ios: Row ft-a",null,null]' ] \
+  # Due and Batch moved on body lines, so their columns clear; Asked has no
+  # line to carry it, so its column stays.
+  [ "$(store_field ft-a '[.lane, .options_json.hold_kind, .title, .due_at, .batch_tag, .asked_person]')" \
+    = '["parked","external","Handed off to secondmate ios: Row ft-a",null,null,"sapna"]' ] \
     || fail "the store row is not the held forwarding row: $(store_field ft-a .)"
   [ "$(store_field ft-a .body)" = '"Handed off to: ios\njade-request: j-7\n\nOwner: fleet\n"' ] \
     || [ "$(store_field ft-a .body)" = '"Handed off to: ios\njade-request: j-7\n\nOwner: fleet"' ] \
     || fail "the forwarding row's body is not the forwarding body: $(store_field ft-a .body)"
   snap=$(store_snapshot) || fail "the store could not be read back"
   assert_forwarding_row "$snap" ft-a ios "the store's forwarding row does not read as one"
+  assert_no_regex '^- \[ \] ft-a .*hold' "$PARENT/data/handoff/ios.outbox.md" "the staged copy kept a hold"
+  set +e
+  store_env env FM_HOME="$PARENT" "$ROOT/bin/fm-tasks-axi.sh" unhold ft-a > "$TMP_ROOT/store-unhold.out" 2>&1
+  rc=$?
+  set -e
+  if [ "$rc" -eq 0 ] || ! grep -q 'forwarding row' "$TMP_ROOT/store-unhold.out"; then
+    fail "the wrapper lifted a store forwarding row: $rc $(cat "$TMP_ROOT/store-unhold.out")"
+  fi
+  [ "$(store_field ft-a .lane)" = '"parked"' ] || fail "the refused unhold moved the forwarding row"
   [ "$(cksum < "$PARENT/data/backlog.md")" = "$frozen_sum" ] || fail "the store handoff changed data/backlog.md"
   pass "a store handoff stages the row and holds its store row as the forwarding row before delivery"
 
-  # A copy staged by a run interrupted before its store row was converted.
+  # A copy staged by a run interrupted after its store row was held for the
+  # handoff but before it was converted.
   tasks-axi add ft-b "Row ft-b" --repo alpha --kind task --body $'First line.\nSecond line.' \
     --file "$PARENT/data/handoff/ios.outbox.md" --backend markdown >/dev/null \
     || fail "could not stage ft-b in the outbox"
-  [ "$(store_field ft-b .lane)" = '"ready"' ] || fail "the fixture's ft-b is not ordinary work"
+  [ "$(store_field ft-b .title)" = '"Row ft-b"' ] || fail "the fixture's ft-b is already converted"
   store_env handoff_env "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending > "$TMP_ROOT/store-resume.out" 2>&1 \
     || fail "--resume-pending from the store failed: $(cat "$TMP_ROOT/store-resume.out")"
   assert_absent "$PARENT/data/handoff/ios.outbox.md" "--resume-pending did not deliver the store outbox"
@@ -823,7 +835,7 @@ if tasks-axi update --help 2>&1 | grep -q -- '--meta' && command -v python3 >/de
   assert_contains "$out" 'already handed off to ios (forwarding row present)' "a store rerun did not find the forwarding row"
   [ -z "$(store_posts "$before")" ] || fail "a store rerun wrote to the store: $(store_posts "$before")"
   [ "$(cksum < "$PARENT/data/backlog.md")" = "$frozen_sum" ] || fail "the store resume changed data/backlog.md"
-  pass "--resume-pending converts a staged row's store row before delivery, and a rerun converges"
+  pass "--resume-pending finishes a staged row's held store row before delivery, and a rerun converges"
 
   # The way back: the mate's reports close both forwarding rows in the store.
   printf 'done [key=ft-a] [at=1794600200]: handoff ft-a done pr=https://github.com/o/alpha/pull/7\n' >> "$PARENT/state/ios.status"

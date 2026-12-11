@@ -354,7 +354,7 @@ test_home_local_backend_precedence() {
 # fleet-tasks in its local config/tasks-axi-backend: every reader and writer
 # reaches the store, tasks-axi included, and data/backlog.md never changes.
 test_home_local_backend_reaches_the_store() {
-  local home sum out status before
+  local home sum out status
   start_stub "{\"tasks\": [$(row ft-0060 ready task), $(row ft-0061 ready task)]}"
   home=$(make_home ft-local markdown)
   printf 'fleet-tasks\n' > "$home/config/tasks-axi-backend"
@@ -385,16 +385,13 @@ test_home_local_backend_reaches_the_store() {
     || fail "a --backend markdown write was not refused: $status $out"
   [ "$(cksum < "$home/data/backlog.md")" = "$sum" ] || fail "a fleet-tasks write changed data/backlog.md"
 
-  # The handoff reads its rows from the store (tests/fm-remote-backlog-handoff.test.sh
-  # hands store rows off); with no such secondmate it fails after that read.
-  before=$(wc -l < "$STUB_DIR/requests.log")
+  # The handoff runs from the store (tests/fm-remote-backlog-handoff.test.sh
+  # hands store rows off); with no such secondmate it fails.
   status=0
   out=$(cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token \
     TASKS_AXI_FLEET_TASKS_URL="$STUB_URL" "$ROOT/bin/fm-backlog-handoff.sh" some-mate md-1 2>&1) || status=$?
   { [ "$status" -eq 1 ] && printf '%s\n' "$out" | grep -q 'no secondmate registry'; } \
     || fail "a handoff from the fleet-tasks home failed for another reason: $status $out"
-  tail -n +"$((before + 1))" "$STUB_DIR/requests.log" | jq -e 'select(.method == "GET" and (.path | startswith("/api/tasks?")))' >/dev/null \
-    || fail "the handoff did not read its rows from the store: $(tail -n +"$((before + 1))" "$STUB_DIR/requests.log")"
   [ "$(cksum < "$home/data/backlog.md")" = "$sum" ] || fail "the handoff changed data/backlog.md"
 
   (cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" TASKS_AXI_BACKEND=markdown \

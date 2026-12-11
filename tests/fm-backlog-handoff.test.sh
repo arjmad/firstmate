@@ -1934,11 +1934,13 @@ test_store_sender_hands_a_row_to_a_local_mate() {
   printf 'fleet-tasks\n' > "$home/config/tasks-axi-backend"
   printf '## In flight\n\n## Queued\n- [ ] md-frozen - only in the frozen file (repo: alpha)\n\n## Done\n' > "$home/data/backlog.md"
   sum=$(cksum < "$home/data/backlog.md")
-  printf '## In flight\n\n## Queued\n\n## Done\n' > "$sub/data/backlog.md"
-  jq -cn '{tasks: [{id: "st-1", title: "Store work", body: "The detail.\n\nOwner: fleet", lane: "ready",
+  jq -cn '[{id: "st-1", title: "Store work"}, {id: "st-2", title: "Same id as the mate row"}]
+    | {tasks: map(. + {body: "The detail.\n\nOwner: fleet", lane: "ready",
     kind: "task", repo: "alpha", domain: "fleet", priority: "p1", owner: "fleet", options_json: null,
     created_at: "2026-12-10T12:00:00.000Z", updated_at: "2026-12-10T12:00:00.000Z", wake_at: null,
-    due_at: null, asked_person: null, batch_tag: null, claim: null}]}' > "$store/tasks.json"
+    due_at: null, asked_person: null, batch_tag: null, claim: null})}' > "$store/tasks.json"
+  # The mate already keeps its own st-2, which no handoff of this home took.
+  printf '## In flight\n\n## Queued\n- [ ] st-2 - the mate'"'"'s own row (repo: alpha)\n\n## Done\n' > "$sub/data/backlog.md"
   : > "$store/requests.log"
   python3 -I "$ROOT/tests/assets/fleet-tasks-stub.py" "$store/tasks.json" "$store/port" "$store/requests.log" &
   STORE_STUB_PID=$!
@@ -1963,6 +1965,14 @@ test_store_sender_hands_a_row_to_a_local_mate() {
   ! tail -n +"$((before + 1))" "$store/requests.log" | jq -e 'select(.method == "POST")' >/dev/null \
     || fail "the store rerun wrote to the store"
   [ "$(grep -c '^- \[ \] st-1 ' "$sub/data/backlog.md")" -eq 1 ] || fail "the store rerun duplicated the mate's copy"
+  # The same id in the mate is not this handoff's copy, so the store row stays
+  # the main home's work, unwritten.
+  before=$(wc -l < "$store/requests.log")
+  out=$(FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="http://127.0.0.1:$(cat "$store/port")" \
+    "$ROOT/bin/fm-backlog-handoff.sh" design st-2 2>&1) || true
+  assert_contains "$out" 'not held for this handoff' "an id the mate already holds was not left alone: $out"
+  ! tail -n +"$((before + 1))" "$store/requests.log" | jq -e 'select(.method == "POST")' >/dev/null \
+    || fail "an id the mate already holds rewrote the store row"
   [ "$(cksum < "$home/data/backlog.md")" = "$sum" ] || fail "the store handoff changed data/backlog.md"
   kill "$STORE_STUB_PID" 2>/dev/null || true
   STORE_STUB_PID=
