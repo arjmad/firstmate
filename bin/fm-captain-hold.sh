@@ -683,8 +683,6 @@ fleet_tasks_axi() {  # <root> <tasks-axi args...>
     [ "${1:-}" = update ] && [ "$arg" = --archive-body ] && continue
     args+=("$arg")
   done
-  # The token is fetched in this shell, once, so each call's subshell reuses it.
-  fm_backlog_fleet_tasks_token
   (cd "$root" && fm_backlog_fleet_tasks_client "$root" && fm_tasks_axi_retry_locked tasks-axi "${args[@]}")
 }
 
@@ -4310,6 +4308,10 @@ command_mate_stale() {  # <task-id> --key <key> --why <text>
   rm -f -- "$tmp"
   printf 'stale: %s\n' "$id"
 }
+
+# Reads and writes run in subshells and command substitutions, so a Fleet
+# Tasks home's token is fetched once here, in this shell, for all of them.
+! fleet_tasks_home || fm_backlog_fleet_tasks_token
 
 case "${1:-}" in
   hold) shift; command_hold "$@" ;;
