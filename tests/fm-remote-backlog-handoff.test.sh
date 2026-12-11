@@ -864,6 +864,26 @@ if tasks-axi update --help 2>&1 | grep -q -- '--meta' && command -v python3 >/de
   [ "$(cksum < "$PARENT/data/backlog.md")" = "$frozen_sum" ] || fail "the way back changed data/backlog.md"
   pass "close-handed-off closes a store forwarding row from the mate's done or removed report"
 
+  # A run interrupted after it held ft-h left the row's own copy, with its
+  # vendor hold, in the stage; the rerun moves that copy, not the held one.
+  # An outbox row the store never had (staged before the flip) is delivered
+  # with a warning rather than blocking the batch.
+  jq --argjson row "$(store_row ft-h parked task '{"options_json":{"note":"handed off to secondmate ios, closes when it reports the outcome","hold_kind":"external"}}')" \
+    '.tasks += [$row]' "$STORE_DIR/tasks.json" > "$STORE_DIR/tasks.next" && mv "$STORE_DIR/tasks.next" "$STORE_DIR/tasks.json"
+  printf '## In flight\n\n## Queued\n- [ ] ft-h - Row ft-h (repo: alpha) (kind: task) (hold: waiting on vendor) (hold-kind: external)\n  First line.\n\n## Done\n' \
+    > "$PARENT/state/.backlog-handoff-ios.stage.md"
+  out=$(store_env handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios ft-h 2>&1) || fail "the rerun of an interrupted store handoff failed: $out"
+  assert_grep '- [ ] ft-h - Row ft-h (repo: alpha) (kind: task) (hold: waiting on vendor) (hold-kind: external)' \
+    "$REMOTE/data/backlog.md" "the rerun lost the row's own hold: $(grep -F ft-h "$REMOTE/data/backlog.md")"
+  assert_absent "$PARENT/state/.backlog-handoff-ios.stage.md" "the stage outlived the move"
+  [ "$(store_field ft-h .title)" = '"Handed off to secondmate ios: Row ft-h"' ] || fail "the rerun did not convert ft-h: $(store_field ft-h .)"
+  printf '## In flight\n\n## Queued\n- [ ] md-only - staged before the flip (repo: alpha)\n\n## Done\n' > "$PARENT/data/handoff/ios.outbox.md"
+  out=$(store_env handoff_env "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending 2>&1) || fail "an outbox row the store lacks blocked delivery: $out"
+  assert_contains "$out" 'md-only is not in the Fleet Tasks store' "the missing store row was not named"
+  assert_grep '- [ ] md-only - staged before the flip' "$REMOTE/data/backlog.md" "the outbox row the store lacks was not delivered"
+  [ "$(cksum < "$PARENT/data/backlog.md")" = "$frozen_sum" ] || fail "the reruns changed data/backlog.md"
+  pass "a store rerun moves the staged pre-hold copy, and an outbox row the store lacks still delivers"
+
   kill "$STORE_STUB_PID" 2>/dev/null || true
   STORE_STUB_PID=
   rm -f "$PARENT/config/tasks-axi-backend"
