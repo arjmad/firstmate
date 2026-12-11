@@ -418,6 +418,45 @@ test_fleet_tasks_token_fallback() {
   pass "a fleet-tasks call with no token in its environment uses FM_FLEET_TASKS_TOKEN_CMD, which tests turn off"
 }
 
+# The default token command reads ~/nix's fleet-api-key cache, and one shell
+# runs it at most once, a failed run included, its subshells reusing the
+# result; a child process tries again. A recording stub stands in for
+# fleet-api-key, so nothing reaches Bitwarden.
+# shellcheck disable=SC2016 # The client calls run in the child shell.
+test_fleet_tasks_token_once_per_process() {
+  local home out calls
+  home=$(make_home ft-token-once markdown)
+  cat > "$home/fakebin/fleet-api-key" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_KEY_LOG"
+[ -z "${FAKE_KEY_FAIL:-}" ] || exit 1
+printf stub-token
+STUB
+  chmod +x "$home/fakebin/fleet-api-key"
+  local script='
+    . "$1/bin/fm-tasks-axi-lib.sh" && . "$1/bin/fm-backlog-transition-lib.sh" || exit 9
+    fm_backlog_fleet_tasks_client "$2"
+    (fm_backlog_fleet_tasks_client "$2"; printf "sub=%s\n" "${TASKS_AXI_FLEET_TASKS_TOKEN:-none}")
+    fm_backlog_fleet_tasks_client "$2"
+    printf "token=%s\n" "${TASKS_AXI_FLEET_TASKS_TOKEN:-none}"
+    bash -c ". \"\$1/bin/fm-tasks-axi-lib.sh\" && . \"\$1/bin/fm-backlog-transition-lib.sh\" && unset TASKS_AXI_FLEET_TASKS_TOKEN && fm_backlog_fleet_tasks_client \"\$2\"" _ "$1" "$2"'
+  out=$(cd "$TMP_ROOT" && env -u FM_FLEET_TASKS_TOKEN_CMD PATH="$home/fakebin:$PATH" FAKE_KEY_LOG="$home/key.log" \
+    bash -c "$script" _ "$ROOT" "$home" 2>&1) || fail "the client calls failed: $out"
+  calls=$(cat "$home/key.log")
+  [ "$calls" = $'fleet-tasks --raw --cache 10m\nfleet-tasks --raw --cache 10m' ] \
+    || fail "the default token command ran other than once in the shell and once in its child: $calls"
+  case "$out" in *sub=stub-token*token=stub-token*) ;; *) fail "the token was not reused: $out" ;; esac
+  : > "$home/key.log"
+  out=$(cd "$TMP_ROOT" && env -u FM_FLEET_TASKS_TOKEN_CMD PATH="$home/fakebin:$PATH" FAKE_KEY_LOG="$home/key.log" \
+    FAKE_KEY_FAIL=1 bash -c "$script" _ "$ROOT" "$home" 2>&1) || fail "the client calls failed: $out"
+  [ "$(wc -l < "$home/key.log" | tr -d ' ')" = 2 ] \
+    || fail "a failed token fetch was retried in the same shell: $(cat "$home/key.log")"
+  [ "$(printf '%s\n' "$out" | grep -c 'no Fleet Tasks token')" = 2 ] \
+    || fail "a failed token fetch did not warn once per process: $out"
+  case "$out" in *sub=none*token=none*) ;; *) fail "a failed fetch left a token behind: $out" ;; esac
+  pass "the default token command reads the fleet-api-key cache, once per process, a failed fetch included"
+}
+
 # lib_run <home> <commands>: run <commands> in bash with the backlog libraries
 # sourced, $H as the home, against the stub; status in LIB_STATUS, output in
 # LIB_OUT.
@@ -582,6 +621,7 @@ test_home_local_backend_precedence
 if [ "$FLEET_CAPABLE" = 1 ]; then
   test_home_local_backend_reaches_the_store
   test_fleet_tasks_token_fallback
+  test_fleet_tasks_token_once_per_process
   test_fleet_home_snapshot_parses_to_the_store_rows
   test_fleet_home_unreachable_fails_the_read
   test_wrapper_due_sets_the_column

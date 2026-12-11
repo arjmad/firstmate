@@ -683,6 +683,8 @@ fleet_tasks_axi() {  # <root> <tasks-axi args...>
     [ "${1:-}" = update ] && [ "$arg" = --archive-body ] && continue
     args+=("$arg")
   done
+  # The token is fetched in this shell, once, so each call's subshell reuses it.
+  fm_backlog_fleet_tasks_token
   (cd "$root" && fm_backlog_fleet_tasks_client "$root" && fm_tasks_axi_retry_locked tasks-axi "${args[@]}")
 }
 

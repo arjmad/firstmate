@@ -216,11 +216,22 @@ store_snapshot_refresh() {
 
 # Run one tasks-axi write against the store sender's Fleet Tasks rows, with
 # this home's client identity, in a subshell (see the backend check above).
-# Its output comes back only on failure.
+# Its output comes back only on failure. The token is fetched once per run,
+# into STORE_TOKEN, which this shell never exports, so the children it starts
+# outside store_axi never see it.
+STORE_TOKEN=
+STORE_TOKEN_TRIED=
 store_axi() {  # <tasks-axi args...>
   local out
+  if [ -z "$STORE_TOKEN_TRIED" ]; then
+    STORE_TOKEN_TRIED=1
+    # shellcheck disable=SC1091  # Sourced in a subshell to keep this script's shell state.
+    STORE_TOKEN=$(. "$SCRIPT_DIR/fm-backlog-transition-lib.sh" && fm_backlog_fleet_tasks_token \
+      && printf '%s' "${TASKS_AXI_FLEET_TASKS_TOKEN:-}") || STORE_TOKEN=
+  fi
   # shellcheck disable=SC1091  # Sourced in a subshell to keep this script's shell state.
-  if out=$(. "$SCRIPT_DIR/fm-backlog-transition-lib.sh" && cd "$STORE_ROOT" \
+  if out=$({ [ -z "$STORE_TOKEN" ] || export TASKS_AXI_FLEET_TASKS_TOKEN="$STORE_TOKEN"; } \
+    && . "$SCRIPT_DIR/fm-backlog-transition-lib.sh" && cd "$STORE_ROOT" \
     && fm_backlog_fleet_tasks_client "$STORE_ROOT" && unset TASKS_AXI_FILE \
     && tasks-axi "$@" --backend fleet-tasks 2>&1); then
     return 0
