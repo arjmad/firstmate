@@ -385,6 +385,39 @@ test_carried_closes_a_released_store_call() {
   pass "carried closes a released Fleet Tasks call by the store's answer record, and leaves a row never answered"
 }
 
+# early_capable: whether the installed tasks-axi brings a deferred captain call
+# back before its date (fleet-tasks-v5), probed on a throwaway stub row since
+# no help text names it.
+early_capable() {
+  local probe
+  start_stub "{\"tasks\": [$(row ft-probe scheduled captain '{"owner": "arjun", "wake_at": "2099-01-01T12:00:00.000Z"}')]}"
+  probe=$(make_home ft-early-probe fleet-tasks)
+  (cd "$probe" && TASKS_AXI_BACKEND=fleet-tasks FLEET_TASKS_TOKEN=test-operator-token \
+    TASKS_AXI_FLEET_TASKS_URL="$STUB_URL" tasks-axi hold ft-probe --reason probe --kind captain >/dev/null 2>&1) \
+    && [ "$(stub_row ft-probe .lane)" = '"captain"' ]
+}
+
+test_deferred_call_comes_back_early() {
+  local home before lanes
+  start_stub "{\"tasks\": [$(row ft-0070 ready task)]}"
+  home=$(make_home ft-early fleet-tasks)
+  hold_run "$home" hold ft-0070 --reason "Call ft-0070" --kind arjun-only --ask "Go ahead?" || fail "hold failed: $HOLD_OUT"
+  printf 'Ask me after the holidays.\n' > "$home/defer.txt"
+  hold_run "$home" defer ft-0070 --until 2026-12-28 --decision-file "$home/defer.txt" || fail "defer failed: $HOLD_OUT"
+  [ "$(stub_row ft-0070 '[.lane, .owner]')" = '["scheduled","arjun"]' ] || fail "the defer did not schedule the call: $(stub_row ft-0070 .)"
+  before=$(wc -l < "$STUB_DIR/requests.log")
+  hold_run "$home" hold ft-0070 --reason "Call ft-0070" --kind arjun-only --ask "Go ahead?" \
+    || fail "an undated hold did not bring the deferred call back: $HOLD_OUT"
+  [ "$(stub_row ft-0070 '[.lane, .owner, .options_json.ask]')" = '["captain","arjun","Go ahead?"]' ] \
+    || fail "the deferred call is not live again: $(stub_row ft-0070 .)"
+  # One wordless move from scheduled into captain, and no answer in his name.
+  lanes=$(tail -n +"$((before + 1))" "$STUB_DIR/requests.log" \
+    | jq -c -s 'map(select(.method == "POST" and (.path | test("/(lane|answer)$"))) | [.path, (.body | fromjson | [.lane, .expected_lane, has("captain_words")])])')
+  [ "$lanes" = '[["/api/tasks/ft-0070/lane",["captain","scheduled",false]]]' ] \
+    || fail "the bring-back was not one wordless lane move: $lanes"
+  pass "an undated hold brings a deferred Fleet Tasks captain call back before its date without his words"
+}
+
 resolve_backend() {  # <home> -> the resolved backend, or its diagnostic
   bash -c '. "$1/bin/fm-tasks-axi-lib.sh" && fm_tasks_axi_backend_resolve "$2"' _ "$ROOT" "$1" 2>&1
 }
@@ -695,6 +728,11 @@ if [ "$FLEET_CAPABLE" = 1 ]; then
   test_captain_call_closes_only_with_his_words
   test_mirror_handoff_answer_relays_his_words_and_reparks
   test_carried_closes_a_released_store_call
+  if early_capable; then
+    test_deferred_call_comes_back_early
+  else
+    echo "skip: this tasks-axi cannot bring a deferred call back early; that case needs the fleet-tasks-v5 build"
+  fi
   if [ "$RENEW_CAPABLE" = 1 ]; then
     test_fleet_tasks_claim_lifecycle
     test_fleet_tasks_lease_renewal

@@ -816,15 +816,12 @@ fleet_tasks_captain_hold() {  # <root>
       printf 'fm-captain-hold: %s is a closed Fleet Tasks captain call; reopening it is his answer\n' \
         "$FLEET_HOLD_ID" >&2
       return 1
-    elif [ "$lane" != scheduled ]; then
-      # Only a deferred call waits in scheduled; a captain row in any other
-      # open lane is placed in front of him like any row, and the store
-      # refuses a lane it cannot leave.
-      fleet_tasks_axi "$root" hold "$FLEET_HOLD_ID" --reason "captain call" --kind captain >/dev/null || return 1
     else
-      printf 'fm-captain-hold: %s is a deferred Fleet Tasks captain call; bringing it back before its date is his answer\n' \
-        "$FLEET_HOLD_ID" >&2
-      return 1
+      # A captain row in any other open lane is placed in front of him like
+      # any row; a deferred call (scheduled) comes back before its date, which
+      # the store allows without his words. The store refuses a lane it cannot
+      # leave.
+      fleet_tasks_axi "$root" hold "$FLEET_HOLD_ID" --reason "captain call" --kind captain >/dev/null || return 1
     fi
   elif [ -n "$FLEET_HOLD_UNTIL" ]; then
     fleet_tasks_axi "$root" hold "$FLEET_HOLD_ID" --reason "captain call" --kind captain --until "$FLEET_HOLD_UNTIL" >/dev/null || return 1
