@@ -703,6 +703,7 @@ guard_row_shape() {
 # command, bounded, so an owner rewrite never replays a body that a
 # concurrent hold or answer has just changed.
 TASK_LOCK=
+AXI_NOTED_OUT=
 META_LOCK=
 task_lock_secs() {
   local secs=${FM_TASKS_AXI_OWNER_LOCK_SECS:-30}
@@ -1121,6 +1122,51 @@ guard_shared_write() {  # <verb>
 # Run one tasks-axi write with the backlog-lock retry.
 axi_write() {
   fm_tasks_axi_retry_locked tasks-axi "$@"
+}
+
+# A close or release of a row whose fleet-tasks claim this home keeps (a
+# dispatch, or this wrapper's `start`) carries its generation and retires the
+# record once it lands (FLEET TASKS CLAIMS in bin/fm-backlog-transition-lib.sh).
+# A generation the caller set is used as given, and a help request writes
+# nothing, so it keeps the record. A claim the store reports lost is dropped
+# and the call retried without it. Prints the last attempt's output.
+axi_write_claimed() {  # <id> <tasks-axi args...>
+  local id=$1 arg status=0
+  shift
+  case "$id" in ''|-*|*[!A-Za-z0-9._-]*) axi_write "$@"; return ;; esac
+  for arg in "$@"; do
+    case "$arg" in -h|--help) axi_write "$@"; return ;; esac
+  done
+  if [ "${FM_BACKLOG_AXI_BACKEND:-}" != fleet-tasks ] || [ -n "${TASKS_AXI_FLEET_TASKS_CLAIM:-}" ]; then
+    axi_write "$@"
+    return
+  fi
+  AXI_NOTED_OUT=
+  fm_backlog_with_ft_claim "$STATE" "$id" axi_write_noted "$@" || status=$?
+  [ -z "$AXI_NOTED_OUT" ] || printf '%s\n' "$AXI_NOTED_OUT"
+  return "$status"
+}
+
+# axi_write with its output held in AXI_NOTED_OUT and its refusal (tasks-axi
+# prints it on stdout) in FM_BACKLOG_TRANSITION_ERROR, for the lost-claim retry.
+axi_write_noted() {  # <tasks-axi args...>
+  local status=0
+  AXI_NOTED_OUT=$(axi_write "$@") || status=$?
+  FM_BACKLOG_TRANSITION_ERROR=
+  [ "$status" -eq 0 ] || FM_BACKLOG_TRANSITION_ERROR=$(printf '%s\n' "$AXI_NOTED_OUT" | sed -n '1p')
+  return "$status"
+}
+
+# Keep a fresh claim's generation from a `start`'s text or --json output.
+keep_started_claim() {  # <id> <start output>
+  local generation
+  case "$1" in ''|-*|*[!A-Za-z0-9._-]*) return 0 ;; esac
+  generation=$(printf '%s\n' "$2" | jq -r '.task.meta.claim.generation // empty | strings' 2>/dev/null) || generation=
+  case "$generation" in
+    '') fm_backlog_ft_claim_keep "$STATE" "$1" "$2" ;;
+    *[!A-Za-z0-9._-]*) ;;
+    *) [ "${#generation}" -gt 200 ] || fm_backlog_ft_claim_write "$STATE" "$1" "$generation" ;;
+  esac
 }
 
 # Whether the row last read by shown_body is one only the helm may take; prints
@@ -1964,7 +2010,15 @@ case "${1:-}" in
       fail "a live captain call goes through bin/fm-captain-hold.sh hold, which needs no date; or pass --until YYYY-MM-DD for when it comes back"
     fi
     status=0
-    axi_write ${ARGS[@]+"${ARGS[@]}"} || status=$?
+    if [ "$1" = start ] && [ "${FM_BACKLOG_AXI_BACKEND:-}" = fleet-tasks ]; then
+      # Keep the claim's one-time generation for its close (FLEET TASKS CLAIMS
+      # in bin/fm-backlog-transition-lib.sh).
+      started=$(axi_write ${ARGS[@]+"${ARGS[@]}"}) || status=$?
+      [ -z "$started" ] || printf '%s\n' "$started"
+      [ "$status" -ne 0 ] || keep_started_claim "${ARGS[1]:-}" "$started"
+    else
+      axi_write ${ARGS[@]+"${ARGS[@]}"} || status=$?
+    fi
     task_unlock
     exit "$status"
     ;;
@@ -1981,7 +2035,7 @@ case "${1:-}" in
     fi
     # Captured, so a refusal of a row retention already archived reads as done.
     status=0
-    closed=$(axi_write ${ARGS[@]+"${ARGS[@]}"}) || status=$?
+    closed=$(axi_write_claimed "${ARGS[1]:-}" ${ARGS[@]+"${ARGS[@]}"}) || status=$?
     # A claim's close lifts its hold once the row is closed, as a forwarding
     # row's close does, so the row is never open and unheld in between.
     if [ "$status" -eq 0 ] && [ -n "$CLAIM_CLOSE" ]; then
@@ -2028,6 +2082,15 @@ if [ -n "$TASK_LOCK" ]; then
   status=0
   axi_write ${ARGS[@]+"${ARGS[@]}"} || status=$?
   task_unlock
+  exit "$status"
+fi
+if [ "${1:-}" = reopen ] && [ "${FM_BACKLOG_AXI_BACKEND:-}" = fleet-tasks ]; then
+  # Under the row's lock, as a wrapper start is, so a start racing this release
+  # cannot have its new claim record retired here.
+  case "${ARGS[1]:-}" in ''|-*) ;; *) task_lock "${ARGS[1]}" ;; esac
+  status=0
+  axi_write_claimed "${ARGS[1]:-}" ${ARGS[@]+"${ARGS[@]}"} || status=$?
+  [ -z "$TASK_LOCK" ] || task_unlock
   exit "$status"
 fi
 exec tasks-axi ${ARGS[@]+"${ARGS[@]}"}

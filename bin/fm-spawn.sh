@@ -8857,7 +8857,7 @@ spawn_report_preserved_state() {
   fi
   # The commit reported success, but the row does not read back In flight:
   # move it now under the same lock and verify the result before naming it.
-  fm_backlog_start "$DATA" "$ID" || repair_error=$FM_BACKLOG_TRANSITION_ERROR
+  fm_backlog_start "$DATA" "$ID" "$STATE" || repair_error=$FM_BACKLOG_TRANSITION_ERROR
   if [ -z "$repair_error" ] &&
     fm_backlog_row_probe "$DATA" "$ID" &&
     [ "$FM_BACKLOG_ROW_STATE" = "in_flight no no" ]; then

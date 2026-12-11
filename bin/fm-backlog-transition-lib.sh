@@ -55,6 +55,23 @@
 # closes a row that reads as an open captain call. An answer that closes the row
 # first applies any supported retained artifact from the validated record, then
 # replay simply retires the record.
+#
+# FLEET TASKS CLAIMS. On a fleet-tasks home `tasks-axi start` is a claim whose
+# one-time generation the store demands back on `done`, `reopen` (release) and
+# `renew` (its heartbeat), and whose lease, once lapsed, reads as queued so any
+# operator may claim the row again. Every call asks for a
+# TASKS_AXI_FLEET_TASKS_LEASE_MINUTES lease (fm_backlog_fleet_tasks_client), and
+# fm_backlog_start (and bin/fm-tasks-axi.sh `start`, through
+# fm_backlog_ft_claim_keep) keeps the generation it printed in
+# `state/<id>.ft-claim` (mode 600, one line, never logged).
+# fm_backlog_with_ft_claim hands it to the close and retain calls (and the
+# wrapper's `done` and `reopen`) and retires the record once the store took
+# the close or release; the record outlives the meta, so a replayed close
+# still carries it. A generation the store reports lost (the gardener reaped the
+# lease) is dropped and the close retried without it, which the store refuses
+# whenever another holder's claim is live. bin/fm-ft-lease-renew.sh, run at
+# every watcher heartbeat, renews each recorded claim. A markdown home never
+# writes a record, so none of this applies there.
 
 # Set by fm_backlog_transition_applies for a return-1 exemption.
 # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
@@ -68,6 +85,10 @@ FM_BACKLOG_ROW_ERROR=
 # the row is not held.
 # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
 FM_BACKLOG_ROW_HOLD_KIND=
+# Set by fm_backlog_mutate on success: the call's whole output.
+FM_BACKLOG_MUTATE_OUTPUT=
+# The claim lease, in minutes, a fleet-tasks call asks for (FLEET TASKS CLAIMS).
+FM_BACKLOG_FT_LEASE_MINUTES=1440
 # Set by fm_backlog_close_marker_replay: closed | closed_incomplete | retained |
 # retained_incomplete | answered | stale | noop.
 # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
@@ -331,9 +352,11 @@ fm_backlog_tasks_axi_addressing() {  # <data-dir>
 # turns the fallback off, as tests/lib.sh does), the home's directory name as
 # the actor, `firstmate` as the harness,
 # and a session, each only where the caller has not set the
-# TASKS_AXI_FLEET_TASKS_* value itself. Fleet Tasks grants the operator token
-# its superuser rights (lane moves, captain answers) only to a request that
-# names its session, actor and harness, so the session defaults to
+# TASKS_AXI_FLEET_TASKS_* value itself, and always a FM_BACKLOG_FT_LEASE_MINUTES
+# (one day) claim lease, which the heartbeat renewal depends on. Fleet Tasks
+# grants the operator token its superuser rights (lane moves, captain
+# answers) only to a request that names its session, actor and harness, so the
+# session defaults to
 # `<home>:<id>`: the harness's own session id (CLAUDE_CODE_SESSION_ID) where it
 # publishes one, else `pid-<the calling process id>`. The token is never put on
 # a command line or into the session.
@@ -345,6 +368,7 @@ fm_backlog_tasks_axi_addressing() {  # <data-dir>
 # fm_tasks_axi_backend_resolve).
 fm_backlog_fleet_tasks_client() {  # <root>
   export TASKS_AXI_BACKEND=fleet-tasks
+  export TASKS_AXI_FLEET_TASKS_LEASE_MINUTES="$FM_BACKLOG_FT_LEASE_MINUTES"
   if [ -z "${TASKS_AXI_FLEET_TASKS_TOKEN:-}" ] && [ -n "${FLEET_TASKS_TOKEN:-}" ]; then
     export TASKS_AXI_FLEET_TASKS_TOKEN="$FLEET_TASKS_TOKEN"
   elif [ -z "${TASKS_AXI_FLEET_TASKS_TOKEN:-}" ]; then
@@ -563,7 +587,8 @@ fm_backlog_row_probe() {  # <data-dir> <id>
 }
 
 # Run one tasks-axi mutation against <home>'s backlog, capturing its first
-# output line in FM_BACKLOG_TRANSITION_ERROR on failure. The home boundary is
+# output line in FM_BACKLOG_TRANSITION_ERROR on failure and its whole output in
+# FM_BACKLOG_MUTATE_OUTPUT on success. The home boundary is
 # authorized through fm_backlog_source_present first; fm_backlog_tasks_axi owns
 # how the selected adapter is addressed (ADDRESSING above).
 fm_backlog_mutate() {  # <data-dir> <verb> <id> [flag...]
@@ -574,6 +599,7 @@ fm_backlog_mutate() {  # <data-dir> <verb> <id> [flag...]
   fi
   shift 3
   FM_BACKLOG_TRANSITION_ERROR=
+  FM_BACKLOG_MUTATE_OUTPUT=
   fm_backlog_source_present "$data" "$authorized_data"
   source_status=$?
   [ "$source_status" -eq 0 ] || return "$source_status"
@@ -586,7 +612,10 @@ fm_backlog_mutate() {  # <data-dir> <verb> <id> [flag...]
     out=$(cd "$FM_BACKLOG_AXI_ROOT" 2>/dev/null && fm_tasks_axi "$verb" "$id" "$@" 2>&1)
   fi
   command_status=$?
-  [ "$command_status" -ne 0 ] || return 0
+  if [ "$command_status" -eq 0 ]; then
+    FM_BACKLOG_MUTATE_OUTPUT=$out
+    return 0
+  fi
   FM_BACKLOG_TRANSITION_ERROR=$(printf '%s\n' "$out" | sed -n '1p')
   if [ -z "$FM_BACKLOG_TRANSITION_ERROR" ]; then
     if fm_tasks_axi_timeout_expired "$command_status" && [ -n "${FM_TASKS_AXI_TIMEOUT:-}" ]; then
@@ -598,8 +627,95 @@ fm_backlog_mutate() {  # <data-dir> <verb> <id> [flag...]
   return "$command_status"
 }
 
-fm_backlog_start() {  # <data-dir> <id>
-  fm_backlog_mutate "$1" start "$2"
+# With a state directory, keep a fresh claim's generation in that task's claim
+# record (FLEET TASKS CLAIMS).
+fm_backlog_start() {  # <data-dir> <id> [state-dir]
+  fm_backlog_mutate "$1" start "$2" || return
+  [ -n "${3:-}" ] || return 0
+  fm_backlog_ft_claim_keep "$3" "$2" "$FM_BACKLOG_MUTATE_OUTPUT"
+}
+
+# A fresh fleet-tasks claim's generation is printed once, on the start's
+# confirmation line; keep it. A start that found the row already in flight
+# prints none and leaves the record as it was. bin/fm-tasks-axi.sh `start`
+# calls this too, so a row started by hand is closed like a dispatched one.
+fm_backlog_ft_claim_keep() {  # <state-dir> <id> <start output>
+  local generation
+  [ "${FM_BACKLOG_AXI_BACKEND:-}" = fleet-tasks ] || return 0
+  generation=$(printf '%s\n' "$3" \
+    | sed -n 's/^ok: start [^ ]* -> .* (claim \([A-Za-z0-9._-]\{1,200\}\))$/\1/p' | head -1)
+  [ -n "$generation" ] || return 0
+  fm_backlog_ft_claim_write "$1" "$2" "$generation"
+}
+
+fm_backlog_ft_claim_path() {  # <state-dir> <id>
+  printf '%s/%s.ft-claim\n' "$1" "$2"
+}
+
+# The generation a task's claim record holds, or nothing when it has no record
+# or the record is not one this library wrote.
+fm_backlog_ft_claim_read() {  # <state-dir> <id>
+  local record generation
+  record=$(fm_backlog_ft_claim_path "$1" "$2")
+  [ -f "$record" ] && [ ! -L "$record" ] || return 0
+  IFS= read -r generation < "$record" || [ -n "$generation" ] || return 0
+  case "$generation" in
+    ''|*[!A-Za-z0-9._-]*) return 0 ;;
+  esac
+  printf '%s\n' "$generation"
+}
+
+# Failing to keep the generation is reported, not fatal: the claim itself
+# landed, and only its later close, release or renew will need the store's
+# reaper.
+fm_backlog_ft_claim_write() {  # <state-dir> <id> <generation>
+  local record tmp
+  record=$(fm_backlog_ft_claim_path "$1" "$2")
+  if ! tmp=$(umask 077; mktemp "$record.tmp.XXXXXX" 2>/dev/null) \
+      || ! printf '%s\n' "$3" > "$tmp" || ! mv -f -- "$tmp" "$record"; then
+    [ -z "${tmp:-}" ] || rm -f -- "$tmp"
+    printf 'fm-backlog: %s was claimed in Fleet Tasks, but its claim generation could not be kept in %s; its close waits for the lease to lapse\n' "$2" "$record" >&2
+  fi
+  return 0
+}
+
+fm_backlog_ft_claim_remove() {  # <state-dir> <id>
+  rm -f -- "$(fm_backlog_ft_claim_path "$1" "$2")"
+}
+
+# Retire a task's claim record only while it still holds <generation>, so a
+# fresh claim written meanwhile (bin/fm-tasks-axi.sh start runs under the row's
+# control lock, not its meta lock) is kept.
+fm_backlog_ft_claim_retire() {  # <state-dir> <id> <generation>
+  [ "$(fm_backlog_ft_claim_read "$1" "$2")" = "$3" ] || return 0
+  fm_backlog_ft_claim_remove "$1" "$2"
+}
+
+# Run a backlog call that may close or release a fleet-tasks claim, with the
+# task's recorded generation in TASKS_AXI_FLEET_TASKS_CLAIM. A call that lands
+# retires the record, and one the store refuses because the claim is gone
+# (claim_lost) retires it and is retried without it. Without a record the call
+# runs as it always did.
+fm_backlog_with_ft_claim() {  # <state-dir> <id> <command...>
+  local state=$1 id=$2 generation command_status
+  shift 2
+  generation=$(fm_backlog_ft_claim_read "$state" "$id")
+  if [ -z "$generation" ]; then
+    "$@"
+    return
+  fi
+  TASKS_AXI_FLEET_TASKS_CLAIM=$generation "$@"
+  command_status=$?
+  if [ "$command_status" -ne 0 ]; then
+    case "$FM_BACKLOG_TRANSITION_ERROR" in
+      *"(409 claim_lost:"*) ;;
+      *) return "$command_status" ;;
+    esac
+    fm_backlog_ft_claim_retire "$state" "$id" "$generation"
+    TASKS_AXI_FLEET_TASKS_CLAIM='' "$@"
+    return
+  fi
+  fm_backlog_ft_claim_retire "$state" "$id" "$generation"
 }
 
 # tasks-axi takes a --pr link only as a canonical GitHub or Forgejo pull request
@@ -913,7 +1029,7 @@ fm_backlog_dispatch_transition() {
   fi
   case "$row" in
     in_flight\ no\ no) return 0 ;;
-    queued\ no\ no) fm_backlog_start "$data" "$id" ;;
+    queued\ no\ no) fm_backlog_start "$data" "$id" "$state" ;;
   esac
 }
 
@@ -938,7 +1054,7 @@ fm_backlog_close_transition() {
   local meta=$1 marker=$2 data=$3 id=$4 state=$5
   shift 5
   [ -z "$meta" ] || fm_backlog_record_remove "$meta" "task record" "$state" || return 1
-  fm_backlog_done "$data" "$id" "$@" || return 1
+  fm_backlog_with_ft_claim "$state" "$id" fm_backlog_done "$data" "$id" "$@" || return 1
   fm_backlog_close_reply "$state" "$data" "$id" "$@"
   fm_backlog_record_remove "$marker" "pending-close record" "$state"
 }
@@ -978,7 +1094,7 @@ fm_backlog_retain_transition() {
   local meta=$1 marker=$2 data=$3 id=$4 state=$5
   shift 5
   [ -z "$meta" ] || fm_backlog_record_remove "$meta" "task record" "$state" || return 1
-  fm_backlog_retain "$data" "$id" "$@" || return 1
+  fm_backlog_with_ft_claim "$state" "$id" fm_backlog_retain "$data" "$id" "$@" || return 1
   fm_backlog_record_remove "$marker" "pending-close record" "$state"
 }
 

@@ -31,10 +31,13 @@ unset FLEET_TASKS_TOKEN TASKS_AXI_FILE TASKS_AXI_BACKEND TASKS_AXI_FLEET_TASKS_U
   FM_ROOT_OVERRIDE FM_DATA_OVERRIDE FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE
 
 # The seam's fleet-tasks path needs a tasks-axi with `list --json`,
-# `update --meta` and `answer`; an older pinned build skips those cases.
+# `update --meta` and `answer`; an older pinned build skips those cases, and
+# the claim cases also need `renew` (fleet-tasks-v4).
 FLEET_CAPABLE=1
 tasks-axi update --help 2>&1 | grep -q -- '--meta' || FLEET_CAPABLE=0
 tasks-axi answer --help 2>&1 | grep -q -- '--words-file' || FLEET_CAPABLE=0
+RENEW_CAPABLE=$FLEET_CAPABLE
+tasks-axi renew --help 2>&1 | grep -q -- 'usage: tasks-axi renew' || RENEW_CAPABLE=0
 
 STUB_PIDS=()
 stop_stubs() {
@@ -415,6 +418,163 @@ test_fleet_tasks_token_fallback() {
   pass "a fleet-tasks call with no token in its environment uses FM_FLEET_TASKS_TOKEN_CMD, which tests turn off"
 }
 
+# lib_run <home> <commands>: run <commands> in bash with the backlog libraries
+# sourced, $H as the home, against the stub; status in LIB_STATUS, output in
+# LIB_OUT.
+lib_run() {
+  local home=$1
+  LIB_STATUS=0
+  LIB_OUT=$(cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token \
+    TASKS_AXI_FLEET_TASKS_URL="${STUB_URL:-}" bash -c '
+    . "$1/bin/fm-tasks-axi-lib.sh" && . "$1/bin/fm-backlog-transition-lib.sh" || exit 9
+    H=$2
+    eval "$3"' _ "$ROOT" "$home" "$2" 2>&1) || LIB_STATUS=$?
+}
+
+wrapper_run() {  # <home> <bin/fm-tasks-axi.sh args...> -> its output
+  local home=$1
+  shift
+  (cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token \
+    TASKS_AXI_FLEET_TASKS_URL="$STUB_URL" "$ROOT/bin/fm-tasks-axi.sh" "$@" 2>&1)
+}
+
+stub_bodies() {  # <path suffix> -> each logged POST body to it, one per line
+  jq -r --arg suffix "$1" 'select(.method == "POST" and (.path | endswith($suffix))) | .body' "$STUB_DIR/requests.log"
+}
+
+# Gate G3 of the Fleet Tasks cutover: a dispatch claims with a one-day lease and
+# keeps the generation the store prints once; completion closes with it and
+# retires the record; a retained row releases with it; a generation the store
+# reports lost is dropped and the close retried without it; and a markdown home
+# keeps no record.
+# shellcheck disable=SC2016 # lib_run evaluates its script in the library's shell.
+test_fleet_tasks_claim_lifecycle() {
+  local home record gen mode out
+  start_stub "{\"tasks\": [$(row ft-0080 ready ship), $(row ft-0081 ready task), $(row ft-0082 ready ship), $(row ft-0083 ready ship), $(row ft-0084 ready task), $(row ft-0085 ready ship)]}"
+  home=$(make_home ft-claims fleet-tasks)
+  record="$home/state/ft-0080.ft-claim"
+  : > "$home/state/ft-0080.meta"
+  lib_run "$home" 'fm_backlog_atomic_transition dispatch "$H/state/ft-0080.meta" "$H/data" ft-0080 "$H/state" || { echo "$FM_BACKLOG_TRANSITION_ERROR"; exit 1; }'
+  [ "$LIB_STATUS" -eq 0 ] || fail "the dispatch did not claim: $LIB_OUT"
+  [ "$(stub_bodies /ft-0080/claim | jq -r .lease_minutes)" = 1440 ] \
+    || fail "the claim did not ask for a one-day lease: $(stub_bodies /ft-0080/claim)"
+  gen=$(jq -r '.generations["ft-0080"]' "$STUB_DIR/tasks.json")
+  [ -f "$record" ] && [ "$(cat "$record")" = "$gen" ] || fail "the claim's generation was not kept: $(cat "$record" 2>&1) vs $gen"
+  mode=$(stat -c %a "$record" 2>/dev/null || stat -f %Lp "$record")
+  [ "$mode" = 600 ] || fail "the claim record is mode $mode, not 600"
+  printf '%s\n' "$LIB_OUT" | grep -qF "$gen" && fail "the dispatch printed the generation: $LIB_OUT"
+
+  # A relaunch finds the row in flight: it claims nothing and keeps the record.
+  lib_run "$home" 'fm_backlog_start "$H/data" ft-0080 "$H/state" || { echo "$FM_BACKLOG_TRANSITION_ERROR"; exit 1; }'
+  [ "$LIB_STATUS" -eq 0 ] && [ "$(cat "$record")" = "$gen" ] || fail "an in-flight start lost the record: $LIB_OUT"
+
+  rm -f "$home/state/ft-0080.meta"
+  lib_run "$home" 'fm_backlog_atomic_transition close "" "$H/state/ft-0080.backlog-close" "$H/data" ft-0080 "$H/state" --pr https://github.com/o/r/pull/1 || { echo "$FM_BACKLOG_TRANSITION_ERROR"; exit 1; }'
+  [ "$LIB_STATUS" -eq 0 ] || fail "the close with the kept generation failed: $LIB_OUT"
+  [ "$(stub_bodies /ft-0080/done | jq -r .generation)" = "$gen" ] || fail "the close did not carry the generation: $(stub_bodies /ft-0080/done)"
+  [ "$(stub_row ft-0080 .lane)" = '"done"' ] && [ ! -e "$record" ] || fail "the close did not land and retire the record: $(stub_row ft-0080 .lane)"
+
+  # A retained row releases its claim with the generation.
+  lib_run "$home" 'fm_backlog_start "$H/data" ft-0081 "$H/state" && fm_backlog_atomic_transition retain "" "$H/state/ft-0081.backlog-close" "$H/data" ft-0081 "$H/state" || { echo "$FM_BACKLOG_TRANSITION_ERROR"; exit 1; }'
+  [ "$LIB_STATUS" -eq 0 ] || fail "the retain did not release: $LIB_OUT"
+  [ "$(stub_bodies /ft-0081/release | jq -r .generation)" = gen2 ] \
+    || fail "the release did not carry the generation: $(stub_bodies /ft-0081/release)"
+  [ "$(stub_row ft-0081 .lane)" = '"ready"' ] && [ ! -e "$home/state/ft-0081.ft-claim" ] || fail "the release did not land and retire the record"
+
+  # The gardener reaped this claim: the kept generation is lost, so the close
+  # drops it and lands without one.
+  lib_run "$home" 'fm_backlog_start "$H/data" ft-0082 "$H/state"'
+  jq '(.tasks[] | select(.id == "ft-0082")) |= (.lane = "ready" | .claim = null) | del(.generations["ft-0082"])' \
+    "$STUB_DIR/tasks.json" > "$STUB_DIR/tasks.next" && mv "$STUB_DIR/tasks.next" "$STUB_DIR/tasks.json"
+  lib_run "$home" 'fm_backlog_atomic_transition close "" "$H/state/ft-0082.backlog-close" "$H/data" ft-0082 "$H/state" --pr https://github.com/o/r/pull/2 || { echo "$FM_BACKLOG_TRANSITION_ERROR"; exit 1; }'
+  [ "$LIB_STATUS" -eq 0 ] && [ "$(stub_row ft-0082 .lane)" = '"done"' ] || fail "a close after the reap did not land: $LIB_OUT"
+  [ "$(stub_bodies /ft-0082/done | jq -s -c 'map(.generation)')" = '["gen3",null]' ] \
+    || fail "the close was not retried without the lost generation: $(stub_bodies /ft-0082/done)"
+  [ ! -e "$home/state/ft-0082.ft-claim" ] || fail "the lost generation's record was kept"
+
+  # A row started through the wrapper (bin/fm-capture-land.sh, or by hand)
+  # keeps its generation too, and the wrapper still prints the confirmation.
+  out=$(wrapper_run "$home" start ft-0083) || fail "a wrapper start failed: $out"
+  printf '%s\n' "$out" | grep -q '^ok: start ft-0083 -> In flight (claim gen4)$' || fail "the wrapper hid the start's confirmation: $out"
+  [ "$(cat "$home/state/ft-0083.ft-claim" 2>&1)" = gen4 ] || fail "a wrapper start kept no claim record"
+  wrapper_run "$home" 'done' ft-0083 --help >/dev/null || fail "a close's help failed"
+  [ -f "$home/state/ft-0083.ft-claim" ] || fail "a close's help retired the claim record"
+  # Its close and release through the wrapper carry that generation and retire it.
+  out=$(wrapper_run "$home" 'done' ft-0083 --pr https://github.com/example/repo/pull/7) || fail "a wrapper close failed: $out"
+  [ "$(stub_bodies /ft-0083/done | jq -r .generation)" = gen4 ] || fail "a wrapper close did not carry the generation: $(stub_bodies /ft-0083/done)"
+  [ ! -e "$home/state/ft-0083.ft-claim" ] || fail "a wrapper close kept the claim record"
+  out=$(wrapper_run "$home" start ft-0084) || fail "a wrapper start failed: $out"
+  out=$(wrapper_run "$home" reopen ft-0084) || fail "a wrapper release failed: $out"
+  [ "$(stub_bodies /ft-0084/release | jq -r .generation)" = gen5 ] || fail "a wrapper release did not carry the generation: $(stub_bodies /ft-0084/release)"
+  [ ! -e "$home/state/ft-0084.ft-claim" ] || fail "a wrapper release kept the claim record"
+  # A --json start keeps its generation; a reaped claim's close through the
+  # wrapper drops it, lands without it, and prints only the landed close.
+  out=$(wrapper_run "$home" start ft-0085 --json) || fail "a wrapper --json start failed: $out"
+  [ "$(cat "$home/state/ft-0085.ft-claim" 2>&1)" = gen6 ] || fail "a wrapper --json start kept no claim record: $out"
+  jq '(.tasks[] | select(.id == "ft-0085")) |= (.lane = "ready" | .claim = null) | del(.generations["ft-0085"])' \
+    "$STUB_DIR/tasks.json" > "$STUB_DIR/tasks.next" && mv "$STUB_DIR/tasks.next" "$STUB_DIR/tasks.json"
+  out=$(wrapper_run "$home" 'done' ft-0085 --pr https://github.com/example/repo/pull/8) || fail "a wrapper close after the reap failed: $out"
+  [ "$(stub_bodies /ft-0085/done | jq -s -c 'map(.generation)')" = '["gen6",null]' ] \
+    || fail "a wrapper close was not retried without the lost generation: $(stub_bodies /ft-0085/done)"
+  printf '%s\n' "$out" | grep -q claim_lost && fail "a wrapper close printed the refusal it recovered from: $out"
+  [ ! -e "$home/state/ft-0085.ft-claim" ] || fail "a wrapper close kept the lost generation's record"
+
+  home=$(make_home md-claims markdown)
+  lib_run "$home" 'fm_backlog_start "$H/data" md-1 "$H/state" || { echo "$FM_BACKLOG_TRANSITION_ERROR"; exit 1; }'
+  [ "$LIB_STATUS" -eq 0 ] || fail "a markdown start failed: $LIB_OUT"
+  [ -z "$(find "$home/state" -name '*.ft-claim')" ] || fail "a markdown home kept a claim record"
+  pass "a fleet-tasks dispatch claims a one-day lease and keeps its generation for the close or release, and drops one the store lost"
+}
+
+# The watcher's heartbeat renews each kept claim, retires one the store reports
+# gone, keeps one it could not reach, and never prints a generation.
+# shellcheck disable=SC2016 # lib_run evaluates its script in the library's shell.
+test_fleet_tasks_lease_renewal() {
+  local home out holder
+  start_stub "{\"tasks\": [$(row ft-0090 ready task), $(row ft-0091 ready task)]}"
+  home=$(make_home ft-renew fleet-tasks)
+  lib_run "$home" 'fm_backlog_start "$H/data" ft-0090 "$H/state" && fm_backlog_start "$H/data" ft-0091 "$H/state"'
+  [ "$LIB_STATUS" -eq 0 ] || fail "the claims failed: $LIB_OUT"
+  jq '(.tasks[] | select(.id == "ft-0091") | .claim) |= (.gone = true)' \
+    "$STUB_DIR/tasks.json" > "$STUB_DIR/tasks.next" && mv "$STUB_DIR/tasks.next" "$STUB_DIR/tasks.json"
+  printf 'gen7\n' > "$home/state/ft-0099.ft-claim"  # a row since deleted from the store
+  # A steer or teardown holding ft-0090's meta lock does not stop its renewal.
+  sleep 300 &
+  holder=$!
+  mkdir "$home/state/.meta-ft-0090.lock" && printf '%s\n' "$holder" > "$home/state/.meta-ft-0090.lock/pid"
+  out=$(cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token \
+    TASKS_AXI_FLEET_TASKS_URL="$STUB_URL" "$ROOT/bin/fm-ft-lease-renew.sh" 2>&1) || fail "the renewal failed: $out"
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+  rm -rf "$home/state/.meta-ft-0090.lock"
+  [ "$(stub_bodies /ft-0090/heartbeat | jq -c .)" = '{"generation":"gen1","lease_minutes":1440}' ] \
+    || fail "the live claim was not renewed for a day: $(stub_bodies /ft-0090/heartbeat)"
+  [ -f "$home/state/ft-0090.ft-claim" ] || fail "a renewed claim's record was retired"
+  printf '%s\n' "$out" | grep -q '^FT_LEASE: ft-0091: its Fleet Tasks claim is gone' \
+    || fail "the gone claim was not reported: $out"
+  [ ! -e "$home/state/ft-0091.ft-claim" ] || fail "the gone claim's record was kept"
+  [ ! -e "$home/state/ft-0099.ft-claim" ] || fail "a deleted row's record was kept: $out"
+  # A record rewritten meanwhile by a fresh claim is not retired for the old one.
+  printf 'gen8\n' > "$home/state/ft-0098.ft-claim"
+  lib_run "$home" 'fm_backlog_ft_claim_retire "$H/state" ft-0098 gen7'
+  [ "$(cat "$home/state/ft-0098.ft-claim" 2>&1)" = gen8 ] || fail "a stale retire removed a fresh claim's record"
+  rm -f "$home/state/ft-0098.ft-claim"
+  printf '%s\n' "$out" | grep -q 'ft-0090' && fail "a renewed claim was reported: $out"
+  printf '%s\n' "$out" | grep -q 'gen[0-9]' && fail "the renewal printed a generation: $out"
+
+  out=$(cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token \
+    TASKS_AXI_FLEET_TASKS_URL=http://127.0.0.1:9 "$ROOT/bin/fm-ft-lease-renew.sh" 2>&1) || fail "an unreachable renewal failed: $out"
+  printf '%s\n' "$out" | grep -q '^FT_LEASE: ft-0090: the claim was not renewed .*the next heartbeat retries' \
+    || fail "an unreachable store was not reported as a retry: $out"
+  [ -f "$home/state/ft-0090.ft-claim" ] || fail "an unreachable store retired the record"
+
+  home=$(make_home md-renew markdown)
+  printf 'gen9\n' > "$home/state/md-1.ft-claim"
+  out=$(cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-ft-lease-renew.sh" 2>&1) \
+    || fail "a markdown renewal failed: $out"
+  [ -z "$out" ] && [ -f "$home/state/md-1.ft-claim" ] || fail "a markdown home renewed or retired a claim: $out"
+  pass "each heartbeat renews kept Fleet Tasks claims for a day, retires a gone one, and keeps one it could not reach"
+}
+
 test_markdown_home_reads_its_file
 test_markdown_home_missing_file_is_printed_verbatim
 test_translations_round_trip
@@ -429,6 +589,12 @@ if [ "$FLEET_CAPABLE" = 1 ]; then
   test_captain_answers_relay_his_words
   test_captain_call_closes_only_with_his_words
   test_mirror_handoff_is_refused_before_any_write
+  if [ "$RENEW_CAPABLE" = 1 ]; then
+    test_fleet_tasks_claim_lifecycle
+    test_fleet_tasks_lease_renewal
+  else
+    echo "skip: this tasks-axi has no renew; the claim cases need the fleet-tasks-v4 build"
+  fi
 else
   echo "skip: this tasks-axi has no update --meta; the fleet-tasks cases need the step 2 build"
 fi

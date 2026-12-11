@@ -14,9 +14,16 @@
 # captain call (captain lane, kind captain or owner arjun) leaves the captain
 # lane, or is answered, only with captain_words (400 captain_words_required),
 # as rule (c) says. Every request is logged as one JSON line with its method,
-# path, body and x-fleet-* and Authorization headers.
+# path, body and x-fleet-* and Authorization headers. Claims follow the
+# store's lease rules: /claim takes a ready row (lease_minutes, else 60), and
+# its generation, printed only by the claim and the heartbeat, is required by
+# /heartbeat (which extends the lease), /release and /done on a claimed row
+# (409 claim_generation_mismatch); /done naming a generation on a row with no
+# claim is 409 claim_lost, and a claim the fixture marks "gone" answers
+# /heartbeat with 409 not_claimed.
 import json
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -89,7 +96,8 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length).decode() if length else ""
         self.record(raw)
         parts = urlparse(self.path).path.split("/")
-        if len(parts) != 5 or parts[1:3] != ["api", "tasks"] or parts[4] not in ("edit", "lane", "answer", "done"):
+        if len(parts) != 5 or parts[1:3] != ["api", "tasks"] or parts[4] not in (
+                "edit", "lane", "answer", "claim", "heartbeat", "done", "release"):
             self.reply(404, {"error": "not_found", "message": "no route"})
             return
         data = load()
@@ -99,6 +107,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         body = json.loads(raw or "{}")
         words_needed = {"error": "captain_words_required", "message": "captain_words required"}
+        if parts[4] in ("claim", "heartbeat", "release"):
+            self.claims(data, row, parts[4], body)
+            return
+        if parts[4] == "done" and not self.claim_closes(data, row, body):
+            return
         if parts[4] == "edit":
             if "owner" in body and row.get("owner") == "arjun" and body["owner"] != "arjun" and not has_words(body):
                 self.reply(400, words_needed)
@@ -156,6 +169,67 @@ class Handler(BaseHTTPRequestHandler):
                                  "captain_words": body["captain_words"]}
         save(data)
         self.reply(200, {"task": row})
+
+    def claims(self, data, row, action, body):
+        gens = data.setdefault("generations", {})
+        gen = gens.get(row["id"])
+        claim = row.get("claim")
+
+        def lease():
+            minutes = int(body.get("lease_minutes") or 60)
+            return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() + minutes * 60))
+
+        def conflict(code):
+            self.reply(409, {"error": code, "message": code.replace("_", " ")})
+
+        if action == "claim":
+            if claim or row["lane"] != "ready":
+                conflict("already_claimed" if claim else "not_claimable")
+                return
+            data["seq"] = data.get("seq", 0) + 1
+            gen = "gen%d" % data["seq"]
+            gens[row["id"]] = gen
+            row["lane"] = "active"
+            row["claim"] = {"claimed_by": self.headers.get("x-fleet-actor"), "lease_expires_at": lease()}
+            save(data)
+            self.reply(200, {"task": row, "claim": dict(row["claim"], generation=gen)})
+            return
+        if action == "heartbeat":
+            if not claim or claim.get("gone"):
+                conflict("not_claimed")
+            elif body.get("generation") != gen:
+                conflict("claim_generation_mismatch")
+            else:
+                claim["lease_expires_at"] = lease()
+                save(data)
+                self.reply(200, {"claim": dict(claim, generation=gen, session_ref="s")})
+            return
+        # release
+        if not claim:
+            conflict("not_claimed")
+            return
+        if body.get("generation") != gen:
+            conflict("claim_generation_mismatch")
+            return
+        row["lane"] = "ready"
+        row["claim"] = None
+        gens.pop(row["id"], None)
+        save(data)
+        self.reply(200, {"task": row})
+
+    def claim_closes(self, data, row, body):
+        """Whether a /done may go on to the close rules; ends the claim if so."""
+        gens = data.setdefault("generations", {})
+        if row.get("claim"):
+            if body.get("generation") != gens.get(row["id"]):
+                self.reply(409, {"error": "claim_generation_mismatch", "message": "claim generation mismatch"})
+                return False
+            row["claim"] = None
+            gens.pop(row["id"], None)
+        elif body.get("generation"):
+            self.reply(409, {"error": "claim_lost", "message": "claim lost"})
+            return False
+        return True
 
 
 server = HTTPServer(("127.0.0.1", 0), Handler)

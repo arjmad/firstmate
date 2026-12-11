@@ -4583,6 +4583,27 @@ $out
 EOF
 }
 
+# Fleet Tasks lease renewal at the heartbeat. On a fleet-tasks home a claim
+# whose lease lapses reads as queued and can be dispatched again, so every
+# heartbeat asks bin/fm-ft-lease-renew.sh, whose header owns what it renews and
+# retires, to renew this home's claims. Its lines go to the triage log, never
+# onto the wake channel; a markdown home makes no call.
+lease_renew_tick() {
+  local out line rc=0
+  out=$(fm_run_timed 60 env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
+    "$SCRIPT_DIR/fm-ft-lease-renew.sh" 2>&1 </dev/null) || rc=$?
+  case "$rc" in
+    0) ;;
+    124) triage_log "Fleet Tasks lease renewal did not finish within its 60s bound; the next heartbeat retries" ;;
+    *) triage_log "Fleet Tasks lease renewal exited with status $rc; the next heartbeat retries" ;;
+  esac
+  while IFS= read -r line; do
+    [ -z "$line" ] || triage_log "$line"
+  done <<EOF
+$out
+EOF
+}
+
 RECONCILE_REQUEST_PID=
 reconcile_requests_pending() {
   local request
@@ -5726,6 +5747,7 @@ EOF
   [ "$hb" -gt "$HEARTBEAT_MAX" ] && hb=$HEARTBEAT_MAX
   if [ "$(age_of "$STATE/.last-heartbeat")" -ge "$hb" ]; then
     residue_sweep_tick
+    lease_renew_tick
     if [ "$hygiene_enabled" = 1 ] && [ -e "$hygiene_running" ]; then
       hygiene_owner=$(cat "$hygiene_running" 2>/dev/null || true)
       IFS=$'\t' read -r hygiene_pid hygiene_started <<< "$hygiene_owner"
