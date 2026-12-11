@@ -12,6 +12,11 @@
 # live snapshots, durable archive transactions, strict manifests, and retention.
 # Direct archive calls hold the task metadata lock through source enumeration and
 # commit. Teardown already owns that lock and sets FM_RECORD_EXPORT_META_LOCK_HELD.
+# On a home whose backlog backend is fleet-tasks, data/backlog.md is the frozen
+# copy the cutover left, so sync exports the store's rows instead: the markdown
+# snapshot bin/fm-backlog-read-lib.sh fm_backlog_read_file renders (open and
+# closed rows), as data/backlog.fleet-tasks.md. A store or backend that cannot
+# be read fails the sync before anything is published.
 set -eu
 
 case "${1:-}" in
@@ -77,15 +82,44 @@ run_archive() {  # <task-id>
   return "$rc"
 }
 
+run_sync() {
+  local data=${FM_DATA_OVERRIDE:-$FM_HOME/data} cache path rc=0
+  # Only the snapshot read below may name one; never a caller's environment.
+  unset FM_RECORD_EXPORT_BACKLOG_SNAPSHOT
+  record_export_configured || return 0
+  require_python
+  # The physical path: the engine opens every component without following links.
+  cache=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/fm-record-export.XXXXXX") \
+    || die "cannot stage the backlog read for record export"
+  # The snapshot holds the whole backlog, so every exit removes it.
+  SYNC_CACHE=$cache
+  # shellcheck source=bin/fm-trap-lib.sh
+  . "$SCRIPT_DIR/fm-trap-lib.sh"
+  trap 'rm -rf -- "$SYNC_CACHE"' EXIT
+  trap 'exit 129'"$FM_TRAP_SUBST_CLOSE" HUP
+  trap 'exit 130'"$FM_TRAP_SUBST_CLOSE" INT
+  trap 'exit 143'"$FM_TRAP_SUBST_CLOSE" TERM
+  cache=$(CDPATH='' cd -- "$cache" && pwd -P) \
+    || die "cannot stage the backlog read for record export"
+  # shellcheck disable=SC1091  # Sourced in a subshell to keep this script's shell state.
+  if ! path=$(. "$SCRIPT_DIR/fm-tasks-axi-lib.sh" && . "$SCRIPT_DIR/fm-backlog-transition-lib.sh" \
+      && . "$SCRIPT_DIR/fm-backlog-read-lib.sh" && fm_backlog_read_file "$data" "$cache" "$data/backlog.md"); then
+    rm -rf -- "$cache"
+    die "this home's backlog could not be read, so nothing was exported"
+  fi
+  case "$path" in
+    "$cache"/*) FM_RECORD_EXPORT_BACKLOG_SNAPSHOT=$path python3 "$SCRIPT_DIR/fm-record-export.py" sync || rc=$? ;;
+    *) python3 "$SCRIPT_DIR/fm-record-export.py" sync || rc=$? ;;
+  esac
+  rm -rf -- "$cache"
+  return "$rc"
+}
+
 [ "$#" -ge 1 ] || usage
 command=$1
 shift
 case "$command:$#" in
-  sync:0)
-    record_export_configured || exit 0
-    require_python
-    exec python3 "$SCRIPT_DIR/fm-record-export.py" sync
-    ;;
+  sync:0) run_sync ;;
   archive-task:1) run_archive "$1" ;;
   *) usage ;;
 esac

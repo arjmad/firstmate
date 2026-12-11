@@ -1171,6 +1171,7 @@ That script's header owns which rows it files, how it routes captain calls and n
 Its first non-comment line, when present, is the Fleet Tasks base URL; an empty file uses `http://127.0.0.1:3109`.
 A filing, a failure, or an unreachable Fleet Tasks prints an `FT_ORPHANS:` line; a run that had nothing to file prints only `BOOTSTRAP_INFO` lines, and nothing blocks session start.
 Create it only in the home that owns the fleet backlog: it is not inherited by secondmate homes, which would otherwise file their own copy of each row.
+A home whose backlog backend is fleet-tasks keeps its rows in Fleet Tasks itself, so session start skips the check there while the file stays in place.
 
 ## Answer words (config/hold-answer-words)
 
@@ -1407,6 +1408,8 @@ state/<task>.{meta,status}
 state/<task>.inbox/{,handled/}NNN.msg
 ```
 
+On a home whose backlog backend is fleet-tasks, `data/backlog.md` is the frozen copy the cutover left, so sync exports `data/backlog.fleet-tasks.md` in its place: a markdown snapshot of the store's open and closed rows, read at sync time.
+A store that cannot be read then fails the sync, and the previous `live` generation stays.
 Sync skips hidden names in `state/`, such as `.startup-network.status`, because they are Firstmate records rather than task records.
 The command is one-shot and starts no network transfer, daemon, timer, or watcher.
 It does not recursively copy `data/` or `state/`, accept arbitrary sources, discover secrets, or redact content.

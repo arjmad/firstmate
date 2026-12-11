@@ -92,5 +92,6 @@ When any diagnostic needs captain attention, report the plain consequence and re
   `FT_ORPHANS: error: ...` names a row that did not file, hold or mark; the next session start retries it, so act only when the same row errors again.
   `FT_ORPHANS: skipped: <ft-id> (...check it by hand)` or `(...dependency links...)` is a row the script will not move: compare the named rows, or carry the Fleet Tasks row and its links into this backlog by hand.
   `FT_ORPHANS: Fleet Tasks at <url> is unreachable ...` or `... answered HTTP <code> ...` means nothing was checked this time; it blocks nothing, and the next session start retries.
+  `FT_ORPHANS: this home's backlog backend cannot be resolved; ...` does not clear on its own: fix the backend setting (`config/tasks-axi-backend`, `.tasks.toml`, `TASKS_AXI_BACKEND`), as for `BACKEND_INVALID`.
 - `FMX: X mode on ...` / `FMX: X mode off ...` - bootstrap confirmed or removed the local Relay poll artifacts (`docs/configuration.md` "Relay (.env)"); the emitted line still carries Relay's former `X mode` wording.
   Only when a running watcher needs the cadence transition applied immediately, restart the home-scoped watcher through the emitted harness supervision protocol; bootstrap deliberately never restarts the watcher itself.

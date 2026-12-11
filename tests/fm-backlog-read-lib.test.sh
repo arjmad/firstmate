@@ -304,8 +304,8 @@ test_captain_call_closes_only_with_his_words() {
   pass "evidence alone does not resolve a Fleet Tasks captain call"
 }
 
-test_mirror_handoff_is_refused_before_any_write() {
-  local home before
+test_mirror_handoff_answer_relays_his_words_and_reparks() {
+  local home out
   start_stub "{\"tasks\": [$(row ft-0050 ready task)]}"
   home=$(make_home ft-mirror fleet-tasks)
   printf 'Secondmate call: five-mate captain-hold-ft-0050-1\nHanded off to: five-mate\n\nOwner: fleet\n' > "$home/mirror-body.txt"
@@ -314,14 +314,75 @@ test_mirror_handoff_is_refused_before_any_write() {
     || fail "could not write the mirror body"
   hold_run "$home" hold ft-0050 --reason "Mirror call" --kind arjun-only --ask "Go?" || fail "hold failed: $HOLD_OUT"
   printf 'Answer: Go\nHand it to five-mate.\n' > "$home/mirror.txt"
-  before=$(wc -l < "$STUB_DIR/requests.log")
-  hold_run "$home" answer ft-0050 --decision-file "$home/mirror.txt" \
-    && fail "a Fleet Tasks home handed a call off: $HOLD_OUT"
-  printf '%s\n' "$HOLD_OUT" | grep -q 'does not hand calls off yet' || fail "the answer failed for another reason: $HOLD_OUT"
-  [ "$(stub_row ft-0050 .lane)" = '"captain"' ] || fail "the refused hand-off moved the call: $(stub_row ft-0050 .)"
-  ! tail -n +"$((before + 1))" "$STUB_DIR/requests.log" | jq -e 'select(.method == "POST")' >/dev/null \
-    || fail "the refused hand-off wrote to the store"
-  pass "a Fleet Tasks home refuses a hand-off answer before any write"
+  hold_run "$home" answer ft-0050 --decision-file "$home/mirror.txt" || fail "the hand-off answer failed: $HOLD_OUT"
+  [ "$HOLD_OUT" = "answered: ft-0050" ] || fail "the hand-off answer printed: $HOLD_OUT"
+  [ "$(stub_row ft-0050 '[.lane, .owner, .options_json.hold_kind, .proof_json.captain_words]')" \
+    = '["parked","fleet","external","Answer: Go\nHand it to five-mate."]' ] \
+    || fail "the answered mirror is not back on its handoff hold with his words: $(stub_row ft-0050 .)"
+  stub_row ft-0050 .body | grep -q 'Resolution mode: answered' || fail "the resolution record was not written: $(stub_row ft-0050 .body)"
+  hold_run "$home" mate-answer ft-0050 || fail "mate-answer found nothing to deliver: $HOLD_OUT"
+  [ "$(printf '%s\n' "$HOLD_OUT" | head -1)" = "answered five-mate captain-hold-ft-0050-1" ] \
+    || fail "mate-answer did not hand on his answer: $HOLD_OUT"
+
+  # The answer landed but the re-park was cut short, before the lane move
+  # (ready) or after it but before the external kind (parked): the same words
+  # finish it, and mate-answer waits until they have.
+  # Back on the external hold, but the owner line not yet back to fleet:
+  # mate-answer still waits.
+  out=$(jq '(.tasks[] | select(.id == "ft-0050")) |= (.body |= sub("Owner: fleet"; "Owner: arjun"))' \
+    "$STUB_DIR/tasks.json") && printf '%s\n' "$out" > "$STUB_DIR/tasks.json"
+  hold_run "$home" mate-answer ft-0050 && fail "mate-answer delivered before the owner line went back to fleet: $HOLD_OUT"
+  hold_run "$home" answer ft-0050 --decision-file "$home/mirror.txt" || fail "the answer cut before its owner line did not finish: $HOLD_OUT"
+  hold_run "$home" mate-answer ft-0050 || fail "mate-answer did not deliver after the finished re-park: $HOLD_OUT"
+  for lane in ready parked; do
+    out=$(jq --arg lane "$lane" '(.tasks[] | select(.id == "ft-0050")) |= (.lane = $lane | .options_json = (.options_json | del(.hold_kind, .note)))' \
+      "$STUB_DIR/tasks.json") && printf '%s\n' "$out" > "$STUB_DIR/tasks.json"
+    hold_run "$home" mate-answer ft-0050 && fail "mate-answer delivered from $lane before the handoff hold: $HOLD_OUT"
+    case "$HOLD_OUT" in *"not back on its handoff hold"*) ;; *) fail "mate-answer did not say why it waits in $lane: $HOLD_OUT" ;; esac
+    hold_run "$home" answer ft-0050 --decision-file "$home/mirror.txt" || fail "the hand-off answer cut short in $lane did not finish: $HOLD_OUT"
+    [ "$HOLD_OUT" = "answered: ft-0050" ] && [ "$(stub_row ft-0050 '[.lane, .options_json.hold_kind]')" = '["parked","external"]' ] \
+      || fail "the hand-off answer cut short in $lane did not re-park the row: $HOLD_OUT $(stub_row ft-0050 .)"
+  done
+  printf 'Answer: Stop\nSomething else.\n' > "$home/other.txt"
+  hold_run "$home" answer ft-0050 --decision-file "$home/other.txt" && fail "other words landed on an answered mirror: $HOLD_OUT"
+
+  # A keyed answer (Launchpad's route for a mirrored call) cut short the same
+  # way is finished by its replay.
+  out=$(jq '.tasks += [.tasks[] | select(.id == "ft-0050") | .id = "ft-0051" | .lane = "ready" | .options_json = null | .proof_json = null
+    | .body = "Secondmate call: five-mate captain-hold-ft-0051-1\nHanded off to: five-mate\n\nOwner: fleet\n"]' \
+    "$STUB_DIR/tasks.json") && printf '%s\n' "$out" > "$STUB_DIR/tasks.json"
+  hold_run "$home" hold ft-0051 --reason "Mirror call" --kind arjun-only --ask "Go?" || fail "hold ft-0051 failed: $HOLD_OUT"
+  printf 'ft-0051\tGo\tGo\tcall=captain-hold-ft-0051-1\n' > "$home/keyed.txt"
+  hold_run "$home" answers --source test-board < "$home/keyed.txt" || fail "the keyed hand-off answer failed: $HOLD_OUT"
+  out=$(jq '(.tasks[] | select(.id == "ft-0051")) |= (.lane = "ready" | .options_json = (.options_json | del(.hold_kind, .note)))' \
+    "$STUB_DIR/tasks.json") && printf '%s\n' "$out" > "$STUB_DIR/tasks.json"
+  hold_run "$home" answers --source test-board < "$home/keyed.txt" || fail "the keyed replay did not finish the re-park: $HOLD_OUT"
+  [ "$(stub_row ft-0051 '[.lane, .options_json.hold_kind]')" = '["parked","external"]' ] \
+    || fail "the keyed replay did not re-park the row: $HOLD_OUT $(stub_row ft-0051 .)"
+  # A finished re-park is not held again by a later replay.
+  before=$(stub_row ft-0051 .)
+  hold_run "$home" answers --source test-board < "$home/keyed.txt"
+  case "$HOLD_OUT" in *"skipped: ft-0051 (not held for the captain)"*) ;; *) fail "a replay re-held a finished re-park: $HOLD_OUT" ;; esac
+  [ "$(stub_row ft-0051 .)" = "$before" ] || fail "a replay changed a finished re-park: $(stub_row ft-0051 .)"
+  pass "a Fleet Tasks home relays his answer to a handed-off call and puts it back on its handoff hold"
+}
+
+test_carried_closes_a_released_store_call() {
+  local home
+  start_stub "{\"tasks\": [$(row ft-0060 ready task), $(row ft-0061 ready task)]}"
+  home=$(make_home ft-carried fleet-tasks)
+  hold_run "$home" hold ft-0060 --reason "Call ft-0060" --kind arjun-only --ask "Go?" || fail "hold failed: $HOLD_OUT"
+  printf 'The fleet can do this one.\n' > "$home/release.txt"
+  hold_run "$home" answer ft-0060 --decision-file "$home/release.txt" --release || fail "the release failed: $HOLD_OUT"
+  hold_run "$home" carried ft-0061 --by ft-0099
+  [ "$HOLD_OUT" = "left: ft-0061 (its newest resolution is not a release)" ] || fail "an unanswered row was carried: $HOLD_OUT"
+  hold_run "$home" carried ft-0060 --by ft-0060
+  [ "$HOLD_OUT" = "left: ft-0060 (it is the follow-up's own row)" ] || fail "the follow-up's own row was carried: $HOLD_OUT"
+  hold_run "$home" carried ft-0060 --by ft-0099 || fail "the released call was not carried: $HOLD_OUT"
+  [ "$HOLD_OUT" = "closed: ft-0060" ] || fail "carried printed: $HOLD_OUT"
+  [ "$(stub_row ft-0060 .lane)" = '"done"' ] || fail "the carried call is still open: $(stub_row ft-0060 .)"
+  stub_row ft-0060 .body | grep -q 'Carried out by ft-0099 on ' || fail "the carried line is missing: $(stub_row ft-0060 .body)"
+  pass "carried closes a released Fleet Tasks call by the store's answer record, and leaves a row never answered"
 }
 
 resolve_backend() {  # <home> -> the resolved backend, or its diagnostic
@@ -632,7 +693,8 @@ if [ "$FLEET_CAPABLE" = 1 ]; then
   test_captain_hold_writes_structured_options
   test_captain_answers_relay_his_words
   test_captain_call_closes_only_with_his_words
-  test_mirror_handoff_is_refused_before_any_write
+  test_mirror_handoff_answer_relays_his_words_and_reparks
+  test_carried_closes_a_released_store_call
   if [ "$RENEW_CAPABLE" = 1 ]; then
     test_fleet_tasks_claim_lifecycle
     test_fleet_tasks_lease_renewal

@@ -365,9 +365,26 @@ def add_source(sources: list[Source], parent_fd: int, name: str, relative: str, 
     sources.append(Source(relative, fd, info))
 
 
-def collect_data_sources(data_fd: int) -> list[Source]:
+FLEET_TASKS_BACKLOG = "data/backlog.fleet-tasks.md"
+
+
+def collect_data_sources(data_fd: int, backlog_snapshot: str | None = None) -> list[Source]:
+    """The data records; with <backlog_snapshot> (the wrapper's read of a
+    fleet-tasks home's store), that snapshot stands in for the frozen
+    data/backlog.md as data/backlog.fleet-tasks.md."""
     sources: list[Source] = []
     for name in ("projects.md", "backlog.md", "done-archive.md"):
+        if name == "backlog.md" and backlog_snapshot is not None:
+            parent, base = os.path.split(backlog_snapshot)
+            parent_fd = open_absolute_directory(parent, "backlog snapshot directory")
+            try:
+                count = len(sources)
+                add_source(sources, parent_fd, base, FLEET_TASKS_BACKLOG, "backlog snapshot")
+                if len(sources) == count:
+                    fail(f"the backlog snapshot is missing: {backlog_snapshot}")
+            finally:
+                os.close(parent_fd)
+            continue
         add_source(sources, data_fd, name, f"data/{name}", f"data/{name}")
     for task in sorted(os.listdir(data_fd)):
         if task in {"projects.md", "backlog.md", "done-archive.md"}:
@@ -536,7 +553,8 @@ def live_directory_allowed(relative: str) -> bool:
 
 
 def live_file_allowed(relative: str) -> bool:
-    if relative in {"data/projects.md", "data/backlog.md", "data/done-archive.md", "state/fleet-ledger.jsonl"}:
+    if relative in {"data/projects.md", "data/backlog.md", FLEET_TASKS_BACKLOG, "data/done-archive.md",
+                    "state/fleet-ledger.jsonl"}:
         return True
     parts = relative.split("/")
     if len(parts) == 3 and parts[0] == "data" and SAFE_COMPONENT.fullmatch(parts[1]):
@@ -996,7 +1014,8 @@ def sync_records(home: str, config: str, data: str, state: str) -> None:
             home,
             (("home", home), ("config", config), ("data", data), ("state", state)),
         )
-        sources = collect_data_sources(data_fd) + collect_state_sources(state_fd)
+        sources = collect_data_sources(data_fd, os.environ.get("FM_RECORD_EXPORT_BACKLOG_SNAPSHOT") or None) \
+            + collect_state_sources(state_fd)
         generations_fd = ensure_directory_at(root_fd, LIVE_GENERATIONS, "record export live generations")
         try:
             for existing in os.listdir(generations_fd):
