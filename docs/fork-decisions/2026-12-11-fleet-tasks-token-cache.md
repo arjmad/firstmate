@@ -1,6 +1,6 @@
 2026-12-11: The helm rolled back the first Fleet Tasks cutover because the token fallback read Bitwarden on every backlog call, and a slow, then failing Bitwarden failed every read and write; firstmate briefed the fix.
 Decision: the fallback reads the key through ~/nix `fleet-api-key`'s opt-in cache (`--cache 10m`), at most once per shell, with stdin from `/dev/null`.
-Why: the cache serves a recent copy through a short Bitwarden outage, one fetch per run stops a burst of calls, and under Launchpad a socket stdin made the nix bash that `fm_run_timed` starts reset PATH, so the command was not found.
+Why: the cache serves a recent copy through a short Bitwarden outage, one fetch per run stops a burst of calls, and a socket stdin (as under Launchpad) makes the nix bash that `fm_run_timed` starts reset PATH to nix-darwin's default, so the command ran from that PATH instead of the caller's.
 This changes the default command of the token-fallback row in [the home-local backend record](2026-12-11-fleet-tasks-home-local-backend.md), which named `fleet-api-key fleet-tasks --raw`.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
