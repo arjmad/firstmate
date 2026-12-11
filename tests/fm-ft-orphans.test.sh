@@ -3,8 +3,9 @@
 # (the Python stub written below) and an isolated fixture home: a native
 # row is filed once and marked, an imported or already-filed row is skipped, a
 # captain row with options is filed as a captain hold keeping its choices, a
-# read-only run writes nothing, a live claim and a Sapna row are not filed, and
-# an unreachable API warns (exit 3) and files nothing. Every case pins FM_HOME
+# read-only run writes nothing, a live claim and a Sapna row are not filed,
+# an unreachable API warns (exit 3) and files nothing, and a home whose backlog
+# is the Fleet Tasks store skips the check. Every case pins FM_HOME
 # and FM_FT_URL to its own fixture, so no case can reach a real backlog or the
 # live Fleet Tasks service.
 set -u
@@ -398,6 +399,26 @@ test_session_start_hook() {
   pass "session start's deferred half files orphans only when opted in and only warns on an outage"
 }
 
+# A home whose backlog is the Fleet Tasks store has no orphans: the script
+# stands aside without a request, and session start does not run it.
+test_fleet_tasks_home_needs_no_orphan_check() {
+  local home out
+  home=$(make_home fleet-home)
+  printf 'fleet-tasks\n' > "$home/config/tasks-axi-backend"
+  : > "$home/config/fleet-tasks-orphans"
+  start_stub "$home" "{\"tasks\": [$(row ft-9999a009 inbox task)]}"
+  out=$(run_orphans "$home" --file) || fail "the orphan check failed on a fleet-tasks home: $out"
+  assert_equals "FT_ORPHANS: not needed: this home's backlog is the Fleet Tasks store, so no row there is an orphan" \
+    "$out" "a fleet-tasks home is told the check is not needed"
+  out=$(run_bootstrap_deferred "$home") || fail "bootstrap failed on a fleet-tasks home: $out"
+  printf '%s\n' "$out" | grep -q 'FT_ORPHANS\|ft-orphans' && fail "session start ran the orphan check on a fleet-tasks home: $out"
+  assert_equals 0 "$(grep -c . "$home/ft-requests.log")" "no Fleet Tasks request from the orphan check"
+  printf 'nonsense\n' > "$home/config/tasks-axi-backend"
+  out=$(run_orphans "$home" --file) && fail "an unresolvable backend ran the check: $out"
+  printf '%s\n' "$out" | grep -q '^FT_ORPHANS: this home.s backlog backend cannot be resolved' || fail "no backend warning: $out"
+  pass "a fleet-tasks home skips the orphan check, and an unresolvable backend checks nothing"
+}
+
 fm_test_run \
   test_new_orphan_filed_once_and_marked \
   test_present_rows_skipped \
@@ -408,4 +429,5 @@ fm_test_run \
   test_interrupted_captain_filing_is_finished_next_run \
   test_awkward_rows_still_file \
   test_api_down_warns_and_files_nothing \
-  test_session_start_hook
+  test_session_start_hook \
+  test_fleet_tasks_home_needs_no_orphan_check

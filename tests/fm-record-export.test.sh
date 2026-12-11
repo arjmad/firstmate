@@ -305,6 +305,58 @@ test_sync_retracts_stale_records_as_one_live_snapshot() {
   pass "record export sync publishes the exact current allowlist as one live snapshot"
 }
 
+# A home whose backlog is the Fleet Tasks store exports the store's rows, open
+# and closed, read through the backlog read seam from the shared stub
+# (tests/assets/fleet-tasks-stub.py), and never its frozen data/backlog.md; an
+# unreadable store fails the sync and leaves the published generation.
+test_sync_exports_the_fleet_tasks_store_not_the_frozen_backlog() {
+  local home export_root stub_dir stub_pid i=0 url generation rc=0
+  if ! command -v tasks-axi >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1 \
+    || ! tasks-axi update --help 2>&1 | grep -q -- '--meta'; then
+    echo "skip: the Fleet Tasks export case needs jq and a tasks-axi with the fleet-tasks backend"
+    return 0
+  fi
+  home=$(make_home sync-fleet-tasks)
+  export_root="$TMP_ROOT/export-fleet-tasks"
+  printf '%s\n' "$export_root" > "$home/config/record-export-root"
+  printf 'fleet-tasks\n' > "$home/config/tasks-axi-backend"
+  printf 'frozen backlog\n' > "$home/data/backlog.md"
+  printf 'projects\n' > "$home/data/projects.md"
+  stub_dir="$TMP_ROOT/stub-fleet-tasks"
+  mkdir -p "$stub_dir"
+  jq -n '{tasks: [
+      {id: "ft-open-1", title: "Open row", lane: "ready", kind: "task", owner: "fleet", priority: "p1",
+       body: "Still to do.", created_at: "2026-12-10T12:00:00.000Z", claim: null},
+      {id: "ft-done-1", title: "Closed row", lane: "done", kind: "task", owner: "fleet", priority: "p1",
+       body: "Done.", created_at: "2026-12-09T12:00:00.000Z", closed_at: "2026-12-10T12:00:00.000Z", claim: null}]}' \
+    > "$stub_dir/tasks.json"
+  : > "$stub_dir/requests.log"
+  python3 -I "$ROOT/tests/assets/fleet-tasks-stub.py" "$stub_dir/tasks.json" "$stub_dir/port" "$stub_dir/requests.log" &
+  stub_pid=$!
+  while [ ! -s "$stub_dir/port" ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
+  [ -s "$stub_dir/port" ] || { kill "$stub_pid" 2>/dev/null; fail "the Fleet Tasks stub did not start"; }
+  url="http://127.0.0.1:$(cat "$stub_dir/port")"
+  FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" \
+    run_export "$home" sync > "$home/stdout" 2> "$home/stderr" || rc=$?
+  kill "$stub_pid" 2>/dev/null
+  expect_code 0 "$rc" "fleet-tasks sync: $(cat "$home/stderr")"
+  assert_grep '- [ ] ft-open-1 - Open row' "$export_root/live/data/backlog.fleet-tasks.md" \
+    "the export lacks the store's open row"
+  assert_grep '- [x] ft-done-1 - Closed row' "$export_root/live/data/backlog.fleet-tasks.md" \
+    "the export lacks the store's closed row"
+  assert_absent "$export_root/live/data/backlog.md" "sync exported the frozen backlog on a fleet-tasks home"
+  cmp -s "$home/data/projects.md" "$export_root/live/data/projects.md" || fail "sync dropped the other data records"
+  generation=$(readlink "$export_root/live")
+
+  rc=0
+  FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL=http://127.0.0.1:9 \
+    run_export "$home" sync > "$home/stdout" 2> "$home/stderr" || rc=$?
+  [ "$rc" -ne 0 ] || fail "sync published with the store unreadable"
+  assert_grep 'backlog could not be read' "$home/stderr" "the failed sync did not name the backlog read"
+  [ "$(readlink "$export_root/live")" = "$generation" ] || fail "a failed fleet-tasks sync replaced the live generation"
+  pass "a fleet-tasks home exports the store's rows instead of its frozen backlog, and an unreadable store fails the sync"
+}
+
 test_sync_refuses_unknown_managed_artifacts_before_publication() {
   local home export_root rc=0
   home=$(make_home sync-unknown-managed)
@@ -876,6 +928,7 @@ test_sync_requires_a_dedicated_disjoint_single_home_root
 test_sync_does_not_mutate_an_unowned_root_before_rejecting_it
 test_live_publication_staging_cannot_wedge_archives_or_sync
 test_sync_retracts_stale_records_as_one_live_snapshot
+test_sync_exports_the_fleet_tasks_store_not_the_frozen_backlog
 test_sync_refuses_unknown_managed_artifacts_before_publication
 test_sync_detects_destination_parent_replacement
 test_archive_commits_manifest_last_with_integrity_metadata
