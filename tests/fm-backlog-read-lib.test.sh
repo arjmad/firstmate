@@ -327,6 +327,13 @@ test_mirror_handoff_answer_relays_his_words_and_reparks() {
   # The answer landed but the re-park was cut short, before the lane move
   # (ready) or after it but before the external kind (parked): the same words
   # finish it, and mate-answer waits until they have.
+  # Back on the external hold, but the owner line not yet back to fleet:
+  # mate-answer still waits.
+  out=$(jq '(.tasks[] | select(.id == "ft-0050")) |= (.body |= sub("Owner: fleet"; "Owner: arjun"))' \
+    "$STUB_DIR/tasks.json") && printf '%s\n' "$out" > "$STUB_DIR/tasks.json"
+  hold_run "$home" mate-answer ft-0050 && fail "mate-answer delivered before the owner line went back to fleet: $HOLD_OUT"
+  hold_run "$home" answer ft-0050 --decision-file "$home/mirror.txt" || fail "the answer cut before its owner line did not finish: $HOLD_OUT"
+  hold_run "$home" mate-answer ft-0050 || fail "mate-answer did not deliver after the finished re-park: $HOLD_OUT"
   for lane in ready parked; do
     out=$(jq --arg lane "$lane" '(.tasks[] | select(.id == "ft-0050")) |= (.lane = $lane | .options_json = (.options_json | del(.hold_kind, .note)))' \
       "$STUB_DIR/tasks.json") && printf '%s\n' "$out" > "$STUB_DIR/tasks.json"
