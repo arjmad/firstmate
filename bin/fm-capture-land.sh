@@ -169,7 +169,7 @@ review_capture() {
   [ "$n" = 0 ] || not_landed "code review posted $n finding(s) on $URL; fix or answer each, then run fm-code-review.sh record $URL"
   rc=0
   review_cli record "$URL" --expected-head "$PR_HEAD" \
-    --note "capture land: the unattended /code-review posted no finding" || rc=$?
+    --note "capture land: the unattended gate review posted no finding" || rc=$?
   [ "$rc" = 0 ] || not_landed "code review record failed: $(review_why "$rc")"
 }
 

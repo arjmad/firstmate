@@ -2981,7 +2981,7 @@ print_code_review_commands() {  # [<fm-code-review status line>]
   model=$(FM_CONFIG_OVERRIDE="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
     bash -c '. "$1/fm-dod-lib.sh" && fm_dod_code_review_model' _ "$SCRIPT_DIR" 2>/dev/null) \
     || model=claude-opus-5-5
-  printf 'error: give it its code review: run %s review %s --model %s, which runs Claude Code'"'"'s /code-review headless and posts its findings to the PR in many minutes; fix or answer each finding and push; then run %s record %s%s, which records the review and publishes the review status; then merge again\n' \
+  printf 'error: give it its code review: run %s review %s --model %s, which runs the cross-family gate review headless (the other model family than the PR'"'"'s author; --model is the Claude reviewer'"'"'s) and posts its findings to the PR in many minutes; fix or answer each finding and push; then run %s record %s%s, which records the review and publishes the review status; then merge again\n' \
     "$SCRIPT_DIR/fm-code-review.sh" "$URL" "${model:-claude-opus-5-5}" "$SCRIPT_DIR/fm-code-review.sh" "$URL" "$gate" >&2
 }
 

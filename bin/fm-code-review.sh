@@ -121,9 +121,9 @@
 # The review's instructions are layered (fork patch,
 # docs/fork-decisions/2026-11-17-review-md-layering.md): the fleet-wide
 # merge-gate focus, then the repository's REVIEW.md as committed on the pull
-# request's base branch, never the pull request's own copy, which local
-# /code-review does not read on its own. The reviewer checks only the
-# REVIEW.md items whose trigger matches the diff. As Claude Code's review
+# request's base branch, never the pull request's own copy. The reviewer
+# checks only the REVIEW.md items whose trigger matches the diff. As Claude
+# Code's review
 # service defines includes, a REVIEW.md line holding only `@<name>`, outside a
 # code fence, is replaced by the file of that name beside REVIEW.md, or by
 # `.claude/skills/<folder>/SKILL.md`, read from the same base branch, one level
@@ -133,7 +133,7 @@
 # REVIEW.md with its includes stays under CODE_REVIEW_RULES_BYTES (150000): an
 # include that would reach it is skipped whole, and a REVIEW.md that alone
 # reaches it is skipped entirely; each skip is said on stderr and in the
-# prompt. A base branch with no REVIEW.md leaves the review prompt unchanged,
+# prompt. A base branch with no REVIEW.md adds no rules to the review prompt,
 # and one that cannot be read fails the review.
 #
 # GitHub only: the findings post to GitHub pull requests, so a GitLab or
@@ -820,13 +820,14 @@ CODE_REVIEW_AUTHOR=
 CODE_REVIEW_AUTHOR_SOURCE=
 # Sets CODE_REVIEW_AUTHOR to the family that wrote the pull request and
 # CODE_REVIEW_AUTHOR_SOURCE to where that came from, in this order: --author;
-# for a same-repository fm/<task> head branch, the home's task record
-# (state/<task>.meta), its model= line, else its harness= line (a Pi worker on
-# a Codex model is codex); a same-repository claude/ or codex/ head branch;
+# for a same-repository head branch, the home's task record whose branch= line
+# names it (state/<task>.meta), its model= line, else its harness= line (a Pi
+# worker on a Codex model is codex); a same-repository claude/ or codex/ head
+# branch;
 # else claude, the family that writes most fleet pull requests. Returns 1 when
 # the head branch cannot be read.
 code_review_author() {
-  local out cross branch id meta model harness family state
+  local out cross branch meta model harness family state
   CODE_REVIEW_AUTHOR=
   CODE_REVIEW_AUTHOR_SOURCE=
   if [ -n "$CODE_REVIEW_AUTHOR_ARG" ]; then
@@ -839,24 +840,20 @@ code_review_author() {
   cross=${out%%$'\t'*}
   branch=${out#*$'\t'}
   if [ "$cross" = false ]; then
+    state=${FM_STATE_OVERRIDE:-${FM_HOME:-$SCRIPT_DIR/..}/state}
+    meta=$(grep -lxF -- "branch=$branch" "$state"/*.meta 2>/dev/null | sed -n 1p) || meta=
+    if [ -n "$meta" ]; then
+      model=$(sed -n 's/^model=//p' "$meta" | sed -n 1p)
+      harness=$(sed -n 's/^harness=//p' "$meta" | sed -n 1p)
+      family=$(code_review_family_of "$model")
+      [ -n "$family" ] || family=$(code_review_family_of "$harness")
+      if [ -n "$family" ]; then
+        CODE_REVIEW_AUTHOR=$family
+        CODE_REVIEW_AUTHOR_SOURCE="firstmate task record $(basename "$meta" .meta) (harness=$harness model=${model:-unset})"
+        return 0
+      fi
+    fi
     case $branch in
-      fm/?*)
-        id=${branch#fm/}
-        state=${FM_STATE_OVERRIDE:-${FM_HOME:-$SCRIPT_DIR/..}/state}
-        meta=$state/$id.meta
-        case $id in *[!A-Za-z0-9._-]*) meta= ;; esac
-        if [ -n "$meta" ] && [ -f "$meta" ]; then
-          model=$(sed -n 's/^model=//p' "$meta" | sed -n 1p)
-          harness=$(sed -n 's/^harness=//p' "$meta" | sed -n 1p)
-          family=$(code_review_family_of "$model")
-          [ -n "$family" ] || family=$(code_review_family_of "$harness")
-          if [ -n "$family" ]; then
-            CODE_REVIEW_AUTHOR=$family
-            CODE_REVIEW_AUTHOR_SOURCE="firstmate task record $id (harness=$harness model=${model:-unset})"
-            return 0
-          fi
-        fi
-        ;;
       claude/*|codex/*)
         CODE_REVIEW_AUTHOR=${branch%%/*}
         CODE_REVIEW_AUTHOR_SOURCE="head branch prefix ${branch%%/*}/"
@@ -1072,7 +1069,7 @@ CODE_REVIEW_LABEL=
 # one run comment says who reviewed which head and found what, so a clean
 # review shows on the pull request too and `record` can name its reviewer.
 code_review_run() {
-  local tier reviewers family model out findings prompt rules core rc=0 now n
+  local tier reviewers family model out findings prompt rules core rc=0 now n base posted='' run
   local total_inline=0 total_file=0 total_general=0 total=0 nrev=0
   code_review_run_dir || { echo "error: could not make the review's scratch directory, so no review ran" >&2; return 1; }
   rules=$(code_review_rules_line) || { echo "error: no review ran" >&2; return 1; }
@@ -1126,7 +1123,7 @@ code_review_run() {
       echo "error: a finding could not be posted; the review output is above" >&2
       return 1
     fi
-    code_review_post_run "$family" "$model" "$n" "$tier" || return 1
+    posted="$posted $family|$model|$n"
     total_inline=$((total_inline + CODE_REVIEW_POSTED_INLINE))
     total_file=$((total_file + CODE_REVIEW_POSTED_FILE))
     total_general=$((total_general + CODE_REVIEW_POSTED_GENERAL))
@@ -1139,6 +1136,19 @@ code_review_run() {
     echo "error: the head of $FM_PR_URL moved from $CODE_REVIEW_LOCAL_HEAD to ${now:-an unreadable one} during the review, so its current diff is not reviewed; run the review again" >&2
     return 1
   fi
+  base=$(gh pr view "$FM_PR_NUMBER" --repo "$FM_PR_OWNER/$FM_PR_REPO" --json baseRefName --jq .baseRefName) || base=
+  if [ "$base" != "$CODE_REVIEW_BASE" ]; then
+    echo "error: the base branch of $FM_PR_URL changed from $CODE_REVIEW_BASE to ${base:-an unreadable one} during the review, so its current diff is not reviewed; run the review again" >&2
+    return 1
+  fi
+  # Only a review whose head and base held posts its run comments, so a record
+  # never names the reviewer of a run that does not count. A run comment that
+  # does not post leaves the review itself standing.
+  for run in $posted; do
+    IFS='|' read -r family model n <<< "$run"
+    code_review_post_run "$family" "$model" "$n" "$tier" \
+      || echo "warning: the run comment of the $family review did not post on $FM_PR_URL; the review and its findings stand, and the record names no reviewer" >&2
+  done
 }
 
 # Posts one reviewer's run comment: a marker `record` reads, then one line a
@@ -1157,7 +1167,6 @@ code_review_post_run() {  # <family> <model> <findings> <tier>
     "$(code_review_family_label "$1") \`$2\`" "${CODE_REVIEW_LOCAL_HEAD:0:12}" "$found" "$against" \
     "$(code_review_family_label "$CODE_REVIEW_AUTHOR")" "$CODE_REVIEW_AUTHOR_SOURCE" "$4" "$CODE_REVIEW_BASE" \
     | gh pr comment "$FM_PR_NUMBER" --repo "$FM_PR_OWNER/$FM_PR_REPO" --body-file - >/dev/null; then
-    echo "error: could not post the review's run comment on $FM_PR_URL; its findings are posted, so run the review again only if they are not" >&2
     return 1
   fi
 }
@@ -1166,9 +1175,13 @@ code_review_post_run() {  # <family> <model> <findings> <tier>
 # `<family>:<model> ...`, and its author family after a tab; nothing when the
 # pull request has none.
 code_review_last_run() {
-  gh api --paginate "repos/$FM_PR_OWNER/$FM_PR_REPO/issues/$FM_PR_NUMBER/comments" \
-    --jq '.[] | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR") | .body | gsub("\r"; "") | capture("(^|\n)<!-- fm-code-review-run v1 run=(?<run>[0-9-]+) reviewer=(?<reviewer>claude|codex) model=(?<model>[A-Za-z0-9._/:@-]+) head=[0-9a-f]{40,64} findings=[0-9]+ author=(?<author>claude|codex) tier=[a-z]+ -->") | [.run, .reviewer + ":" + .model, .author] | @tsv' \
-    | awk -F'\t' '{ if ($1 != run) { run = $1; who = "" } who = (who == "" ? "" : who " ") $2; author = $3 } END { if (run != "") printf "%s\t%s\n", who, author }'
+  local rows
+  rows=$(gh api --paginate "repos/$FM_PR_OWNER/$FM_PR_REPO/issues/$FM_PR_NUMBER/comments" \
+    --jq '.[] | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR") | .body | gsub("\r"; "") | capture("(^|\n)<!-- fm-code-review-run v1 run=(?<run>[0-9-]+) reviewer=(?<reviewer>claude|codex) model=(?<model>[A-Za-z0-9._/:@-]+) head=[0-9a-f]{40,64} findings=[0-9]+ author=(?<author>claude|codex) tier=[a-z]+ -->") | [.run, .reviewer + ":" + .model, .author] | @tsv') || return 1
+  # Every comment of the newest run, wherever another run's comments fall.
+  printf '%s\n' "$rows" | awk -F'\t' 'NF >= 3 { last = $1; n++; r[n] = $1; w[n] = $2; a[n] = $3 }
+    END { for (i = 1; i <= n; i++) if (r[i] == last) { who = (who == "" ? "" : who " ") w[i]; author = a[i] }
+          if (who != "") printf "%s\t%s\n", who, author }'
 }
 
 code_review_focus_line() {
@@ -1379,7 +1392,7 @@ code_review_carry_check() {  # <head>
     return 2
   fi
   if [ -z "$from" ]; then
-    echo "error: $FM_PR_URL has no full code review record to carry; run /code-review and record it" >&2
+    echo "error: $FM_PR_URL has no full code review record to carry; run the review and record it" >&2
     return 1
   fi
   if ! listing=$(gh api "repos/$FM_PR_OWNER/$FM_PR_REPO/compare/$from...$head" \
@@ -1392,11 +1405,11 @@ code_review_carry_check() {  # <head>
   case "$state" in
     ahead) ;;
     identical)
-      echo "error: the head $head is the reviewed head, so its diff changed only because the base moved; run /code-review again" >&2
+      echo "error: the head $head is the reviewed head, so its diff changed only because the base moved; run the review again" >&2
       return 1
       ;;
     *)
-      echo "error: $head does not descend from the reviewed head $from (compare status ${state:-unknown}), so the follow-up cannot be measured; run /code-review again" >&2
+      echo "error: $head does not descend from the reviewed head $from (compare status ${state:-unknown}), so the follow-up cannot be measured; run the review again" >&2
       return 1
       ;;
   esac
@@ -1404,7 +1417,7 @@ code_review_carry_check() {  # <head>
     ''|*[!0-9]*) echo "error: could not read the files changed since $from on $FM_PR_URL" >&2; return 2 ;;
   esac
   if [ "$count" -ge 300 ]; then
-    echo "error: the follow-up since $from reaches GitHub's 300-file compare cap, so it cannot be measured; run /code-review again" >&2
+    echo "error: the follow-up since $from reaches GitHub's 300-file compare cap, so it cannot be measured; run the review again" >&2
     return 1
   fi
   code_review_has_table || table=$?
@@ -1424,11 +1437,11 @@ code_review_carry_check() {  # <head>
       continue
     fi
     if [ -n "$previous" ] && { [ "$CODE_REVIEW_HAS_TABLE" = 0 ] || ! code_review_path_exempt "$path"; }; then
-      echo "error: $previous was renamed to $path since the reviewed head $from, so its whole content is new to review; run /code-review again" >&2
+      echo "error: $previous was renamed to $path since the reviewed head $from, so its whole content is new to review; run the review again" >&2
       return 1
     fi
     if [ "$patch" != text ]; then
-      echo "error: $path changed since the reviewed head $from without a text patch, so its size cannot be measured; run /code-review again" >&2
+      echo "error: $path changed since the reviewed head $from without a text patch, so its size cannot be measured; run the review again" >&2
       return 1
     fi
     case "$changes" in
@@ -1439,7 +1452,7 @@ code_review_carry_check() {  # <head>
 $(printf '%s\n' "$listing" | sed '1,2d')
 EOF
   if [ "$lines" -gt "$CODE_REVIEW_CARRY_LINES" ]; then
-    echo "error: the follow-up since the reviewed head $from changes $lines counted lines, more than the carry cap of $CODE_REVIEW_CARRY_LINES; run /code-review again" >&2
+    echo "error: the follow-up since the reviewed head $from changes $lines counted lines, more than the carry cap of $CODE_REVIEW_CARRY_LINES; run the review again" >&2
     return 1
   fi
   CODE_REVIEW_CARRY_FROM=$from

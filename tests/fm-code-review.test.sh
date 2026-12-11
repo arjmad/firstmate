@@ -26,7 +26,11 @@ make_case() {
   printf '%s\n' "$@" | jq -R . | jq -sc 'map({filename: .})' > "$dir/files.json"
   printf '%s\n' '[]' > "$dir/comments.json"
   printf '%s\n' "$HEAD_SHA" > "$dir/head"
-  mkdir -p "$dir/tmp"
+  mkdir -p "$dir/tmp" "$dir/state"
+  # The task record of the default head branch fm/change: a Codex worker wrote
+  # it, so a review runs the Claude reviewer unless a case says otherwise.
+  printf 'harness=codex\nbranch=fm/change\nmodel=gpt-test-sol\n' > "$dir/state/change.meta"
+  printf '# Fleet core\n\nCore.\n' > "$dir/core.md"
   cat > "$dir/diff" <<'DIFF'
 diff --git a/bin/tool.sh b/bin/tool.sh
 index 1111111..2222222 100755
@@ -126,6 +130,11 @@ case "$1 $2" in
     case " $* " in
       *" baseRefName "*)
         cat "$FM_TEST_DIR/base-ref" 2>/dev/null || echo main
+        exit 0
+        ;;
+      *" title,body "*)
+        [ ! -f "$FM_TEST_DIR/intent-fail" ] || exit 1
+        cat "$FM_TEST_DIR/intent.json" 2>/dev/null || printf '{"title": "Fix the tool", "body": "It printed old."}\n'
         exit 0
         ;;
       *" headRefName,isCrossRepository "*)
@@ -397,6 +406,7 @@ make_claude() {
   cat > "$1/fakebin/claude" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$@" > "$FM_TEST_DIR/claude.log"
+cat > "$FM_TEST_DIR/claude.prompt"
 pwd -P > "$FM_TEST_DIR/claude.pwd"
 git checkout -q -b reviewer-checkout 2>/dev/null || true
 sed "s|@PWD@|$(pwd -P)|g" "$FM_TEST_DIR/claude-out"
@@ -419,6 +429,8 @@ SH
     # Two base branches, since a case may name release as the PR's base.
     git -C "$work" push -q "$1/remote.git" HEAD~1:refs/heads/main HEAD~1:refs/heads/release HEAD:refs/pull/12/head
   fi
+  # The API's head is the pull request ref the clone fetches.
+  git --git-dir="$1/remote.git" rev-parse refs/pull/12/head > "$1/head"
 }
 
 # Runs `review` from the case's work repository, as a worker runs it from its
@@ -428,6 +440,7 @@ run_review() {
   shift
   set +e
   (cd "$dir/work" && FM_TEST_DIR="$dir" PATH="$dir/fakebin:$PATH" TMPDIR="${CASE_TMPDIR:-$dir/tmp}" \
+    FM_STATE_OVERRIDE="$dir/state" FM_REVIEW_CORE="$dir/core.md" FLEET_MODE_TABLE="$dir/fleet-mode.json" \
     GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$dir/remote.git.insteadOf" \
     GIT_CONFIG_VALUE_0=https://github.com/example/repo.git \
     "$CODE_REVIEW" review "$@") > "$dir/out" 2> "$dir/err"
@@ -441,7 +454,7 @@ run_review() {
 # PRs with findings, so `review` runs the review without --comment and posts
 # every finding of its JSON findings block itself.
 test_review_posts_every_finding_itself() {
-  local dir
+  local dir head
   dir=$(make_case review bin/tool.sh)
   make_claude "$dir"
   # @PWD@ is the directory the reviewer ran in, the throwaway checkout.
@@ -472,33 +485,55 @@ OUT
   printf '%s\n' bin/tool.sh:99 bin/other.sh:5 bin/other.sh:null > "$dir/inline-refuse"
   run_review "$dir" "$URL" --model claude-opus-5-5
   expect_code 0 "$RC" "review: posting every finding should succeed: $ERR"
-  [ "$(sed -n 1,5p "$dir/claude.log" | tr '\n' ' ')" = '-p --settings {"disableAllHooks":true} --model claude-opus-5-5 ' ] \
-    || fail "review: claude was not run headless on the pinned model with every hook off: $(cat "$dir/claude.log")"
-  case "$(sed -n 6p "$dir/claude.log")" in
-    "/code-review medium $URL Merge-gate focus for this review: "*) ;;
-    *) fail "review: the prompt is not the review with the PR URL and the focus: $(sed -n 6p "$dir/claude.log")" ;;
-  esac
-  ! grep -q -- '--comment' "$dir/claude.log" || fail "review: the reviewer was asked to post, so findings could post twice"
+  # The lean kit: headless on the pinned model, no user settings, MCP
+  # servers, skills or hooks, the user CLAUDE.md excluded, the fleet core
+  # appended, and the shared prompt on stdin.
+  [ "$(sed -n 1,8p "$dir/claude.log" | tr '\n' ' ')" = '-p --model claude-opus-5-5 --setting-sources project,local --strict-mcp-config --disable-slash-commands --no-session-persistence ' ] \
+    || fail "review: claude was not run headless on the pinned model with the lean kit: $(cat "$dir/claude.log")"
+  sed -n 10p "$dir/claude.log" | jq -e --arg home "$HOME/.claude/CLAUDE.md" '.disableAllHooks == true and (.claudeMdExcludes | index($home))' >/dev/null \
+    || fail "review: the Claude run keeps a hook or the user CLAUDE.md: $(sed -n 10p "$dir/claude.log")"
+  [ "$(sed -n 11,12p "$dir/claude.log" | tr '\n' ' ')" = "--append-system-prompt-file $dir/core.md " ] \
+    || fail "review: the Claude run does not get the fleet core: $(cat "$dir/claude.log")"
+  [ "$(wc -l < "$dir/claude.log" | tr -d ' ')" = 12 ] || fail "review: the prompt rides as an argument, not stdin: $(cat "$dir/claude.log")"
+  head -n 1 "$dir/claude.prompt" | grep -q "^You are the merge-gate code reviewer of the pull request $URL" \
+    || fail "review: the prompt is not the shared review prompt: $(head -n 3 "$dir/claude.prompt")"
+  assert_contains "$(cat "$dir/claude.prompt")" 'Merge-gate focus for this review: ' "review: the prompt does not carry the focus"
+  assert_contains "$(cat "$dir/claude.prompt")" 'It printed old.' "review: the prompt does not quote the pull request's description"
+  assert_contains "$(cat "$dir/claude.prompt")" '+echo new' "review: the prompt does not quote the change"
+  assert_contains "$(cat "$dir/claude.prompt")" 'never another checkout under ~/code or ~/nix' "review: the prompt does not keep the reviewer in its clone"
+  ! grep -q -- '--comment\|/code-review' "$dir/claude.log" || fail "review: the reviewer was asked to post, so findings could post twice"
+  assert_contains "$OUT" "its author is codex (from firstmate task record change (harness=codex model=gpt-test-sol)); reviewer: claude" \
+    "review: the review does not say which author family it read and where from"
   assert_contains "$OUT" 'I found four issues.' "review: the review output was not printed"
   assert_contains "$OUT" "posted: 2 inline, 1 file and 1 general comments for 4 findings on $URL" "review: the posted line is wrong (a later non-array block must not hide the findings)"
   assert_contains "$ERR" 'GitHub refused the inline comment at bin/tool.sh:99, so it is posted as a comment on the file: gh: Unprocessable Entity (HTTP 422)' \
     "review: an inline refusal fell back without saying why"
   assert_contains "$ERR" 'GitHub refused the comment on the file bin/other.sh, so it is posted as a general comment: gh: Unprocessable Entity (HTTP 422)' \
     "review: a file refusal fell back without saying why"
+  head=$(cat "$dir/head")
   [ "$(jq -r '[.[] | select(.subject_type != "file") | .path + ":" + (.line | tostring) + ":" + .side + ":" + .commit_id] | join(" ")' "$dir/inline.json")" \
-    = "bin/tool.sh:2:RIGHT:$HEAD_SHA bin/tool.sh:1:RIGHT:$HEAD_SHA" ] \
+    = "bin/tool.sh:2:RIGHT:$head bin/tool.sh:1:RIGHT:$head" ] \
     || fail "review: inline comments are not on the repository paths at the head: $(cat "$dir/inline.json")"
   jq -r '.[0].body' "$dir/inline.json" | grep -qx 'Failure scenario: run it and it prints new' \
     || fail "review: the inline body does not carry the failure scenario"
   # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
-  jq -r --arg head "$HEAD_SHA" '.[] | select(.subject_type == "file" and .path == "bin/tool.sh" and .commit_id == $head) | .body' "$dir/inline.json" \
-    | grep -q '^`bin/tool.sh:99`: a line outside the diff' \
+  jq -r '.[0].body' "$dir/inline.json" | grep -qx '\*\*Claude `claude-opus-5-5`\*\*: echo prints the wrong word' \
+    || fail "review: the inline body does not name its reviewer: $(jq -r '.[0].body' "$dir/inline.json")"
+  # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
+  jq -r --arg head "$head" '.[] | select(.subject_type == "file" and .path == "bin/tool.sh" and .commit_id == $head) | .body' "$dir/inline.json" \
+    | grep -q '^`bin/tool.sh:99`: \*\*Claude `claude-opus-5-5`\*\*: a line outside the diff' \
     || fail "review: a refused inline finding did not fall back to a comment on its file naming the line"
   # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
-  jq -r '.[0].body' "$dir/comments.json" | grep -q '^`bin/other.sh:5`: a file outside the diff' \
+  jq -r '.[0].body' "$dir/comments.json" | grep -q '^`bin/other.sh:5`: \*\*Claude `claude-opus-5-5`\*\*: a file outside the diff' \
     || fail "review: a refused file finding did not fall back to a general comment naming its file and line"
-  ! jq -r '.[].body' "$dir/inline.json" "$dir/comments.json" | grep -q '<!--' \
+  ! jq -r '.[] | select(.body | startswith("<!-- fm-code-review-run v1 ") | not) | .body' "$dir/inline.json" "$dir/comments.json" | grep -q '<!--' \
     || fail "review: a finding's text kept a marker opener"
+  # One run comment, after the findings, names the reviewer and what it read.
+  [ "$(jq -r '[.[] | select(.body | startswith("<!-- fm-code-review-run v1 "))] | length' "$dir/comments.json")" = 1 ] \
+    || fail "review: the review did not post exactly one run comment: $(cat "$dir/comments.json")"
+  jq -r '.[-1].body' "$dir/comments.json" | sed -n 1p \
+    | grep -qx "<!-- fm-code-review-run v1 run=[0-9-]* reviewer=claude model=claude-opus-5-5 head=$head findings=4 author=codex tier=standard -->" \
+    || fail "review: the run comment marker is wrong: $(jq -r '.[-1].body' "$dir/comments.json")"
   run_case "$dir" status "$URL"
   expect_code 1 "$RC" "review: a posted finding must not read as a review record"
   pass "fm-code-review review runs the review without --comment and posts every finding itself"
@@ -580,7 +615,9 @@ test_review_fails_closed() {
   run_review "$dir" "$URL" --model claude-opus-5-5
   expect_code 0 "$RC" "review-empty: a review with no findings should succeed"
   assert_contains "$OUT" 'posted: 0 inline, 0 file and 0 general comments for 0 findings' "review-empty: wrong posted line"
-  [ ! -e "$dir/inline.json" ] && [ "$(jq length "$dir/comments.json")" = 0 ] || fail "review-empty: something was posted"
+  [ ! -e "$dir/inline.json" ] && [ "$(jq length "$dir/comments.json")" = 1 ] || fail "review-empty: something but the run comment was posted"
+  jq -r '.[0].body' "$dir/comments.json" | grep -q 'findings=0 author=codex tier=standard -->' \
+    || fail "review-empty: a clean review did not post its run comment: $(cat "$dir/comments.json")"
 
   dir=$(make_case review-no-block bin/tool.sh)
   make_claude "$dir"
@@ -620,7 +657,7 @@ test_review_fails_closed() {
   echo claude-pinned-model > "$dir/config/code-review-model"
   FM_CONFIG_OVERRIDE="$dir/config" run_review "$dir" "$URL"
   expect_code 0 "$RC" "review-default-model: a review without --model runs: $ERR"
-  [ "$(sed -n 4,5p "$dir/claude.log" | tr '\n' ' ')" = '--model claude-pinned-model ' ] \
+  [ "$(sed -n 2,3p "$dir/claude.log" | tr '\n' ' ')" = '--model claude-pinned-model ' ] \
     || fail "review-default-model: a review without --model did not run on the home's pinned model: $(cat "$dir/claude.log")"
   pass "fm-code-review review fails closed on a failed run, a missing findings block, an unposted finding, and bad usage"
 }
@@ -630,7 +667,7 @@ test_review_fails_closed() {
 # signal leaves nothing under the caller's TMPDIR or a ship worker's GOTMPDIR
 # and removes nothing it did not make there. The fake reviewer writes a scratch
 # file where its TMPDIR and GOTMPDIR point, as a reviewer's shell commands and
-# a go build do, and the prompt names that directory.
+# a go build do, and both point inside the run's directory.
 # shellcheck disable=SC2016  # the backticks are Markdown fences, not expansion
 test_review_leaves_no_scratch() {
   local dir case pid left sig
@@ -661,8 +698,10 @@ SH
     [ -z "$left" ] || fail "review-scratch-$case: the run left scratch under its caller's TMPDIR: $left"
     [ "$(cat "$dir/tmp/caller-file" 2>/dev/null)" = keep ] || fail "review-scratch-$case: the run removed a file it did not make"
     [ -z "$(find "$dir/gotmp" -mindepth 1)" ] || fail "review-scratch-$case: the reviewer's go build scratch landed in the caller's GOTMPDIR: $(find "$dir/gotmp" -mindepth 1)"
-    assert_contains "$(sed -n 6p "$dir/claude.log")" "$(cat "$dir/claude.tmpdir")" \
-      "review-scratch-$case: the prompt does not name the reviewer's TMPDIR"
+    case "$(cat "$dir/claude.tmpdir")" in
+      "$(cd "$dir/tmp" && pwd -P)"/fm-code-review-run.*/tmp | "$dir/tmp"/fm-code-review-run.*/tmp) ;;
+      *) fail "review-scratch-$case: the reviewer's TMPDIR is not inside the run's directory: $(cat "$dir/claude.tmpdir")" ;;
+    esac
   done
   # Stopped by a signal while the reviewer runs: the run's process group gets
   # it, as a closed terminal or a shell tool's time limit sends it. The
@@ -683,6 +722,7 @@ SH
   printf 'keep\n' > "$dir/tmp/caller-file"
   set -m
   (cd "$dir/work" && FM_TEST_DIR="$dir" PATH="$dir/fakebin:$PATH" TMPDIR="$dir/tmp" \
+    FM_STATE_OVERRIDE="$dir/state" FM_REVIEW_CORE="$dir/core.md" FLEET_MODE_TABLE="$dir/fleet-mode.json" \
     GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$dir/remote.git.insteadOf" \
     GIT_CONFIG_VALUE_0=https://github.com/example/repo.git \
     exec "$CODE_REVIEW" review "$URL" --model claude-opus-5-5) > "$dir/out" 2> "$dir/err" &
@@ -707,10 +747,10 @@ SH
   pass "fm-code-review review leaves no scratch behind when it succeeds, fails, or is stopped by a signal"
 }
 
-# The skill stops when `gh pr diff` is refused, so a pull request GitHub will
-# not serve the diff of is reviewed from the throwaway clone: its whole diff,
-# base to head, at the head its record is keyed by. The fake reviewer stops as
-# the skill does on a pull request target, and else reads the range it is given.
+# A pull request GitHub will not serve the diff of is reviewed from the
+# throwaway clone, as every review is: its whole diff, base to head, at the
+# head its record is keyed by, in pieces. The fake reviewer reads the range its
+# prompt gives, with no network to fetch a blob the script did not.
 # shellcheck disable=SC2016  # the backticks are Markdown fences, not expansion
 test_review_reads_an_oversized_diff_from_its_clone() {
   local dir head base limit work keys block
@@ -732,15 +772,8 @@ test_review_reads_an_oversized_diff_from_its_clone() {
     git --git-dir="$dir/remote.git" rev-parse refs/pull/12/head > "$dir/head"
     cat > "$dir/fakebin/claude" <<'SH'
 #!/usr/bin/env bash
-printf '%s\n' "${@: -1}" > "$FM_TEST_DIR/claude.prompt"
-target=$(sed -n 's#^/code-review medium \([^ ]*\) .*#\1#p' "$FM_TEST_DIR/claude.prompt")
-case $target in
-  https://*)
-    gh pr diff 12 --repo example/repo > /dev/null 2>&1 || { echo 'Could not read GitHub pull request: `gh pr diff` was refused or failed, so nothing was reviewed.'; exit 0; }
-    printf 'Done.\n\n```json\n[]\n```\n'
-    exit 0
-    ;;
-esac
+cat > "$FM_TEST_DIR/claude.prompt"
+target=$(sed -n 's#.*the command git diff \([0-9a-f]*\) \([0-9a-f]*\) prints.*#\1..\2#p' "$FM_TEST_DIR/claude.prompt" | sed -n 1p)
 git rev-parse HEAD > "$FM_TEST_DIR/claude.head"
 # A file the script did not fetch must not be fetched lazily here.
 git remote set-url origin /nonexistent
@@ -948,8 +981,213 @@ CASES
   rm -f "$dir/diff-fail"
   run_review "$dir" "$URL" --model claude-opus-5-5
   expect_code 0 "$RC" "review-served: a served diff should review as before: $ERR"
-  assert_grep "/code-review medium $URL Merge-gate focus" "$dir/claude.prompt" "review-served: the prompt is not the pull request URL and the focus"
+  assert_grep "$URL" "$dir/claude.prompt" "review-served: the prompt lost the pull request URL"
+  assert_grep 'Merge-gate focus for this review: ' "$dir/claude.prompt" "review-served: the prompt lost the focus"
+  # A served diff too large to quote is read in pieces from the clone too.
+  assert_grep 'It is too large to quote here' "$dir/claude.prompt" "review-served: a large served diff was not read in pieces"
   pass "fm-code-review review reads a diff GitHub refuses for its size whole from its clone, bound to its head"
+}
+
+# A fake codex in the case's fakebin: logs its arguments, prompt, directory,
+# Codex home and git config, prints a progress line as codex exec does, and
+# writes codex-out (with @PWD@ replaced) to its -o file, exiting codex-rc.
+# Args: dir
+make_codex() {
+  cat > "$1/fakebin/codex" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$FM_TEST_DIR/codex.log"
+cat > "$FM_TEST_DIR/codex.prompt"
+pwd -P > "$FM_TEST_DIR/codex.pwd"
+cp "$CODEX_HOME/config.toml" "$FM_TEST_DIR/codex.config"
+cp "$CODEX_HOME/AGENTS.md" "$FM_TEST_DIR/codex.agents" 2>/dev/null || true
+readlink "$CODEX_HOME/auth.json" > "$FM_TEST_DIR/codex.auth"
+printf '%s %s\n' "$GIT_CONFIG_GLOBAL" "$GIT_CONFIG_NOSYSTEM" > "$FM_TEST_DIR/codex.git"
+out='' prev=''
+for arg in "$@"; do
+  [ "$prev" != -o ] || out=$arg
+  prev=$arg
+done
+echo 'codex progress line'
+rc=$(cat "$FM_TEST_DIR/codex-rc" 2>/dev/null || echo 0)
+[ "$rc" = 0 ] || exit "$rc"
+sed "s|@PWD@|$(pwd -P)|g" "$FM_TEST_DIR/codex-out" > "$out"
+SH
+  chmod +x "$1/fakebin/codex"
+  mkdir -p "$1/codex-login"
+  printf '{}\n' > "$1/codex-login/auth.json"
+  printf '{"values": {"codex_sol": "gpt-test-sol"}}\n' > "$1/fleet-mode.json"
+}
+
+# The gate review runs the other model family than the pull request's author,
+# read from --author, the task record naming its head branch, a claude/ or
+# codex/ branch prefix, or else Claude; each run posts one run comment naming
+# its reviewer, and a full record names the reviewers of the newest run.
+# shellcheck disable=SC2016  # the backticks are Markdown, not expansion
+test_review_runs_the_other_family() {
+  local dir head clone body
+  dir=$(make_case family-codex bin/tool.sh)
+  make_claude "$dir"
+  make_codex "$dir"
+  printf 'harness=claude\nbranch=fm/change\nmodel=claude-opus-5-5\n' > "$dir/state/change.meta"
+  printf 'Checked.\n\n```json\n[{"file": "@PWD@/bin/tool.sh", "line": 2, "severity": "blocking", "summary": "wrong word", "failure_scenario": "it prints new"}]\n```\n' > "$dir/codex-out"
+  CODEX_HOME="$dir/codex-login" run_review "$dir" "$URL" --model claude-opus-5-5
+  expect_code 0 "$RC" "family-codex: the Codex review should succeed: $ERR"
+  [ ! -e "$dir/claude.log" ] || fail "family-codex: the author's own family reviewed a Claude pull request"
+  assert_contains "$OUT" "its author is claude (from firstmate task record change (harness=claude model=claude-opus-5-5)); reviewer: codex" \
+    "family-codex: the review did not read the author from the task record naming its branch"
+  assert_contains "$OUT" 'Checked.' "family-codex: the Codex reply was not printed"
+  assert_contains "$OUT" "posted: 1 inline, 0 file and 0 general comments for 1 findings on $URL" "family-codex: the finding did not post inline"
+  # The lean kit: its own Codex home with the caller's login linked, the fleet
+  # core as its AGENTS.md, a read-only permission profile on the clone, no
+  # MCP server, and git's global config set aside.
+  clone=$(cat "$dir/codex.pwd")
+  [ "$(sed -n 1,10p "$dir/codex.log" | tr '\n' ' ')" = 'exec --ephemeral --skip-git-repo-check -m gpt-test-sol -c model_reasoning_effort="high" -c service_tier="default" -C ' ] \
+    || fail "family-codex: codex was not run headless on the fleet's Sol model: $(cat "$dir/codex.log")"
+  # The clone is gone by now, so its path is compared by its unique name.
+  [ "$(basename "$(sed -n 11p "$dir/codex.log")")" = "$(basename "$clone")" ] || fail "family-codex: -C is not the clone it ran in"
+  [ "$(sed -n 12p "$dir/codex.log")" = -o ] && [ "$(sed -n 14p "$dir/codex.log")" = - ] && [ "$(wc -l < "$dir/codex.log" | tr -d ' ')" = 14 ] \
+    || fail "family-codex: the prompt does not ride on stdin with the reply to -o: $(cat "$dir/codex.log")"
+  case "$clone" in "$(cd "$dir/tmp" && pwd -P)"/fm-code-review-run.*/fm-code-review-checkout.*) ;; *) fail "family-codex: Codex ran outside the throwaway clone: $clone" ;; esac
+  [ "$(cat "$dir/codex.auth")" = "$dir/codex-login/auth.json" ] || fail "family-codex: the Codex home does not link the caller's login: $(cat "$dir/codex.auth")"
+  cmp -s "$dir/core.md" "$dir/codex.agents" || fail "family-codex: the Codex home's AGENTS.md is not the fleet core"
+  for want in 'approval_policy = "never"' 'default_permissions = "review"' '[permissions.review.filesystem]' '":minimal" = "read"'; do
+    grep -qxF "$want" "$dir/codex.config" || fail "family-codex: the Codex config lacks $want: $(cat "$dir/codex.config")"
+  done
+  grep -q '/fm-code-review-checkout\.[^/"]*" = "read"$' "$dir/codex.config" || fail "family-codex: the clone is not a read root: $(cat "$dir/codex.config")"
+  ! grep -qE "^\"($HOME|$HOME/code|$HOME/nix)\" = " "$dir/codex.config" || fail "family-codex: a live checkout is a read root: $(cat "$dir/codex.config")"
+  ! grep -q 'mcp_servers' "$dir/codex.config" || fail "family-codex: the Codex run keeps an MCP server"
+  [ "$(cat "$dir/codex.git")" = '/dev/null 1' ] || fail "family-codex: git's global config was not set aside: $(cat "$dir/codex.git")"
+  head -n 1 "$dir/codex.prompt" | grep -q "^You are the merge-gate code reviewer of the pull request $URL" \
+    || fail "family-codex: Codex did not get the shared review prompt"
+  jq -r '.[0].body' "$dir/inline.json" | grep -qx '\*\*Codex `gpt-test-sol`\*\* (blocking): wrong word' \
+    || fail "family-codex: the finding does not name its reviewer and severity: $(jq -r '.[0].body' "$dir/inline.json")"
+  head=$(cat "$dir/head")
+  jq -r '.[-1].body' "$dir/comments.json" | sed -n 1p \
+    | grep -qx "<!-- fm-code-review-run v1 run=[0-9-]* reviewer=codex model=gpt-test-sol head=$head findings=1 author=claude tier=standard -->" \
+    || fail "family-codex: the run comment is wrong: $(jq -r '.[-1].body' "$dir/comments.json")"
+  run_case "$dir" record "$URL"
+  expect_code 0 "$RC" "family-codex: the record should post: $ERR"
+  body=$(jq -r '.[-1].body' "$dir/comments.json")
+  assert_contains "$body" 'Code review: the merge-gate review by Codex `gpt-test-sol` (the author'"'"'s family: Claude) ran on this diff' \
+    "family-codex: the record does not name the reviewer"
+  assert_contains "$body" '<!-- fm-code-review-by reviewers=codex:gpt-test-sol author=claude -->' "family-codex: the record lacks its reviewer line"
+  run_case "$dir" status "$URL"
+  expect_code 0 "$RC" "family-codex: the record with its reviewer line must read as reviewed: $OUT"
+
+  # A claude/ or codex/ head branch with no task record names its family.
+  dir=$(make_case family-prefix bin/tool.sh)
+  make_claude "$dir"
+  make_codex "$dir"
+  rm "$dir/state/change.meta"
+  printf 'false\tcodex/thing\n' > "$dir/head-ref"
+  printf '```json\n[]\n```\n' > "$dir/claude-out"
+  CODEX_HOME="$dir/codex-login" run_review "$dir" "$URL" --model claude-opus-5-5
+  expect_code 0 "$RC" "family-prefix: the review should succeed: $ERR"
+  assert_contains "$OUT" 'its author is codex (from head branch prefix codex/); reviewer: claude' "family-prefix: the branch prefix did not name the author"
+  [ ! -e "$dir/codex.log" ] || fail "family-prefix: Codex reviewed a Codex pull request"
+
+  # No record and no prefix: Claude, the family that writes most of them.
+  dir=$(make_case family-default bin/tool.sh)
+  make_claude "$dir"
+  make_codex "$dir"
+  rm "$dir/state/change.meta"
+  printf '```json\n[]\n```\n' > "$dir/codex-out"
+  CODEX_HOME="$dir/codex-login" run_review "$dir" "$URL" --model claude-opus-5-5
+  expect_code 0 "$RC" "family-default: the review should succeed: $ERR"
+  assert_contains "$OUT" 'its author is claude (from default: no recorded harness for head branch fm/change); reviewer: codex' \
+    "family-default: an unknown author did not default to Claude"
+
+  # --author wins over the task record.
+  dir=$(make_case family-flag bin/tool.sh)
+  make_claude "$dir"
+  make_codex "$dir"
+  printf 'harness=claude\nbranch=fm/change\nmodel=claude-opus-5-5\n' > "$dir/state/change.meta"
+  printf '```json\n[]\n```\n' > "$dir/claude-out"
+  CODEX_HOME="$dir/codex-login" run_review "$dir" "$URL" --model claude-opus-5-5 --author codex
+  expect_code 0 "$RC" "family-flag: the review should succeed: $ERR"
+  assert_contains "$OUT" 'its author is codex (from --author codex); reviewer: claude' "family-flag: --author did not set the author"
+  run_review "$dir" "$URL" --model claude-opus-5-5 --author pi
+  expect_code 2 "$RC" "family-flag: an unknown --author is a usage error"
+
+  # Codex not signed in, or a failed Codex run: the gate never falls back to
+  # the author's own family, and nothing posts.
+  dir=$(make_case family-no-login bin/tool.sh)
+  make_claude "$dir"
+  make_codex "$dir"
+  printf 'harness=claude\nbranch=fm/change\nmodel=claude-opus-5-5\n' > "$dir/state/change.meta"
+  CODEX_HOME="$dir/nowhere" run_review "$dir" "$URL" --model claude-opus-5-5
+  expect_code 1 "$RC" "family-no-login: a review with no Codex login must fail"
+  assert_contains "$ERR" 'Codex is not signed in here' "family-no-login: the error did not say why"
+  [ ! -e "$dir/claude.log" ] && [ "$(jq length "$dir/comments.json")" = 0 ] || fail "family-no-login: the review fell back or posted"
+  printf '3\n' > "$dir/codex-rc"
+  CODEX_HOME="$dir/codex-login" run_review "$dir" "$URL" --model claude-opus-5-5
+  expect_code 1 "$RC" "family-codex-fails: a failed Codex run must fail"
+  assert_contains "$ERR" 'the Codex review exited 3' "family-codex-fails: the error did not name the exit"
+  assert_contains "$ERR" 'codex progress line' "family-codex-fails: the Codex log was not shown"
+  [ ! -e "$dir/claude.log" ] && [ "$(jq length "$dir/comments.json")" = 0 ] || fail "family-codex-fails: the review fell back or posted"
+
+  # --family both runs both reviewers, each labeled, with a summed posted line
+  # last; the record names both.
+  dir=$(make_case family-both bin/tool.sh)
+  make_claude "$dir"
+  make_codex "$dir"
+  printf '```json\n[{"file": "bin/tool.sh", "line": 2, "summary": "one", "failure_scenario": "x"}]\n```\n' > "$dir/claude-out"
+  printf '```json\n[{"file": "bin/tool.sh", "line": 1, "severity": "nit", "summary": "two", "failure_scenario": "y"}]\n```\n' > "$dir/codex-out"
+  CODEX_HOME="$dir/codex-login" run_review "$dir" "$URL" --model claude-opus-5-5 --family both
+  expect_code 0 "$RC" "family-both: the review should succeed: $ERR"
+  [ "$(printf '%s\n' "$OUT" | grep '^posted: ' | tail -n 1)" = "posted: 2 inline, 0 file and 0 general comments for 2 findings on $URL" ] \
+    || fail "family-both: the last posted line is not the sum: $OUT"
+  [ "$(jq -r '[.[] | select(.body | startswith("<!-- fm-code-review-run v1 ")) | .body | capture("reviewer=(?<r>[a-z]+)").r] | join(" ")' "$dir/comments.json")" = 'codex claude' ] \
+    || fail "family-both: both reviewers did not post a run comment: $(cat "$dir/comments.json")"
+  assert_contains "$(jq -r '.[].body' "$dir/comments.json")" "the author's own family, as --family both asked" "family-both: the same-family run did not say why it ran"
+  run_case "$dir" record "$URL"
+  expect_code 0 "$RC" "family-both: the record should post: $ERR"
+  assert_contains "$(jq -r '.[-1].body' "$dir/comments.json")" '<!-- fm-code-review-by reviewers=codex:gpt-test-sol,claude:claude-opus-5-5 author=codex -->' \
+    "family-both: the record does not name both reviewers"
+  pass "fm-code-review review runs the other family than the author, with the lean kit, and the record names it"
+}
+
+# A review counts only for the head and base it read: a base retargeted during
+# the run fails it and posts no run comment, while a run comment that cannot
+# post leaves the review standing. A record names every reviewer of the newest
+# run, even when another run's comment falls between them.
+# shellcheck disable=SC2016  # the backticks are Markdown, not expansion
+test_review_run_comments_bind_the_run() {
+  local dir
+  dir=$(make_case run-base-moved bin/tool.sh)
+  make_claude "$dir"
+  cat > "$dir/fakebin/claude" <<'SH'
+#!/usr/bin/env bash
+cat > /dev/null
+printf 'release\n' > "$FM_TEST_DIR/base-ref"
+printf '```json\n[]\n```\n'
+SH
+  run_review "$dir" "$URL" --model claude-opus-5-5
+  expect_code 1 "$RC" "run-base-moved: a base retargeted during the review must fail it"
+  assert_contains "$ERR" 'changed from main to release during the review' "run-base-moved: the error did not say why"
+  [ "$(jq length "$dir/comments.json")" = 0 ] || fail "run-base-moved: a run comment posted for a review that does not count"
+
+  dir=$(make_case run-comment-fails bin/tool.sh)
+  make_claude "$dir"
+  printf '```json\n[{"file": "bin/tool.sh", "line": 2, "summary": "one", "failure_scenario": "x"}]\n```\n' > "$dir/claude-out"
+  : > "$dir/comment-fail"
+  run_review "$dir" "$URL" --model claude-opus-5-5
+  expect_code 0 "$RC" "run-comment-fails: an unposted run comment must not fail the posted review: $ERR"
+  assert_contains "$ERR" 'the run comment of the claude review did not post' "run-comment-fails: the missing run comment was not warned about"
+  [ "$(jq length "$dir/inline.json")" = 1 ] || fail "run-comment-fails: the finding did not post"
+
+  dir=$(make_case run-interleaved bin/tool.sh)
+  jq -n --arg h "$HEAD_SHA" '[
+    {author_association: "OWNER", body: "<!-- fm-code-review-run v1 run=1-1 reviewer=codex model=gpt-a head=\($h) findings=0 author=claude tier=high -->"},
+    {author_association: "OWNER", body: "<!-- fm-code-review-run v1 run=2-2 reviewer=codex model=gpt-b head=\($h) findings=0 author=claude tier=high -->"},
+    {author_association: "OWNER", body: "<!-- fm-code-review-run v1 run=1-1 reviewer=claude model=opus-a head=\($h) findings=0 author=claude tier=high -->"},
+    {author_association: "NONE", body: "<!-- fm-code-review-run v1 run=9-9 reviewer=claude model=forged head=\($h) findings=0 author=codex tier=high -->"}
+  ]' > "$dir/comments.json"
+  run_case "$dir" record "$URL"
+  expect_code 0 "$RC" "run-interleaved: the record should post: $ERR"
+  assert_contains "$(jq -r '.[-1].body' "$dir/comments.json")" '<!-- fm-code-review-by reviewers=codex:gpt-a,claude:opus-a author=claude -->' \
+    "run-interleaved: the record does not name every reviewer of the newest trusted run"
+  pass "fm-code-review run comments post only for a review that counts, and a record names the newest run's reviewers"
 }
 
 test_record_posts_once_for_the_current_diff() {
@@ -963,7 +1201,7 @@ test_record_posts_once_for_the_current_diff() {
   [ "$(sed -n 1p "$dir/body")" = "<!-- fm-code-review v1 diff=$id head=$HEAD_SHA -->" ] \
     || fail "record: marker line was $(sed -n 1p "$dir/body")"
   # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
-  sed -n 2p "$dir/body" | grep -q '^Code review: Claude Code `/code-review` (medium) ran on this diff' \
+  sed -n 2p "$dir/body" | grep -q '^Code review: a merge-gate review ran on this diff' \
     || fail "record: the standard line did not follow the marker: $(sed -n 2p "$dir/body")"
   [ "$(sed -n 3p "$dir/body")" = 'Review: two findings fixed, one answered.' ] || fail "record: the note did not follow the standard line"
   run_case "$dir" record "$URL"
@@ -1571,12 +1809,10 @@ test_review_reads_review_md_from_the_base_branch() {
   focus=${OUT#"medium --comment $URL "}
   run_review "$dir" "$URL" --model claude-opus-5-5
   expect_code 0 "$RC" "review-rules-none: a base with no REVIEW.md should review as before: $ERR"
-  # The prompt is the focus and then only the sentence that names the
-  # reviewer's scratch directory.
-  case "$(sed -n 6p "$dir/claude.log")" in
-    "/code-review medium $URL $focus Scratch: your TMPDIR is "*) ;;
-    *) fail "review-rules-none: the prompt changed without a REVIEW.md: $(sed -n 6p "$dir/claude.log")" ;;
-  esac
+  # The focus line is followed by the review instructions, with no rules line.
+  [ "$(grep -A1 '^10\. In your findings list' "$dir/claude.prompt" | sed -n 2p | cut -c1-14)" = 'How to review:' ] \
+    || fail "review-rules-none: the prompt changed without a REVIEW.md: $(cat "$dir/claude.prompt")"
+  ! grep -q '^Repository review rules' "$dir/claude.prompt" || fail "review-rules-none: the prompt carries rules no REVIEW.md gave"
   case "$focus" in *REVIEW.md*) fail "review-rules-none: the focus names a REVIEW.md that does not exist" ;; esac
 
   dir=$(make_case review-rules bin/tool.sh REVIEW.md)
@@ -1587,12 +1823,11 @@ test_review_reads_review_md_from_the_base_branch() {
   printf '%s\n' '# Review rules' '- When the diff touches bin/: every new script has a test.' > "$dir/base/REVIEW.md"
   run_review "$dir" "$URL" --model claude-opus-5-5
   expect_code 0 "$RC" "review-rules: the review should run with the base rules: $ERR"
-  case "$(sed -n 6p "$dir/claude.log")" in
-    "/code-review medium $URL Merge-gate focus for this review: "*"Repository review rules: the REVIEW.md text below is as committed on the base branch release, with the files it includes in place; "*"Check only the items whose trigger matches this diff"*"REVIEW.md begins: # Review rules - When the diff touches bin/: every new script has a test. REVIEW.md ends. Scratch: your TMPDIR is "*) ;;
-    *) fail "review-rules: the prompt does not carry the base branch's REVIEW.md: $(sed -n 6p "$dir/claude.log")" ;;
+  case "$(grep -A1 '^10\. In your findings list' "$dir/claude.prompt" | sed -n 2p)" in
+    "Repository review rules: the REVIEW.md text below is as committed on the base branch release, with the files it includes in place; "*"Check only the items whose trigger matches this diff"*"REVIEW.md begins: # Review rules - When the diff touches bin/: every new script has a test. REVIEW.md ends.") ;;
+    *) fail "review-rules: the prompt does not carry the base branch's REVIEW.md after the focus: $(cat "$dir/claude.prompt")" ;;
   esac
   assert_grep 'api repos/example/repo/contents/REVIEW.md?ref=release ' "$dir/gh.log" "review-rules: REVIEW.md was not read at the base branch"
-  [ "$(wc -l < "$dir/claude.log" | tr -d ' ')" = 6 ] || fail "review-rules: the prompt is not one argument"
 
   dir=$(make_case review-rules-unreadable bin/tool.sh)
   make_claude "$dir"
@@ -1604,13 +1839,13 @@ test_review_reads_review_md_from_the_base_branch() {
   pass "fm-code-review review hands the reviewer REVIEW.md from the base branch, and nothing when there is none"
 }
 
-# The prompt argument a review would run with. Args: dir; sets PROMPT.
+# The prompt a review would run with. Args: dir; sets PROMPT.
 # shellcheck disable=SC2016  # the backticks are Markdown fences, not expansion
 review_prompt() {
   make_claude "$1"
   printf 'No defects.\n\n```json\n[]\n```\n' > "$1/claude-out"
   run_review "$1" "$URL" --model claude-opus-5-5
-  PROMPT=$(sed -n 6p "$1/claude.log" 2>/dev/null)
+  PROMPT=$(cat "$1/claude.prompt" 2>/dev/null)
 }
 
 # shellcheck disable=SC2016  # the backticks are Markdown fences, not expansion
@@ -1695,6 +1930,8 @@ test_review_runs_in_a_throwaway_checkout
 test_review_fails_closed
 test_review_leaves_no_scratch
 test_review_reads_an_oversized_diff_from_its_clone
+test_review_runs_the_other_family
+test_review_run_comments_bind_the_run
 test_record_posts_once_for_the_current_diff
 test_record_carry_covers_a_small_follow_up
 test_record_carry_refuses_what_it_cannot_cover

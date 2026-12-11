@@ -124,10 +124,11 @@
 # monitoring on a draft through the same reading bin/fm-pr-merge.sh uses.
 # On those two modes outside Gerrit and Forgejo, fm_dod_code_review_block then
 # has the worker give a code-changing GitHub PR its code review before the done
-# report (fork patch, docs/fork-decisions.md 2026-10-17): a tstack-sol-loop
-# pre-check on Codex, then one /code-review (2026-10-26 sol-loop) run by
-# bin/fm-code-review.sh review, which adds the merge-gate focus (2026-11-10
-# focus) and posts the findings itself (2026-11-13 posts findings); a
+# report (fork patch, docs/fork-decisions.md 2026-10-17): one cross-family
+# gate review (2026-12-11 cross-family gate, which ended the 2026-10-26
+# sol-loop pre-check) run by bin/fm-code-review.sh review, which carries the
+# merge-gate focus (2026-11-10 focus) and posts the findings itself
+# (2026-11-13 posts findings); a
 # no-mistakes worker carries its fixes through another run so the pipeline
 # stays the one publisher. bin/fm-code-review.sh owns which PRs need it and
 # what record counts.
@@ -1518,6 +1519,6 @@ fm_dod_with_business_push_rule() {
   for repo in "$@"; do [ "$repo" = business ] && hit=1; done
   [ "$hit" = 1 ] || { cat; return 0; }
   # shellcheck disable=SC2016 # Backticks are literal brief text.
-  rule='For the business PR, whether it is this task'"'"'s own or a companion'"'"'s, every local check this contract names - before you push, before the Sol loop, and after your last push - is `./check.sh --quick`: its required `gate` workflow runs the full `./check.sh` itself, so run the full suite locally only when you want proof before pushing.'
+  rule='For the business PR, whether it is this task'"'"'s own or a companion'"'"'s, every local check this contract names - before you push, before the gate review, and after your last push - is `./check.sh --quick`: its required `gate` workflow runs the full `./check.sh` itself, so run the full suite locally only when you want proof before pushing.'
   awk -v rule="$rule" '{ print } /^When it is implemented and committed, run the local checks/ { print rule }'
 }

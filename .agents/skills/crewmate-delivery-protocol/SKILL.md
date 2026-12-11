@@ -21,12 +21,13 @@ This step applies to a code-changing GitHub PR, before the done report; a PR on 
 
 1. Run `<review script> status <pr-url>`.
    `exempt` or `reviewed` needs nothing more, except the gate statement in step 4 when `status` says the PR edits its own gate files, so an Infinitary `inf/` PR, the only exempt kind, runs no review.
-2. On `unreviewed`, once the local checks the repository's own guidance names pass on your pushed branch, run the merge-gate review once with the shell command `<review script> review <pr-url> --model <model>`.
-   It is the cross-family gate: one shared review prompt, run headless by the other model family than yours (Codex Sol reviews a Claude-written PR, Claude on `<model>` a Codex-written one), in a throwaway checkout, never your own, and it then posts each finding and one run comment naming the reviewer to the PR itself; a refused URL runs no review.
-   Its first line names the author family it read and where from; when that is wrong for your PR, run it again with `--author claude` or `--author codex`.
+2. On `unreviewed`, once the local checks the repository's own guidance names pass on your pushed branch, run the merge-gate review once with the shell command `<review script> review <pr-url> --model <model> --author <family>`, where `<family>` is the model family you run as: `claude` for a Claude model, `codex` for a Codex or other OpenAI model.
+   It is the cross-family gate: one shared review prompt, run headless by the other model family than yours (Codex Sol reviews a Claude-written PR, Claude on `<model>` a Codex-written one), in a throwaway checkout, never your own, then posts each finding to the PR itself, with one run comment naming the reviewer; a refused URL runs no review.
+   Do not invoke a review in your own session instead: your session runs your own family with your full kit, so only the headless command gives the PR its cross-family gate.
+   Name your family yourself: without `--author` the script infers it from your task record and says so in its first line, but a wrong guess posts a review by your own family before you can stop it.
    There is no separate author-side Sol loop: do not run `tstack-sol-loop` for this PR.
    A review takes longer than a shell tool's default time limit, so run that command in the background or with your harness's longest command timeout, and wait for it to exit before you go on.
-   If the command cannot run here, or `review` exits non-zero (Codex not signed in or out of quota included: the gate never falls back to your own family), append `blocked:` naming its error instead of done.
+   If the command cannot run here, or `review` exits non-zero, append `blocked:` naming its error instead of done; that includes Codex not signed in or out of quota, because the gate never falls back to your own family.
 3. Then push a fix for every finding you agree is real, and reply in the PR thread of every finding you do not.
    After your last push, run `<review script> record <pr-url>` and confirm it prints `reviewed`.
 4. When `status` or `record` says the PR edits its own gate files, also pass `--gate '<what the change loosens or tightens against the base branch gate, or nothing loosened>'` to that `record`, with no apostrophe in it.

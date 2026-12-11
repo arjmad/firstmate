@@ -339,11 +339,19 @@ A task-level routine no-change outcome or a no-change heartbeat explicitly repor
 
 ## Code review model (config/code-review-model)
 
-The merge-gate `/code-review` a ship worker runs on its own PR always names a model: the brief's command is `bin/fm-code-review.sh review <pr-url> --model <model>`, which runs `claude -p --model <model> ...`.
+The merge-gate review a ship worker runs on its own PR always names the Claude reviewer's model: the brief's command is `bin/fm-code-review.sh review <pr-url> --model <model> --author <family>`, which runs `claude -p --model <model> ...` when Claude is the reviewer, that is, when Codex wrote the PR.
+A Claude-written PR is reviewed by Codex on the model the next section names, so this file does not change it.
 `<model>` is the first line of gitignored `config/code-review-model`, trimmed, or `claude-opus-5-5` when the file is absent or empty, or holds characters a model id does not.
 The fleet's `fleet-mode` command writes this file (normal: `claude-opus-5-5`, heavy: `claude-fable-5-2`); firstmate only reads it, when it writes a brief, so a change reaches the next brief and not a running worker.
 `bin/fm-dod-lib.sh` (`fm_dod_code_review_model`) owns the read.
 A secondmate home inherits the primary's file like the rest of the inheritable config (`FM_INHERITABLE_CONFIG` in `bin/fm-config-inherit-lib.sh`), so a `fleet-mode` switch reaches a secondmate's briefs at its next inheritance convergence (its spawn, the bootstrap secondmate sweep, or `bin/fm-config-push.sh`).
+
+## Codex review model (config/code-review-codex-model)
+
+The Codex reviewer of the cross-family gate (fork patch, `docs/fork-decisions/2026-12-11-cross-family-gate.md`) runs on the first line of gitignored `config/code-review-codex-model`, trimmed.
+With no such file it reads `values.codex_sol` from the fleet-mode table, `$FLEET_MODE_TABLE` or by default `~/nix/hosts/heimdall/fleet-mode.json`, and with neither the Codex review fails rather than falling back to Claude.
+The run uses the caller's Codex login (`$CODEX_HOME/auth.json`, by default `~/.codex/auth.json`) through a Codex home of its own, and the fleet core's render at `~/.config/fleet/agent-guidance/review-core.md` (`$FM_REVIEW_CORE` overrides it); a host without that render reviews with the repository's `AGENTS.md` alone, with a warning.
+`bin/fm-code-review.sh` (`code_review_codex_model`, `code_review_core`) owns both reads.
 
 ## Gate self-edit mode (config/gate-self-edit)
 
