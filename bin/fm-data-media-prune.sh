@@ -468,7 +468,7 @@ archive_closed_dates() {
       { inrow = 0 }' "$1"
   } > "$WORK/archive/backlog.md" || return 1
   out=$(cd "$WORK/archive" && FM_TASKS_AXI_TIMEOUT=${FM_TASKS_AXI_TIMEOUT:-30} \
-    fm_tasks_axi list --state "done" --fields closed --limit 1000000 --file "$WORK/archive/backlog.md" 2>&1) || return 1
+    fm_tasks_axi list --state "done" --fields closed --limit 1000000 --file "$WORK/archive/backlog.md" --backend markdown 2>&1) || return 1
   printf '%s\n' "$out" | grep -q '^count: [0-9]' || return 1
   printf '%s\n' "$out" | closed_dates
 }

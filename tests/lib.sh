@@ -109,6 +109,15 @@ unset HERDR_ENV HERDR_PANE_ID HERDR_TAB_ID HERDR_WORKSPACE_ID HERDR_SOCKET_PATH 
 # against an ambient override sets TASKS_AXI_FILE itself.
 unset TASKS_AXI_FILE TASKS_AXI_BACKEND
 
+# Keep every fixture off the live Fleet Tasks store. A fleet-tasks home with
+# no token of its own would otherwise fetch the operator key through
+# bin/fm-backlog-transition-lib.sh's fleet-api-key fallback and reach the
+# default loopback URL, which on Heimdall is the real store. A case that
+# exercises the fallback or a stub sets its own values.
+unset FLEET_TASKS_TOKEN TASKS_AXI_FLEET_TASKS_TOKEN
+export FM_FLEET_TASKS_TOKEN_CMD=
+export TASKS_AXI_FLEET_TASKS_URL=http://127.0.0.1:9
+
 # Clear an inherited DISABLE_AUTOUPDATER. bin/fm-spawn.sh deliberately passes an
 # ambient value through as a launch-line export, so a host whose agent
 # environment exports it would break every exact-launch assertion; fm_live_gate

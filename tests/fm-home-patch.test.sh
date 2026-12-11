@@ -256,7 +256,7 @@ test_paths_and_shapes_it_may_not_change() {
   in_home "$home" bash "$PATCHER" add r-add state/thing "$TMP_ROOT/abs-copy" >/dev/null 2>&1; rc=$?
   expect_code 2 "$rc" "add accepted a state/ path"
   local rel
-  for rel in data/projects.md config/claude-account config/claude-permission-mode config/launch-env-allowlist; do
+  for rel in data/projects.md config/claude-account config/claude-permission-mode config/launch-env-allowlist config/tasks-axi-backend; do
     printf '%s\n' 'one' > "$home/$rel"
     printf '%s\n' "--- a/$rel" "+++ b/$rel" '@@ -1 +1 @@' '-one' '+two' > "$d/authority.diff"
     write_patch "$home" r-authority "$d/authority.diff"
