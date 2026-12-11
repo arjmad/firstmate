@@ -370,8 +370,8 @@ fm_backlog_fleet_tasks_token() {
   local bound=${FM_FLEET_TASKS_TOKEN_TIMEOUT_SECS:-10}
   case "$bound" in ''|0|*[!0-9]*) bound=10 ;; esac
   # Its stdin is /dev/null: under Launchpad (Node) stdin is a socket, which
-  # makes a nix bash in fm_run_timed source /etc/bashrc and reset PATH, so the
-  # command was not found.
+  # makes the nix bash fm_run_timed starts source /etc/bashrc and reset PATH,
+  # so a command found only on the caller's PATH is not found.
   # shellcheck disable=SC2086  # The command is a word list by contract.
   if [ -n "$token_cmd" ] && command -v "${token_cmd%% *}" >/dev/null 2>&1 \
       && token=$(fm_run_timed "$bound" $token_cmd </dev/null 2>/dev/null) && [ -n "$token" ]; then
