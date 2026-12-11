@@ -121,6 +121,17 @@ MAIN_BACKLOG="$DATA/backlog.md"
 SUB_HOME=
 # shellcheck source=bin/fm-tasks-axi-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+# Handoffs move rows between markdown backlog files (`tasks-axi mv`). A
+# fleet-tasks home keeps its rows in the Fleet Tasks store, so until handoff
+# moves rows there it refuses before any write rather than move rows out of a
+# frozen backlog file. An unreadable backend configuration refuses too.
+# The backend is read from the backlog root, the data directory's parent, as
+# every backlog path does (bin/fm-backlog-transition-lib.sh fm_backlog_root).
+# shellcheck disable=SC1091  # Sourced in a subshell to keep this script's shell state.
+if [ "$(. "$SCRIPT_DIR/fm-backlog-transition-lib.sh" && fm_tasks_axi_backend "$(fm_backlog_root "$DATA")" 2>/dev/null || printf unreadable)" != markdown ]; then
+  printf '%s: this home does not keep its backlog in markdown (bin/fm-tasks-axi-lib.sh fm_tasks_axi_backend); handoffs run between markdown homes only\n' "$(basename "$0")" >&2
+  exit 1
+fi
 # shellcheck source=bin/fm-secondmate-registry-lib.sh
 . "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
@@ -1267,6 +1278,12 @@ RAW_HOME=$(secondmate_home "$ID") || exit 1
   exit 1
 }
 SUB_HOME=$(validate_secondmate_home "$ID" "$RAW_HOME") || exit 1
+# The receiver must keep its backlog in markdown too, or the moved rows would
+# land in a file its readers no longer read.
+if [ "$(fm_tasks_axi_backend "$SUB_HOME" 2>/dev/null || printf unreadable)" != markdown ]; then
+  echo "error: secondmate $ID does not keep its backlog in markdown; handoffs run between markdown homes only" >&2
+  exit 1
+fi
 SUB_BACKLOG="$SUB_HOME/data/backlog.md"
 validate_backlog_file "main backlog" "$MAIN_BACKLOG" || exit 1
 validate_backlog_file "secondmate backlog" "$SUB_BACKLOG" || exit 1

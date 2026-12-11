@@ -209,6 +209,19 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 
 die() { printf 'fm-inbox: %s\n' "$*" >&2; exit 1; }
 
+# The backlog file this script's row checks parse: data/backlog.md, or a
+# fleet-tasks home's snapshot (bin/fm-backlog-read-lib.sh owns which). It
+# fails when the store cannot be read; every caller then stops rather than
+# taking an absent row for a closed one.
+backlog_read_file() {
+  (
+    # shellcheck disable=SC1091  # Sourced in a subshell to keep this script's shell state.
+    . "$FM_ROOT/bin/fm-tasks-axi-lib.sh" && . "$FM_ROOT/bin/fm-backlog-transition-lib.sh" \
+      && . "$FM_ROOT/bin/fm-backlog-read-lib.sh" \
+      && fm_backlog_read_file "$DATA" "$STATE" "$DATA/backlog.md" 2>/dev/null
+  )
+}
+
 # First non-comment, non-blank line of a config file, or nothing.
 read_setting() {  # <file-name>
   local path="$CONFIG/$1" line
@@ -1254,14 +1267,15 @@ home_tasks_axi() {
 # still running when the first poll looks reports it first, with its own note
 # and reply=skip. An open row in a markdown backlog costs one grep.
 handed_in_sweep() {
-  local record row show state link pr report how text archive seen saved reply failed=0
+  local record row show state link pr report how text archive seen saved reply failed=0 backlog
   [ -d "$HANDED_IN" ] || return 0
+  backlog=$(backlog_read_file) || return 1
   for record in "$HANDED_IN"/*; do
     [ -f "$record" ] && [ ! -L "$record" ] || continue
     row=${record##*/}
     handed_in_id_valid "$row" || continue
     seen="$HANDED_IN/.seen-$row"
-    if grep -qF -- "- [ ] $row - " "$DATA/backlog.md" 2>/dev/null; then
+    if grep -qF -- "- [ ] $row - " "$backlog" 2>/dev/null; then
       rm -f "$seen"
       continue
     fi
@@ -1379,7 +1393,7 @@ cmd_close_handed_off() {
     case "$mate" in ''|.*|*/*|*[!A-Za-z0-9._-]*) continue ;; esac
     case "$offset" in ''|*[!0-9]*) offset=0 ;; esac
     note_id=$(handoff_note_id "$item") || note_id=''
-    fwd=$(forwarding_row_state "$item" "$mate")
+    fwd=$(forwarding_row_state "$item" "$mate") || { failed=1; continue; }
     if [ -z "$fwd" ] && handed_off_answered "$note_id"; then
       rm -f "$marker"
       continue
@@ -1423,7 +1437,8 @@ cmd_close_handed_off() {
       rm -f "$marker"
       continue
     fi
-    [ -n "$(forwarding_row_state "$item" "$mate")" ] || { [ "$reply" != skip ] && ! handed_off_answered "$note_id"; } \
+    fwd=$(forwarding_row_state "$item" "$mate") || { failed=1; continue; }
+    [ -n "$fwd" ] || { [ "$reply" != skip ] && ! handed_off_answered "$note_id"; } \
       || rm -f "$marker"
   done
   return "$failed"
@@ -1445,16 +1460,18 @@ handed_off_answered() {  # <note-id-or-empty>
 
 # `open` when <item>'s forwarding row for <mate> is open in this home's
 # backlog, `held` when it is closed but still carries its hold, `failed` when
-# it is closed as `Failed at secondmate <mate>`, else nothing.
+# it is closed as `Failed at secondmate <mate>`, else nothing. It fails when
+# the backlog cannot be read.
 forwarding_row_state() {  # <item> <mate>
-  local row
-  row=$(fm_backlog_forwarding_row "$DATA/backlog.md" "$1") || return 0
+  local row backlog
+  backlog=$(backlog_read_file) || return 1
+  row=$(fm_backlog_forwarding_row "$backlog" "$1") || return 0
   [ "${row%% *}" = "$2" ] || return 0
   case "$row" in
     *' open '*) printf 'open' ;;
     *' done held') printf 'held' ;;
     *' done unheld')
-      if grep -qF -- "- [x] $1 - Failed at secondmate $2: " "$DATA/backlog.md"; then
+      if grep -qF -- "- [x] $1 - Failed at secondmate $2: " "$backlog"; then
         printf 'failed'
       fi
       ;;
@@ -1511,7 +1528,9 @@ close_forwarding_row() {  # <item> <mate> <state> <done|removed> <pr> <report> <
     # (once), brings the handoff title back, and clears the failure line last,
     # so a failed step leaves it failed and retried. Anything else ends the watch.
     [ "$how" = "done" ] || return 0
-    if ! grep -qE -- "^- \[x\] $item - .*\(merged [^()]*\)[[:space:]]*$" "$DATA/backlog.md"; then
+    local backlog
+    backlog=$(backlog_read_file) || return 1
+    if ! grep -qE -- "^- \[x\] $item - .*\(merged [^()]*\)[[:space:]]*$" "$backlog"; then
       close_forwarding_done "$item" "$mate" "$pr" "$report" "$reply" "$text" || return 1
     fi
     title=$(forwarding_row_title "$item") || return 1
@@ -1945,12 +1964,14 @@ cmd_status() {
   printf 'time     %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   printf 'inbox    %s note(s) waiting for firstmate\n' "$pending"
 
-  if [ -f "$DATA/backlog.md" ]; then
+  local backlog
+  backlog=$(backlog_read_file) || backlog=''
+  if [ -f "$backlog" ]; then
     printf '\n--- in flight ---\n'
     awk '/^## In flight/{f=1;next} /^## /{f=0} f && /^- \[/{print}' \
-      "$DATA/backlog.md" | sed 's/^- \[ \] /  /' | cut -c1-150
+      "$backlog" | sed 's/^- \[ \] /  /' | cut -c1-150
   else
-    printf '\n(no backlog at %s)\n' "$DATA/backlog.md"
+    printf '\n(no backlog at %s)\n' "${backlog:-this home: its store could not be read}"
   fi
 
   local any=0

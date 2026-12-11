@@ -1658,7 +1658,7 @@ fi
 # Local detection: presence, version floors, and configuration. Nothing here
 # leaves this machine, so it stays on the session-start critical path.
 detect_local_tools() {
-  local tasks_backend
+  local tasks_need
   if [ "$BACKEND_VALID" -eq 0 ]; then
     echo "BACKEND_INVALID: $BACKEND (known: $FM_BACKEND_KNOWN)"
   fi
@@ -1695,13 +1695,15 @@ detect_local_tools() {
   if command -v tasks-axi >/dev/null 2>&1 && ! fm_tasks_axi_compatible; then
     echo "OUTDATED: tasks-axi (installed: $(tool_version tasks-axi); requires $(tasks_axi_requirement); upgrade: $(upgrade_cmd tasks-axi))"
   elif command -v tasks-axi >/dev/null 2>&1; then
-    tasks_backend=$(tasks_axi_missing_backend) &&
-      echo "OUTDATED: tasks-axi (installed: $(tool_version tasks-axi); requires the $tasks_backend backend; upgrade: $(upgrade_cmd tasks-axi))"
+    tasks_need=$(tasks_axi_missing_backend) &&
+      echo "OUTDATED: tasks-axi (installed: $(tool_version tasks-axi); requires $tasks_need; upgrade: $(upgrade_cmd tasks-axi))"
   fi
 }
 
-# Prints the backend this home selects that the installed tasks-axi lacks, and
-# fails when there is none. Only fleet-tasks is checked: it is the backend the
+# Prints what this home's backend needs that the installed tasks-axi lacks
+# (`the fleet-tasks backend`, or `the fleet-tasks answer command` for a build
+# that has the backend but not the captain answer relay), and fails when it
+# lacks nothing. Only fleet-tasks is checked: it is the backend the
 # FM_TASKS_AXI_PACKAGE source supplies, so its upgrade line is a real remedy.
 # The root is the backlog data directory's parent, as the backlog wrappers use.
 tasks_axi_missing_backend() {
@@ -1709,8 +1711,13 @@ tasks_axi_missing_backend() {
   root=$(fm_backlog_root "$DATA" 2>/dev/null) || return 1
   backend=$(fm_tasks_axi_backend "$root" 2>/dev/null) || return 1
   [ "$backend" = fleet-tasks ] || return 1
-  fm_tasks_axi_has_backend "$backend" && return 1
-  printf '%s\n' "$backend"
+  if ! fm_tasks_axi_has_backend "$backend"; then
+    printf 'the %s backend\n' "$backend"
+  elif ! fm_tasks_axi_has_command answer; then
+    printf 'the %s answer command\n' "$backend"
+  else
+    return 1
+  fi
 }
 
 treehouse_pool_report() {

@@ -372,6 +372,14 @@ EOF
 # owns the record). Read from the file itself, as every source here is.
 CLAIMS=
 BACKLOG_FILE="${FM_DATA_OVERRIDE:-$FM_HOME/data}/backlog.md"
+# A fleet-tasks home reads a markdown snapshot of the store instead
+# (bin/fm-backlog-read-lib.sh); a markdown home keeps the file above.
+# shellcheck disable=SC1091  # Sourced in a subshell to keep this script's shell state.
+BACKLOG_READ=$(. "$SCRIPT_DIR/fm-tasks-axi-lib.sh" && . "$SCRIPT_DIR/fm-backlog-transition-lib.sh" \
+  && . "$SCRIPT_DIR/fm-backlog-read-lib.sh" \
+  && fm_backlog_read_file "${FM_DATA_OVERRIDE:-$FM_HOME/data}" "$STATE" "$BACKLOG_FILE" 2>/dev/null) || BACKLOG_READ=''
+# An unreadable store shows no claims rather than a stale file's.
+BACKLOG_FILE=$BACKLOG_READ
 if [ -f "$BACKLOG_FILE" ] && [ -r "$BACKLOG_FILE" ]; then
   CLAIMS=$(awk '
     function flush() {

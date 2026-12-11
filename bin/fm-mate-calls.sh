@@ -55,8 +55,10 @@
 #
 # Output: one line per change - `mirrored:`, `delivered:`, `already:`,
 # `retired:`, `handed-back:`, `stale:`, `pending:` or `conflict:`, each naming the task id,
-# the secondmate and the key. Exits 0 when everything converged, 1 when any
-# call is pending, stale or in conflict (the next sync retries pending ones),
+# the secondmate and the key; `unreadable:` names a secondmate whose sync was
+# skipped because the backlog could not be read. Exits 0 when everything
+# converged, 1 when any call is pending, stale or in conflict or a sync was
+# skipped (the next sync retries those),
 # 2 on a usage or setup error. bin/fm-watch.sh runs it (mate_calls_tick).
 set -u
 
@@ -89,6 +91,8 @@ export FM_HOME
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
 # shellcheck source=bin/fm-backlog-transition-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
+# shellcheck source=bin/fm-backlog-read-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-backlog-read-lib.sh"
 # shellcheck source=bin/fm-backlog-row-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-backlog-row-lib.sh"
 # shellcheck source=bin/fm-hold-reason-lib.sh disable=SC1091
@@ -176,6 +180,9 @@ refresh() {  # <mate> <key> <note> <until>
   reason=${note#"captain hold $id: "}
   [ -n "$reason" ] || return 0
   show=$(fm_backlog_row_show "$DATA_ABS" "$id" --full 2>/dev/null) || return 0
+  # A Fleet Tasks mirror keeps its choices as options_json; compare the
+  # reason they stand for.
+  show=$(fm_ft_show_reason "$DATA_ABS" "$id" "$show")
   stored=$(printf '%s\n' "$show" | sed -n 's/^  hold_reason: //p' | head -n 1)
   case "$stored" in \"*\") stored=$(printf '%s' "$stored" | jq -r . 2>/dev/null) || return 0 ;; esac
   [ "$(fm_hold_reason_decode "$stored" 2>/dev/null)" != "$(stored_form "$reason")" ] || return 0
@@ -290,8 +297,16 @@ retire() {  # <mate> <key> <line>
 }
 
 sync_mate() {  # <mate>
-  local mate=$1 status=$STATE/$1.status open newest key verb note line until row state binding id tokens resolve ids archive archived fwd
+  local mate=$1 status=$STATE/$1.status open newest key verb note line until row state binding id tokens resolve ids archive archived fwd backlog
   [ -f "$status" ] && [ -r "$status" ] && [ ! -L "$status" ] || return 0
+  # The forwarding-row checks below parse this file (a fleet-tasks home's
+  # snapshot, bin/fm-backlog-read-lib.sh); an unreadable store stops this
+  # mate's sync rather than reading every row as absent.
+  if ! backlog=$(fm_backlog_read_file "$DATA_ABS" "$STATE" "$DATA_ABS/backlog.md" 2>/dev/null); then
+    printf 'unreadable: secondmate %s: the backlog could not be read; its calls wait for the next sync\n' "$mate"
+    FAILED=1
+    return 0
+  fi
   open=$(status_open_decisions "$status" secondmate)
   # Keys a line declares as its own tag, never ones its prose quotes.
   tokens=$(sed -n 's/^[A-Za-z-]* \[key=\(captain-hold-[A-Za-z0-9._-]*\)\].*/\1/p' "$status" 2>/dev/null | LC_ALL=C sort -u)
@@ -348,7 +363,7 @@ sync_mate() {  # <mate>
         elif [ "${binding%% *}" = "$mate" ]; then
           mirror "$mate" "$key" "$(line_note "$line")" "$until" "$row"
         elif [ "$binding" = - ] && [ "$state" != "done" ] \
-          && [ "$(fm_backlog_forwarding_row "$DATA_ABS/backlog.md" "$id" 2>/dev/null | cut -d' ' -f1)" = "$mate" ]; then
+          && [ "$(fm_backlog_forwarding_row "$backlog" "$id" 2>/dev/null | cut -d' ' -f1)" = "$mate" ]; then
           mirror "$mate" "$key" "$(line_note "$line")" "$until" "$row"
         else
           printf 'conflict: %s (secondmate %s, %s): this backlog holds another row under that id (%s)\n' \
@@ -368,7 +383,7 @@ EOF
     key_valid "$key" || continue
     printf '%s\n' "$open" | cut -f1 | grep -qxF -- "$key" && continue
     id=$(key_task "$key")
-    fwd=$(fm_backlog_forwarding_row "$DATA_ABS/backlog.md" "$id" 2>/dev/null || true)
+    fwd=$(fm_backlog_forwarding_row "$backlog" "$id" 2>/dev/null || true)
     [ "${fwd%% *}" = "$mate" ] || printf '%s\n' "$ids" | grep -qxF -- "$id" || continue
     row=$(row_read "$id")
     case "$row" in unreadable*) continue ;; esac

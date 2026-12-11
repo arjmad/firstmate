@@ -428,6 +428,10 @@ PRIMARY_HARNESS=$("$SCRIPT_DIR/fm-harness.sh" 2>/dev/null || printf unknown)
 . "$SCRIPT_DIR/fm-hold-reason-lib.sh"
 # shellcheck source=bin/fm-backlog-row-lib.sh
 . "$SCRIPT_DIR/fm-backlog-row-lib.sh"
+# shellcheck source=bin/fm-backlog-transition-lib.sh
+. "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
+# shellcheck source=bin/fm-backlog-read-lib.sh
+. "$SCRIPT_DIR/fm-backlog-read-lib.sh"
 
 # One tasks-axi compatibility verdict per session start. The probe costs three
 # tasks-axi subprocesses and this digest needs the same answer twice - here for
@@ -1389,7 +1393,18 @@ fi
 # truncated tail must never take.
 stage fleet-state
 section "FLEET STATE"
-print_backlog_compact "$DATA/backlog.md" "data/backlog.md"
+# A fleet-tasks home reads a markdown snapshot of the store
+# (bin/fm-backlog-read-lib.sh), parsed as markdown whatever the home selects.
+if BACKLOG_READ=$(fm_backlog_read_file "$DATA" "$STATE" "$DATA/backlog.md" 2>&1); then
+  if [ "$BACKLOG_READ" = "$DATA/backlog.md" ]; then
+    print_backlog_compact "$BACKLOG_READ" "data/backlog.md"
+  else
+    (export TASKS_AXI_BACKEND=markdown; print_backlog_compact "$BACKLOG_READ" "Fleet Tasks backlog (snapshot)")
+  fi
+else
+  subsection "Backlog"
+  printf 'UNAVAILABLE: %s\n' "${BACKLOG_READ%%$'\n'*}"
+fi
 
 # print_endpoint_line <meta> <id>: one bounded endpoint-liveness line.
 print_endpoint_line() {

@@ -486,6 +486,9 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 # shellcheck source=bin/fm-backlog-transition-lib.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
+# shellcheck source=bin/fm-backlog-read-lib.sh
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/fm-backlog-read-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-wake-lib.sh"
@@ -597,6 +600,10 @@ BINDING_ANY='(any)'
 
 DECISION_TEXT=''
 DECISION_DIGEST=''
+# The digest of the captain's own words, set only when load_captain_words reads
+# a captain decision file; fleet_tasks_answer relays DECISION_TEXT as his words
+# only while it still matches.
+CAPTAIN_WORDS_DIGEST=''
 
 is_blank() {  # <text>
   case "$1" in *[![:space:]]*) return 1 ;; esac
@@ -629,6 +636,14 @@ load_decision() {  # <path>; sets DECISION_TEXT and DECISION_DIGEST
   DECISION_DIGEST=$(sha256_text "$decision")
 }
 
+# load_decision for a file of the captain's own answer (answer, defer and their
+# batches), which alone may be relayed to Fleet Tasks as his words. Evidence
+# files (reconcile close, mate-resolved) go through load_decision only.
+load_captain_words() {  # <path>
+  load_decision "$1"
+  CAPTAIN_WORDS_DIGEST=$DECISION_DIGEST
+}
+
 # Mutations address the configured data directory's backlog from its root, the
 # way bin/fm-backlog-transition-lib.sh addresses every transition, so a home
 # with a relocated data directory keeps one backlog. The explicit --file file
@@ -644,9 +659,183 @@ tasks_axi() {
   if [ "$backend" = markdown ]; then
     file=$(fm_backlog_file "$data") || fail "$FM_BACKLOG_TRANSITION_ERROR"
     (cd "$root" && fm_tasks_axi_retry_locked tasks-axi "$@" --file "$file")
+  elif [ "$backend" = fleet-tasks ]; then
+    if [ "${1:-}" = hold ] && fleet_tasks_captain_hold_args "$@"; then
+      fleet_tasks_captain_hold "$root"
+      return
+    fi
+    fleet_tasks_axi "$root" "$@"
   else
     (cd "$root" && fm_tasks_axi_retry_locked tasks-axi "$@")
   fi
+}
+
+# One tasks-axi call against this home's Fleet Tasks store, with the client
+# identity (bin/fm-backlog-transition-lib.sh fm_backlog_fleet_tasks_client).
+# Fleet Tasks keeps no note archive, so `update --archive-body` is sent as a
+# plain body edit: the store's `edited` event keeps the replaced body, which is
+# what the archive keeps on a markdown home.
+fleet_tasks_axi() {  # <root> <tasks-axi args...>
+  local root=$1 arg
+  local -a args=()
+  shift
+  for arg in "$@"; do
+    [ "${1:-}" = update ] && [ "$arg" = --archive-body ] && continue
+    args+=("$arg")
+  done
+  (cd "$root" && fm_backlog_fleet_tasks_client "$root" && fm_tasks_axi_retry_locked tasks-axi "${args[@]}")
+}
+
+# Whether this home's backlog is the Fleet Tasks store.
+fleet_tasks_home() {
+  local data root
+  data=$(fm_backlog_data_absolute "$DATA") || return 1
+  root=$(fm_backlog_root "$data") || return 1
+  [ "$(fm_tasks_axi_backend "$root" 2>/dev/null)" = fleet-tasks ]
+}
+
+# The store's row as `show --json` prints it, into FLEET_ROW_JSON, and whether
+# it is a captain call there (captain lane, kind captain or owner arjun, the
+# store's own test), into FLEET_ROW_CAPTAIN (1 or 0).
+FLEET_ROW_JSON='' FLEET_ROW_CAPTAIN=0
+fleet_tasks_row() {  # <id>
+  local data
+  data=$(fm_backlog_data_absolute "$DATA") || return 1
+  FLEET_ROW_JSON=$(fm_backlog_row_show "$data" "$1" --json) || return 1
+  FLEET_ROW_CAPTAIN=$(printf '%s' "$FLEET_ROW_JSON" | jq -r '
+    .task as $t | if ($t.meta.lane == "captain" or $t.kind == "captain" or $t.meta.owner == "arjun")
+    then 1 else 0 end') || return 1
+}
+
+# Relay the captain's answer to a Fleet Tasks captain call through
+# `tasks-axi answer`, which sends his quoted words as captain_words: the store
+# accepts no answer from this fleet without them (rule c). His words are the
+# decision `load_captain_words` read from a captain decision file, and only while
+# DECISION_TEXT is still that text (CAPTAIN_WORDS_DIGEST), so a forge policy's
+# or a follow-up's own text is never passed off as his words; without them the
+# relay fails closed. `defer` re-holds through a child `hold`, so it hands
+# that child the words it loaded in a private file named by
+# FM_CAPTAIN_HOLD_WORDS_FILE; nothing else sets it. The store records the
+# decision as the selected answer, else the first line of his words.
+fleet_tasks_answer() {  # <id> <close|release|defer> [<until>]
+  local id=$1 action=$2 until=${3:-} data root words decision text status=0
+  local -a flags=()
+  text=$DECISION_TEXT
+  if [ -z "$CAPTAIN_WORDS_DIGEST" ] || [ "$(sha256_text "$text")" != "$CAPTAIN_WORDS_DIGEST" ]; then
+    text=''
+    [ -z "${FM_CAPTAIN_HOLD_WORDS_FILE:-}" ] || [ ! -f "$FM_CAPTAIN_HOLD_WORDS_FILE" ] \
+      || text=$(cat -- "$FM_CAPTAIN_HOLD_WORDS_FILE")
+  fi
+  if is_blank "$text"; then
+    printf 'fm-captain-hold: %s is a Fleet Tasks captain call; only his own words answer it, and this %s carries none\n' \
+      "$id" "$action" >&2
+    return 1
+  fi
+  # answer-batch --recommended adds a `Choice picked: <pick>` last line under
+  # his words and names the pick in FM_CAPTAIN_HOLD_PICK; that one line is
+  # firstmate's, so it is the decision and not his words.
+  decision=''
+  if [ -n "${FM_CAPTAIN_HOLD_PICK:-}" ] \
+    && [ "$(printf '%s\n' "$text" | tail -n 1)" = "Choice picked: $FM_CAPTAIN_HOLD_PICK" ]; then
+    decision=$FM_CAPTAIN_HOLD_PICK
+    text=$(printf '%s\n' "$text" | sed '$d')
+  else
+    decision=$(printf '%s\n' "$text" \
+      | sed -n -e 's/^Answer as shown to the captain: //p' -e 's/^Answer: //p' | tail -n 1)
+  fi
+  [ -n "$decision" ] || decision=$(printf '%s\n' "$text" | sed -n '/[^[:space:]]/{p;q;}')
+  # 300 characters, not bytes: a byte cut could split one of his letters.
+  decision=$(printf '%s' "$decision" | perl -CS -0777 -ne 'print substr($_, 0, 300)')
+  case "$action" in
+    release) flags+=(--release) ;;
+    defer) flags+=(--until "$until") ;;
+  esac
+  data=$(fm_backlog_data_absolute "$DATA") || return 1
+  root=$(fm_backlog_root "$data") || return 1
+  words=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-words.XXXXXX") || return 1
+  printf '%s\n' "$text" > "$words" || { rm -f -- "$words"; return 1; }
+  fleet_tasks_axi "$root" answer "$id" --words-file "$words" --decision "$decision" ${flags[@]+"${flags[@]}"} || status=$?
+  rm -f -- "$words"
+  return "$status"
+}
+
+# A Fleet Tasks captain call keeps its kind, choices and question as
+# structured options_json, the shape the Fleet Tasks importer writes and
+# Launchpad reads, not as the encoded reason string a markdown hold stores.
+# So on a fleet-tasks home a captain `hold` places the row, then writes the
+# whole options_json built from the decoded reason (bin/fm-backlog-read-lib.sh
+# fm_ft_options_from_reason), and task_show puts the rebuilt reason back
+# (fleet_tasks_shown_reason). Placing a row that is not yet a captain call is
+# the lane move (`tasks-axi hold`, with a placeholder reason the options
+# replace). A row that already is one keeps its place when the hold asks for
+# the place it has (new choices or a new question), and a new date is his
+# deferral, relayed with his words (fleet_tasks_answer defer); any other move
+# of a captain call is his answer too, so it fails closed here.
+FLEET_HOLD_ID='' FLEET_HOLD_REASON='' FLEET_HOLD_UNTIL=''
+fleet_tasks_captain_hold_args() {  # hold <id> [flags]
+  local kind=''
+  FLEET_HOLD_ID=${2:-} FLEET_HOLD_REASON='' FLEET_HOLD_UNTIL=''
+  shift 2 || return 1
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --reason) FLEET_HOLD_REASON=${2:-}; shift ;;
+      --kind) kind=${2:-}; shift ;;
+      --until) FLEET_HOLD_UNTIL=${2:-}; shift ;;
+      *) return 1 ;;
+    esac
+    shift
+  done
+  [ "$kind" = captain ] && [ -n "$FLEET_HOLD_ID" ] && [ -n "$FLEET_HOLD_REASON" ]
+}
+
+# The Fleet Tasks columns a captain `hold` sets with its options: only the
+# --due and --batch this hold was given (command_hold), so a choices change
+# never resends an older body line over a newer Launchpad value.
+FLEET_HOLD_COLUMNS=()
+fleet_tasks_captain_hold() {  # <root>
+  local root=$1 current options lane until
+  fleet_tasks_row "$FLEET_HOLD_ID" || return 1
+  current=$(printf '%s' "$FLEET_ROW_JSON" | jq -c '.task.meta.options_json // {}') || return 1
+  options=$(fm_ft_options_from_reason "$(fm_hold_reason_decode "$FLEET_HOLD_REASON")" "$current") || return 1
+  lane=$(printf '%s' "$FLEET_ROW_JSON" | jq -r '.task.meta.lane // empty')
+  until=$(printf '%s' "$FLEET_ROW_JSON" | jq -r '.task.hold.until // empty')
+  if [ "$FLEET_ROW_CAPTAIN" = 1 ]; then
+    if [ -n "$FLEET_HOLD_UNTIL" ] && [ -n "${FM_CAPTAIN_HOLD_WORDS_FILE:-}" ]; then
+      # A `defer` re-hold is his deferral, relayed even to the date it has.
+      fleet_tasks_answer "$FLEET_HOLD_ID" defer "$FLEET_HOLD_UNTIL" >/dev/null || return 1
+    elif [ -z "$FLEET_HOLD_UNTIL" ] && [ "$lane" = captain ]; then
+      :
+    elif [ -n "$FLEET_HOLD_UNTIL" ] && [ "$FLEET_HOLD_UNTIL" = "$until" ]; then
+      :
+    elif [ -n "$FLEET_HOLD_UNTIL" ]; then
+      fleet_tasks_answer "$FLEET_HOLD_ID" defer "$FLEET_HOLD_UNTIL" >/dev/null || return 1
+    elif [ "$lane" = "done" ] || [ "$lane" = dropped ]; then
+      printf 'fm-captain-hold: %s is a closed Fleet Tasks captain call; reopening it is his answer\n' \
+        "$FLEET_HOLD_ID" >&2
+      return 1
+    elif [ "$lane" != scheduled ]; then
+      # Only a deferred call waits in scheduled; a captain row in any other
+      # open lane is placed in front of him like any row, and the store
+      # refuses a lane it cannot leave.
+      fleet_tasks_axi "$root" hold "$FLEET_HOLD_ID" --reason "captain call" --kind captain >/dev/null || return 1
+    else
+      printf 'fm-captain-hold: %s is a deferred Fleet Tasks captain call; bringing it back before its date is his answer\n' \
+        "$FLEET_HOLD_ID" >&2
+      return 1
+    fi
+  elif [ -n "$FLEET_HOLD_UNTIL" ]; then
+    fleet_tasks_axi "$root" hold "$FLEET_HOLD_ID" --reason "captain call" --kind captain --until "$FLEET_HOLD_UNTIL" >/dev/null || return 1
+  else
+    fleet_tasks_axi "$root" hold "$FLEET_HOLD_ID" --reason "captain call" --kind captain >/dev/null || return 1
+  fi
+  fleet_tasks_axi "$root" update "$FLEET_HOLD_ID" --meta "options_json=$options" \
+    ${FLEET_HOLD_COLUMNS[@]+"${FLEET_HOLD_COLUMNS[@]}"}
+}
+
+# On a fleet-tasks home, show a captain call's reason as its options_json
+# stands for (bin/fm-backlog-read-lib.sh fm_ft_show_reason).
+fleet_tasks_shown_reason() {  # <resolved-data-dir> <id>
+  TASK_SHOW_OUTPUT=$(fm_ft_show_reason "$1" "$2" "$TASK_SHOW_OUTPUT")
 }
 
 require_tasks_axi() {
@@ -668,6 +857,7 @@ task_show() {  # <id>; sets TASK_SHOW_OUTPUT
   local data status=0 reason
   data=$(fm_backlog_data_absolute "$DATA") || fail "data directory cannot be resolved: $DATA"
   TASK_SHOW_OUTPUT=$(fm_backlog_row_show "$data" "$1" --full 2>/dev/null) || status=$?
+  [ "$status" -ne 0 ] || fleet_tasks_shown_reason "$data" "$1"
   if [ "$status" -eq 124 ]; then
     reason=${TASK_SHOW_OUTPUT%%$'\n'*}
     printf 'fm-captain-hold: %s\n' \
@@ -1464,8 +1654,21 @@ epoch_to_utc_iso() {  # <epoch>
     || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null
 }
 
+# The wake_at of a Fleet Tasks hold until <date>: local midnight, as tasks-axi
+# places one (01:00 where a daylight-saving jump skips midnight).
+fleet_tasks_wake_at() {  # <YYYY-MM-DD>
+  local at epoch
+  for at in 00:00:00 01:00:00; do
+    epoch=$(date -j -f '%Y-%m-%d %H:%M:%S' "$1 $at" +%s 2>/dev/null || date -d "$1 $at" +%s 2>/dev/null) \
+      && epoch_to_utc_iso "$epoch" && return 0
+  done
+  return 1
+}
+
 command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
+  local fleet_wake
+  local -a create_meta=()
   local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
   local decision_kind='' existing_reason='' due='' recorded_due batch='' recorded_batch
   local options='' options_given=0 recommend='' recommend_given=0 ask='' ask_given=0 keep_choices=0 claim
@@ -1638,7 +1841,15 @@ command_hold() {
     # tasks-axi add never passes --due. Beads due.required would refuse this
     # create, and captain holds have no due semantics, so waive it for this
     # call only. --kind captain stays metadata; Beads native type is task.
-    BD_DUE_REQUIRED=false tasks_axi add "$id" "$title" --kind captain --repo "$repo" --body "$body" >/dev/null \
+    # A Fleet Tasks captain call is created in the captain lane; a dated one
+    # is created already scheduled, since moving a call out of that lane is
+    # his answer.
+    if [ -n "$until" ] && fleet_tasks_home; then
+      fleet_wake=$(fleet_tasks_wake_at "$until") || fail "cannot place task $id on $until"
+      create_meta=(--meta "wake_at=$fleet_wake" --meta owner=arjun)
+    fi
+    BD_DUE_REQUIRED=false tasks_axi add "$id" "$title" --kind captain --repo "$repo" --body "$body" \
+      ${create_meta[@]+"${create_meta[@]}"} >/dev/null \
       || fail "could not create task $id"
   fi
   # A repeated hold may ask a different question even if it keeps its timestamp.
@@ -1692,6 +1903,8 @@ command_hold() {
   fi
   # bin/fm-hold-reason-lib.sh owns the storage constraint and reversible encoding.
   stored_reason=$(fm_hold_reason_encode "$reason") || fail "could not encode the hold reason"
+  [ -z "$due" ] || FLEET_HOLD_COLUMNS+=(--meta "due_at=$due")
+  [ -z "$batch" ] || FLEET_HOLD_COLUMNS+=(--meta "batch_tag=$batch")
   if [ -n "$until" ]; then
     tasks_axi hold "$id" --reason "$stored_reason" --kind captain --until "$until" >/dev/null \
       || hold_status=$?
@@ -1724,11 +1937,27 @@ command_hold() {
   printf '%s\n' "$id"
 }
 
+# An open Fleet Tasks captain call takes a resolution only with his own words
+# (fleet_tasks_answer), so a record from evidence alone (reconcile close,
+# mate-resolved, a forge policy) is refused before anything is written.
+refuse_wordless_fleet_resolution() {  # <task-id> <mode>
+  if [ -n "$CAPTAIN_WORDS_DIGEST" ] && ! is_blank "$DECISION_TEXT" \
+    && [ "$(sha256_text "$DECISION_TEXT")" = "$CAPTAIN_WORDS_DIGEST" ]; then
+    return 0
+  fi
+  fleet_tasks_home || return 0
+  fleet_tasks_row "$1" || fail "task $1 could not be read from this home's Fleet Tasks store"
+  [ "$FLEET_ROW_CAPTAIN" = 1 ] || return 0
+  [ "$(printf '%s' "$FLEET_ROW_JSON" | jq -r '.task.state')" != "done" ] || return 0
+  fail "task $1 is a Fleet Tasks captain call; only his own words resolve it, and this $2 resolution carries none"
+}
+
 # Record a resolution block beneath any leading active hold-set stamp,
 # preserving the previous body below it and archiving the pristine original.
 # Successful closure removes the stamp to restore resolution-first ordering.
 write_resolution_record() {  # <task-id> <mode> <shown-body>
   local id=$1 mode=$2 body=$3 new_body tmp hold_set field RESOLUTION_MATE_KEY
+  refuse_wordless_fleet_resolution "$id" "$mode"
   body=$(decode_shown_value "$body") \
     || fail "could not decode the existing body for $id"
   RESOLUTION_MATE_KEY=$(mate_call_binding "$body")
@@ -1844,8 +2073,46 @@ release_attended() {
   ! fm_afk_contract_away_present "$STATE"
 }
 
+# Add <line> to row <id>'s body unless the body already has it.
+fleet_tasks_add_body_line() {  # <id> <line>
+  local body tmp show
+  task_show_or_fail "$1" "task $1 disappeared before recording its close note"
+  body=$(decode_shown_value "$(show_field "$show" body)") || return 1
+  ! printf '%s\n' "$body" | grep -qxF -- "$2" || return 0
+  tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-note.XXXXXX") || return 1
+  if ! printf '%s\n%s\n' "$body" "$2" > "$tmp" || ! tasks_axi update "$1" --body-file "$tmp" >/dev/null; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+  rm -f -- "$tmp"
+}
+
 close_answered() {  # <task-id> <release-0-or-1>
   local mate
+  # A Fleet Tasks captain call closes or releases only through his answer,
+  # relayed with his words (fleet_tasks_answer). A forwarding mirror is not
+  # handed off there (command_answer refuses it first).
+  if fleet_tasks_home; then
+    fleet_tasks_row "$1" || return 1
+    if [ "$FLEET_ROW_CAPTAIN" = 1 ]; then
+      if [ "$2" = 1 ]; then
+        fleet_tasks_answer "$1" release >/dev/null || return 1
+        write_owner "$1" fleet
+        return 0
+      elif forwarding_mirror_mate "$1" >/dev/null; then
+        return 1
+      fi
+      apply_pending_retained_artifact "$1" || return 1
+      # Fleet Tasks closes through the answer, which takes no note, so a
+      # retained PR note goes on the row's body first.
+      if [ "${RETAINED_CLOSE_ARGS[0]-}" = --note ]; then
+        fleet_tasks_add_body_line "$1" "${RETAINED_CLOSE_ARGS[1]-}" || return 1
+      fi
+      fleet_tasks_answer "$1" close >/dev/null || return 1
+      settle_answered_ask "$1"
+      return 0
+    fi
+  fi
   if [ "$2" = 1 ]; then
     tasks_axi unhold "$1" >/dev/null || return 1
     write_owner "$1" fleet
@@ -1928,7 +2195,7 @@ expect_mate_call() {  # <task-id> <shown-body>
 }
 
 command_answer() {
-  local id=${1:-} decision_file='' release=0 show state hold_kind body outcome recorded_mode occurrence
+  local id=${1:-} decision_file='' release=0 show state hold_kind body outcome recorded_mode occurrence mate
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -1943,7 +2210,7 @@ command_answer() {
   if [ "$release" = 1 ] && ! release_attended; then
     fail "task $id stays held: $RELEASE_AWAY_REASON"
   fi
-  load_decision "$decision_file"
+  load_captain_words "$decision_file"
   acquire_task_control_lock "$id"
   if [ "$release" = 1 ]; then
     fm_afk_contract_lock_hold "$STATE" || fail "task $id stays held: the away-posture record is locked"
@@ -2009,6 +2276,11 @@ command_answer() {
   fi
 
   if [ "$hold_kind" = captain ]; then
+    # A Fleet Tasks home runs no handoffs (bin/fm-backlog-handoff.sh), so a
+    # forwarding mirror there takes no answer: refused before any record.
+    if [ "$release" = 0 ] && fleet_tasks_home && mate=$(forwarding_mirror_mate "$id"); then
+      fail "task $id is handed off to secondmate $mate; a Fleet Tasks home does not hand calls off yet, so answer it where the handoff runs"
+    fi
     # Actively the captain's item (a date-expired hold keeps its annotations
     # and stays answerable). A matching record means an interrupted close to
     # finish; a different digest is a NEW answer on a re-held task and gets
@@ -2230,7 +2502,7 @@ deferral_body() {  # <content> <block-or-empty> <replaced-entries> <owner-or-emp
 
 command_defer() {
   local id=${1:-} until='' decision_file='' show decoded hold_kind hold_until reason
-  local earliest stamp marker latest tmp kind_flag='' stamp_epoch new_reason='' replaced content block
+  local earliest stamp marker latest tmp kind_flag='' stamp_epoch new_reason='' replaced content block words_file
   local -a choice_flags=()
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
@@ -2249,7 +2521,7 @@ command_defer() {
     *) fail "--until must be a YYYY-MM-DD date: $until" ;;
   esac
   [ -n "$decision_file" ] || fail "--decision-file is required; a deferral records the captain's words"
-  load_decision "$decision_file"
+  load_captain_words "$decision_file"
   stamp=${FM_CAPTAIN_HOLD_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
   stamp_epoch=$(fm_utc_iso_to_epoch "$stamp") || fail "cannot read the current time: $stamp"
   earliest=$(epoch_to_utc_iso $((stamp_epoch - 86400)))
@@ -2304,14 +2576,24 @@ command_defer() {
 
   # Re-hold first, through the owner that takes its own lock, and record the
   # captain's words only once the hold stands, so a call closed in between is
-  # never left carrying a deferral it did not get.
-  if [ -n "$kind_flag" ]; then
-    "$0" hold "$id" --reason "$reason" --kind "$kind_flag" --until "$until" ${choice_flags[@]+"${choice_flags[@]}"} >/dev/null \
-      || fail "could not re-hold $id until $until"
-  else
-    "$0" hold "$id" --reason "$reason" --until "$until" >/dev/null \
-      || fail "could not re-hold $id until $until"
+  # never left carrying a deferral it did not get. On a Fleet Tasks home the
+  # re-hold is his deferral, relayed with these words (fleet_tasks_answer).
+  words_file=''
+  drop_words_file() { [ -z "$words_file" ] || rm -f -- "$words_file"; }
+  if fleet_tasks_home; then
+    words_file=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-words.XXXXXX") \
+      || fail "cannot stage the captain's words for $id"
+    printf '%s\n' "$DECISION_TEXT" > "$words_file" || { drop_words_file; fail "cannot stage the captain's words for $id"; }
   fi
+  if [ -n "$kind_flag" ]; then
+    FM_CAPTAIN_HOLD_WORDS_FILE=$words_file "$0" hold "$id" --reason "$reason" --kind "$kind_flag" --until "$until" \
+      ${choice_flags[@]+"${choice_flags[@]}"} >/dev/null \
+      || { drop_words_file; fail "could not re-hold $id until $until"; }
+  else
+    FM_CAPTAIN_HOLD_WORDS_FILE=$words_file "$0" hold "$id" --reason "$reason" --until "$until" >/dev/null \
+      || { drop_words_file; fail "could not re-hold $id until $until"; }
+  fi
+  drop_words_file
   acquire_task_control_lock "$id"
   task_show_or_fail "$id" "task $id disappeared while deferring it"
   [ "$(show_field "$show" state)" != "done" ] || fail "task $id was closed while it was being deferred"
@@ -2390,7 +2672,7 @@ command_defer_batch() {
       --until|--decision-file|--reason)
         [ "$#" -ge 2 ] && [ -n "$2" ] || fail "$1 needs a value"
         [ "$1" != --until ] || fm_backlog_date_valid "$2" || fail "--until must be a YYYY-MM-DD date: $2"
-        [ "$1" != --decision-file ] || load_decision "$2"
+        [ "$1" != --decision-file ] || load_captain_words "$2"
         pass+=("$1" "$2")
         shift
         ;;
@@ -2441,7 +2723,7 @@ command_answer_batch() {
     esac
     shift
   done
-  load_decision "$decision_file"
+  load_captain_words "$decision_file"
   if [ "$mode" = --release ]; then
     release_attended || fail "batch $tag stays held: $RELEASE_AWAY_REASON"
     pass=(--release)
@@ -2472,7 +2754,7 @@ command_answer_batch() {
         fail "cannot stage the decision for $id"
       fi
     fi
-    if out=$("$0" answer "$id" --decision-file "$member_file" ${pass[@]+"${pass[@]}"} 2>&1); then
+    if out=$(FM_CAPTAIN_HOLD_PICK=${pick:-} "$0" answer "$id" --decision-file "$member_file" ${pass[@]+"${pass[@]}"} 2>&1); then
       answered=$((answered + 1))
       printf '%s\n' "$out"
     else

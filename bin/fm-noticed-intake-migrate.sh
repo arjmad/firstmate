@@ -111,6 +111,8 @@ raw_axi() {
   if [ "$backend" = markdown ]; then
     file=$(fm_backlog_file "$data") || return 1
     (cd "$root" && fm_tasks_axi_retry_locked tasks-axi "$@" --file "$file")
+  elif [ "$backend" = fleet-tasks ]; then
+    (cd "$root" && fm_backlog_fleet_tasks_client "$root" && fm_tasks_axi_retry_locked tasks-axi "$@")
   else
     (cd "$root" && fm_tasks_axi_retry_locked tasks-axi "$@")
   fi

@@ -34,9 +34,13 @@
 # It is a release tarball because npm cannot install the fork from git under
 # firstmate's npm prefix. fm_tasks_axi_has_backend <name> reports whether the
 # installed build lists that backend among the `--backend <a|b>` choices in its
-# top-level help; bin/fm-bootstrap.sh requires fleet-tasks, the backend this
-# source supplies, only for a home that resolves it, so it never changes the
-# compatibility verdict above.
+# top-level help, and fm_tasks_axi_has_command <name> whether its help lists
+# that command among its `(none)=...` commands. bin/fm-bootstrap.sh requires
+# fleet-tasks, the backend this source supplies, and the `answer` command that
+# relays a captain's words on it, only for a home that resolves fleet-tasks, so
+# it never changes the compatibility verdict above. The fleet-tasks-v1 and -v2
+# releases both say 0.2.6, so FM_TASKS_AXI_MIN cannot tell them apart; only v2
+# has `answer`, which is why the command, not the version, is probed.
 #
 # COMPATIBILITY VERDICT REUSE. fm_tasks_axi_compatible costs three tasks-axi
 # subprocesses, and one session start needs the same verdict twice: once in
@@ -68,7 +72,7 @@
 
 FM_TASKS_AXI_MIN=0.2.6
 # shellcheck disable=SC2034  # read by bin/fm-bootstrap.sh, which sources this file
-FM_TASKS_AXI_PACKAGE=https://github.com/arjmad/tasks-axi/releases/download/fleet-tasks-v1/tasks-axi-0.2.6.tgz
+FM_TASKS_AXI_PACKAGE=https://github.com/arjmad/tasks-axi/releases/download/fleet-tasks-v2/tasks-axi-0.2.6.tgz
 
 FM_TASKS_AXI_COMPATIBLE_MEMO=${FM_TASKS_AXI_COMPATIBLE:-}
 unset FM_TASKS_AXI_COMPATIBLE
@@ -158,6 +162,18 @@ fm_tasks_axi_has_backend() {  # <backend-name>
       *"|$1|"*) return 0 ;;
     esac
   done < <(printf '%s\n' "$output" | grep -o -- '--backend <[^>]*>' | sed 's/^--backend <//; s/>$//')
+  return 1
+}
+
+fm_tasks_axi_has_command() {  # <command-name>
+  local output name
+  command -v tasks-axi >/dev/null 2>&1 || return 1
+  output=$(tasks-axi --help 2>&1) || return 1
+  # The help lists its commands on one `(none)=dashboard, add, ...` line; the
+  # name must be one of them exactly.
+  while IFS= read -r name; do
+    [ "$name" = "$1" ] && return 0
+  done < <(printf '%s\n' "$output" | sed -n 's/^[[:space:]]*(none)=//p' | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
   return 1
 }
 
