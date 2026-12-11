@@ -987,7 +987,7 @@ test_code_review_model_pin() {
 # done report, naming a review script that runs and posts the findings
 # itself; a forge it cannot post to, and local-only, carry none.
 test_pr_based_dod_carries_the_code_review_step() {
-  local mode out cli proto review_line done_line sol_line claude_line recheck_line rc
+  local mode out cli proto review_line done_line recheck_line rc
   for mode in direct-PR no-mistakes; do
     out="$TMP_ROOT/dod-review-$mode.md"
     fm_dod_block "$mode" dod-review-task > "$out"
@@ -1002,8 +1002,8 @@ test_pr_based_dod_carries_the_code_review_step() {
     # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
     assert_grep 'with `<review script>` as `'"$cli"'` and `<model>` as `claude-opus-5-5`' "$out" "$mode: DoD does not name the review script and the default pinned model for the protocol"
     # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
-    assert_grep '`<review script> review <pr-url> --model <model>`' "$proto" "$mode: the protocol does not run the review through the script on the pinned model"
-    assert_grep 'Do not invoke the skill in your own session instead' "$proto" "$mode: the protocol lets the worker run the review on its own session's model"
+    assert_grep '`<review script> review <pr-url> --model <model>' "$proto" "$mode: the protocol does not run the review through the script on the pinned model"
+    assert_grep 'Do not invoke a review in your own session instead' "$proto" "$mode: the protocol lets the worker run the review on its own session's model"
     assert_grep 'then posts each finding to the PR itself' "$proto" "$mode: the protocol does not say the script posts the findings"
     # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
     assert_grep 'or `review` exits non-zero, append `blocked:`' "$proto" "$mode: the protocol does not block on a failed review run"
@@ -1022,33 +1022,23 @@ test_pr_based_dod_carries_the_code_review_step() {
       "$mode: the protocol does not say one record after the last push covers the fix round"
     assert_grep "<review script> record <pr-url> --carry" "$proto" "$mode: the protocol does not offer the carry for a small follow-up"
     # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
-    assert_grep 'its message says whether to run the carry again or `/code-review` again' "$proto" "$mode: the protocol does not say the carry's refusal names the next step"
+    assert_grep 'its message says whether to run the carry again or the review again' "$proto" "$mode: the protocol does not say the carry's refusal names the next step"
     # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
     assert_grep "also pass \`--gate '<what the change loosens or tightens" "$proto" "$mode: the protocol does not carry the gate statement"
     # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
     assert_no_grep 'and then you run `/code-review` again' "$out" "$mode: DoD still sends the worker to a new review after every carry"
+    # The cross-family gate replaced the author-side Sol loop (2026-12-11).
     # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
-    assert_grep 'first run the `tstack-sol-loop` skill' "$proto" "$mode: the protocol does not run the Sol pre-check"
-    assert_grep 'at most 3 rounds, never the skill'"'"'s extended 5' "$proto" "$mode: the protocol does not cap Sol at three rounds"
-    assert_grep 'Settle each Sol finding as that skill says' "$proto" "$mode: the protocol does not settle Sol findings by the skill's rules"
-    assert_grep 'decline nits and out-of-scope findings in one line in its ledger' "$proto" "$mode: the protocol does not settle Sol findings by the skill's rules"
+    assert_grep 'do not run `tstack-sol-loop` for this PR' "$proto" "$mode: the protocol still runs the author-side Sol loop"
+    assert_no_grep "--note 'Sol:" "$proto" "$mode: the protocol still records a Sol outcome"
+    assert_grep 'by the other model family than yours' "$proto" "$mode: the protocol does not name the cross-family reviewer"
+    assert_grep 'the gate never falls back to your own family' "$proto" "$mode: the protocol lets a failed Codex review fall back to the author's family"
     # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
-    assert_grep 'Before such a new `/code-review`, run `tstack-sol-loop` again as a fresh loop of one round on the change since the record, outside the first loop'"'"'s 3' "$proto" "$mode: the protocol does not give a refused carry its own Sol round"
-    assert_grep 'that user is firstmate: append `needs-decision' "$proto" "$mode: the protocol does not send an open Sol finding to firstmate"
-    assert_grep 'skip the loop instead, never substitute another model' "$proto" "$mode: the protocol gives no fallback when Sol is unreachable"
+    assert_grep '`<review script> review <pr-url> --model <model> --author <family>`' "$proto" "$mode: the protocol does not have the worker name its own family"
     # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
-    assert_grep 'append `working [at=<epoch>]: Sol skipped: {reason}` so firstmate sees it' "$proto" "$mode: the protocol skips Sol without telling firstmate"
-    assert_grep "<review script> record <pr-url> --note 'Sol: <N> rounds, <model>, <verdict>'" "$proto" "$mode: the protocol does not record the Sol outcome"
-    assert_grep "--note 'Sol: skipped, <reason>'" "$proto" "$mode: the protocol does not record a skipped Sol loop"
-    # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
-    assert_grep 'With three already posted, a change that would need another `/code-review` pass does not get one' "$proto" "$mode: the protocol does not stop a fourth review pass"
+    assert_grep 'With three already posted, a change that would need another review does not get one' "$proto" "$mode: the protocol does not stop a fourth review pass"
     # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
     assert_grep 'comments you posted without a `fm-code-review-carry` or `fm-code-review-gate` line, rather than relying on memory' "$proto" "$mode: the protocol does not say how to count review passes"
-    # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
-    sol_line=$(grep -n 'first run the `tstack-sol-loop` skill' "$proto" | cut -d: -f1)
-    # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
-    claude_line=$(grep -n 'Then run Claude Code'"'"'s built-in `/code-review` once on the pinned model' "$proto" | cut -d: -f1)
-    [ -n "$claude_line" ] && [ "$sol_line" -lt "$claude_line" ] || fail "$mode: the protocol's Sol loop does not come before the one /code-review"
     assert_no_grep "A later push that changes the PR's diff needs the review again" "$out" "$mode: DoD still says every fix push needs a new review"
     review_line=$(grep -n '^Before that done report, give a code-changing GitHub PR its code review' "$out" | cut -d: -f1)
     done_line=$(grep -n '^Then append `done' "$out" | cut -d: -f1)

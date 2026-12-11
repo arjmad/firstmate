@@ -167,7 +167,7 @@ test_direct_session_keeps_the_head_check_and_review_guards() {
   [ ! -s "$case_dir/github-statuses.log" ] || fail "direct-unreviewed: a review status was posted for an unreviewed PR"
   assert_grep "required check 'review' has not reported" "$case_dir/stderr" "direct-unreviewed: the required review status was not named"
   assert_grep 'it has no code review record for its diff: unreviewed: diff' "$case_dir/stderr" "direct-unreviewed: the review state was not named"
-  assert_grep "run $ROOT/bin/fm-code-review.sh review https://github.com/example/repo/pull/46 --model claude-opus-5-5," \
+  assert_grep "run $ROOT/bin/fm-code-review.sh review https://github.com/example/repo/pull/46 --model claude-opus-5-5 --author <family>," \
     "$case_dir/stderr" "direct-unreviewed: the review command was not named"
   assert_grep "then run $ROOT/bin/fm-code-review.sh record https://github.com/example/repo/pull/46," \
     "$case_dir/stderr" "direct-unreviewed: the record command was not named"
