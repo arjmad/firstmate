@@ -1484,7 +1484,7 @@ store_row_home() { # <key>
 # for --resume-pending, and a local one fails the command so a rerun retries
 # it.
 store_home_handoff() { # <secondmate-id> <remote:0|1> <keys...>
-  local id=$1 remote=$2 key section fwd home refusal claimer wake_rc=0
+  local id=$1 remote=$2 key section fwd home refusal claimer wake_rc=0 had_wake=0
   local -a to_move=() already=() refused=() missing=() done_keys=()
   shift 2
   for key in "$@"; do
@@ -1523,11 +1523,17 @@ store_home_handoff() { # <secondmate-id> <remote:0|1> <keys...>
     # The wake is recorded before the first edit, so a run cut off after an
     # edit still leaves the mate's wake for the rerun or --resume-pending.
     receiver_wake_clear_confirmed "$id" || true
+    ! receiver_wake_pending_valid "$id" || had_wake=1
     receiver_wake_mark_pending "$id" || {
       echo "error: receiver wake state for secondmate $id could not be recorded; nothing was handed off" >&2
       return 1
     }
-    lock_rows_for_move "${to_move[@]}" || return 1
+    if ! lock_rows_for_move "${to_move[@]}"; then
+      # Nothing was edited, so a wake this run recorded has nothing to deliver;
+      # one an earlier run left stays for its own rows.
+      [ "$had_wake" -eq 1 ] || receiver_wake_discard_pending "$id" || true
+      return 1
+    fi
     for key in "${to_move[@]}"; do
       if ! store_axi update "$key" --meta "home=$id"; then
         release_move_row_locks

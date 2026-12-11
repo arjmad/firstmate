@@ -894,6 +894,32 @@ if tasks-axi update --help 2>&1 | grep -q -- '--meta' && command -v python3 >/de
   [ "$(cksum < "$PARENT/data/backlog.md")" = "$frozen_sum" ] || fail "the reruns changed data/backlog.md"
   pass "a store rerun moves the staged pre-hold copy, and an outbox row the store lacks still delivers"
 
+  # A remote mate on code from before homes knows no --backend: its receive
+  # script prints its usage and exits 2, which reads as a markdown mate, so a
+  # store sender stages and delivers the row as before and keeps that answer.
+  mv "$REMOTE_ROOT/bin/fm-backlog-receive.sh" "$REMOTE_ROOT/bin/fm-backlog-receive.current"
+  cat > "$REMOTE_ROOT/bin/fm-backlog-receive.sh" <<'OLD'
+#!/usr/bin/env bash
+# Receive one delivered remote-secondmate outbox into this home's backlog.
+# A stand-in for that script before homes: any call but delivery's four
+# arguments prints this usage and exits 2.
+[ "$#" -eq 4 ] || { sed -n '2,4p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+exec "$(dirname "$0")/fm-backlog-receive.current" "$@"
+OLD
+  chmod +x "$REMOTE_ROOT/bin/fm-backlog-receive.sh"
+  jq --argjson o "$(store_row ft-o ready task)" '.tasks += [$o]' "$STORE_DIR/tasks.json" > "$STORE_DIR/tasks.next" \
+    && mv "$STORE_DIR/tasks.next" "$STORE_DIR/tasks.json"
+  rm -f "$PARENT/state/.backlog-handoff-ios.receiver"
+  out=$(store_env handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios ft-o 2>&1) \
+    || fail "a store handoff to a mate on code from before homes failed: $out"
+  mv -f "$REMOTE_ROOT/bin/fm-backlog-receive.current" "$REMOTE_ROOT/bin/fm-backlog-receive.sh"
+  assert_grep '- [ ] ft-o - Row ft-o' "$REMOTE/data/backlog.md" "the row did not reach the older mate's backlog: $out"
+  [ "$(store_field ft-o .title)" = '"Handed off to secondmate ios: Row ft-o"' ] \
+    || fail "the store row is not the forwarding row: $(store_field ft-o .)"
+  [ "$(cat "$PARENT/state/.backlog-handoff-ios.receiver" 2>/dev/null)" = 'markdown ios' ] \
+    || fail "the older mate's answer was not kept as markdown: $(cat "$PARENT/state/.backlog-handoff-ios.receiver" 2>&1)"
+  pass "a remote mate on code from before homes reads as a markdown mate, and its rows deliver as before"
+
   # A remote mate that keeps its backlog in the same store, as it answers
   # (bin/fm-backlog-receive.sh --backend), takes a row as one edit of the
   # row's home: no outbox and no forwarding row; it records the row as handed

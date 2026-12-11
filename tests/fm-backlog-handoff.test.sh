@@ -1987,7 +1987,7 @@ test_store_sender_hands_a_row_to_a_local_mate() {
 # refuses the whole batch before any write. Needs the tasks-axi fork with its
 # home scope.
 test_store_sender_hands_a_row_to_a_store_mate() {
-  local home="$TMP_ROOT/homes-main" sub="$TMP_ROOT/homes-sub" store="$TMP_ROOT/homes-store" out before i=0 url refused
+  local home="$TMP_ROOT/homes-main" sub="$TMP_ROOT/homes-sub" store="$TMP_ROOT/homes-store" out before i=0 url refused holder
   if ! tasks-axi list --help 2>&1 | grep -q TASKS_AXI_FLEET_TASKS_HOME || ! command -v python3 >/dev/null 2>&1; then
     echo "skip: this tasks-axi has no home scope; the store-to-store handoff needs the fork build"
     return 0
@@ -1999,7 +1999,7 @@ test_store_sender_hands_a_row_to_a_store_mate() {
   printf 'fleet-tasks\n' > "$sub/config/tasks-axi-backend"
   printf '## In flight\n\n## Queued\n- [ ] md-frozen - only in the frozen file (repo: alpha)\n\n## Done\n' > "$home/data/backlog.md"
   printf '## In flight\n\n## Queued\n\n## Done\n' > "$sub/data/backlog.md"
-  jq -cn '[{id: "hm-1", title: "Store work"}, {id: "hm-2", title: "Next work"},
+  jq -cn '[{id: "hm-1", title: "Store work"}, {id: "hm-2", title: "Next work", blocked_by: ["hm-1"]},
       {id: "hm-3", title: "A third home row", home: "other"},
       {id: "hm-cap", title: "Which one?", lane: "captain", kind: "captain", owner: "arjun", options_json: {ask: "Which?"}}]
     | {tasks: map({body: "The detail.\n\nOwner: fleet", lane: "ready", home: null,
@@ -2015,6 +2015,21 @@ test_store_sender_hands_a_row_to_a_store_mate() {
     sleep 0.05
   done
   url="http://127.0.0.1:$(cat "$store/port")"
+
+  # A row whose control lock another writer holds is not edited, and the wake
+  # this run recorded for it is dropped with it.
+  sleep 60 &
+  holder=$!
+  mkdir -p "$home/state/.control-hm-1.lock"
+  printf '%s\n' "$holder" > "$home/state/.control-hm-1.lock/pid"
+  out=$(FM_HOME="$home" FM_HANDOFF_ROW_LOCK_SECS=1 FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" \
+    "$ROOT/bin/fm-backlog-handoff.sh" design hm-1 2>&1) && { kill "$holder" 2>/dev/null; fail "a store handoff edited a row whose control lock was held: $out"; }
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  rm -rf "$home/state/.control-hm-1.lock"
+  assert_contains "$out" "the control lock for hm-1 was not freed" "the store handoff did not wait on the row's lock: $out"
+  ! jq -e 'select(.method == "POST")' "$store/requests.log" >/dev/null || fail "the refused store handoff wrote to the store"
+  assert_absent "$home/state/.backlog-handoff-design.wake-pending" "the refused store handoff left a wake for nothing"
 
   out=$(FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" \
     "$ROOT/bin/fm-backlog-handoff.sh" design hm-1 2>&1) || fail "the store-to-store handoff failed: $out"
@@ -2032,6 +2047,14 @@ test_store_sender_hands_a_row_to_a_store_mate() {
     || fail "the mate could not list its rows: $out"
   assert_contains "$out" 'hm-1' "the mate does not list the row it was handed: $out"
   assert_not_contains "$out" 'hm-2' "the mate lists the main home's row: $out"
+  # A blocker handed off without its dependent stays one edge in the one store:
+  # the mate can start it, and the main home holds its dependent back.
+  out=$(FM_HOME="$sub" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" "$ROOT/bin/fm-tasks-axi.sh" ready 2>&1) \
+    || fail "the mate could not read its ready rows: $out"
+  assert_contains "$out" 'hm-1' "the mate cannot start the blocker it was handed: $out"
+  out=$(FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" "$ROOT/bin/fm-tasks-axi.sh" ready 2>&1) \
+    || fail "the main home could not read its ready rows: $out"
+  assert_not_contains "$out" 'hm-2' "the main home offers a row whose blocker the mate now holds: $out"
   [ "$(sed -n '1p;3p' "$home/state/inbox/.handed-off/hm-1" 2>/dev/null | tr '\n' ' ')" = 'design handed-in ' ] \
     || fail "the handoff did not record the row as handed off and in: $(cat "$home/state/inbox/.handed-off/hm-1" 2>&1)"
   [ -f "$sub/state/inbox/.handed-in/hm-1" ] || fail "the mate home did not record the row as handed in"

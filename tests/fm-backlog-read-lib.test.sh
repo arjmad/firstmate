@@ -614,7 +614,7 @@ stub_bodies() {  # <path suffix> -> each logged POST body to it, one per line
 # falls back to reading every home's rows.
 # shellcheck disable=SC2016 # lib_run evaluates its script in the library's shell.
 test_each_home_reads_and_files_only_its_own_rows() {
-  local main mate bad gets
+  local main mate bad
   start_stub "{\"tasks\": [$(row hm-main ready task), $(row hm-mate ready task '{"home":"ios"}'), $(row hm-other ready task '{"home":"design"}')]}"
   main=$(make_home homes-main fleet-tasks)
   mate=$(make_home homes-mate fleet-tasks)
@@ -641,10 +641,13 @@ test_each_home_reads_and_files_only_its_own_rows() {
     lib_run "$mate" 'fm_backlog_fleet_tasks_home "$H"'
     [ "$LIB_STATUS" -ne 0 ] && [ -z "$LIB_OUT" ] || fail "a $bad marker named a home: $LIB_STATUS $LIB_OUT"
     out=$(wrapper_run "$mate" list) && fail "a home with a $bad marker listed rows: $out"
-    gets=$(jq -s -c 'map(select(.method == "GET" and (.path | startswith("/api/tasks?"))))' "$STUB_DIR/requests.log")
-    [ "$gets" = '[]' ] || fail "a home with a $bad marker asked the store for a list: $gets"
+    # a by-id write refuses too, before it reaches the store
+    out=$(wrapper_run "$mate" update hm-mate --title 'Renamed') && fail "a home with a $bad marker wrote a row: $out"
+    [ ! -s "$STUB_DIR/requests.log" ] || fail "a home with a $bad marker reached the store: $(cat "$STUB_DIR/requests.log")"
   done
-  pass "each home reads and files only its own rows, and a marker with no usable id refuses before any list"
+  [ "$(jq -r '.tasks[] | select(.id == "hm-mate") | .title' "$STUB_DIR/tasks.json")" != Renamed ] \
+    || fail "a home with no usable id renamed a row"
+  pass "each home reads and files only its own rows, and a marker with no usable id refuses before any request"
 }
 
 # Gate G3 of the Fleet Tasks cutover: a dispatch claims with a one-day lease and
