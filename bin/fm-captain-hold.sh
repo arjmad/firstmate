@@ -4240,11 +4240,11 @@ command_mate_answer() {  # <task-id>
     # Answered: closed, or (a forwarding row) back on its external hold; a
     # row still held for him is a close in progress.
     answered:done|repaired:done) ;;
-    # A forwarding row is answered only once it is back on its handoff hold
-    # (on Fleet Tasks the answer lands first, then the re-park).
+    # On Fleet Tasks the answer lands before the re-park, so there a
+    # forwarding row is answered only once that re-park has finished.
     answered:*|repaired:*)
       [ "$hold_kind" != captain ] || return 1
-      ! forwarding_mirror_mate_of_body "$decoded" >/dev/null \
+      ! fleet_tasks_home || ! forwarding_mirror_mate_of_body "$decoded" >/dev/null \
         || { [ "$hold_kind" = external ] && ! forwarding_repark_unfinished "$hold_kind" "$decoded"; } || return 1
       ;;
     *:done)
