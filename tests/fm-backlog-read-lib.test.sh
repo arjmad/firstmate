@@ -460,10 +460,90 @@ test_mirror_handoff_is_refused_before_any_write() {
   pass "a Fleet Tasks home refuses a hand-off answer before any write"
 }
 
+resolve_backend() {  # <home> -> the resolved backend, or its diagnostic
+  bash -c '. "$1/bin/fm-tasks-axi-lib.sh" && fm_tasks_axi_backend_resolve "$2"' _ "$ROOT" "$1" 2>&1
+}
+
+test_home_local_backend_precedence() {
+  local home out status
+  home=$(make_home local-precedence markdown)
+  [ "$(resolve_backend "$home")" = markdown ] || fail "the tracked default did not resolve markdown"
+  printf '# this home only\n\nfleet-tasks\n' > "$home/config/tasks-axi-backend"
+  [ "$(resolve_backend "$home")" = fleet-tasks ] \
+    || fail "config/tasks-axi-backend did not outrank the tracked .tasks.toml: $(resolve_backend "$home")"
+  [ "$(TASKS_AXI_BACKEND=markdown resolve_backend "$home")" = markdown ] \
+    || fail "TASKS_AXI_BACKEND did not outrank config/tasks-axi-backend"
+  printf '# names nothing\n\n' > "$home/config/tasks-axi-backend"
+  [ "$(resolve_backend "$home")" = markdown ] || fail "an override naming nothing did not fall through to .tasks.toml"
+  printf 'fleet tasks\n' > "$home/config/tasks-axi-backend"
+  status=0
+  out=$(resolve_backend "$home") || status=$?
+  [ "$status" -eq 2 ] && printf '%s\n' "$out" | grep -q 'config/tasks-axi-backend must name one backend' \
+    || fail "an override naming two words was not refused: $status $out"
+  rm -f "$home/config/tasks-axi-backend"
+  ln -s "$home/config/absent" "$home/config/tasks-axi-backend"
+  status=0
+  out=$(resolve_backend "$home") || status=$?
+  [ "$status" -eq 2 ] && printf '%s\n' "$out" | grep -q 'cannot be read at .*config/tasks-axi-backend' \
+    || fail "a dangling override was not refused: $status $out"
+  pass "config/tasks-axi-backend ranks below TASKS_AXI_BACKEND and above .tasks.toml, and fails closed"
+}
+
+# A home that keeps the tracked .tasks.toml markdown default but selects
+# fleet-tasks in its local config/tasks-axi-backend: every reader and writer
+# reaches the store, tasks-axi included, and data/backlog.md never changes.
+test_home_local_backend_reaches_the_store() {
+  local home sum out status
+  start_stub "{\"tasks\": [$(row ft-0060 ready task), $(row ft-0061 ready task)]}"
+  home=$(make_home ft-local markdown)
+  printf 'fleet-tasks\n' > "$home/config/tasks-axi-backend"
+  grep -qx 'backend = "markdown"' "$home/.tasks.toml" || fail "the fixture's .tasks.toml is not the markdown default"
+  sum=$(cksum < "$home/data/backlog.md")
+
+  read_file "$home"
+  [ "$READ_STATUS" -eq 0 ] && [ "$READ_OUT" = "$home/state/backlog.fleet-tasks.md" ] \
+    || fail "the read seam did not read the store: $READ_STATUS $READ_OUT $(cat "$home/read.err")"
+  grep -q '^- \[ \] ft-0060 - Row ft-0060' "$READ_OUT" || fail "the snapshot lacks the store's row: $(cat "$READ_OUT")"
+
+  (cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token \
+    TASKS_AXI_FLEET_TASKS_URL="$STUB_URL" \
+    "$ROOT/bin/fm-tasks-axi.sh" due ft-0060 2026-12-20 >"$home/due.out" 2>&1) \
+    || fail "due through the wrapper failed: $(cat "$home/due.out")"
+  [ "$(stub_row ft-0060 .due_at)" = '"2026-12-20"' ] || fail "the wrapper's write did not reach the store: $(stub_row ft-0060 .)"
+
+  hold_run "$home" hold ft-0061 --reason "Pick one" --kind arjun-only --ask "Which?" \
+    || fail "captain hold failed: $HOLD_OUT"
+  [ "$(stub_row ft-0061 '[.lane, .options_json.ask]')" = '["captain","Which?"]' ] \
+    || fail "the captain hold did not reach the store: $(stub_row ft-0061 .)"
+
+  status=0
+  out=$(cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token \
+    TASKS_AXI_FLEET_TASKS_URL="$STUB_URL" "$ROOT/bin/fm-tasks-axi.sh" add md-2 "Past the switch" --backend markdown 2>&1) \
+    || status=$?
+  [ "$status" -eq 2 ] && printf '%s\n' "$out" | grep -q 'is read-only: the tasks-axi backend switch' \
+    || fail "a --backend markdown write was not refused: $status $out"
+  [ "$(cksum < "$home/data/backlog.md")" = "$sum" ] || fail "a fleet-tasks write changed data/backlog.md"
+
+  status=0
+  out=$(cd "$TMP_ROOT" && FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" some-mate md-1 2>&1) || status=$?
+  [ "$status" -eq 1 ] && printf '%s\n' "$out" | grep -q 'handoffs run between markdown homes only' \
+    || fail "a handoff from the fleet-tasks home was not refused: $status $out"
+  [ "$(cksum < "$home/data/backlog.md")" = "$sum" ] || fail "the refused handoff changed data/backlog.md"
+
+  (cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" TASKS_AXI_BACKEND=markdown \
+    "$ROOT/bin/fm-tasks-axi.sh" add md-3 "Switch set back" >"$home/back.out" 2>&1) \
+    || fail "TASKS_AXI_BACKEND=markdown did not write the file: $(cat "$home/back.out")"
+  grep -q '^- \[ \] md-3 - Switch set back' "$home/data/backlog.md" \
+    || fail "the switch set back did not write data/backlog.md: $(cat "$home/data/backlog.md")"
+  pass "a home-local fleet-tasks override reaches the store from every writer and leaves data/backlog.md alone"
+}
+
 test_markdown_home_reads_its_file
 test_markdown_home_missing_file_is_printed_verbatim
 test_translations_round_trip
+test_home_local_backend_precedence
 if [ "$FLEET_CAPABLE" = 1 ]; then
+  test_home_local_backend_reaches_the_store
   test_fleet_home_snapshot_parses_to_the_store_rows
   test_fleet_home_unreachable_fails_the_read
   test_wrapper_due_sets_the_column

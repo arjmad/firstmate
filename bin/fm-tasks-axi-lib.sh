@@ -16,7 +16,8 @@
 # Absent or any other value keeps the default tasks-axi backend path, falling
 # back to manual mutation when the tool is not compatible.
 # fm_tasks_axi_backend_resolve owns backend precedence: TASKS_AXI_BACKEND when
-# set, then a backend in the working root's .tasks.toml, then one in
+# set, then the working root's local, gitignored config/tasks-axi-backend, then
+# a backend in the working root's .tasks.toml, then one in
 # $HOME/.tasks-axi/config.toml, then markdown. Lower-priority sources are read
 # only when no earlier source supplies a backend; absent files keep that fallback.
 # A detected unreadable or nonregular configuration file, including a dangling
@@ -279,13 +280,51 @@ fm_tasks_axi_toml_section_entries() {  # <toml-file> <section> <key-alternation>
   ' "$1"
 }
 
-# Resolve the active tasks-axi backend with the same precedence as tasks-axi.
+# The backend a home's own local, gitignored `config/tasks-axi-backend` names,
+# beside its .tasks.toml at <root>/config/: one backend name on one line, `#`
+# comments and blank lines ignored. Returns 1 when the file is absent or names
+# nothing, and 2 with a path diagnostic on stderr when it cannot be read or
+# holds anything but one backend name.
+fm_tasks_axi_home_backend() {  # <tasks-axi-working-directory>
+  local file="$1/config/tasks-axi-backend" value
+  [ -e "$file" ] || [ -L "$file" ] || return 1
+  if { [ -d "${file%/*}" ] && [ ! -x "${file%/*}" ]; } || [ ! -f "$file" ] || [ ! -r "$file" ]; then
+    printf 'tasks-axi backend configuration cannot be read at %s\n' "$file" >&2
+    return 2
+  fi
+  value=$(sed 's/#.*//' "$file" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//') || {
+    printf 'tasks-axi backend configuration cannot be read at %s\n' "$file" >&2
+    return 2
+  }
+  [ -n "$value" ] || return 1
+  case "$value" in
+    *[!a-z0-9-]*)
+      printf 'tasks-axi backend configuration at %s must name one backend, such as fleet-tasks\n' "$file" >&2
+      return 2
+      ;;
+  esac
+  printf '%s\n' "$value"
+}
+
+# Resolve the active tasks-axi backend with the same precedence as tasks-axi,
+# plus the home-local file above, which tasks-axi itself does not read: it
+# ranks below TASKS_AXI_BACKEND and above the tracked .tasks.toml, so one home
+# can leave the tracked markdown default while every other clone keeps it. A
+# fleet-tasks call passes the choice on to tasks-axi as TASKS_AXI_BACKEND
+# (bin/fm-backlog-transition-lib.sh fm_backlog_fleet_tasks_client).
 fm_tasks_axi_backend_resolve() {  # <tasks-axi-working-directory>
-  local root=$1 backend
+  local root=$1 backend status
   if [ "${TASKS_AXI_BACKEND+x}" = x ]; then
     printf '%s\n' "$TASKS_AXI_BACKEND"
     return 0
   fi
+  status=0
+  backend=$(fm_tasks_axi_home_backend "$root") || status=$?
+  if [ "$status" -eq 0 ]; then
+    printf '%s\n' "$backend"
+    return 0
+  fi
+  [ "$status" -eq 1 ] || return 2
   local config="$root/.tasks.toml"
   if { [ -d "${config%/*}" ] && [ ! -x "${config%/*}" ]; } ||
     { { [ -e "$config" ] || [ -L "$config" ]; } && { [ ! -f "$config" ] || [ ! -r "$config" ]; }; }; then
@@ -322,7 +361,7 @@ fm_tasks_axi_backend() {  # <tasks-axi-working-directory>
 # other command refuses it with fm_tasks_axi_markdown_frozen_reason. On the
 # default markdown backend nothing is frozen.
 fm_tasks_axi_markdown_frozen_reason() {  # <backlog-path>
-  printf '%s is read-only: the tasks-axi backend switch (TASKS_AXI_BACKEND, then the .tasks.toml backend, then ~/.tasks-axi/config.toml; bin/fm-tasks-axi-lib.sh fm_tasks_axi_backend_resolve) selects fleet-tasks, so its rows live in Fleet Tasks; write without --backend markdown\n' "$1"
+  printf '%s is read-only: the tasks-axi backend switch (TASKS_AXI_BACKEND, then config/tasks-axi-backend, then the .tasks.toml backend, then ~/.tasks-axi/config.toml; bin/fm-tasks-axi-lib.sh fm_tasks_axi_backend_resolve) selects fleet-tasks, so its rows live in Fleet Tasks; write without --backend markdown\n' "$1"
 }
 
 fm_backlog_backend_value() {

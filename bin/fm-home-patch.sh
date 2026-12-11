@@ -41,7 +41,8 @@
 # data/captain*.md (only the captain's own word writes his rulings), the
 # project, secondmate and backlog records their own tools write, and config
 # files naming an account, a permission, the launch environment, a merge
-# posture or autoland, a forge host, or a secret, token or credential. That
+# posture or autoland, a forge host, a secret, token or credential, or the
+# home's backlog backend (config/tasks-axi-backend). That
 # list is defense in depth; the helm's review of the shown diff is the gate.
 #
 # show prints the patch's paths, its digest (the git blob id of its diff), the
@@ -162,7 +163,7 @@ path_refusal() {  # <rel>
     data/captain*.md) echo "$rel holds the captain's own rulings"; return ;;
     data/projects.md|data/secondmates.md|data/backlog.md|config/*account*|config/*permission*|config/launch-env*|\
     config/*yolo*|config/*posture*|config/*autoland*|config/auto-land*|config/*hosts*|\
-    config/*secret*|config/*token*|config/*credential*)
+    config/*secret*|config/*token*|config/*credential*|config/tasks-axi-backend)
       echo "$rel carries authority only the captain's word or its own tool changes"
       return
       ;;

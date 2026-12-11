@@ -332,7 +332,14 @@ fm_backlog_tasks_axi_addressing() {  # <data-dir>
 # `<home>:<id>`: the harness's own session id (CLAUDE_CODE_SESSION_ID) where it
 # publishes one, else `pid-<the calling process id>`. The token is never put on
 # a command line or into the session.
+# It is called only once the root resolved to fleet-tasks, so it also exports
+# TASKS_AXI_BACKEND=fleet-tasks: a home that selects fleet-tasks through its
+# local config/tasks-axi-backend, which tasks-axi does not read, must not have
+# its tasks-axi child fall back to the tracked .tasks.toml markdown default and
+# write the frozen data/backlog.md (bin/fm-tasks-axi-lib.sh
+# fm_tasks_axi_backend_resolve).
 fm_backlog_fleet_tasks_client() {  # <root>
+  export TASKS_AXI_BACKEND=fleet-tasks
   if [ -z "${TASKS_AXI_FLEET_TASKS_TOKEN:-}" ] && [ -n "${FLEET_TASKS_TOKEN:-}" ]; then
     export TASKS_AXI_FLEET_TASKS_TOKEN="$FLEET_TASKS_TOKEN"
   fi

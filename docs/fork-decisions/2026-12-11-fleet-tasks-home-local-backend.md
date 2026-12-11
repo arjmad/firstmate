@@ -1,0 +1,10 @@
+2026-12-11: Arjun asked to push the Launchpad Fleet Tasks cutover now, and firstmate briefed the preparation of its final switch.
+Decision: a home selects its backlog adapter for itself in the local, gitignored `config/tasks-axi-backend`, which ranks below `TASKS_AXI_BACKEND` and above the tracked `.tasks.toml`, and the tracked file keeps `backend = "markdown"`.
+Why: every firstmate home clones this repository, the Fafnir second mate's home included, so flipping the tracked `.tasks.toml` would move that home onto a Fleet Tasks store it cannot reach and leave its own markdown backlog unread on its next update.
+tasks-axi reads only its own sources, so firstmate passes a fleet-tasks choice on to each tasks-axi call as `TASKS_AXI_BACKEND` from the one client-identity step every fleet-tasks call already runs.
+
+| What | Files or functions | Upstream code touched | Status | Last checked sync |
+| --- | --- | --- | --- | --- |
+| `config/tasks-axi-backend` selects this home's tasks-axi adapter below `TASKS_AXI_BACKEND` and above `.tasks.toml`; one that cannot be read or names more than one word refuses, and one naming nothing falls through | `bin/fm-tasks-axi-lib.sh` (header, `fm_tasks_axi_home_backend`, `fm_tasks_axi_backend_resolve`, `fm_tasks_axi_markdown_frozen_reason`), `docs/configuration.md` ("Backlog backend", "Missing and outdated tool diagnostics"), `.agents/skills/operational-home-layout/SKILL.md`, `tests/fm-backlog-read-lib.test.sh` (`test_home_local_backend_precedence`, `test_home_local_backend_reaches_the_store`) | `bin/fm-tasks-axi-lib.sh`, `docs/configuration.md`, `.agents/skills/operational-home-layout/SKILL.md` | carried | ac3e1a56 |
+| Every fleet-tasks tasks-axi call exports `TASKS_AXI_BACKEND=fleet-tasks`, so tasks-axi resolves the same adapter as firstmate when the choice came from the home-local file | `bin/fm-backlog-transition-lib.sh` (`fm_backlog_fleet_tasks_client`) | `bin/fm-backlog-transition-lib.sh` | carried | ac3e1a56 |
+| A worker's home patch may not change `config/tasks-axi-backend` | `bin/fm-home-patch.sh` (header, `path_refusal`), `tests/fm-home-patch.test.sh` | none | carried | ac3e1a56 |
