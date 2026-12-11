@@ -10,8 +10,11 @@
 # record, the lease length and why a lapsed lease matters: it reads as queued,
 # so the row could be dispatched a second time. bin/fm-watch.sh runs this at
 # every heartbeat, which comes at least every FM_HEARTBEAT_MAX seconds, well
-# inside a one-day lease. A record whose meta lock is held (a spawn or teardown
-# of that task is running) is left for the next heartbeat.
+# inside a one-day lease. The renewal runs without the task's meta lock, so a
+# slow store never holds up a steer or a teardown waiting on it; the lock is
+# taken, without waiting, only to retire a record, and only a record that
+# still holds the generation the renewal used is retired, so a claim written
+# or closed meanwhile is left as it is.
 #
 # A claim the store refuses as gone (lease_expired, not_claimed: released or
 # reaped, or claim_generation_mismatch: claimed again under another
@@ -67,21 +70,24 @@ for record in "$STATE"/*.ft-claim; do
   id=${record##*/}
   id=${id%.ft-claim}
   LOCK=$(fm_meta_lock_path "$STATE/$id.meta") || continue
-  fm_lock_try_acquire "$LOCK" || continue
-  LOCK_HELD=1
   generation=$(fm_backlog_ft_claim_read "$STATE" "$id")
   if [ -z "$generation" ]; then
     :
-  elif fm_backlog_with_ft_claim "$STATE" "$id" keep fm_backlog_mutate "$DATA" renew "$id"; then
+  elif TASKS_AXI_FLEET_TASKS_CLAIM=$generation fm_backlog_mutate "$DATA" renew "$id"; then
     :
   else
     # Only a refusal that proves this claim gone retires it: a 404 counts only
     # as the store's own missing row, never a missing route or a proxy's 404.
     case "$FM_BACKLOG_TRANSITION_ERROR" in
       *"(409 lease_expired:"* | *"(409 not_claimed:"* | *"(409 claim_generation_mismatch:"* | *"(404 not_found: task not found"*)
-        fm_backlog_ft_claim_retire "$STATE" "$id" "$generation"
-        printf 'FT_LEASE: %s: its Fleet Tasks claim is gone (%s); the record is retired, and its row may read queued while its worker runs\n' \
-          "$id" "$FM_BACKLOG_TRANSITION_ERROR"
+        if fm_lock_try_acquire "$LOCK"; then
+          LOCK_HELD=1
+          fm_backlog_ft_claim_retire "$STATE" "$id" "$generation"
+          fm_lock_release "$LOCK" || true
+          LOCK_HELD=0
+          printf 'FT_LEASE: %s: its Fleet Tasks claim is gone (%s); the record is retired, and its row may read queued while its worker runs\n' \
+            "$id" "$FM_BACKLOG_TRANSITION_ERROR"
+        fi
         ;;
       *)
         printf 'FT_LEASE: %s: the claim was not renewed (%s); the next heartbeat retries\n' \
@@ -89,7 +95,5 @@ for record in "$STATE"/*.ft-claim; do
         ;;
     esac
   fi
-  fm_lock_release "$LOCK" || true
-  LOCK_HELD=0
 done
 exit 0

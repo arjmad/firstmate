@@ -530,7 +530,7 @@ test_fleet_tasks_claim_lifecycle() {
 # gone, keeps one it could not reach, and never prints a generation.
 # shellcheck disable=SC2016 # lib_run evaluates its script in the library's shell.
 test_fleet_tasks_lease_renewal() {
-  local home out
+  local home out holder
   start_stub "{\"tasks\": [$(row ft-0090 ready task), $(row ft-0091 ready task)]}"
   home=$(make_home ft-renew fleet-tasks)
   lib_run "$home" 'fm_backlog_start "$H/data" ft-0090 "$H/state" && fm_backlog_start "$H/data" ft-0091 "$H/state"'
@@ -538,8 +538,14 @@ test_fleet_tasks_lease_renewal() {
   jq '(.tasks[] | select(.id == "ft-0091") | .claim) |= (.gone = true)' \
     "$STUB_DIR/tasks.json" > "$STUB_DIR/tasks.next" && mv "$STUB_DIR/tasks.next" "$STUB_DIR/tasks.json"
   printf 'gen7\n' > "$home/state/ft-0099.ft-claim"  # a row since deleted from the store
+  # A steer or teardown holding ft-0090's meta lock does not stop its renewal.
+  sleep 300 &
+  holder=$!
+  mkdir "$home/state/.meta-ft-0090.lock" && printf '%s\n' "$holder" > "$home/state/.meta-ft-0090.lock/pid"
   out=$(cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token \
     TASKS_AXI_FLEET_TASKS_URL="$STUB_URL" "$ROOT/bin/fm-ft-lease-renew.sh" 2>&1) || fail "the renewal failed: $out"
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+  rm -rf "$home/state/.meta-ft-0090.lock"
   [ "$(stub_bodies /ft-0090/heartbeat | jq -c .)" = '{"generation":"gen1","lease_minutes":1440}' ] \
     || fail "the live claim was not renewed for a day: $(stub_bodies /ft-0090/heartbeat)"
   [ -f "$home/state/ft-0090.ft-claim" ] || fail "a renewed claim's record was retired"

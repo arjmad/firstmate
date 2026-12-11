@@ -63,10 +63,11 @@
 # TASKS_AXI_FLEET_TASKS_LEASE_MINUTES lease (fm_backlog_fleet_tasks_client), and
 # fm_backlog_start (and bin/fm-tasks-axi.sh `start`, through
 # fm_backlog_ft_claim_keep) keeps the generation it printed in
-# `state/<id>.ft-claim` (mode 600, one line, never logged). fm_backlog_with_ft_claim hands it to the
-# close, retain and renew calls and retires the record once the store took the
-# close or release; the record outlives the meta, so a replayed close still
-# carries it. A generation the store reports lost (the gardener reaped the
+# `state/<id>.ft-claim` (mode 600, one line, never logged).
+# fm_backlog_with_ft_claim hands it to the close and retain calls (and the
+# wrapper's `done` and `reopen`) and retires the record once the store took
+# the close or release; the record outlives the meta, so a replayed close
+# still carries it. A generation the store reports lost (the gardener reaped the
 # lease) is dropped and the close retried without it, which the store refuses
 # whenever another holder's claim is live. bin/fm-ft-lease-renew.sh, run at
 # every watcher heartbeat, renews each recorded claim. A markdown home never
@@ -690,15 +691,14 @@ fm_backlog_ft_claim_retire() {  # <state-dir> <id> <generation>
   fm_backlog_ft_claim_remove "$1" "$2"
 }
 
-# Run a backlog call that may close, release or renew a fleet-tasks claim, with
-# the task's recorded generation in TASKS_AXI_FLEET_TASKS_CLAIM. With `retire`
-# (a close or release), a call that lands retires the record, and one the store
-# refuses because the claim is gone (claim_lost) retires it and is retried
-# without it. With `keep` (a renew), the record is left for the caller to judge.
-# Without a record the call runs as it always did.
-fm_backlog_with_ft_claim() {  # <state-dir> <id> <keep|retire> <command...>
-  local state=$1 id=$2 after=$3 generation command_status
-  shift 3
+# Run a backlog call that may close or release a fleet-tasks claim, with the
+# task's recorded generation in TASKS_AXI_FLEET_TASKS_CLAIM. A call that lands
+# retires the record, and one the store refuses because the claim is gone
+# (claim_lost) retires it and is retried without it. Without a record the call
+# runs as it always did.
+fm_backlog_with_ft_claim() {  # <state-dir> <id> <command...>
+  local state=$1 id=$2 generation command_status
+  shift 2
   generation=$(fm_backlog_ft_claim_read "$state" "$id")
   if [ -z "$generation" ]; then
     "$@"
@@ -706,7 +706,6 @@ fm_backlog_with_ft_claim() {  # <state-dir> <id> <keep|retire> <command...>
   fi
   TASKS_AXI_FLEET_TASKS_CLAIM=$generation "$@"
   command_status=$?
-  [ "$after" = retire ] || return "$command_status"
   if [ "$command_status" -ne 0 ]; then
     case "$FM_BACKLOG_TRANSITION_ERROR" in
       *"(409 claim_lost:"*) ;;
@@ -1055,7 +1054,7 @@ fm_backlog_close_transition() {
   local meta=$1 marker=$2 data=$3 id=$4 state=$5
   shift 5
   [ -z "$meta" ] || fm_backlog_record_remove "$meta" "task record" "$state" || return 1
-  fm_backlog_with_ft_claim "$state" "$id" retire fm_backlog_done "$data" "$id" "$@" || return 1
+  fm_backlog_with_ft_claim "$state" "$id" fm_backlog_done "$data" "$id" "$@" || return 1
   fm_backlog_close_reply "$state" "$data" "$id" "$@"
   fm_backlog_record_remove "$marker" "pending-close record" "$state"
 }
@@ -1095,7 +1094,7 @@ fm_backlog_retain_transition() {
   local meta=$1 marker=$2 data=$3 id=$4 state=$5
   shift 5
   [ -z "$meta" ] || fm_backlog_record_remove "$meta" "task record" "$state" || return 1
-  fm_backlog_with_ft_claim "$state" "$id" retire fm_backlog_retain "$data" "$id" "$@" || return 1
+  fm_backlog_with_ft_claim "$state" "$id" fm_backlog_retain "$data" "$id" "$@" || return 1
   fm_backlog_record_remove "$marker" "pending-close record" "$state"
 }
 

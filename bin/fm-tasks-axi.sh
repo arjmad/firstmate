@@ -1142,7 +1142,7 @@ axi_write_claimed() {  # <id> <tasks-axi args...>
     return
   fi
   AXI_NOTED_OUT=
-  fm_backlog_with_ft_claim "$STATE" "$id" retire axi_write_noted "$@" || status=$?
+  fm_backlog_with_ft_claim "$STATE" "$id" axi_write_noted "$@" || status=$?
   [ -z "$AXI_NOTED_OUT" ] || printf '%s\n' "$AXI_NOTED_OUT"
   return "$status"
 }
