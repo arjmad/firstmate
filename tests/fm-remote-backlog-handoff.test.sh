@@ -56,7 +56,8 @@ cp "$ROOT/bin/fm-remote-entrypoint.sh" "$ROOT/bin/fm-remote-job-lib.sh" \
   "$ROOT/bin/fm-backlog-receive.sh" "$ROOT/bin/fm-tasks-axi-lib.sh" \
   "$ROOT/bin/fm-wake-lib.sh" "$ROOT/bin/fm-path-lib.sh" "$ROOT/bin/fm-trap-lib.sh" "$ROOT/bin/fm-inbox.sh" \
   "$ROOT/bin/fm-tasks-axi.sh" "$ROOT/bin/fm-backlog-transition-lib.sh" "$ROOT/bin/fm-hold-reason-lib.sh" \
-  "$ROOT/bin/fm-backlog-owner-lib.sh" "$ROOT/bin/fm-backlog-row-lib.sh" "$REMOTE_ROOT/bin/"
+  "$ROOT/bin/fm-backlog-owner-lib.sh" "$ROOT/bin/fm-backlog-row-lib.sh" \
+  "$ROOT/bin/fm-timeout-lib.sh" "$ROOT/bin/fm-pr-lib.sh" "$REMOTE_ROOT/bin/"
 ln -s "$(command -v tasks-axi)" "$REMOTE_ROOT/bin/tasks-axi"
 ln -s "$(command -v node)" "$REMOTE_ROOT/bin/node"
 chmod +x "$REMOTE_ROOT/bin"/*.sh
@@ -124,6 +125,13 @@ case "${FM_FAKE_SSH_MODE:-normal}:$command_name" in
     "$FM_FAKE_REMOTE_ENTRYPOINT" "$@"
     exit 255
     ;;
+  store-mate:fm-inbox.sh)
+    # The remote job clears its command's environment, which would send a
+    # store mate's reads to the default store address; here the mate's
+    # command keeps the test store's address and token.
+    FM_HOME="$FM_FAKE_REMOTE_HOME" exec perl -MMIME::Base64=decode_base64 -e \
+      '@a = split(/\0/, decode_base64(shift)); $c = shift @a; exec("$ENV{FM_FAKE_REMOTE_ROOT}/bin/$c", @a) or exit 127' "$argv_b64"
+    ;;
   *) exec "$FM_FAKE_REMOTE_ENTRYPOINT" "$@" ;;
 esac
 SH
@@ -140,6 +148,8 @@ handoff_env() {
   FM_FAKE_SERIALIZE_ENTERED="$TMP_ROOT/serialize.entered" \
   FM_FAKE_SERIALIZE_RELEASE="$TMP_ROOT/serialize.release" \
   FM_FAKE_REMOTE_ENTRYPOINT="$REMOTE_ROOT/bin/fm-remote-entrypoint.sh" \
+  FM_FAKE_REMOTE_ROOT="$REMOTE_ROOT" \
+  FM_FAKE_REMOTE_HOME="$REMOTE" \
   FM_REMOTE_JOB_PLATFORM_OVERRIDE=Linux \
   FM_REMOTE_JOB_STATE_ROOT="$TMP_ROOT/remote-jobs" \
   "$@"
@@ -884,6 +894,63 @@ if tasks-axi update --help 2>&1 | grep -q -- '--meta' && command -v python3 >/de
   [ "$(cksum < "$PARENT/data/backlog.md")" = "$frozen_sum" ] || fail "the reruns changed data/backlog.md"
   pass "a store rerun moves the staged pre-hold copy, and an outbox row the store lacks still delivers"
 
+  # A remote mate that keeps its backlog in the same store, as it answers
+  # (bin/fm-backlog-receive.sh --backend), takes a row as one edit of the
+  # row's home: no outbox and no forwarding row; it records the row as handed
+  # in through bin/fm-on.sh and is woken. While it is unreachable, its last
+  # answer still routes the edit, and --resume-pending finishes its record.
+  # Its report then clears the watch without a write to its row. Needs the
+  # fork's home scope.
+  if tasks-axi list --help 2>&1 | grep -q TASKS_AXI_FLEET_TASKS_HOME; then
+    jq --argjson s "$(store_row ft-s ready task)" --argjson u "$(store_row ft-u ready task)" \
+      '.tasks += [$s, $u]' "$STORE_DIR/tasks.json" > "$STORE_DIR/tasks.next" && mv "$STORE_DIR/tasks.next" "$STORE_DIR/tasks.json"
+    printf 'fleet-tasks\n' > "$REMOTE/config/tasks-axi-backend"
+    wakes=$(wc -l < "$WAKE_LOG")
+    before=$(wc -l < "$STORE_DIR/requests.log")
+    out=$(FM_FAKE_SSH_MODE=store-mate store_env handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios ft-s 2>&1) \
+      || fail "the store handoff to a store mate failed: $out"
+    assert_contains "$out" 'handed off 1 row(s) to secondmate ios in the Fleet Tasks store: ft-s' "the store edit was not reported: $out"
+    [ "$(store_field ft-s '[.lane, .home, .title]')" = '["ready","ios","Row ft-s"]' ] \
+      || fail "ft-s did not become the remote mate's row, unchanged: $(store_field ft-s .)"
+    [ "$(store_posts "$before" | jq -c '[.path, (.body | fromjson)]')" = '["/api/tasks/ft-s/edit",{"home":"ios"}]' ] \
+      || fail "the store edit wrote more than the row's home: $(store_posts "$before")"
+    [ -f "$REMOTE/state/inbox/.handed-in/ft-s" ] || fail "the remote mate did not record ft-s as handed in"
+    [ "$(sed -n 3p "$PARENT/state/inbox/.handed-off/ft-s" 2>/dev/null)" = handed-in ] \
+      || fail "the parent did not record ft-s as handed in to its mate"
+    [ "$(wc -l < "$WAKE_LOG")" -gt "$wakes" ] || fail "the remote store mate was not woken"
+    [ ! -e "$PARENT/data/handoff/ios.outbox.md" ] \
+      || assert_no_regex '^- \[' "$PARENT/data/handoff/ios.outbox.md" "the store edit staged an outbox row"
+    assert_no_regex 'ft-s' "$REMOTE/data/backlog.md" "the store edit wrote a markdown copy into the remote mate's backlog"
+
+    wakes=$(wc -l < "$WAKE_LOG")
+    out=$(FM_FAKE_SSH_MODE=unreachable store_env handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios ft-u 2>&1) \
+      || fail "an unreachable store mate blocked its store edit: $out"
+    assert_contains "$out" 'is unreachable; handing off by its last answer (fleet-tasks ios)' "the last answer was not named: $out"
+    [ "$(store_field ft-u .home)" = '"ios"' ] || fail "ft-u was not handed off while its mate was unreachable: $(store_field ft-u .)"
+    [ "$(sed -n 3p "$PARENT/state/inbox/.handed-off/ft-u" 2>/dev/null)" != handed-in ] \
+      || fail "ft-u was recorded as handed in while its mate was unreachable"
+    out=$(FM_FAKE_SSH_MODE=store-mate store_env handoff_env "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending 2>&1) \
+      || fail "--resume-pending for a store mate failed: $out"
+    [ -f "$REMOTE/state/inbox/.handed-in/ft-u" ] || fail "--resume-pending did not record ft-u in the remote mate"
+    [ "$(sed -n 3p "$PARENT/state/inbox/.handed-off/ft-u" 2>/dev/null)" = handed-in ] \
+      || fail "--resume-pending did not mark ft-u as handed in"
+    [ "$(wc -l < "$WAKE_LOG")" -gt "$wakes" ] || fail "the unreachable store mate's wake was lost"
+    assert_absent "$PARENT/state/.backlog-handoff-ios.wake-pending" "the store mate's wake stayed pending"
+
+    printf 'done [key=ft-s] [at=1794600400]: handoff ft-s done pr=https://github.com/o/alpha/pull/8\n' >> "$PARENT/state/ios.status"
+    before=$(wc -l < "$STORE_DIR/requests.log")
+    store_env env FM_HOME="$PARENT" FM_STATE_OVERRIDE="$PARENT/state" FM_DATA_OVERRIDE="$PARENT/data" \
+      FM_CONFIG_OVERRIDE="$PARENT/config" "$ROOT/bin/fm-inbox.sh" close-handed-off > "$TMP_ROOT/store-mate-close.out" 2>&1 \
+      || fail "close-handed-off for a store mate's row failed: $(cat "$TMP_ROOT/store-mate-close.out")"
+    assert_absent "$PARENT/state/inbox/.handed-off/ft-s" "the reported row is still watched"
+    [ -z "$(store_posts "$before")" ] || fail "the parent wrote to its mate's row: $(store_posts "$before")"
+    [ "$(cksum < "$PARENT/data/backlog.md")" = "$frozen_sum" ] || fail "the store-mate handoff changed data/backlog.md"
+    rm -f "$REMOTE/config/tasks-axi-backend" "$PARENT/state/.backlog-handoff-ios.receiver"
+    pass "a store mate takes a row as one edit of its home, offline too, and its report clears the watch"
+  else
+    echo "skip: this tasks-axi has no home scope; the store-mate cases need the fork build"
+  fi
+
   kill "$STORE_STUB_PID" 2>/dev/null || true
   STORE_STUB_PID=
   rm -f "$PARENT/config/tasks-axi-backend"
@@ -961,5 +1028,32 @@ assert_contains "$recv_out" 'received: ios moved=1 already=0' "decoy-cwd receipt
 assert_grep 'decoy-recv' "$RECV_HOME/data/backlog.md" "decoy-cwd receipt did not reach the destination backlog"
 assert_absent "$RECV_HOME/state/handoff/ios.outbox.md" "decoy-cwd receipt kept the delivered outbox"
 pass "a cwd .tasks.toml for another backend does not redirect a markdown receipt"
+
+# A sender asks the receiver which backlog it keeps before any write: a seeded
+# home answers `<backend> <home>` and changes nothing; a home with no usable
+# marker or an unreadable backend refuses, and an outbox delivered to a
+# fleet-tasks home is refused.
+out=$(FM_HOME="$RECV_HOME" "$ROOT/bin/fm-backlog-receive.sh" --backend 2>&1) || fail "a markdown home did not answer: $out"
+assert_equals 'markdown ios' "$out" "a markdown home answered wrong"
+mkdir -p "$RECV_HOME/config"
+printf 'fleet-tasks\n' > "$RECV_HOME/config/tasks-axi-backend"
+out=$(FM_HOME="$RECV_HOME" "$ROOT/bin/fm-backlog-receive.sh" --backend 2>&1) || fail "a fleet-tasks home did not answer: $out"
+assert_equals 'fleet-tasks ios' "$out" "a fleet-tasks home answered wrong"
+printf '## Queued\n- [ ] late-recv - sent to a fleet-tasks home (repo: alpha)\n\n## Done\n' > "$RECV_HOME/state/handoff/ios.outbox.md"
+recv_bytes=$(LC_ALL=C wc -c < "$RECV_HOME/state/handoff/ios.outbox.md" | tr -d ' ')
+recv_hash=$(sha256_file "$RECV_HOME/state/handoff/ios.outbox.md")
+backlog_sum=$(cksum < "$RECV_HOME/data/backlog.md")
+out=$(FM_HOME="$RECV_HOME" "$ROOT/bin/fm-backlog-receive.sh" state/handoff/ios.outbox.md "$recv_bytes" "$recv_hash" 2 2>&1) \
+  && fail "a fleet-tasks home received an outbox: $out"
+assert_contains "$out" 'takes a handoff as a Fleet Tasks edit' "the outbox refusal was not named: $out"
+[ "$(cksum < "$RECV_HOME/data/backlog.md")" = "$backlog_sum" ] || fail "a refused outbox changed the backlog"
+printf 'nonsense\n' > "$RECV_HOME/config/tasks-axi-backend"
+out=$(FM_HOME="$RECV_HOME" "$ROOT/bin/fm-backlog-receive.sh" --backend 2>&1) && fail "an unreadable backend answered: $out"
+rm -f "$RECV_HOME/config/tasks-axi-backend"
+printf 'main\n' > "$RECV_HOME/.fm-secondmate-home"
+out=$(FM_HOME="$RECV_HOME" "$ROOT/bin/fm-backlog-receive.sh" --backend 2>&1) && fail "a marker naming main answered: $out"
+rm -f "$RECV_HOME/.fm-secondmate-home"
+out=$(FM_HOME="$RECV_HOME" "$ROOT/bin/fm-backlog-receive.sh" --backend 2>&1) && fail "an unseeded home answered: $out"
+pass "a receiver answers which backlog it keeps, refuses an unusable one, and a fleet-tasks home refuses an outbox"
 
 echo "ALL TESTS PASSED"

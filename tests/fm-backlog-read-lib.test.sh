@@ -38,6 +38,8 @@ tasks-axi update --help 2>&1 | grep -q -- '--meta' || FLEET_CAPABLE=0
 tasks-axi answer --help 2>&1 | grep -q -- '--words-file' || FLEET_CAPABLE=0
 RENEW_CAPABLE=$FLEET_CAPABLE
 tasks-axi renew --help 2>&1 | grep -q -- 'usage: tasks-axi renew' || RENEW_CAPABLE=0
+HOME_CAPABLE=$FLEET_CAPABLE
+tasks-axi list --help 2>&1 | grep -q TASKS_AXI_FLEET_TASKS_HOME || HOME_CAPABLE=0
 
 STUB_PIDS=()
 stop_stubs() {
@@ -603,6 +605,48 @@ stub_bodies() {  # <path suffix> -> each logged POST body to it, one per line
   jq -r --arg suffix "$1" 'select(.method == "POST" and (.path | endswith($suffix))) | .body' "$STUB_DIR/requests.log"
 }
 
+# Each firstmate home on the one store is its own `home` (fork patch,
+# docs/fork-decisions/2026-12-11-fleet-tasks-homes.md): the main home, with no
+# .fm-secondmate-home marker, reads and files `main` rows, and a secondmate
+# home the rows its marker's id names, whatever home the caller's environment
+# named. A marker that names no usable id (`main`, a bad id, a symlink) leaves
+# the home blank, which tasks-axi refuses before any request, so a home never
+# falls back to reading every home's rows.
+# shellcheck disable=SC2016 # lib_run evaluates its script in the library's shell.
+test_each_home_reads_and_files_only_its_own_rows() {
+  local main mate bad gets
+  start_stub "{\"tasks\": [$(row hm-main ready task), $(row hm-mate ready task '{"home":"ios"}'), $(row hm-other ready task '{"home":"design"}')]}"
+  main=$(make_home homes-main fleet-tasks)
+  mate=$(make_home homes-mate fleet-tasks)
+  printf 'ios\n' > "$mate/.fm-secondmate-home"
+  out=$(TASKS_AXI_FLEET_TASKS_HOME=design wrapper_run "$main" list) || fail "the main home could not list: $out"
+  assert_contains "$out" 'hm-main' "the main home does not list its own row: $out"
+  assert_not_contains "$out" 'hm-mate' "the main home lists a secondmate's row: $out"
+  assert_not_contains "$out" 'hm-other' "the caller's home reached the main home's list: $out"
+  out=$(wrapper_run "$mate" list) || fail "the secondmate home could not list: $out"
+  assert_contains "$out" 'hm-mate' "the secondmate home does not list its own row: $out"
+  assert_not_contains "$out" 'hm-main' "the secondmate home lists the main home's row: $out"
+  out=$(wrapper_run "$mate" add hm-new "A new row" --repo firstmate --kind task) || fail "the secondmate home could not file a row: $out"
+  [ "$(jq -c '.tasks[] | select(.id == "hm-new") | .home' "$STUB_DIR/tasks.json")" = '"ios"' ] \
+    || fail "a row the secondmate home filed is not its own: $(jq -c '.tasks[] | select(.id == "hm-new")' "$STUB_DIR/tasks.json")"
+  for bad in main 'not an id' link; do
+    rm -f "$mate/.fm-secondmate-home"
+    if [ "$bad" = link ]; then
+      printf 'ios\n' > "$mate/marker-target"
+      ln -s "$mate/marker-target" "$mate/.fm-secondmate-home"
+    else
+      printf '%s\n' "$bad" > "$mate/.fm-secondmate-home"
+    fi
+    : > "$STUB_DIR/requests.log"
+    lib_run "$mate" 'fm_backlog_fleet_tasks_home "$H"'
+    [ "$LIB_STATUS" -ne 0 ] && [ -z "$LIB_OUT" ] || fail "a $bad marker named a home: $LIB_STATUS $LIB_OUT"
+    out=$(wrapper_run "$mate" list) && fail "a home with a $bad marker listed rows: $out"
+    gets=$(jq -s -c 'map(select(.method == "GET" and (.path | startswith("/api/tasks?"))))' "$STUB_DIR/requests.log")
+    [ "$gets" = '[]' ] || fail "a home with a $bad marker asked the store for a list: $gets"
+  done
+  pass "each home reads and files only its own rows, and a marker with no usable id refuses before any list"
+}
+
 # Gate G3 of the Fleet Tasks cutover: a dispatch claims with a one-day lease and
 # keeps the generation the store prints once; completion closes with it and
 # retires the record; a retained row releases with it; a generation the store
@@ -762,6 +806,11 @@ if [ "$FLEET_CAPABLE" = 1 ]; then
     test_fleet_tasks_lease_renewal
   else
     echo "skip: this tasks-axi has no renew; the claim cases need the fleet-tasks-v4 build"
+  fi
+  if [ "$HOME_CAPABLE" = 1 ]; then
+    test_each_home_reads_and_files_only_its_own_rows
+  else
+    echo "skip: this tasks-axi has no home scope; the home cases need the fleet-tasks-v6 build"
   fi
 else
   echo "skip: this tasks-axi has no update --meta; the fleet-tasks cases need the step 2 build"

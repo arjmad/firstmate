@@ -10,8 +10,9 @@
 # Interim bridge (backlog row noticed-launchpad-fleet-tasks-cutover-firstmate-writers,
 # plan step 3): until the fresh re-import makes data/backlog.md read-only, an
 # agent can file a row only in Fleet Tasks (apps/tasks) that firstmate never
-# sees. This script lists the open rows over Fleet Tasks' HTTP API
-# (GET /api/tasks?limit=2000, which returns every lane but done and dropped)
+# sees. This script lists this home's open rows over Fleet Tasks' HTTP API
+# (GET /api/tasks?limit=2000&home=<home>, which returns every lane but done
+# and dropped; the home is `main`, or a secondmate home's marker id)
 # and treats a row as native when it carries no legacy_id and was not created
 # by the importer (created_by legacy-import). An imported row keeps its
 # firstmate id, so it is never an orphan, closed here or not.
@@ -138,6 +139,10 @@ if [ "$backend" = fleet-tasks ]; then
   exit 0
 fi
 
+ft_home=$(fm_backlog_fleet_tasks_home "$backlog_root") || {
+  echo "FT_ORPHANS: this home's .fm-secondmate-home marker holds no secondmate id; orphan rows were not checked"
+  exit 3
+}
 command -v jq >/dev/null 2>&1 || { echo "FT_ORPHANS: jq is not installed; Fleet Tasks was not checked"; exit 3; }
 command -v curl >/dev/null 2>&1 || { echo "FT_ORPHANS: curl is not installed; Fleet Tasks was not checked"; exit 3; }
 
@@ -195,7 +200,9 @@ api_error() {  # one line describing the last failed response
   printf '%s' "${msg:-no detail}"
 }
 
-code=$(api GET '/api/tasks?limit=2000')
+# Only this home's rows: another firstmate home's native rows are that home's
+# own (fork patch, docs/fork-decisions/2026-12-11-fleet-tasks-homes.md).
+code=$(api GET "/api/tasks?limit=2000&home=$ft_home")
 if [ "$code" != 200 ]; then
   if [ "$code" = 000 ]; then
     echo "FT_ORPHANS: Fleet Tasks at $url is unreachable ($(api_error)); orphan rows were not checked"

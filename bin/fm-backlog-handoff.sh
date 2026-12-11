@@ -124,8 +124,19 @@
 # priority and any dependency edges, which the store cannot change or drop. A
 # captain call or an idea refuses before anything moves, because the store
 # holds the first only through his answer and closes the second only with his
-# words, and so does a row an unfinished handoff to another secondmate holds. The receiver must still keep a markdown backlog, whatever
+# words, and so does a row an unfinished handoff to another secondmate holds.
+# That route needs a receiver that keeps a markdown backlog, whatever
 # TASKS_AXI_BACKEND says.
+#
+# A store sender first asks the receiver which backlog it keeps
+# (receiver_backend: bin/fm-backlog-receive.sh --backend, through bin/fm-on.sh
+# for a remote mate). A receiver that keeps its backlog in the same Fleet
+# Tasks store, under its own home, takes the rows as one store edit each of
+# the row's home (store_home_handoff; fork patch,
+# docs/fork-decisions/2026-12-11-fleet-tasks-homes.md): no move, no outbox
+# and no forwarding row, with the same refusals, locks, handed-off and
+# handed-in records and wake. A receiver that cannot be asked, or answers
+# anything else, refuses before any write.
 # Usage: fm-backlog-handoff.sh <secondmate-id> <item-key>...
 #        fm-backlog-handoff.sh --resume-pending
 set -eu
@@ -1372,6 +1383,189 @@ remove_interrupted_source_duplicates() { # <outbox> <keys...>
   done
 }
 
+# What secondmate <id>'s home keeps its backlog in, asked before any write:
+# `<markdown|fleet-tasks> <home>` (its bin/fm-backlog-receive.sh --backend; a
+# local home is read here). A remote mate whose code predates the probe
+# answers with its usage (exit 2), which that code prints only after its own
+# markdown check passed, so it reads as markdown. A remote mate's answer is
+# kept in state/.backlog-handoff-<id>.receiver, and used only while that mate
+# is unreachable (fm-on.sh exit 255). Any other failure, an unreadable
+# answer, or a fleet-tasks home whose marker names another id, refuses: an
+# unknown receiver gets neither an outbox nor a store edit.
+receiver_backend() { # <secondmate-id> <remote:0|1>
+  local mate=$1 remote=$2 out rc=0 raw sub last="$STATE/.backlog-handoff-$1.receiver" tmp
+  if [ "$remote" = 1 ]; then
+    out=$("$SCRIPT_DIR/fm-on.sh" "$mate" fm-backlog-receive.sh --backend </dev/null 2>&1) || rc=$?
+    if [ "$rc" -eq 2 ] && printf '%s\n' "$out" | grep -q '^Receive one delivered remote-secondmate outbox'; then
+      out="markdown $mate"
+      rc=0
+    elif [ "$rc" -eq 255 ] && [ -f "$last" ] && [ ! -L "$last" ]; then
+      # Unreachable: its last answer still routes the rows (the outbox waits
+      # for --resume-pending; a store edit needs no mate), and its handed-in
+      # record and wake stay pending.
+      out=$(head -n 1 "$last" 2>/dev/null || true)
+      printf 'warning: remote secondmate %s is unreachable; handing off by its last answer (%s)\n' "$mate" "$out" >&2
+    elif [ "$rc" -ne 0 ]; then
+      [ -z "$out" ] || printf '%s\n' "$out" | head -n 3 >&2
+      printf 'error: could not ask remote secondmate %s which backlog it keeps (exit %s); nothing was handed off\n' "$mate" "$rc" >&2
+      return 1
+    else
+      out=$(printf '%s\n' "$out" | tail -n 1)
+    fi
+  else
+    if ! raw=$(secondmate_home "$mate") || [ -z "$raw" ] || ! sub=$(validate_secondmate_home "$mate" "$raw"); then
+      printf 'error: secondmate %s has no valid home to read its backlog backend from; nothing was handed off\n' "$mate" >&2
+      return 1
+    fi
+    out=$(local_receiver_backend "$sub")
+  fi
+  case "$out" in
+  "markdown "* | "fleet-tasks $mate") ;;
+  *)
+    printf 'error: secondmate %s answered an unknown backlog (%s); nothing was handed off\n' "$mate" "$out" >&2
+    return 1
+    ;;
+  esac
+  if [ "$remote" = 1 ] && [ "$rc" -eq 0 ]; then
+    tmp="$last.tmp.$$"
+    { printf '%s\n' "$out" >"$tmp" && mv -f -- "$tmp" "$last"; } 2>/dev/null || rm -f -- "$tmp"
+  fi
+  printf '%s\n' "$out"
+}
+
+# `<backend> <home>` of the local secondmate home <home>, as its own
+# bin/fm-backlog-receive.sh --backend prints them.
+local_receiver_backend() { # <home>
+  # shellcheck disable=SC1091  # Sourced in a subshell to keep this script's shell state.
+  (
+    unset TASKS_AXI_BACKEND
+    . "$SCRIPT_DIR/fm-backlog-transition-lib.sh" || exit 1
+    printf '%s %s\n' "$(fm_tasks_axi_backend "$1" 2>/dev/null || printf unreadable)" \
+      "$(fm_backlog_fleet_tasks_home "$1" || printf unreadable)"
+  )
+}
+
+# `<home> <state>` of store row <key>, read by id whatever home holds it
+# (`main` for none), or `absent`; fails when the store cannot be read.
+store_row_home() { # <key>
+  local out rc=0
+  store_token
+  # shellcheck disable=SC1091  # Sourced in a subshell to keep this script's shell state.
+  out=$(store_token_use && . "$SCRIPT_DIR/fm-backlog-transition-lib.sh" && cd "$STORE_ROOT" \
+    && fm_backlog_fleet_tasks_client "$STORE_ROOT" && unset TASKS_AXI_FILE \
+    && tasks-axi show "$1" --json --backend fleet-tasks 2>&1) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    if printf '%s\n' "$out" | grep -q 'NOT_FOUND'; then
+      printf 'absent\n'
+      return 0
+    fi
+    [ -z "$out" ] || printf '%s\n' "$out" | head -n 3 >&2
+    return 1
+  fi
+  printf '%s' "$out" | jq -r '"\(.task.meta.home // "main") \(.task.state)"'
+}
+
+# A store sender hands rows to a secondmate home that keeps its backlog in
+# the same Fleet Tasks store as one edit each: the row's home becomes the
+# mate's id (`tasks-axi update <key> --meta home=<id>`), and nothing moves,
+# no forwarding row is left and no outbox is written. The row leaves this
+# home's lists and enters the mate's, under the same id, with its body, deps,
+# lane and history. The checks are the outbox route's: only queued, unclaimed
+# ordinary work here is handed off (a captain call, an idea, an in-flight,
+# closed or forwarding row refuses), under the rows' control locks, read
+# again once held; a key already in the mate's home is reported and skipped,
+# and one in a third home or in no home refuses the whole batch before any
+# write. Each moved row is recorded as handed off here and handed in to the
+# mate (bin/fm-inbox.sh handed-in, through bin/fm-on.sh for a remote mate,
+# else adopt_handed_off_rows retries it), so the mate's close of it answers
+# any handoff note here (bin/fm-inbox.sh close-handed-off, which finds no
+# forwarding row). Then the mate is woken, under the same pending-reply
+# correlation the outbox route uses; a remote wake that fails stays pending
+# for --resume-pending, and a local one fails the command so a rerun retries
+# it.
+store_home_handoff() { # <secondmate-id> <remote:0|1> <keys...>
+  local id=$1 remote=$2 key section fwd home refusal claimer wake_rc=0
+  local -a to_move=() already=() refused=() missing=() done_keys=()
+  shift 2
+  for key in "$@"; do
+    if fwd=$(fm_backlog_forwarding_row "$MAIN_BACKLOG" "$key"); then
+      refused+=("$key (the forwarding row of an outbox handoff to ${fwd%% *})")
+    elif section=$(backlog_key_section "$MAIN_BACKLOG" "$key"); then
+      if [ "$section" != '## Queued' ]; then
+        refused+=("$key (${section#'## '} here; only queued work is handed off)")
+      elif refusal=$(store_row_refusal "$key" "$id") && [ -n "$refusal" ]; then
+        refused+=("$key ($refusal)")
+      elif claimer=$(backlog_key_claimed "$MAIN_BACKLOG" "$key"); then
+        refused+=("$key (claimed by $claimer, whose work it is until it is released)")
+      else
+        to_move+=("$key")
+      fi
+    else
+      home=$(store_row_home "$key") || {
+        printf 'error: the Fleet Tasks store could not read %s; nothing was handed off\n' "$key" >&2
+        return 1
+      }
+      case "$home" in
+      absent) missing+=("$key") ;;
+      "$id "*) already+=("$key") ;;
+      "main "*) refused+=("$key (not queued work here)") ;;
+      *) refused+=("$key (it is home ${home%% *}'s row)") ;;
+      esac
+    fi
+  done
+  if [ "${#refused[@]}" -gt 0 ] || [ "${#missing[@]}" -gt 0 ]; then
+    [ "${#refused[@]}" -eq 0 ] || printf 'error: refusing to hand off: %s\n' "${refused[*]}" >&2
+    [ "${#missing[@]}" -eq 0 ] || printf 'error: no row in %s matched: %s\n' "$MAIN_LABEL" "${missing[*]}" >&2
+    echo "       nothing was handed off." >&2
+    return 1
+  fi
+  if [ "${#to_move[@]}" -gt 0 ]; then
+    # The wake is recorded before the first edit, so a run cut off after an
+    # edit still leaves the mate's wake for the rerun or --resume-pending.
+    receiver_wake_clear_confirmed "$id" || true
+    receiver_wake_mark_pending "$id" || {
+      echo "error: receiver wake state for secondmate $id could not be recorded; nothing was handed off" >&2
+      return 1
+    }
+    lock_rows_for_move "${to_move[@]}" || return 1
+    for key in "${to_move[@]}"; do
+      if ! store_axi update "$key" --meta "home=$id"; then
+        release_move_row_locks
+        printf 'error: %s could not be handed to secondmate %s in the Fleet Tasks store' "$key" "$id" >&2
+        [ "${#done_keys[@]}" -eq 0 ] || printf '; already handed off: %s' "${done_keys[*]}" >&2
+        printf '; rerun this handoff to finish\n' >&2
+        [ "${#done_keys[@]}" -eq 0 ] || mark_handed_off "$id" new "${done_keys[@]}"
+        return 1
+      fi
+      done_keys+=("$key")
+      log_handoff_placement "$id" "$key" - -
+    done
+    release_move_row_locks
+    mark_handed_off "$id" new "${to_move[@]}"
+  fi
+  # A remote mate records its handed-in rows through bin/fm-on.sh; a local
+  # one already did (mark_handed_off, through SUB_HOME).
+  [ "$remote" != 1 ] || adopt_handed_off_rows
+  # This run's wake, or one an earlier run left undelivered.
+  if receiver_wake_pending_valid "$id"; then
+    wake_pending_secondmate_receiver "$id" || wake_rc=$?
+  fi
+  [ "${#to_move[@]}" -eq 0 ] || echo "handed off ${#to_move[@]} row(s) to secondmate $id in the Fleet Tasks store: ${to_move[*]}"
+  [ "${#already[@]}" -eq 0 ] || echo "nothing to move: ${already[*]} already in secondmate $id's home"
+  if [ -e "$DATA/handoff/$id.outbox.md" ] && [ "$(outbox_item_count "$DATA/handoff/$id.outbox.md")" -gt 0 ]; then
+    echo "warning: an outbox handoff to $id is still pending at $DATA/handoff/$id.outbox.md, which a Fleet Tasks home does not receive; hand its rows back or edit them to home $id" >&2
+  fi
+  warn_stale_public_commitments "$id" "$@"
+  if [ "$wake_rc" -ne 0 ]; then
+    if [ "$remote" = 1 ]; then
+      echo "warning: the rows are in secondmate $id's home; its wake stays pending for --resume-pending or a later handoff" >&2
+    else
+      echo "error: the rows are in secondmate $id's home, but it was not woken; rerun this handoff to wake it" >&2
+      return 1
+    fi
+  fi
+}
+
 remote_handoff() { # <secondmate-id> <keys...>
   local id=$1 outbox section main_section out_section key mv_out fwd
   local -a requested to_move already missing in_flight done_items not_queued forwarded other_mate
@@ -1588,6 +1782,28 @@ if [ "$SENDER_BACKEND" = fleet-tasks ]; then store_snapshot_refresh || exit 1; f
 ACTIVE_REGISTRY_LOCK=$(secondmate_registry_lock_path "$STATE")
 fm_lock_acquire_wait "$ACTIVE_REGISTRY_LOCK"
 REMOTE=$(secondmate_registry_field "$REG" "$ID" remote 2>/dev/null || true)
+[ "$REMOTE" = 1 ] || REMOTE=0
+# A store sender asks the receiver first: one in the same store takes the rows
+# as a store edit of their home (store_home_handoff), never an outbox.
+if [ "$SENDER_BACKEND" = fleet-tasks ]; then
+  RECEIVER=$(receiver_backend "$ID" "$REMOTE") || {
+    release_remote_locks
+    exit 1
+  }
+  if [ "${RECEIVER%% *}" = fleet-tasks ]; then
+    if [ "$REMOTE" != 1 ]; then
+      SUB_HOME=$(validate_secondmate_home "$ID" "$(secondmate_home "$ID")") || {
+        release_remote_locks
+        exit 1
+      }
+    fi
+    ACTIVE_HANDOFF_LOCK="$STATE/.backlog-handoff-$ID.lock"
+    fm_lock_acquire_wait "$ACTIVE_HANDOFF_LOCK"
+    if store_home_handoff "$ID" "$REMOTE" "$@"; then rc=0; else rc=$?; fi
+    release_remote_locks
+    exit "$rc"
+  fi
+fi
 if [ "$REMOTE" = 1 ]; then
   ACTIVE_HANDOFF_LOCK="$STATE/.backlog-handoff-$ID.lock"
   fm_lock_acquire_wait "$ACTIVE_HANDOFF_LOCK"

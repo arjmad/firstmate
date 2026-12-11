@@ -1979,8 +1979,97 @@ test_store_sender_hands_a_row_to_a_local_mate() {
   pass "a fleet-tasks main home hands a store row to a local mate and holds the store row as its forwarding row"
 }
 
+# A main home whose local mate keeps its backlog in the same Fleet Tasks store
+# hands it a row as one store edit of the row's home: nothing moves and no
+# forwarding row is left; the main home's reads stop listing the row and the
+# mate's start; the mate records it as handed in and is woken. A rerun writes
+# nothing, and a row another home holds, a captain call or an unknown id
+# refuses the whole batch before any write. Needs the tasks-axi fork with its
+# home scope.
+test_store_sender_hands_a_row_to_a_store_mate() {
+  local home="$TMP_ROOT/homes-main" sub="$TMP_ROOT/homes-sub" store="$TMP_ROOT/homes-store" out before i=0 url refused
+  if ! tasks-axi list --help 2>&1 | grep -q TASKS_AXI_FLEET_TASKS_HOME || ! command -v python3 >/dev/null 2>&1; then
+    echo "skip: this tasks-axi has no home scope; the store-to-store handoff needs the fork build"
+    return 0
+  fi
+  setup_homes "$home" "$sub"
+  fm_test_tasks_toml "$home/.tasks.toml"
+  mkdir -p "$home/config" "$sub/config" "$store"
+  printf 'fleet-tasks\n' > "$home/config/tasks-axi-backend"
+  printf 'fleet-tasks\n' > "$sub/config/tasks-axi-backend"
+  printf '## In flight\n\n## Queued\n- [ ] md-frozen - only in the frozen file (repo: alpha)\n\n## Done\n' > "$home/data/backlog.md"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$sub/data/backlog.md"
+  jq -cn '[{id: "hm-1", title: "Store work"}, {id: "hm-2", title: "Next work"},
+      {id: "hm-3", title: "A third home row", home: "other"},
+      {id: "hm-cap", title: "Which one?", lane: "captain", kind: "captain", owner: "arjun", options_json: {ask: "Which?"}}]
+    | {tasks: map({body: "The detail.\n\nOwner: fleet", lane: "ready", home: null,
+    kind: "task", repo: "alpha", domain: "fleet", priority: "p1", owner: "fleet", options_json: null,
+    created_at: "2026-12-10T12:00:00.000Z", updated_at: "2026-12-10T12:00:00.000Z", wake_at: null,
+    due_at: null, asked_person: null, batch_tag: null, claim: null} + .)}' > "$store/tasks.json"
+  : > "$store/requests.log"
+  python3 -I "$ROOT/tests/assets/fleet-tasks-stub.py" "$store/tasks.json" "$store/port" "$store/requests.log" &
+  STORE_STUB_PID=$!
+  while [ ! -s "$store/port" ]; do
+    i=$((i + 1))
+    [ "$i" -le 200 ] || fail "the Fleet Tasks stub did not start"
+    sleep 0.05
+  done
+  url="http://127.0.0.1:$(cat "$store/port")"
+
+  out=$(FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" \
+    "$ROOT/bin/fm-backlog-handoff.sh" design hm-1 2>&1) || fail "the store-to-store handoff failed: $out"
+  assert_contains "$out" 'handed off 1 row(s) to secondmate design in the Fleet Tasks store: hm-1' "the handoff did not report the edit: $out"
+  [ "$(jq -c '.tasks[] | select(.id == "hm-1") | [.lane, .home, .title]' "$store/tasks.json")" = '["ready","design","Store work"]' ] \
+    || fail "the row did not become the mate's, unchanged: $(jq -c '.tasks[] | select(.id == "hm-1")' "$store/tasks.json")"
+  [ "$(jq -c 'select(.method == "POST") | [.path, (.body | fromjson)]' "$store/requests.log")" = '["/api/tasks/hm-1/edit",{"home":"design"}]' ] \
+    || fail "the handoff wrote more than the row's home: $(jq -c 'select(.method == "POST")' "$store/requests.log")"
+  out=$(FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" "$ROOT/bin/fm-tasks-axi.sh" list 2>&1) \
+    || fail "the main home could not list its rows: $out"
+  assert_contains "$out" 'hm-2' "the main home lost its own row: $out"
+  assert_not_contains "$out" 'hm-1' "the main home still lists the handed-off row: $out"
+  assert_not_contains "$out" 'hm-3' "the main home lists another home's row: $out"
+  out=$(FM_HOME="$sub" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" "$ROOT/bin/fm-tasks-axi.sh" list 2>&1) \
+    || fail "the mate could not list its rows: $out"
+  assert_contains "$out" 'hm-1' "the mate does not list the row it was handed: $out"
+  assert_not_contains "$out" 'hm-2' "the mate lists the main home's row: $out"
+  [ "$(sed -n '1p;3p' "$home/state/inbox/.handed-off/hm-1" 2>/dev/null | tr '\n' ' ')" = 'design handed-in ' ] \
+    || fail "the handoff did not record the row as handed off and in: $(cat "$home/state/inbox/.handed-off/hm-1" 2>&1)"
+  [ -f "$sub/state/inbox/.handed-in/hm-1" ] || fail "the mate home did not record the row as handed in"
+  assert_contains "$(inbox_body_stream "$home/state" design)" 'New routed work is in your backlog' "the mate was not woken"
+  assert_absent "$home/state/.backlog-handoff-design.wake-pending" "the delivered wake stayed pending"
+  grep -q '^- \[' "$sub/data/backlog.md" && fail "the store edit wrote a markdown copy into the mate's backlog"
+  [ ! -e "$home/data/handoff/design.outbox.md" ] || fail "the store edit staged an outbox"
+
+  before=$(wc -l < "$store/requests.log")
+  out=$(FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" \
+    "$ROOT/bin/fm-backlog-handoff.sh" design hm-1 2>&1) || fail "the store-to-store rerun failed: $out"
+  assert_contains "$out" "already in secondmate design's home" "the rerun did not find the row in the mate's home: $out"
+  ! tail -n +"$((before + 1))" "$store/requests.log" | jq -e 'select(.method == "POST")' >/dev/null \
+    || fail "the store-to-store rerun wrote to the store"
+
+  for refused in 'hm-3' 'hm-cap' 'hm-2 hm-3' 'hm-2 hm-none'; do
+    before=$(wc -l < "$store/requests.log")
+    # shellcheck disable=SC2086  # Each case is a list of keys.
+    out=$(FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" \
+      "$ROOT/bin/fm-backlog-handoff.sh" design $refused 2>&1) && fail "the store-to-store handoff of $refused was not refused: $out"
+    assert_contains "$out" 'nothing was handed off' "$refused was refused for another reason: $out"
+    ! tail -n +"$((before + 1))" "$store/requests.log" | jq -e 'select(.method == "POST")' >/dev/null \
+      || fail "the refused handoff of $refused wrote to the store"
+  done
+  assert_contains "$(FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" \
+    "$ROOT/bin/fm-backlog-handoff.sh" design hm-3 2>&1)" "it is home other's row" "a third home's row was not named as such"
+  [ "$(jq -c '[.tasks[] | select(.id != "hm-1") | .home]' "$store/tasks.json")" = '[null,"other",null]' ] \
+    || fail "a refused handoff moved a row: $(jq -c '[.tasks[] | [.id, .home]]' "$store/tasks.json")"
+  [ "$(cksum < "$home/data/backlog.md")" = "$(printf '## In flight\n\n## Queued\n- [ ] md-frozen - only in the frozen file (repo: alpha)\n\n## Done\n' | cksum)" ] \
+    || fail "the store-to-store handoff changed data/backlog.md"
+  kill "$STORE_STUB_PID" 2>/dev/null || true
+  STORE_STUB_PID=
+  pass "a fleet-tasks main home hands a row to a fleet-tasks mate as one edit of its home, and refuses before any write"
+}
+
 test_handoff_wakes_live_local_receiver
 test_store_sender_hands_a_row_to_a_local_mate
+test_store_sender_hands_a_row_to_a_store_mate
 test_forwarding_row_closes_by_every_route_the_mate_closes_its_copy
 test_a_report_the_close_could_not_write_is_retried_by_the_poll
 test_resume_pending_adopts_a_row_handed_off_before_the_record

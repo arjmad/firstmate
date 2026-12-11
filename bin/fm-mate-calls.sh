@@ -26,6 +26,12 @@
 #     Done archive. Any other row under that id is a
 #     `conflict:`, which firstmate settles: no second id is minted, because
 #     Launchpad hides a secondmate's call by the id this backlog carries.
+#     A secondmate home that keeps its backlog in the same Fleet Tasks store
+#     holds its call as its own row (the row's `home` is its id): no mirror is
+#     held for it and nothing is reported, because Launchpad shows that row
+#     once as the secondmate's call, and only its own script answers it. A
+#     row that a third home holds under the id is a `conflict:` (fork patch,
+#     docs/fork-decisions/2026-12-11-fleet-tasks-homes.md).
 #   - deliver: a call still open there whose mirror records the captain's
 #     answer (`fm-captain-hold.sh mate-answer`) gets those exact words through
 #     the secondmate's own `fm-captain-hold.sh deliver`, run with this home's
@@ -153,6 +159,15 @@ row_read() {  # <id>
   binding=$(printf '%s\n' "$body" | sed -n 's/^Secondmate call: \([A-Za-z0-9._-]* captain-hold-[A-Za-z0-9._-]*\)$/\1/p' | tail -n 1)
   case "$kind" in ''|null|'""') kind=- ;; esac
   printf '%s %s %s' "${state:-unknown}" "$kind" "${binding:--}"
+}
+
+# The Fleet Tasks home that holds row <id> (`main` for none, and for every row
+# of a home that keeps its backlog elsewhere), or `unreadable`.
+row_home_of() {  # <id>
+  local json
+  [ "$(fm_tasks_axi_backend "$(fm_backlog_root "$DATA_ABS" 2>/dev/null)" 2>/dev/null)" = fleet-tasks ] || { printf 'main'; return 0; }
+  json=$(fm_backlog_row_show "$DATA_ABS" "$1" --json 2>/dev/null) || { printf 'unreadable'; return 0; }
+  printf '%s' "$json" | jq -r '.task.meta.home // "main"' 2>/dev/null || printf 'unreadable'
 }
 
 # A channel reason as its mirror stores it: an older hold's retired
@@ -297,7 +312,7 @@ retire() {  # <mate> <key> <line>
 }
 
 sync_mate() {  # <mate>
-  local mate=$1 status=$STATE/$1.status open newest key verb note line until row state binding id tokens resolve ids archive archived fwd backlog
+  local mate=$1 status=$STATE/$1.status open newest key verb note line until row state binding id tokens resolve ids archive archived fwd backlog row_home
   [ -f "$status" ] && [ -r "$status" ] && [ ! -L "$status" ] || return 0
   # The forwarding-row checks below parse this file (a fleet-tasks home's
   # snapshot, bin/fm-backlog-read-lib.sh); an unreadable store stops this
@@ -352,6 +367,24 @@ sync_mate() {  # <mate>
         esac
         ;;
       *)
+        # A secondmate home on the same Fleet Tasks store holds its call as
+        # its own row (its `home`), which Launchpad already shows once as
+        # that secondmate's: no mirror is held here and nothing is reported.
+        # A row another home holds is no mirror of this call either.
+        row_home=$(row_home_of "$id")
+        if [ "$row_home" = "$mate" ]; then
+          continue
+        fi
+        if [ "$row_home" = unreadable ]; then
+          printf 'pending: %s (secondmate %s, %s): its row'"'"'s home could not be read\n' "$id" "$mate" "$key"
+          FAILED=1
+          continue
+        fi
+        if [ "$row_home" != main ]; then
+          printf 'conflict: %s (secondmate %s, %s): home %s holds the row under that id\n' "$id" "$mate" "$key" "$row_home"
+          FAILED=1
+          continue
+        fi
         if [ "$binding" = "$mate $key" ]; then
           # Still held for him: refresh its question. Otherwise (closed, or a
           # forwarding row back on its outcome) deliver what it records.

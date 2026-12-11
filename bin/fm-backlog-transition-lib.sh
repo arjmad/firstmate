@@ -383,6 +383,25 @@ fm_backlog_fleet_tasks_token() {
   return 0
 }
 
+# The Fleet Tasks home of the firstmate home at <root>: the secondmate id its
+# .fm-secondmate-home marker holds (a regular file, never a symlink), else
+# `main`, the main home's reserved name. Fails, printing nothing, when the
+# marker is there but is not a regular file or holds no valid id
+# ([A-Za-z0-9][A-Za-z0-9._-]{0,63}, never `main`).
+fm_backlog_fleet_tasks_home() {  # <root>
+  local marker=${1%/}/.fm-secondmate-home id=''
+  if [ ! -e "$marker" ] && [ ! -L "$marker" ]; then
+    printf 'main\n'
+    return 0
+  fi
+  [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
+  IFS= read -r id < "$marker" || [ -n "$id" ] || return 1
+  id=${id%$'\r'}
+  [ "$id" != main ] || return 1
+  [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || return 1
+  printf '%s\n' "$id"
+}
+
 # Who a fleet-tasks tasks-axi call speaks as, for every call this home makes:
 # the operator token fm_backlog_fleet_tasks_token exports, the home's
 # directory name as the actor, `firstmate` as the harness,
@@ -401,9 +420,18 @@ fm_backlog_fleet_tasks_token() {
 # its tasks-axi child fall back to the tracked .tasks.toml markdown default and
 # write the frozen data/backlog.md (bin/fm-tasks-axi-lib.sh
 # fm_tasks_axi_backend_resolve).
+# It also exports TASKS_AXI_FLEET_TASKS_HOME, always from the root and never
+# from the caller's environment (fm_backlog_fleet_tasks_home): the main home
+# and each secondmate home share one store, and each lists, readies and files
+# only its own rows (fork patch,
+# docs/fork-decisions/2026-12-11-fleet-tasks-homes.md). A marker that cannot
+# be read exports a blank home, which tasks-axi refuses rather than read every
+# home.
 fm_backlog_fleet_tasks_client() {  # <root>
   export TASKS_AXI_BACKEND=fleet-tasks
   export TASKS_AXI_FLEET_TASKS_LEASE_MINUTES="$FM_BACKLOG_FT_LEASE_MINUTES"
+  TASKS_AXI_FLEET_TASKS_HOME=$(fm_backlog_fleet_tasks_home "$1") || TASKS_AXI_FLEET_TASKS_HOME=
+  export TASKS_AXI_FLEET_TASKS_HOME
   fm_backlog_fleet_tasks_token
   local home=${1%/}
   home=${home##*/}

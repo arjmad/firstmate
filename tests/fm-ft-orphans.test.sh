@@ -27,7 +27,8 @@ unset FLEET_TASKS_TOKEN FM_FT_URL FM_FT_AUTH_CMD TASKS_AXI_FILE TASKS_AXI_BACKEN
 
 # A stand-in for Fleet Tasks' HTTP API (apps/tasks), run as
 # `python3 -I "$STUB" <tasks.json> <port-file> <request-log>`. It serves
-# GET /api/tasks from the open rows of <tasks.json>, GET /api/tasks/<id> as
+# GET /api/tasks from the open rows of <tasks.json> (only the rows of the
+# ?home= it names, where `main` is the rows with no home), GET /api/tasks/<id> as
 # {task, claim, deps} (a row's _claim_on_show field is a claim taken after the
 # list was read), and answers
 # POST /api/tasks/<id>/done the way the real store answers an operator: a
@@ -39,6 +40,7 @@ cat > "$STUB" <<'PY'
 import json
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlparse
 
 TASKS, PORT_FILE, LOG = sys.argv[1], sys.argv[2], sys.argv[3]
 
@@ -80,7 +82,10 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             return
         if self.path.startswith("/api/tasks?"):
-            rows = [t for t in load()["tasks"] if t["lane"] not in ("done", "dropped")]
+            home = parse_qs(urlparse(self.path).query).get("home", [None])[0]
+            want = None if home in (None, "main") else home
+            rows = [t for t in load()["tasks"] if t["lane"] not in ("done", "dropped")
+                    and (home is None or t.get("home") == want)]
             self.reply(200, {"count": len(rows), "tasks": rows})
             return
         if self.path.startswith("/api/tasks/"):
@@ -203,6 +208,32 @@ test_new_orphan_filed_once_and_marked() {
   assert_equals 1 "$(posts "$home")" "exactly one Fleet Tasks write"
   assert_equals 1 "$(grep -c '^- \[.\] ft-aaaa0001 ' "$home/data/backlog.md")" "the row appears once in the backlog"
   pass "a new native row is filed once, named, and marked done in Fleet Tasks"
+}
+
+# Each firstmate home on the one store lists only its own rows (fork patch,
+# docs/fork-decisions/2026-12-11-fleet-tasks-homes.md): another home's native
+# row is that home's, never an orphan here. A markdown secondmate home lists
+# the rows its .fm-secondmate-home marker names, and a marker with no usable
+# id checks nothing.
+test_another_homes_rows_are_not_orphans() {
+  local home out
+  home=$(make_home orphan-homes)
+  start_stub "$home" "{\"tasks\": [$(row ft-main0001 inbox task), $(row ft-mate0001 inbox task '{"home": "ios"}')]}"
+  out=$(run_orphans "$home") || fail "the main home's run failed: $out"
+  printf '%s\n' "$out" | grep -q '^would-file: ft-main0001' || fail "the main home's own row was not found: $out"
+  printf '%s\n' "$out" | grep -q 'ft-mate0001' && fail "the main home took a secondmate's row for an orphan: $out"
+  grep -q '^GET /api/tasks?limit=2000&home=main ' "$home/ft-requests.log" \
+    || fail "the main home did not ask for its own rows: $(cat "$home/ft-requests.log")"
+  printf 'ios\n' > "$home/.fm-secondmate-home"
+  out=$(run_orphans "$home") || fail "the secondmate home's run failed: $out"
+  printf '%s\n' "$out" | grep -q '^would-file: ft-mate0001' || fail "the secondmate home's own row was not found: $out"
+  printf '%s\n' "$out" | grep -q 'ft-main0001' && fail "the secondmate home took the main home's row for an orphan: $out"
+  printf 'main\n' > "$home/.fm-secondmate-home"
+  : > "$home/ft-requests.log"
+  out=$(run_orphans "$home") && fail "a marker with no usable id checked rows: $out"
+  assert_contains "$out" 'holds no secondmate id' "the unusable marker was not named: $out"
+  [ ! -s "$home/ft-requests.log" ] || fail "a marker with no usable id reached the store: $(cat "$home/ft-requests.log")"
+  pass "each home checks only its own rows for orphans, and an unusable marker checks nothing"
 }
 
 test_present_rows_skipped() {
@@ -422,6 +453,7 @@ test_fleet_tasks_home_needs_no_orphan_check() {
 fm_test_run \
   test_new_orphan_filed_once_and_marked \
   test_present_rows_skipped \
+  test_another_homes_rows_are_not_orphans \
   test_captain_row_filed_as_hold_with_options \
   test_noticed_and_untouchable_rows \
   test_deferred_rows_stay_out_of_dispatch \
