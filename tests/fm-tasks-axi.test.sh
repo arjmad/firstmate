@@ -705,6 +705,51 @@ test_wrapper_single_home() {
   pass "fm-tasks-axi.sh keeps the single-home layout addressing its own code-root backlog"
 }
 
+# The Fleet Tasks cutover's read-only backlog: once the switch selects
+# fleet-tasks, a write naming the markdown backend is refused before it reaches
+# data/backlog.md, and a read of that file still runs; on the default markdown
+# setting the same write lands.
+test_wrapper_frozen_markdown_backlog() {
+  local dir before out status
+  dir="$TMP_ROOT/frozen"
+  mkdir -p "$dir/data"
+  printf 'backend = "fleet-tasks"\n\n[markdown]\npath = "data/backlog.md"\n' > "$dir/.tasks.toml"
+  printf '## In flight\n\n## Queued\n\n- [ ] kept-1 - Kept from before the cutover (kind: task)\n\n## Done\n' > "$dir/data/backlog.md"
+  before=$(cksum < "$dir/data/backlog.md")
+  for args in 'add frozen-1 Written|--backend|markdown' 'update kept-1|--title=Retitled|--backend=markdown' 'render|--backend|markdown' 'task add frozen-2 Written|--backend|markdown'; do
+    IFS='|' read -r -a parts <<< "$args"
+    IFS=' ' read -r -a cmd <<< "${parts[0]}"
+    status=0
+    out=$(cd "$TMP_ROOT" && FM_ROOT_OVERRIDE="$dir" "$WRAPPER" "${cmd[@]}" "${parts[@]:1}" 2>&1) || status=$?
+    assert_equals 2 "$status" "a ${cmd[*]} naming markdown on a fleet-tasks home was not refused"
+    assert_contains "$out" "$dir/data/backlog.md is read-only: the tasks-axi backend switch" "the refusal of ${cmd[*]} did not name the file and the switch"
+    assert_contains "$out" "selects fleet-tasks" "the refusal of ${cmd[*]} did not say what the switch selects"
+  done
+  assert_equals "$before" "$(cksum < "$dir/data/backlog.md")" "a refused write changed data/backlog.md"
+  out=$(cd "$TMP_ROOT" && FM_ROOT_OVERRIDE="$dir" "$WRAPPER" list --backend markdown 2>&1) \
+    || fail "a read of the read-only backlog failed: $out"
+  assert_contains "$out" "kept-1" "a read of the read-only backlog lost its row"
+  out=$(cd "$TMP_ROOT" && FM_ROOT_OVERRIDE="$dir" "$WRAPPER" show kept-1 --backend=markdown 2>&1) \
+    || fail "a show of the read-only backlog failed: $out"
+  assert_contains "$out" "Kept from before the cutover" "a show of the read-only backlog lost its row"
+
+  (cd "$TMP_ROOT" && TASKS_AXI_BACKEND=markdown FM_ROOT_OVERRIDE="$dir" "$WRAPPER" add switched-1 "Switch set back" --backend markdown >/dev/null 2>&1) \
+    || fail "a write with the switch set back to markdown was refused"
+  assert_grep "switched-1" "$dir/data/backlog.md" "a write with the switch set back to markdown did not land"
+
+  dir="$TMP_ROOT/frozen-default"
+  mkdir -p "$dir/data"
+  fm_test_tasks_toml "$dir/.tasks.toml"
+  empty_backlog "$dir/data/backlog.md"
+  (cd "$TMP_ROOT" && FM_ROOT_OVERRIDE="$dir" "$WRAPPER" add default-1 "Default setting" --backend markdown >/dev/null 2>&1) \
+    || fail "a --backend markdown write on the default markdown setting was refused"
+  (cd "$TMP_ROOT" && FM_ROOT_OVERRIDE="$dir" "$WRAPPER" add default-2 "Default setting, no flag" >/dev/null 2>&1) \
+    || fail "a plain write on the default markdown setting was refused"
+  assert_grep "default-1" "$dir/data/backlog.md" "a write on the default setting did not land"
+  assert_grep "default-2" "$dir/data/backlog.md" "a plain write on the default setting did not land"
+  pass "fm-tasks-axi.sh keeps data/backlog.md read-only once the switch selects fleet-tasks, and writable on markdown"
+}
+
 # The opt-in superseded-ruling guard: with config/captain-name present, a hold
 # or park whose reason re-cites an older dated captain quote than the newest
 # one in the task's row, brief, or handled steers is refused unless the caller
@@ -977,6 +1022,7 @@ if [ "$HAVE_TASKS_AXI" = 1 ]; then
   test_wrapper_apply_sets_fields_from_one_list
   test_wrapper_apply_adds_rows
   test_wrapper_single_home
+  test_wrapper_frozen_markdown_backlog
   test_wrapper_hold_quote_guard
   test_wrapper_row_shape
   test_wrapper_close_writes_handoff_reply

@@ -602,6 +602,10 @@ A markdown backlog is additionally addressed by an explicit `--file` at `<data>/
 
 Any other configured adapter is addressed by that root alone, because `--file` would override the adapter's own workspace path.
 
+Once the switch selects the `fleet-tasks` adapter, the home's `data/backlog.md` is the read-only copy the Fleet Tasks cutover leaves.
+[`bin/fm-tasks-axi.sh`](../bin/fm-tasks-axi.sh) refuses any command other than a read (the dashboard, `list`, `show`, `view`, `ready`) that names `--backend markdown`, with a message naming the switch, and still runs those reads of the file.
+On the default markdown setting nothing is refused ([read-only contract](../bin/fm-tasks-axi-lib.sh)).
+
 ### Exemptions and refusal conditions
 
 The gate does not apply to persistent secondmates, manual-backend homes, or markdown homes without a backlog file.
