@@ -14,6 +14,9 @@ set -u
 command -v tasks-axi >/dev/null 2>&1 || { echo "skip: tasks-axi not found (required by the delegated handoff path)"; exit 0; }
 
 TMP_ROOT=$(fm_test_tmproot fm-backlog-handoff)
+# The Fleet Tasks stand-in a store sender case starts, stopped at exit.
+STORE_STUB_PID=
+trap '[ -z "$STORE_STUB_PID" ] || kill "$STORE_STUB_PID" 2>/dev/null; fm_test_cleanup' EXIT
 HANDOFF_FAKEBIN=$(make_fake_tmux "$TMP_ROOT/default-fake")
 export PATH="$HANDOFF_FAKEBIN:$PATH"
 export FM_FAKE_TMUX_WINDOW='firstmate:fm-design'
@@ -1913,7 +1916,61 @@ EOF
   pass "a cwd .tasks.toml for another backend does not redirect a markdown handoff"
 }
 
+# A main home whose local config/tasks-axi-backend selects fleet-tasks hands
+# a store row to a local mate: the row's rendered copy lands in the mate's
+# markdown backlog and the store row (tests/assets/fleet-tasks-stub.py) becomes its
+# held forwarding row, while data/backlog.md is never read or written. The
+# remote route, --resume-pending and the way back are in
+# tests/fm-remote-backlog-handoff.test.sh. Needs the tasks-axi fork.
+test_store_sender_hands_a_row_to_a_local_mate() {
+  local home="$TMP_ROOT/store-main" sub="$TMP_ROOT/store-sub" store="$TMP_ROOT/store-local" out sum before i=0
+  if ! tasks-axi update --help 2>&1 | grep -q -- '--meta' || ! command -v python3 >/dev/null 2>&1; then
+    echo "skip: this tasks-axi has no update --meta; the Fleet Tasks sender case needs the fork build"
+    return 0
+  fi
+  setup_homes "$home" "$sub"
+  fm_test_tasks_toml "$home/.tasks.toml"
+  mkdir -p "$home/config" "$store"
+  printf 'fleet-tasks\n' > "$home/config/tasks-axi-backend"
+  printf '## In flight\n\n## Queued\n- [ ] md-frozen - only in the frozen file (repo: alpha)\n\n## Done\n' > "$home/data/backlog.md"
+  sum=$(cksum < "$home/data/backlog.md")
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$sub/data/backlog.md"
+  jq -cn '{tasks: [{id: "st-1", title: "Store work", body: "The detail.\n\nOwner: fleet", lane: "ready",
+    kind: "task", repo: "alpha", domain: "fleet", priority: "p1", owner: "fleet", options_json: null,
+    created_at: "2026-12-10T12:00:00.000Z", updated_at: "2026-12-10T12:00:00.000Z", wake_at: null,
+    due_at: null, asked_person: null, batch_tag: null, claim: null}]}' > "$store/tasks.json"
+  : > "$store/requests.log"
+  python3 -I "$ROOT/tests/assets/fleet-tasks-stub.py" "$store/tasks.json" "$store/port" "$store/requests.log" &
+  STORE_STUB_PID=$!
+  while [ ! -s "$store/port" ]; do
+    i=$((i + 1))
+    [ "$i" -le 200 ] || fail "the Fleet Tasks stub did not start"
+    sleep 0.05
+  done
+  out=$(FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="http://127.0.0.1:$(cat "$store/port")" \
+    "$ROOT/bin/fm-backlog-handoff.sh" design st-1 2>&1) || fail "the store handoff to a local mate failed: $out"
+  assert_grep 'The detail.' "$sub/data/backlog.md" "the local mate did not receive the store row's work"
+  [ "$(jq -c '.tasks[0] | [.lane, .options_json.hold_kind, .title]' "$store/tasks.json")" \
+    = '["parked","external","Handed off to secondmate design: Store work"]' ] \
+    || fail "the store row is not the held forwarding row: $(jq -c '.tasks[0]' "$store/tasks.json")"
+  [ "$(head -n 1 "$home/state/inbox/.handed-off/st-1" 2>/dev/null)" = design ] \
+    || fail "the store handoff did not record the row as handed off"
+  [ -f "$sub/state/inbox/.handed-in/st-1" ] || fail "the store handoff did not record the row in the mate home"
+  before=$(wc -l < "$store/requests.log")
+  out=$(FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="http://127.0.0.1:$(cat "$store/port")" \
+    "$ROOT/bin/fm-backlog-handoff.sh" design st-1 2>&1) || fail "the store rerun failed: $out"
+  assert_contains "$out" 'already present' "the store rerun did not find the mate's copy"
+  ! tail -n +"$((before + 1))" "$store/requests.log" | jq -e 'select(.method == "POST")' >/dev/null \
+    || fail "the store rerun wrote to the store"
+  [ "$(grep -c '^- \[ \] st-1 ' "$sub/data/backlog.md")" -eq 1 ] || fail "the store rerun duplicated the mate's copy"
+  [ "$(cksum < "$home/data/backlog.md")" = "$sum" ] || fail "the store handoff changed data/backlog.md"
+  kill "$STORE_STUB_PID" 2>/dev/null || true
+  STORE_STUB_PID=
+  pass "a fleet-tasks main home hands a store row to a local mate and holds the store row as its forwarding row"
+}
+
 test_handoff_wakes_live_local_receiver
+test_store_sender_hands_a_row_to_a_local_mate
 test_forwarding_row_closes_by_every_route_the_mate_closes_its_copy
 test_a_report_the_close_could_not_write_is_retried_by_the_poll
 test_resume_pending_adopts_a_row_handed_off_before_the_record

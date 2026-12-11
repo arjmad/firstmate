@@ -27,6 +27,7 @@ mkdir -p "$PARENT/data" "$PARENT/state" "$REMOTE_ROOT/bin" \
 # before removing the tree, then retry rm -rf until the now-quiesced tree is gone.
 fm_remote_handoff_teardown() {
   local worker_pid i
+  [ -z "${STORE_STUB_PID:-}" ] || kill "$STORE_STUB_PID" 2>/dev/null || true
   touch "$TMP_ROOT/put.release" "$TMP_ROOT/route.release" 2>/dev/null || true
   if [ -f "$TMP_ROOT/remote-jobs/worker.pid" ]; then
     worker_pid=$(cat "$TMP_ROOT/remote-jobs/worker.pid" 2>/dev/null || true)
@@ -718,6 +719,135 @@ assert_contains "$(cat "$TMP_ROOT/after-stale-wake.out")" "stale wake marker rem
 assert_present "$stale_wake_marker" "later handoff concealed the forced stale-marker removal failure"
 rm -f -- "$stale_wake_marker"
 pass "undeletable invalid wake state cannot block remote handoffs"
+
+# A parent whose local config/tasks-axi-backend selects fleet-tasks keeps its
+# rows in the Fleet Tasks store, here tests/assets/fleet-tasks-stub.py on a loopback
+# port. Its handoff reads the rows through the read seam, stages them in the
+# outbox, and converts each store row in place into its held forwarding row;
+# the receiver stays markdown and data/backlog.md is never touched. The way
+# back closes the store row from the mate's report. The real tasks-axi fork is
+# needed; an upstream build without `update --meta` skips these cases.
+if tasks-axi update --help 2>&1 | grep -q -- '--meta' && command -v python3 >/dev/null 2>&1 \
+  && command -v jq >/dev/null 2>&1; then
+  STORE_DIR="$TMP_ROOT/store"
+  mkdir -p "$STORE_DIR" "$PARENT/config"
+  store_row() {  # <id> <lane> <kind> [extra-json]
+    jq -cn --arg id "$1" --arg lane "$2" --arg kind "$3" --argjson extra "${4:-{\}}" \
+      '{id: $id, legacy_id: null, title: "Row \($id)", body: "First line.\nSecond line.",
+        lane: $lane, kind: $kind, repo: "alpha", domain: "fleet", priority: "p1", owner: "fleet",
+        options_json: null, created_by: "operator", created_at: "2026-12-10T12:00:00.000Z",
+        updated_at: "2026-12-10T12:00:00.000Z", wake_at: null, due_at: null, asked_person: null,
+        batch_tag: null, claim: null} + $extra'
+  }
+  store_field() {  # <id> <jq-filter>
+    jq -c --arg id "$1" ".tasks[] | select(.id == \$id) | $2" "$STORE_DIR/tasks.json"
+  }
+  store_posts() {  # <log-line-offset>: the writes logged after it
+    tail -n +"$(($1 + 1))" "$STORE_DIR/requests.log" | jq -c 'select(.method == "POST")'
+  }
+  printf '{"tasks": [%s, %s, %s, %s]}\n' \
+    "$(store_row ft-a ready ship '{"body":"Ship it.\n\njade-request: j-7\nDue: 2026-12-20\nBatch: wk51\n\nOwner: fleet","due_at":"2026-12-20","batch_tag":"wk51"}')" \
+    "$(store_row ft-b ready task)" \
+    "$(store_row ft-cap captain captain '{"owner":"arjun","options_json":{"ask":"Which?"}}')" \
+    "$(store_row ft-idea ready idea)" > "$STORE_DIR/tasks.json"
+  : > "$STORE_DIR/requests.log"
+  python3 -I "$ROOT/tests/assets/fleet-tasks-stub.py" "$STORE_DIR/tasks.json" "$STORE_DIR/port" "$STORE_DIR/requests.log" &
+  STORE_STUB_PID=$!
+  stub_wait=0
+  while [ ! -s "$STORE_DIR/port" ]; do
+    stub_wait=$((stub_wait + 1))
+    [ "$stub_wait" -le 200 ] || fail "the Fleet Tasks stub did not start"
+    sleep 0.05
+  done
+  store_env() {
+    FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="http://127.0.0.1:$(cat "$STORE_DIR/port")" "$@"
+  }
+  # The store snapshot a markdown reader of this home sees.
+  store_snapshot() {
+    # shellcheck disable=SC2016  # Expansion is deliberately deferred to the child shell.
+    store_env bash -c '. "$1/bin/fm-tasks-axi-lib.sh" && . "$1/bin/fm-backlog-transition-lib.sh" \
+      && . "$1/bin/fm-backlog-read-lib.sh" && fm_backlog_read_file "$2/data" "$3"' _ "$ROOT" "$PARENT" "$STORE_DIR"
+  }
+  printf 'fleet-tasks\n' > "$PARENT/config/tasks-axi-backend"
+  write_backlog '- [ ] md-frozen - the frozen file is never read (repo: alpha)'
+  frozen_sum=$(cksum < "$PARENT/data/backlog.md")
+
+  for refused in ft-cap ft-idea; do
+    before=$(wc -l < "$STORE_DIR/requests.log")
+    set +e
+    store_env handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios "$refused" > "$TMP_ROOT/store-refused.out" 2>&1
+    rc=$?
+    set -e
+    [ "$rc" -ne 0 ] || fail "a store handoff of $refused was not refused"
+    assert_grep 'from the Fleet Tasks store' "$TMP_ROOT/store-refused.out" "$refused was refused for another reason"
+    [ -z "$(store_posts "$before")" ] || fail "the refused handoff of $refused wrote to the store: $(store_posts "$before")"
+    assert_absent "$PARENT/data/handoff/ios.outbox.md" "the refused handoff of $refused staged an outbox"
+  done
+  pass "a store handoff refuses a captain call and an idea before any write"
+
+  # The transfer fails, so the row stays staged in the outbox; the store row
+  # is already the held forwarding row, with its work's columns cleared.
+  set +e
+  FM_FAKE_SSH_MODE=unreachable store_env handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios ft-a \
+    > "$TMP_ROOT/store-staged.out" 2>&1
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "a store handoff claimed delivery over an unreachable route"
+  assert_grep 'outbox preserved' "$TMP_ROOT/store-staged.out" "the store handoff failed before staging: $(cat "$TMP_ROOT/store-staged.out")"
+  assert_grep 'Ship it.' "$PARENT/data/handoff/ios.outbox.md" "the outbox lacks the store row's body"
+  [ "$(store_field ft-a '[.lane, .options_json.hold_kind, .title, .due_at, .batch_tag]')" \
+    = '["parked","external","Handed off to secondmate ios: Row ft-a",null,null]' ] \
+    || fail "the store row is not the held forwarding row: $(store_field ft-a .)"
+  [ "$(store_field ft-a .body)" = '"Handed off to: ios\njade-request: j-7\n\nOwner: fleet\n"' ] \
+    || [ "$(store_field ft-a .body)" = '"Handed off to: ios\njade-request: j-7\n\nOwner: fleet"' ] \
+    || fail "the forwarding row's body is not the forwarding body: $(store_field ft-a .body)"
+  snap=$(store_snapshot) || fail "the store could not be read back"
+  assert_forwarding_row "$snap" ft-a ios "the store's forwarding row does not read as one"
+  [ "$(cksum < "$PARENT/data/backlog.md")" = "$frozen_sum" ] || fail "the store handoff changed data/backlog.md"
+  pass "a store handoff stages the row and holds its store row as the forwarding row before delivery"
+
+  # A copy staged by a run interrupted before its store row was converted.
+  tasks-axi add ft-b "Row ft-b" --repo alpha --kind task --body $'First line.\nSecond line.' \
+    --file "$PARENT/data/handoff/ios.outbox.md" --backend markdown >/dev/null \
+    || fail "could not stage ft-b in the outbox"
+  [ "$(store_field ft-b .lane)" = '"ready"' ] || fail "the fixture's ft-b is not ordinary work"
+  store_env handoff_env "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending > "$TMP_ROOT/store-resume.out" 2>&1 \
+    || fail "--resume-pending from the store failed: $(cat "$TMP_ROOT/store-resume.out")"
+  assert_absent "$PARENT/data/handoff/ios.outbox.md" "--resume-pending did not deliver the store outbox"
+  assert_grep 'Ship it.' "$REMOTE/data/backlog.md" "the remote mate did not receive ft-a's work"
+  assert_grep '- [ ] ft-b - Row ft-b' "$REMOTE/data/backlog.md" "the remote mate did not receive ft-b"
+  [ "$(store_field ft-b '[.lane, .options_json.hold_kind, .title]')" = '["parked","external","Handed off to secondmate ios: Row ft-b"]' ] \
+    || fail "--resume-pending did not convert the staged row's store row: $(store_field ft-b .)"
+  before=$(wc -l < "$STORE_DIR/requests.log")
+  out=$(store_env handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios ft-a 2>&1) || fail "a store rerun failed: $out"
+  assert_contains "$out" 'already handed off to ios (forwarding row present)' "a store rerun did not find the forwarding row"
+  [ -z "$(store_posts "$before")" ] || fail "a store rerun wrote to the store: $(store_posts "$before")"
+  [ "$(cksum < "$PARENT/data/backlog.md")" = "$frozen_sum" ] || fail "the store resume changed data/backlog.md"
+  pass "--resume-pending converts a staged row's store row before delivery, and a rerun converges"
+
+  # The way back: the mate's reports close both forwarding rows in the store.
+  printf 'done [key=ft-a] [at=1794600200]: handoff ft-a done pr=https://github.com/o/alpha/pull/7\n' >> "$PARENT/state/ios.status"
+  printf 'done [key=ft-b] [at=1794600300]: handoff ft-b removed: the API is gone\n' >> "$PARENT/state/ios.status"
+  store_env env FM_HOME="$PARENT" FM_STATE_OVERRIDE="$PARENT/state" FM_DATA_OVERRIDE="$PARENT/data" \
+    FM_CONFIG_OVERRIDE="$PARENT/config" "$ROOT/bin/fm-inbox.sh" close-handed-off > "$TMP_ROOT/store-close.out" 2>&1 \
+    || fail "close-handed-off against the store failed: $(cat "$TMP_ROOT/store-close.out")"
+  [ "$(store_field ft-a '[.lane, .proof_json.pr_url]')" = '["done","https://github.com/o/alpha/pull/7"]' ] \
+    || fail "the done report did not close ft-a's store row with its PR: $(store_field ft-a .)"
+  if [ "$(store_field ft-b '.lane')" != '"done"' ] || ! store_field ft-b .title | grep -qF 'Failed at secondmate ios: ' \
+    || ! store_field ft-b .body | grep -qF 'Handoff failed: the API is gone'; then
+    fail "the removed report did not close ft-b's store row as failed: $(store_field ft-b .)"
+  fi
+  [ ! -e "$PARENT/state/inbox/.handed-off/ft-a" ] && [ ! -e "$PARENT/state/inbox/.handed-off/ft-b" ] \
+    || fail "the closed forwarding rows are still watched"
+  [ "$(cksum < "$PARENT/data/backlog.md")" = "$frozen_sum" ] || fail "the way back changed data/backlog.md"
+  pass "close-handed-off closes a store forwarding row from the mate's done or removed report"
+
+  kill "$STORE_STUB_PID" 2>/dev/null || true
+  STORE_STUB_PID=
+  rm -f "$PARENT/config/tasks-axi-backend"
+else
+  echo "skip: this tasks-axi has no update --meta; the Fleet Tasks sender cases need the fork build"
+fi
 
 write_backlog '- [ ] route-race - remains dispatchable through retirement (repo: alpha)'
 registry_lock="$PARENT/state/.secondmate-registry.lock"
