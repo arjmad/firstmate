@@ -325,7 +325,10 @@ test_translations_round_trip() {
   [ "$back" = "$reason" ] || fail "the reason did not round-trip: $back"
   json=$(translate fm_ft_options_from_reason 'just a note' '{"options":["A"]}')
   [ "$(printf '%s' "$json" | jq -c .)" = '{"note":"just a note"}' ] || fail "a plain reason kept stale keys: $json"
-  translate fm_ft_reason_from_options '{"note":"n"}' >/dev/null && fail "a note-only object made a prefix"
+  # A plain call (no tier, choices or question) reads back as its note.
+  back=$(translate fm_ft_reason_from_options '{"note":"Need your call on the vendor"}') \
+    || fail "a plain call's options did not translate back"
+  [ "$back" = "Need your call on the vendor" ] || fail "a plain call read back as: $back"
   pass "options_json and the reason prefix translate both ways"
 }
 

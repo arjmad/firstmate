@@ -2063,6 +2063,20 @@ release_attended() {
   ! fm_afk_contract_away_present "$STATE"
 }
 
+# Add <line> to row <id>'s body unless the body already has it.
+fleet_tasks_add_body_line() {  # <id> <line>
+  local body tmp show
+  task_show_or_fail "$1" "task $1 disappeared before recording its close note"
+  body=$(decode_shown_value "$(show_field "$show" body)") || return 1
+  ! printf '%s\n' "$body" | grep -qxF -- "$2" || return 0
+  tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-note.XXXXXX") || return 1
+  if ! printf '%s\n%s\n' "$body" "$2" > "$tmp" || ! tasks_axi update "$1" --body-file "$tmp" >/dev/null; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+  rm -f -- "$tmp"
+}
+
 close_answered() {  # <task-id> <release-0-or-1>
   local mate
   # A Fleet Tasks captain call closes or releases only through his answer,
@@ -2079,6 +2093,11 @@ close_answered() {  # <task-id> <release-0-or-1>
         return 1
       fi
       apply_pending_retained_artifact "$1" || return 1
+      # Fleet Tasks closes through the answer, which takes no note, so a
+      # retained PR note goes on the row's body first.
+      if [ "${RETAINED_CLOSE_ARGS[0]-}" = --note ]; then
+        fleet_tasks_add_body_line "$1" "${RETAINED_CLOSE_ARGS[1]-}" || return 1
+      fi
       fleet_tasks_answer "$1" close >/dev/null || return 1
       settle_answered_ask "$1"
       return 0

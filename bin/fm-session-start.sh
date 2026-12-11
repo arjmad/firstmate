@@ -1402,7 +1402,7 @@ if BACKLOG_READ=$(fm_backlog_read_file "$DATA" "$STATE" "$DATA/backlog.md" 2>&1)
     (export TASKS_AXI_BACKEND=markdown; print_backlog_compact "$BACKLOG_READ" "Fleet Tasks backlog (snapshot)")
   fi
 else
-  subsection "Fleet Tasks backlog"
+  subsection "Backlog"
   printf 'UNAVAILABLE: %s\n' "${BACKLOG_READ%%$'\n'*}"
 fi
 

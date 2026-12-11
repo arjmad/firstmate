@@ -55,7 +55,11 @@ sub reason_from {
   my @opts = ref($o->{options}) eq "ARRAY" ? grep { defined && $_ ne "" } @{ $o->{options} } : ();
   my $ask = defined $o->{ask} && !ref $o->{ask} ? $o->{ask} : "";
   my $tier = defined $o->{tier} && !ref $o->{tier} ? $o->{tier} : "";
-  return undef unless $tier ne "" || @opts || $ask ne "";
+  my $note = defined $o->{note} && !ref $o->{note} ? $o->{note} : "";
+  # A plain call (no tier, choices or question) is its note, as markdown stores it.
+  unless ($tier ne "" || @opts || $ask ne "") {
+    return $note ne "" ? $note : undef;
+  }
   $tier = "arjun-only" unless $tier eq "reversible" || $tier eq "arjun-only";
   my $prefix = "[$tier";
   if ($tier eq "reversible" && defined $o->{default} && $o->{default} ne ""
@@ -66,7 +70,6 @@ sub reason_from {
     $prefix .= "; options: " . join("|", @opts) . "; recommended: $o->{recommended}";
   }
   $prefix .= "; ask: $ask" if $ask ne "";
-  my $note = defined $o->{note} && !ref $o->{note} ? $o->{note} : "";
   return "$prefix] $note";
 }
 sub options_from {
