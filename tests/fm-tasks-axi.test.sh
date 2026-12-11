@@ -25,6 +25,8 @@ BASE_PATH=${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
 # The developer shell may pin any of these; each case states its own layout.
 unset TASKS_AXI_FILE TASKS_AXI_BACKEND FM_HOME FM_ROOT_OVERRIDE \
   FM_DATA_OVERRIDE FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE FM_PROJECTS_OVERRIDE
+# A fleet-tasks case must never reach a real Fleet Tasks store.
+unset FLEET_TASKS_TOKEN TASKS_AXI_FLEET_TASKS_TOKEN TASKS_AXI_FLEET_TASKS_URL
 
 HAVE_TASKS_AXI=0
 command -v tasks-axi >/dev/null 2>&1 && HAVE_TASKS_AXI=1
