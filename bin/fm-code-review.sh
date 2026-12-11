@@ -1010,7 +1010,7 @@ code_review_run_codex() {  # <model> <prompt> <out> <core or empty>
   {
     printf 'approval_policy = "never"\ndefault_permissions = "review"\n\n[permissions.review.filesystem]\n":minimal" = "read"\n'
     for root in "$CODE_REVIEW_CHECKOUT" "$home" $(code_review_codex_roots); do
-      printf '%s = "read"\n' "$(jq -Rn --arg p "$root" '$p | @json')"
+      printf '%s = "read"\n' "$(jq -rn --arg p "$root" '$p | @json')"
     done
   } > "$home/config.toml" || return 1
   ! command -v timeout >/dev/null 2>&1 || limit=(timeout -k 10 "$CODE_REVIEW_CODEX_TIMEOUT")

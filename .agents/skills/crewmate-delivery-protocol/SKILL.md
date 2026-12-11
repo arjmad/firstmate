@@ -12,7 +12,7 @@ metadata:
 
 Your brief's Definition of done points here and keeps only the lines you must see first; this file holds every delivery step in full, with each stop and escalation.
 Where your brief and this file differ, your brief wins.
-`<review script>` below is the `fm-code-review.sh` path your brief names, and `<model>` is the pinned review model it names.
+`<review script>` below is the `fm-code-review.sh` path your brief names, and `<model>` is the pinned Claude review model it names, which reviews when Codex wrote the PR.
 Where a step says to push, a direct-PR worker pushes from its copy, and a no-mistakes worker commits and runs /no-mistakes again so the pipeline pushes it.
 
 ## Code review
@@ -20,30 +20,23 @@ Where a step says to push, a direct-PR worker pushes from its copy, and a no-mis
 This step applies to a code-changing GitHub PR, before the done report; a PR on any other forge skips it.
 
 1. Run `<review script> status <pr-url>`.
-   `exempt` or `reviewed` needs nothing more, except the gate statement in step 6 when `status` says the PR edits its own gate files, so an Infinitary `inf/` PR, the only exempt kind, runs neither review below.
-2. On `unreviewed`, first run the `tstack-sol-loop` skill on your branch against the PR's base once the local checks the repository's own guidance names pass on it.
-   GPT Sol on the Codex subscription reviews the change for at most 3 rounds, never the skill's extended 5, and the skill's own rules decide when the loop stops.
-   Settle each Sol finding as that skill says: fix the real ones with the smallest change, and decline nits and out-of-scope findings in one line in its ledger.
-   The skill pushes nothing during the loop, so push its fixes once the loop ends, and add the PR-body line the skill asks for.
-3. When the skill hands an open finding to its user - one disputed twice, or a blocker or should still open when the rounds run out - that user is firstmate: append `needs-decision [at=<epoch>]: {the open Sol findings}` and stop.
-   This step is the ask that skill waits for.
-   Where the skill would report a blocker because nothing here can reach Sol - the skill is not installed, Codex is not signed in, or no route runs Sol - skip the loop instead, never substitute another model, append `working [at=<epoch>]: Sol skipped: {reason}` so firstmate sees it, and keep the reason for the record note.
-4. Then run Claude Code's built-in `/code-review` once on the pinned model with the shell command `<review script> review <pr-url> --model <model>`.
-   It runs the review headless with firstmate's merge-gate focus in a throwaway checkout, never your own, and then posts each finding to the PR itself; a refused URL runs no review.
-   Do not invoke the skill in your own session instead: an in-session skill runs on the session's model, and a worker cannot switch its own session's model, so only the headless command pins it.
-   A medium review takes longer than a shell tool's default time limit, so run that command in the background or with your harness's longest command timeout, and wait for it to exit before you go on.
-   If the command cannot run here, or `review` exits non-zero, append `blocked:` naming its error instead of done.
-5. Then push a fix for every finding you agree is real, and reply in the PR thread of every finding you do not.
-   After your last push, run `<review script> record <pr-url> --note 'Sol: <N> rounds, <model>, <verdict>'`, or `--note 'Sol: skipped, <reason>'` when the loop could not run, with no apostrophe in the note, and confirm it prints `reviewed`.
-6. When `status` or `record` says the PR edits its own gate files, also pass `--gate '<what the change loosens or tightens against the base branch gate, or nothing loosened>'` to that `record`, with no apostrophe in it.
+   `exempt` or `reviewed` needs nothing more, except the gate statement in step 4 when `status` says the PR edits its own gate files, so an Infinitary `inf/` PR, the only exempt kind, runs no review.
+2. On `unreviewed`, once the local checks the repository's own guidance names pass on your pushed branch, run the merge-gate review once with the shell command `<review script> review <pr-url> --model <model>`.
+   It is the cross-family gate: one shared review prompt, run headless by the other model family than yours (Codex Sol reviews a Claude-written PR, Claude on `<model>` a Codex-written one), in a throwaway checkout, never your own, and it then posts each finding and one run comment naming the reviewer to the PR itself; a refused URL runs no review.
+   Its first line names the author family it read and where from; when that is wrong for your PR, run it again with `--author claude` or `--author codex`.
+   There is no separate author-side Sol loop: do not run `tstack-sol-loop` for this PR.
+   A review takes longer than a shell tool's default time limit, so run that command in the background or with your harness's longest command timeout, and wait for it to exit before you go on.
+   If the command cannot run here, or `review` exits non-zero (Codex not signed in or out of quota included: the gate never falls back to your own family), append `blocked:` naming its error instead of done.
+3. Then push a fix for every finding you agree is real, and reply in the PR thread of every finding you do not.
+   After your last push, run `<review script> record <pr-url>` and confirm it prints `reviewed`.
+4. When `status` or `record` says the PR edits its own gate files, also pass `--gate '<what the change loosens or tightens against the base branch gate, or nothing loosened>'` to that `record`, with no apostrophe in it.
    Run it even on `reviewed` until `status` no longer says the PR edits its own gate files; an `exempt` PR needs no statement.
-7. Pushes that fix or answer this review's findings are covered by the one `record` you run after your last push.
+5. Pushes that fix or answer this review's findings are covered by the one `record` you run after your last push.
    Only a push after `record` that changes the diff needs a new review, and a rebase that leaves the diff alone needs none.
-8. For a small follow-up pushed after `record`, run `<review script> record <pr-url> --carry` instead of a new review.
-   The script decides what a carry covers, and when it refuses, its message says whether to run the carry again or `/code-review` again.
-9. Before such a new `/code-review`, run `tstack-sol-loop` again as a fresh loop of one round on the change since the record, outside the first loop's 3, settle and escalate its findings as in steps 2 and 3, and name that round in the new `record`'s note.
-10. Count this PR's full records, the `fm-code-review v1` comments you posted without a `fm-code-review-carry` or `fm-code-review-gate` line, rather than relying on memory.
-    With three already posted, a change that would need another `/code-review` pass does not get one: append `needs-decision [at=<epoch>]: {why the PR keeps needing review}` and stop instead of looping.
+6. For a small follow-up pushed after `record`, run `<review script> record <pr-url> --carry` instead of a new review.
+   The script decides what a carry covers, and when it refuses, its message says whether to run the carry again or the review again.
+7. Count this PR's full records, the `fm-code-review v1` comments you posted without a `fm-code-review-carry` or `fm-code-review-gate` line, rather than relying on memory.
+   With three already posted, a change that would need another review does not get one: append `needs-decision [at=<epoch>]: {why the PR keeps needing review}` and stop instead of looping.
 
 ## Checks
 
