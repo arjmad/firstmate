@@ -1803,6 +1803,9 @@ command_hold() {
     # the reason and an undated re-hold would bring the call back early.
     [ -z "${FM_CAPTAIN_HOLD_EXPECT_UNTIL+set}" ] || [ "$existing_until" = "$FM_CAPTAIN_HOLD_EXPECT_UNTIL" ] \
       || fail "task $id was re-held since it was read; read it again"
+    # A call brought back from its date starts a new hold-set stamp, so the
+    # snapshot does not age it out of the Captain's Call by its first hold.
+    [ -n "$until" ] || [ -z "$existing_until" ] || preserve_hold_set=0
     # --keep-choices: a re-hold of a call keeps the kind, choices and question
     # it records wherever the caller passes none (see the header), including
     # a call whose back-on date has passed, which reads unheld.

@@ -401,7 +401,8 @@ test_deferred_call_comes_back_early() {
   local home before lanes
   start_stub "{\"tasks\": [$(row ft-0070 ready task)]}"
   home=$(make_home ft-early fleet-tasks)
-  hold_run "$home" hold ft-0070 --reason "Call ft-0070" --kind arjun-only --ask "Go ahead?" || fail "hold failed: $HOLD_OUT"
+  FM_CAPTAIN_HOLD_NOW=2026-11-01T12:00:00Z hold_run "$home" hold ft-0070 --reason "Call ft-0070" --kind arjun-only \
+    --ask "Go ahead?" || fail "hold failed: $HOLD_OUT"
   printf 'Ask me after the holidays.\n' > "$home/defer.txt"
   hold_run "$home" defer ft-0070 --until 2026-12-28 --decision-file "$home/defer.txt" || fail "defer failed: $HOLD_OUT"
   [ "$(stub_row ft-0070 '[.lane, .owner]')" = '["scheduled","arjun"]' ] || fail "the defer did not schedule the call: $(stub_row ft-0070 .)"
@@ -420,6 +421,9 @@ test_deferred_call_comes_back_early() {
   stub_row ft-0070 .body | grep -q 'Captain deferrals replaced: until 2026-12-28 #' \
     || fail "the bring-back did not retire its deferral: $(stub_row ft-0070 .body)"
   ! stub_row ft-0070 .body | grep -q 'Captain deferred:' || fail "the undone deferral is still current: $(stub_row ft-0070 .body)"
+  # It is held afresh, so Bearings does not age it out by its first hold.
+  ! stub_row ft-0070 .body | grep -q 'Captain hold set: 2026-11-01T12:00:00Z' \
+    || fail "the bring-back kept the first hold-set stamp: $(stub_row ft-0070 .body)"
   hold_run "$home" defer ft-0070 --until 2026-12-28 --decision-file "$home/defer.txt" || fail "the defer replay failed: $HOLD_OUT"
   [ "$(stub_row ft-0070 .lane)" = '"captain"' ] || fail "a defer replay deferred the call again: $(stub_row ft-0070 .)"
   # A `choices` edit read before a deferral never brings the call back early.
