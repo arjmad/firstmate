@@ -48,9 +48,11 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 root=$(fm_backlog_root "$DATA" 2>/dev/null) || exit 0
 [ "$(fm_tasks_axi_backend "$root" 2>/dev/null)" = fleet-tasks ] || exit 0
 
-# Each renewal is bounded on its own, so one slow call cannot use up the
-# watcher's whole bound for the pass and starve the records after it.
-export FM_TASKS_AXI_TIMEOUT="${FM_TASKS_AXI_TIMEOUT:-15}"
+# Each renewal is bounded on its own: a hung call is stopped after about twice
+# this many seconds (the bound, then an equal kill grace), so a hung store costs
+# the pass a couple of records inside the watcher's 60-second bound, and the
+# records it did not reach are tried at the next heartbeat.
+export FM_TASKS_AXI_TIMEOUT="${FM_TASKS_AXI_TIMEOUT:-10}"
 
 LOCK=
 LOCK_HELD=0
@@ -67,7 +69,8 @@ for record in "$STATE"/*.ft-claim; do
   LOCK=$(fm_meta_lock_path "$STATE/$id.meta") || continue
   fm_lock_try_acquire "$LOCK" || continue
   LOCK_HELD=1
-  if [ -z "$(fm_backlog_ft_claim_read "$STATE" "$id")" ]; then
+  generation=$(fm_backlog_ft_claim_read "$STATE" "$id")
+  if [ -z "$generation" ]; then
     :
   elif fm_backlog_with_ft_claim "$STATE" "$id" keep fm_backlog_mutate "$DATA" renew "$id"; then
     :
@@ -76,7 +79,7 @@ for record in "$STATE"/*.ft-claim; do
     # as the store's own missing row, never a missing route or a proxy's 404.
     case "$FM_BACKLOG_TRANSITION_ERROR" in
       *"(409 lease_expired:"* | *"(409 not_claimed:"* | *"(409 claim_generation_mismatch:"* | *"(404 not_found: task not found"*)
-        fm_backlog_ft_claim_remove "$STATE" "$id"
+        fm_backlog_ft_claim_retire "$STATE" "$id" "$generation"
         printf 'FT_LEASE: %s: its Fleet Tasks claim is gone (%s); the record is retired, and its row may read queued while its worker runs\n' \
           "$id" "$FM_BACKLOG_TRANSITION_ERROR"
         ;;

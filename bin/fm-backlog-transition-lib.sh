@@ -682,6 +682,14 @@ fm_backlog_ft_claim_remove() {  # <state-dir> <id>
   rm -f -- "$(fm_backlog_ft_claim_path "$1" "$2")"
 }
 
+# Retire a task's claim record only while it still holds <generation>, so a
+# fresh claim written meanwhile (bin/fm-tasks-axi.sh start runs under the row's
+# control lock, not its meta lock) is kept.
+fm_backlog_ft_claim_retire() {  # <state-dir> <id> <generation>
+  [ "$(fm_backlog_ft_claim_read "$1" "$2")" = "$3" ] || return 0
+  fm_backlog_ft_claim_remove "$1" "$2"
+}
+
 # Run a backlog call that may close, release or renew a fleet-tasks claim, with
 # the task's recorded generation in TASKS_AXI_FLEET_TASKS_CLAIM. With `retire`
 # (a close or release), a call that lands retires the record, and one the store
@@ -704,11 +712,11 @@ fm_backlog_with_ft_claim() {  # <state-dir> <id> <keep|retire> <command...>
       *"(409 claim_lost:"*) ;;
       *) return "$command_status" ;;
     esac
-    fm_backlog_ft_claim_remove "$state" "$id"
+    fm_backlog_ft_claim_retire "$state" "$id" "$generation"
     TASKS_AXI_FLEET_TASKS_CLAIM='' "$@"
     return
   fi
-  fm_backlog_ft_claim_remove "$state" "$id"
+  fm_backlog_ft_claim_retire "$state" "$id" "$generation"
 }
 
 # tasks-axi takes a --pr link only as a canonical GitHub or Forgejo pull request

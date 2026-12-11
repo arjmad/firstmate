@@ -758,6 +758,11 @@ test_fleet_tasks_lease_renewal() {
     || fail "the gone claim was not reported: $out"
   [ ! -e "$home/state/ft-0091.ft-claim" ] || fail "the gone claim's record was kept"
   [ ! -e "$home/state/ft-0099.ft-claim" ] || fail "a deleted row's record was kept: $out"
+  # A record rewritten meanwhile by a fresh claim is not retired for the old one.
+  printf 'gen8\n' > "$home/state/ft-0098.ft-claim"
+  lib_run "$home" 'fm_backlog_ft_claim_retire "$H/state" ft-0098 gen7'
+  [ "$(cat "$home/state/ft-0098.ft-claim" 2>&1)" = gen8 ] || fail "a stale retire removed a fresh claim's record"
+  rm -f "$home/state/ft-0098.ft-claim"
   printf '%s\n' "$out" | grep -q 'ft-0090' && fail "a renewed claim was reported: $out"
   printf '%s\n' "$out" | grep -q 'gen[0-9]' && fail "the renewal printed a generation: $out"
 

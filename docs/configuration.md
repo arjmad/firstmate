@@ -579,7 +579,7 @@ It ranks below `TASKS_AXI_BACKEND` and above the tracked `.tasks.toml`, so one h
 tasks-axi itself does not read the file, so firstmate passes a fleet-tasks choice on to each tasks-axi call as `TASKS_AXI_BACKEND`; a bare `tasks-axi` run by hand from the home still reads the tracked default ([backend resolution contract](../bin/fm-tasks-axi-lib.sh)).
 A file naming nothing is ignored, and one that cannot be read or names anything else refuses backlog work until it is repaired; removing the file returns the home to its `.tasks.toml` adapter.
 A fleet-tasks call authenticates with `FLEET_TASKS_TOKEN` when set, else with the key `fleet-api-key fleet-tasks --raw` prints, so a launchd job with no token in its environment still reaches the store ([client identity](../bin/fm-backlog-transition-lib.sh)).
-A fleet-tasks dispatch, or a `bin/fm-tasks-axi.sh start`, claims its row with a one-day lease and keeps the claim's generation in `state/<id>.ft-claim`, completion closes or releases the claim with it, and the watcher renews every kept claim at each heartbeat, so a live worker's row never lapses back to queued ([Fleet Tasks claims](../bin/fm-backlog-transition-lib.sh)).
+A fleet-tasks dispatch, or a `bin/fm-tasks-axi.sh start`, claims its row with a one-day lease and keeps the claim's generation in `state/<id>.ft-claim`, completion closes or releases the claim with it, and the watcher renews every kept claim at each heartbeat, so a live worker's row does not lapse back to queued while a watcher runs for the home; with no watcher for a day, the lease lapses and the next renewal retires the record with an `FT_LEASE:` triage line ([Fleet Tasks claims](../bin/fm-backlog-transition-lib.sh)).
 
 ### Captain holds on Beads
 
