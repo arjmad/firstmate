@@ -76,6 +76,11 @@
 # stores it verbatim as a link, which lifecycle transitions record relative to
 # that same root.
 #
+# On a home whose backend switch selects fleet-tasks, data/backlog.md is
+# read-only (bin/fm-tasks-axi-lib.sh fm_tasks_axi_markdown_frozen_reason): a
+# command naming `--backend markdown` is refused unless it is a read (the
+# dashboard, list, show, view or ready).
+#
 # `show` (including `view`) and `list` decode stored captain-hold reasons
 # through bin/fm-hold-reason-lib.sh, which owns the field-only decoding contract.
 # Decoded reasons use quoted strings so embedded line breaks remain intact.
@@ -1813,6 +1818,31 @@ close_reply() {  # <verb>
   return 0
 }
 
+# A command that names the markdown backend reaches data/backlog.md even when
+# this home's switch selects fleet-tasks, where that file is the cutover's
+# read-only copy (bin/fm-tasks-axi-lib.sh fm_tasks_axi_markdown_frozen_reason):
+# a read of it (the dashboard, list, show, view or ready) still runs, and every
+# other command is refused before it writes. FM_BACKLOG_AXI_BACKEND is the
+# switch as fm_backlog_tasks_axi_addressing resolved it.
+guard_frozen_markdown() {  # <the command line as given>
+  local verb=${1:-} arg value_next=0 named=0
+  [ "${FM_BACKLOG_AXI_BACKEND:-}" = fleet-tasks ] || return 0
+  case "$verb" in '' | list | show | view | ready) return 0 ;; esac
+  for arg in "$@"; do
+    if [ "$value_next" = 1 ]; then
+      [ "$arg" != markdown ] || named=1
+      value_next=0
+      continue
+    fi
+    case "$arg" in
+      --backend) value_next=1 ;;
+      --backend=markdown) named=1 ;;
+    esac
+  done
+  [ "$named" = 1 ] || return 0
+  fail "$(fm_tasks_axi_markdown_frozen_reason "$DATA/backlog.md")"
+}
+
 command -v tasks-axi >/dev/null 2>&1 || fail "tasks-axi is not on PATH; run bin/fm-bootstrap.sh for the install command"
 
 FM_BACKLOG_TRANSITION_ERROR=
@@ -1829,6 +1859,7 @@ else
   unset TASKS_AXI_FILE
 fi
 
+guard_frozen_markdown "$@"
 guard_row_shape
 # A plain hold checks the quote it cites under the row's control lock below,
 # so a captain answer landing between the check and the write is seen.

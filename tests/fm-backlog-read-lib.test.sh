@@ -24,7 +24,7 @@ command -v python3 >/dev/null 2>&1 || { echo "skip: python3 not found"; exit 0; 
 
 unset FLEET_TASKS_TOKEN TASKS_AXI_FILE TASKS_AXI_BACKEND TASKS_AXI_FLEET_TASKS_URL \
   TASKS_AXI_FLEET_TASKS_TOKEN TASKS_AXI_FLEET_TASKS_ACTOR TASKS_AXI_FLEET_TASKS_SESSION \
-  TASKS_AXI_FLEET_TASKS_HARNESS TASKS_AXI_FLEET_TASKS_HOST \
+  TASKS_AXI_FLEET_TASKS_HARNESS TASKS_AXI_FLEET_TASKS_HOST CLAUDE_CODE_SESSION_ID \
   FM_ROOT_OVERRIDE FM_DATA_OVERRIDE FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE
 
 # The seam's fleet-tasks path needs a tasks-axi with `list --json`,
@@ -393,7 +393,8 @@ test_captain_answers_relay_his_words() {
   printf 'The fleet can do this one.\n' > "$home/release.txt"
   printf 'Ask me after the holidays.\n' > "$home/defer.txt"
 
-  hold_run "$home" answer ft-0030 --decision-file "$home/close.txt" || fail "answer failed: $HOLD_OUT"
+  CLAUDE_CODE_SESSION_ID=claude-sess-1 hold_run "$home" answer ft-0030 --decision-file "$home/close.txt" \
+    || fail "answer failed: $HOLD_OUT"
   [ "$(stub_row ft-0030 '[.lane, .proof_json.captain_decision, .proof_json.captain_words]')" \
     = '["done","Yes","Answer: Yes\nShip it this week."]' ] || fail "the close did not relay his words: $(stub_row ft-0030 .)"
   stub_row ft-0030 .body | grep -q 'Resolution mode: answered' || fail "the resolution record was not written: $(stub_row ft-0030 .body)"
@@ -408,7 +409,15 @@ test_captain_answers_relay_his_words() {
   hold_run "$home" choices ft-0032 --options 'Now|After New Year' --recommend Now || fail "choices on a deferred call failed: $HOLD_OUT"
   [ "$(stub_row ft-0032 '[.lane, .options_json.options]')" = '["scheduled",["Now","After New Year"]]' ] \
     || fail "new choices moved the deferred call: $(stub_row ft-0032 .)"
-  pass "answer, release and defer relay his words to a Fleet Tasks captain call"
+  # Fleet Tasks grants the operator token superuser rights (these answers) only
+  # to a request naming its session, actor and harness, so every call sends all
+  # three: the session is the home plus the harness session id, else a pid.
+  jq -e -s 'length > 0 and all(.[]; .headers["x-fleet-actor"] == "ft-answer" and .headers["x-fleet-harness"] == "firstmate"
+      and (.headers["x-fleet-session"] // "" | test("^ft-answer:(pid-[0-9]+|claude-sess-1)$")))' \
+    "$STUB_DIR/requests.log" >/dev/null || fail "a call did not name its session, actor and harness: $(jq -c .headers "$STUB_DIR/requests.log")"
+  jq -e -s 'any(.[]; .headers["x-fleet-session"] == "ft-answer:claude-sess-1") and any(.[]; .headers["x-fleet-session"] | test(":pid-"))' \
+    "$STUB_DIR/requests.log" >/dev/null || fail "the session did not follow the harness session id: $(jq -c .headers "$STUB_DIR/requests.log")"
+  pass "answer, release and defer relay his words to a Fleet Tasks captain call, naming session, actor and harness"
 }
 
 test_captain_call_closes_only_with_his_words() {

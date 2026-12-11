@@ -304,6 +304,16 @@ fm_tasks_axi_backend() {  # <tasks-axi-working-directory>
   fm_tasks_axi_backend_resolve "$1"
 }
 
+# Once the switch above selects fleet-tasks for a root, that home's markdown
+# backlog (data/backlog.md) is the read-only copy left by the Fleet Tasks
+# cutover: the rows live in Fleet Tasks, the reads bin/fm-tasks-axi.sh lists
+# (the dashboard, list, show, view and ready) may still read the file, and every
+# other command refuses it with fm_tasks_axi_markdown_frozen_reason. On the
+# default markdown backend nothing is frozen.
+fm_tasks_axi_markdown_frozen_reason() {  # <backlog-path>
+  printf '%s is read-only: the tasks-axi backend switch (TASKS_AXI_BACKEND, then the .tasks.toml backend, then ~/.tasks-axi/config.toml; bin/fm-tasks-axi-lib.sh fm_tasks_axi_backend_resolve) selects fleet-tasks, so its rows live in Fleet Tasks; write without --backend markdown\n' "$1"
+}
+
 fm_backlog_backend_value() {
   local config_dir=$1 backend_file value
   backend_file="$config_dir/backlog-backend"
