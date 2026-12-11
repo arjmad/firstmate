@@ -30,7 +30,7 @@ set -u
 
 BASE_PATH=${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
 # The tasks-axi install source FM_TASKS_AXI_PACKAGE pins; rows write it as @TASKS_AXI_INSTALL@.
-TASKS_AXI_INSTALL='npm install -g https://github.com/arjmad/tasks-axi/releases/download/fleet-tasks-v2/tasks-axi-0.2.6.tgz'
+TASKS_AXI_INSTALL='npm install -g https://github.com/arjmad/tasks-axi/releases/download/fleet-tasks-v3/tasks-axi-0.2.6.tgz'
 TMP_ROOT=$(fm_test_tmproot fm-bootstrap-tests)
 # A fixture HOME keeps the operator's user-level config, such as a
 # ~/.tasks-axi/config.toml that selects a backend, out of exact-output cases.
@@ -120,7 +120,7 @@ SH
 }
 
 add_tasks_axi() {
-  local fakebin=$1 version=$2 archive_body=${3:-yes} multi_id=${4:-yes} help=${5:-} archive_line mv_usage
+  local fakebin=$1 version=$2 archive_body=${3:-yes} multi_id=${4:-yes} help=${5:-} words_file=${6:-yes} archive_line mv_usage
   archive_line=""
   [ "$archive_body" = yes ] && archive_line='  --archive-body'
   mv_usage='usage: tasks-axi mv <id> [<id>...] --to <path-or-dir>'
@@ -139,6 +139,11 @@ if [ "\${1:-}" = update ] && [ "\${2:-}" = --help ]; then
 fi
 if [ "\${1:-}" = mv ] && [ "\${2:-}" = --help ]; then
   printf '%s\n' '$mv_usage'
+  exit 0
+fi
+if [ "\${1:-}" = done ] && [ "\${2:-}" = --help ]; then
+  printf '%s\n' 'usage: tasks-axi done <id> [flags]'
+  [ '$words_file' != yes ] || printf '%s\n' '  --words-file <path>'
   exit 0
 fi
 if [ "\${1:-}" = --help ]; then
@@ -650,7 +655,27 @@ ROWS
   assert_contains "$out" "$missing_line" "verbose bootstrap dropped the backend line"
   assert_not_contains "$out" "BOOTSTRAP_INFO: tasks-axi available" \
     "verbose bootstrap called a build without the selected backend available"
-  pass "bootstrap requires fleet-tasks and its answer command in the tasks-axi build only for a home that selects it"
+
+  # A build with the backend and answer but no `done --words-file` (the
+  # fleet-tasks-v2 release) cannot relay his words on an idea's skip, drop or
+  # build; a markdown home never asks for it.
+  for backend in fleet-tasks markdown; do
+    case_dir="$TMP_ROOT/tasks-axi-backend-words-$backend"
+    mkdir -p "$case_dir/home/data" "$case_dir/user"
+    printf 'backend = "%s"\n' "$backend" > "$case_dir/home/.tasks.toml"
+    fakebin=$(make_fake_toolchain "$case_dir")
+    add_tasks_axi "$fakebin" 0.2.6 yes yes '  (none)=dashboard, add, answer, setup\n  --backend <markdown|fleet-tasks> (after command)' no
+    out=$(cd "$case_dir/home" && PATH="$fakebin:$BASE_PATH" HOME="$case_dir/user" \
+      FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
+      FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
+    if [ "$backend" = fleet-tasks ]; then
+      assert_equals "OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks done --words-file; upgrade: $TASKS_AXI_INSTALL)" \
+        "$out" "a fleet-tasks build without done --words-file was not reported"
+    else
+      assert_equals "" "$out" "a markdown home asked for done --words-file"
+    fi
+  done
+  pass "bootstrap requires fleet-tasks, its answer command and done --words-file in the tasks-axi build only for a home that selects it"
 }
 
 # Fork patch (docs/fork-decisions/2026-11-15-no-mistakes-not-a-required-tool.md):

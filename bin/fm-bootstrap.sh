@@ -1701,9 +1701,10 @@ detect_local_tools() {
 }
 
 # Prints what this home's backend needs that the installed tasks-axi lacks
-# (`the fleet-tasks backend`, or `the fleet-tasks answer command` for a build
-# that has the backend but not the captain answer relay), and fails when it
-# lacks nothing. Only fleet-tasks is checked: it is the backend the
+# (`the fleet-tasks backend`; `the fleet-tasks answer command` for a build
+# that has the backend but not the captain answer relay; or `the fleet-tasks
+# done --words-file` for one that cannot relay his words on an idea's skip,
+# drop or build), and fails when it lacks nothing. Only fleet-tasks is checked: it is the backend the
 # FM_TASKS_AXI_PACKAGE source supplies, so its upgrade line is a real remedy.
 # The root is the backlog data directory's parent, as the backlog wrappers use.
 tasks_axi_missing_backend() {
@@ -1715,6 +1716,8 @@ tasks_axi_missing_backend() {
     printf 'the %s backend\n' "$backend"
   elif ! fm_tasks_axi_has_command answer; then
     printf 'the %s answer command\n' "$backend"
+  elif ! fm_tasks_axi_done_has_words_file; then
+    printf 'the %s done --words-file\n' "$backend"
   else
     return 1
   fi
