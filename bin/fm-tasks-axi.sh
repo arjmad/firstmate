@@ -1827,7 +1827,6 @@ close_reply() {  # <verb>
 guard_frozen_markdown() {  # <the command line as given>
   local verb=${1:-} arg value_next=0 named=0
   [ "${FM_BACKLOG_AXI_BACKEND:-}" = fleet-tasks ] || return 0
-  [ "$verb" != task ] || verb=${2:-}
   case "$verb" in '' | list | show | view | ready) return 0 ;; esac
   for arg in "$@"; do
     if [ "$value_next" = 1 ]; then
@@ -1836,7 +1835,6 @@ guard_frozen_markdown() {  # <the command line as given>
       continue
     fi
     case "$arg" in
-      --) break ;;
       --backend) value_next=1 ;;
       --backend=markdown) named=1 ;;
     esac
