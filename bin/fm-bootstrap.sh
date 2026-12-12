@@ -1723,7 +1723,9 @@ backlog_is_fleet_tasks() {
 # done --words-file` for one that cannot relay his words on an idea's skip,
 # drop or build; or `the fleet-tasks renew command` for one that cannot keep a
 # claim's lease from lapsing; or `the fleet-tasks home scope` for one that
-# would read every firstmate home's rows as this home's), and fails when it
+# would read every firstmate home's rows as this home's; or `the fleet-tasks
+# evidence-close command` for one that cannot close a captain call on recorded
+# evidence), and fails when it
 # lacks nothing. Only fleet-tasks is checked: it is the backend the
 # FM_TASKS_AXI_PACKAGE source supplies, so its upgrade line is a real remedy.
 tasks_axi_missing_backend() {
@@ -1739,6 +1741,8 @@ tasks_axi_missing_backend() {
     printf 'the %s renew command\n' "$backend"
   elif ! fm_tasks_axi_has_home_scope; then
     printf 'the %s home scope\n' "$backend"
+  elif ! fm_tasks_axi_has_command evidence-close; then
+    printf 'the %s evidence-close command\n' "$backend"
   else
     return 1
   fi

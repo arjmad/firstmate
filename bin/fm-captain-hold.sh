@@ -609,6 +609,12 @@ DECISION_DIGEST=''
 # a captain decision file; fleet_tasks_answer relays DECISION_TEXT as his words
 # only while it still matches.
 CAPTAIN_WORDS_DIGEST=''
+# The typed evidence a Fleet Tasks evidence close sends (fleet_tasks_evidence_close):
+# its kind (recorded-answer, mate-answer or pr-merged) and where it is recorded.
+# Only `reconcile close`, `mate-resolved` and a merged PR's `settle-pr` close set
+# it, the three closes whose record is evidence rather than his words.
+EVIDENCE_KIND=''
+EVIDENCE_SOURCE=''
 
 is_blank() {  # <text>
   case "$1" in *[![:space:]]*) return 1 ;; esac
@@ -647,6 +653,20 @@ load_decision() {  # <path>; sets DECISION_TEXT and DECISION_DIGEST
 load_captain_words() {  # <path>
   load_decision "$1"
   CAPTAIN_WORDS_DIGEST=$DECISION_DIGEST
+}
+
+# Whether DECISION_TEXT is still the captain's own words load_captain_words read.
+captain_words_loaded() {
+  [ -n "$CAPTAIN_WORDS_DIGEST" ] && ! is_blank "$DECISION_TEXT" \
+    && [ "$(sha256_text "$DECISION_TEXT")" = "$CAPTAIN_WORDS_DIGEST" ]
+}
+
+# Name the evidence a close rests on (EVIDENCE_KIND, EVIDENCE_SOURCE), its source
+# as the store keeps it: one line, blanks collapsed, at most 1000 characters.
+set_close_evidence() {  # <kind> <source>
+  EVIDENCE_KIND=$1
+  EVIDENCE_SOURCE=$(printf '%s' "$2" | tr '\r\n\t' '   ' \
+    | perl -CS -0777 -ne 's/ +/ /g; s/^ //; s/ $//; print substr($_, 0, 1000)')
 }
 
 # Mutations address the configured data directory's backlog from its root, the
@@ -762,6 +782,19 @@ fleet_tasks_answer() {  # <id> <close|release|defer> [<until>]
   fleet_tasks_axi "$root" answer "$id" --words-file "$words" --decision "$decision" ${flags[@]+"${flags[@]}"} || status=$?
   rm -f -- "$words"
   return "$status"
+}
+
+# Close a Fleet Tasks captain call on the evidence its close rests on
+# (EVIDENCE_KIND, EVIDENCE_SOURCE) through `tasks-axi evidence-close`, the
+# store's one close of a captain call that takes no words of his (Arjun
+# 2026-12-11). The evidence is sent as evidence, never as his words; the
+# resolution record on the row already holds its full text.
+fleet_tasks_evidence_close() {  # <id>
+  local data root
+  [ -n "$EVIDENCE_KIND" ] && ! is_blank "$EVIDENCE_SOURCE" || return 1
+  data=$(fm_backlog_data_absolute "$DATA") || return 1
+  root=$(fm_backlog_root "$data") || return 1
+  fleet_tasks_axi "$root" evidence-close "$1" --evidence "$EVIDENCE_KIND" --source "$EVIDENCE_SOURCE"
 }
 
 # A Fleet Tasks captain call keeps its kind, choices and question as
@@ -1961,18 +1994,44 @@ command_hold() {
 }
 
 # An open Fleet Tasks captain call takes a resolution only with his own words
-# (fleet_tasks_answer), so a record from evidence alone (reconcile close,
-# mate-resolved, a forge policy) is refused before anything is written.
+# (fleet_tasks_answer) or on typed evidence (fleet_tasks_evidence_close), so a
+# record with neither (a forge policy's release or unmerged close, a blank
+# resolution) is refused before anything is written, as is an evidence close
+# that fleet_evidence_close_blocker names a reason against.
 refuse_wordless_fleet_resolution() {  # <task-id> <mode>
-  if [ -n "$CAPTAIN_WORDS_DIGEST" ] && ! is_blank "$DECISION_TEXT" \
-    && [ "$(sha256_text "$DECISION_TEXT")" = "$CAPTAIN_WORDS_DIGEST" ]; then
-    return 0
-  fi
+  local reason
+  captain_words_loaded && return 0
   fleet_tasks_home || return 0
   fleet_tasks_row "$1" || fail "task $1 could not be read from this home's Fleet Tasks store"
   [ "$FLEET_ROW_CAPTAIN" = 1 ] || return 0
   [ "$(printf '%s' "$FLEET_ROW_JSON" | jq -r '.task.state')" != "done" ] || return 0
-  fail "task $1 is a Fleet Tasks captain call; only his own words resolve it, and this $2 resolution carries none"
+  [ -n "$EVIDENCE_KIND" ] \
+    || fail "task $1 is a Fleet Tasks captain call; only his own words or recorded evidence resolve it, and this $2 resolution carries neither"
+  if reason=$(fleet_evidence_close_blocker); then
+    fail "task $1 is a Fleet Tasks captain call, and this evidence cannot close it: $reason"
+  fi
+}
+
+# Why an evidence close cannot close the open Fleet Tasks captain call in
+# FLEET_ROW_JSON (status 0, the reason on stdout), or nothing (status 1): the
+# evidence is blank; the installed tasks-axi lacks `evidence-close`; the row
+# is an idea, which stays his build or skip; or it is a handoff's forwarding
+# mirror, whose answer must leave it open on its handoff hold, which a close
+# cannot do. A first close checks it before its record, and a retry that
+# reuses the record checks it again before it changes the row.
+fleet_evidence_close_blocker() {
+  local body
+  if is_blank "$DECISION_TEXT"; then
+    printf 'its evidence is blank'
+  elif ! fm_tasks_axi_has_command evidence-close; then
+    printf 'this tasks-axi cannot close one on evidence; install %s' "$FM_TASKS_AXI_PACKAGE"
+  elif [ "$(printf '%s' "$FLEET_ROW_JSON" | jq -r '.task.kind // ""')" = idea ]; then
+    printf 'it is an idea, which stays his build or skip'
+  else
+    body=$(printf '%s' "$FLEET_ROW_JSON" | jq -r '.task.body // ""') || { printf 'its row could not be read'; return 0; }
+    forwarding_mirror_mate_of_body "$body" >/dev/null || return 1
+    printf 'it is a handed-off call, and evidence cannot put it back on its handoff hold, so only his own words resolve it'
+  fi
 }
 
 # Record a resolution block beneath any leading active hold-set stamp,
@@ -2137,11 +2196,14 @@ forwarding_repark_unfinished() {  # <hold-kind> <shown-body>
 }
 
 close_answered() {  # <task-id> <release-0-or-1>
-  local mate body
+  local mate body reason
   # A Fleet Tasks captain call closes or releases only through his answer,
-  # relayed with his words (fleet_tasks_answer). A forwarding mirror's answer
-  # is relayed as a release, the store's only answer that leaves the row open,
-  # and the row goes straight back on the handoff's hold, as below.
+  # relayed with his words (fleet_tasks_answer), or closes on the typed
+  # evidence a reconcile, a secondmate's settled call or a merged PR's policy
+  # names (fleet_tasks_evidence_close); his words win when both are loaded.
+  # A forwarding mirror's answer is relayed as a release, the store's only
+  # answer that leaves the row open, and the row goes straight back on the
+  # handoff's hold, as below.
   if fleet_tasks_home; then
     fleet_tasks_row "$1" || return 1
     if [ "$FLEET_ROW_CAPTAIN" = 1 ]; then
@@ -2158,13 +2220,21 @@ close_answered() {  # <task-id> <release-0-or-1>
         rehold_forwarding_row "$1" "$mate"
         return
       fi
+      if [ -n "$EVIDENCE_KIND" ] && ! captain_words_loaded && reason=$(fleet_evidence_close_blocker); then
+        printf 'fm-captain-hold: task %s is a Fleet Tasks captain call, and this evidence cannot close it: %s\n' "$1" "$reason" >&2
+        return 1
+      fi
       apply_pending_retained_artifact "$1" || return 1
       # Fleet Tasks closes through the answer, which takes no note, so a
       # retained PR note goes on the row's body first.
       if [ "${RETAINED_CLOSE_ARGS[0]-}" = --note ]; then
         fleet_tasks_add_body_line "$1" "${RETAINED_CLOSE_ARGS[1]-}" || return 1
       fi
-      fleet_tasks_answer "$1" close >/dev/null || return 1
+      if [ -n "$EVIDENCE_KIND" ] && ! captain_words_loaded; then
+        fleet_tasks_evidence_close "$1" >/dev/null || return 1
+      else
+        fleet_tasks_answer "$1" close >/dev/null || return 1
+      fi
       settle_answered_ask "$1"
       return 0
     fi
@@ -3406,6 +3476,9 @@ command_settle_pr() {
 Observed at: $observed
 Settlement policy: $(jq -r .on "$policy") -> $action"
   DECISION_DIGEST=$(sha256_text "$DECISION_TEXT")
+  # Only a merged PR's close is evidence a Fleet Tasks call closes on; a PR
+  # closed unmerged, and any release, still needs his words there.
+  [ "$action" != close ] || [ "$event" != merged ] || set_close_evidence pr-merged "$url"
   require_tasks_axi
   task_show_or_fail "$id" "task $id is absent while settling its PR hold"
   body=$(show_field "$show" body)
@@ -3481,6 +3554,9 @@ reconcile_close() {
   acquire_task_control_lock "$id"
   reconcile_request_read "$id" \
     || fail "task $id has no pending board-created reconcile request"
+  # His recorded answer was `reconcile`; the evidence is what made the call moot.
+  set_close_evidence recorded-answer \
+    "reconcile request ($RECONCILE_SOURCE, $RECONCILE_REQUESTED): $(printf '%s\n' "$DECISION_TEXT" | sed -n '/[^[:space:]]/{p;q;}')"
   require_tasks_axi
   task_show_or_fail "$id" "captain-held task $id is absent from this home's configured backlog (data directory $DATA)"
   state=$(show_field "$show" state)
@@ -4348,6 +4424,7 @@ command_mate_resolved() {  # <task-id> --secondmate <id> --key <key> --evidence-
   validate_slug secondmate-id "$mate"
   mate_call_key_valid "$id" "$key" || fail "--key must be captain-hold-$id-<n>: $key"
   load_decision "$evidence"
+  set_close_evidence mate-answer "secondmate $mate call $key"
   acquire_task_control_lock "$id"
   require_tasks_axi
   task_show "$id" || { printf 'left: %s (absent)\n' "$id"; return 0; }
@@ -4389,6 +4466,10 @@ command_mate_resolved() {  # <task-id> --secondmate <id> --key <key> --evidence-
     printf 'handed-back: %s\n' "$id"
     return 0
   fi
+  # On Fleet Tasks the secondmate's answer settled the call on evidence, so a
+  # board reconcile request still pending on its mirror has nothing left to
+  # re-check.
+  ! fleet_tasks_home || reconcile_request_retire "$id"
   printf 'retired: %s\n' "$id"
 }
 

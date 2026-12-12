@@ -33,8 +33,9 @@ unset FLEET_TASKS_TOKEN TASKS_AXI_FILE TASKS_AXI_BACKEND TASKS_AXI_FLEET_TASKS_U
 # The seam's fleet-tasks path needs a tasks-axi with `list --json`,
 # `update --meta`, `answer` and the home scope, since every fleet-tasks call
 # refuses a build without it (fm_backlog_fleet_tasks_scoped); an older pinned
-# build skips those cases, and the claim cases also need `renew`
-# (fleet-tasks-v4).
+# build skips those cases, the claim cases also need `renew`
+# (fleet-tasks-v4), and the evidence-close cases `evidence-close`
+# (fleet-tasks-v7).
 FLEET_CAPABLE=1
 tasks-axi update --help 2>&1 | grep -q -- '--meta' || FLEET_CAPABLE=0
 tasks-axi answer --help 2>&1 | grep -q -- '--words-file' || FLEET_CAPABLE=0
@@ -42,6 +43,8 @@ RENEW_CAPABLE=$FLEET_CAPABLE
 tasks-axi renew --help 2>&1 | grep -q -- 'usage: tasks-axi renew' || RENEW_CAPABLE=0
 HOME_CAPABLE=$FLEET_CAPABLE
 tasks-axi show --help 2>&1 | grep -q -- --any-home || HOME_CAPABLE=0
+EVIDENCE_CAPABLE=$FLEET_CAPABLE
+tasks-axi --help 2>&1 | grep -q -- 'evidence-close' || EVIDENCE_CAPABLE=0
 
 STUB_PIDS=()
 stop_stubs() {
@@ -288,24 +291,170 @@ test_captain_answers_relay_his_words() {
   pass "answer, release and defer relay his words to a Fleet Tasks captain call, naming session, actor and harness"
 }
 
-test_captain_call_closes_only_with_his_words() {
-  local home before
-  start_stub "{\"tasks\": [$(row ft-0040 ready task)]}"
-  home=$(make_home ft-nowords fleet-tasks)
-  hold_run "$home" hold ft-0040 --reason "Call ft-0040" --kind arjun-only --ask "Go?" || fail "hold failed: $HOLD_OUT"
+# posts_since <line> <path suffix>: each logged POST body to a path ending in
+# that suffix ('' for every POST) after request-log line <line>, one per line.
+posts_since() {
+  tail -n +"$(($1 + 1))" "$STUB_DIR/requests.log" \
+    | jq -c --arg suffix "$2" 'select(.method == "POST" and (.path | endswith($suffix))) | .body'
+}
+
+# forge_record <home> <task-id> <url> <merged|closed>: the forge record
+# settle-pr reads, observing the PR in that state.
+forge_record() {
+  mkdir -p "$1/data/$2"
+  jq -n --arg task "$2" --arg url "$3" --arg state "$4" '{schema: "fm-contributions.v1", task: $task,
+    records: [{url: $url, kind: "pr", pending: [], seen: [], error: null, retired: null,
+      checked_at: "2026-12-12T10:00:00Z",
+      observation: {state: $state, checks: [], reviews: [], events: [],
+        head: "0123456789abcdef0123456789abcdef01234567", draft: false, mergeable: "unknown",
+        can_merge: false, review_decision: ""}}]}' > "$1/data/$2/contributions.json"
+}
+
+test_captain_call_closes_on_recorded_evidence() {
+  local home before pair id pr=https://github.com/o/r/pull/8
+  start_stub "{\"tasks\": [$(row ft-0040 ready task), $(row ft-0041 ready task), $(row ft-0042 ready task),
+    $(row ft-0043 ready task), $(row ft-0044 ready task)]}"
+  home=$(make_home ft-evidence fleet-tasks)
+  printf 'Secondmate call: five-mate captain-hold-ft-0041-1\n\nOwner: fleet\n' > "$home/mate-body.txt"
+  printf 'Secondmate call: five-mate captain-hold-ft-0042-1\nHanded off to: five-mate\n\nOwner: fleet\n' > "$home/mirror-body.txt"
+  for pair in ft-0041:mate-body ft-0042:mirror-body; do
+    (cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token \
+      TASKS_AXI_FLEET_TASKS_URL="$STUB_URL" "$ROOT/bin/fm-tasks-axi.sh" update "${pair%%:*}" --body-file "$home/${pair#*:}.txt" >/dev/null) \
+      || fail "could not write the ${pair#*:} of ${pair%%:*}"
+  done
+  for id in ft-0040 ft-0041 ft-0042 ft-0043 ft-0044; do
+    hold_run "$home" hold "$id" --reason "Call $id" --kind arjun-only --ask "Go?" || fail "hold $id failed: $HOLD_OUT"
+  done
+
+  # reconcile close: his recorded answer was `reconcile`, and the evidence made the call moot.
   hold_run "$home" bind board-1 || fail "the board source was not bound: $HOLD_OUT"
-  printf 'ft-0040\n' | hold_run "$home" reconcile-requests --source-id board-1 --source test-board \
-    || fail "the reconcile request was not filed: $HOLD_OUT"
-  printf 'The PR merged, so the call is moot.\n' > "$home/evidence.txt"
+  printf 'ft-0040\nft-0041\n' | hold_run "$home" reconcile-requests --source-id board-1 --source test-board \
+    || fail "the reconcile requests were not filed: $HOLD_OUT"
+  printf 'The PR merged, so the call is moot.\nSee its checks.\n' > "$home/evidence.txt"
   before=$(wc -l < "$STUB_DIR/requests.log")
-  hold_run "$home" reconcile close ft-0040 --evidence-file "$home/evidence.txt" \
-    && fail "evidence closed a captain call without his words: $HOLD_OUT"
-  printf '%s\n' "$HOLD_OUT" | grep -q 'only his own words resolve it' \
-    || fail "the reconcile close failed for another reason: $HOLD_OUT"
-  [ "$(stub_row ft-0040 .lane)" = '"captain"' ] || fail "the refused close moved the call: $(stub_row ft-0040 .)"
-  ! tail -n +"$((before + 1))" "$STUB_DIR/requests.log" | jq -e 'select(.method == "POST")' >/dev/null \
-    || fail "the refused close wrote to the store: $(tail -n +"$((before + 1))" "$STUB_DIR/requests.log")"
-  pass "evidence alone does not resolve a Fleet Tasks captain call"
+  hold_run "$home" reconcile close ft-0040 --evidence-file "$home/evidence.txt" || fail "the reconcile close failed: $HOLD_OUT"
+  [ "$HOLD_OUT" = "reconciled: ft-0040" ] || fail "the reconcile close printed: $HOLD_OUT"
+  [ "$(stub_row ft-0040 '[.lane, .proof_json.evidence.kind, .proof_json.captain_words]')" = '["done","recorded-answer",null]' ] \
+    || fail "the reconcile close did not close on recorded-answer evidence: $(stub_row ft-0040 .)"
+  stub_row ft-0040 .proof_json.evidence.source | grep -q '^"reconcile request (test-board, [0-9T:Z-]*): The PR merged, so the call is moot."$' \
+    || fail "the reconcile evidence source is not the request and the evidence's first line: $(stub_row ft-0040 .proof_json.evidence.source)"
+  stub_row ft-0040 .body | grep -q 'Resolution mode: reconciled' || fail "the reconciled record was not written: $(stub_row ft-0040 .body)"
+  ! posts_since "$before" '' | grep -q captain_words || fail "the evidence was sent as his words: $(posts_since "$before" '')"
+  [ -z "$(posts_since "$before" /answer)" ] || fail "the reconcile close used the answer route: $(posts_since "$before" /answer)"
+
+  # mate-resolved: a secondmate settled the call this row mirrors.
+  printf 'Secondmate five-mate settled it: ship.\n' > "$home/mate-evidence.txt"
+  hold_run "$home" mate-resolved ft-0041 --secondmate five-mate --key captain-hold-ft-0041-1 --evidence-file "$home/mate-evidence.txt" \
+    || fail "mate-resolved failed: $HOLD_OUT"
+  [ "$HOLD_OUT" = "retired: ft-0041" ] || fail "mate-resolved printed: $HOLD_OUT"
+  [ "$(stub_row ft-0041 '[.lane, .proof_json.evidence.kind, .proof_json.evidence.source]')" \
+    = '["done","mate-answer","secondmate five-mate call captain-hold-ft-0041-1"]' ] \
+    || fail "mate-resolved did not close on mate-answer evidence: $(stub_row ft-0041 .)"
+  # The settled call leaves no board reconcile request behind on its mirror.
+  hold_run "$home" reconcile list || fail "reconcile list failed: $HOLD_OUT"
+  ! printf '%s\n' "$HOLD_OUT" | grep -q ft-0041 || fail "mate-resolved left the reconcile request: $HOLD_OUT"
+
+  # A handoff's forwarding mirror must go back on its handoff hold, which a close cannot do.
+  before=$(wc -l < "$STUB_DIR/requests.log")
+  hold_run "$home" mate-resolved ft-0042 --secondmate five-mate --key captain-hold-ft-0042-1 --evidence-file "$home/mate-evidence.txt" \
+    && fail "evidence closed a handed-off call: $HOLD_OUT"
+  printf '%s\n' "$HOLD_OUT" | grep -q 'evidence cannot put it back on its handoff hold' || fail "the mirror refusal said: $HOLD_OUT"
+  [ "$(stub_row ft-0042 .lane)" = '"captain"' ] && [ -z "$(posts_since "$before" '')" ] \
+    || fail "the refused mirror close wrote to the store: $(posts_since "$before" '') $(stub_row ft-0042 .)"
+
+  # A forge policy closes on a merged PR; a PR closed unmerged is not evidence.
+  touch "$home/config/hold-pr-settle"
+  for id in ft-0043 ft-0044; do
+    hold_run "$home" pr-policy "$id" "$pr" terminal close || fail "pr-policy $id failed: $HOLD_OUT"
+  done
+  forge_record "$home" ft-0043 "$pr" merged
+  cp "$home/data/ft-0043/hold-pr-policy.json" "$home/policy-0043.json"
+  hold_run "$home" settle-pr ft-0043 "$pr" || fail "the merged settlement failed: $HOLD_OUT"
+  [ "$HOLD_OUT" = "pr-settled: ft-0043 $pr merged close" ] || fail "the merged settlement printed: $HOLD_OUT"
+  [ "$(stub_row ft-0043 '[.lane, .proof_json.evidence.kind, .proof_json.evidence.source]')" = "[\"done\",\"pr-merged\",\"$pr\"]" ] \
+    || fail "the merged settlement did not close on pr-merged evidence: $(stub_row ft-0043 .)"
+  # Cut short after the store closed it, before the policy went: the next poll finishes, writing nothing new.
+  cp "$home/policy-0043.json" "$home/data/ft-0043/hold-pr-policy.json"
+  before=$(wc -l < "$STUB_DIR/requests.log")
+  hold_run "$home" settle-pr ft-0043 "$pr" || fail "the resumed settlement failed: $HOLD_OUT"
+  [ "$HOLD_OUT" = "pr-settled: ft-0043 $pr merged close" ] && [ ! -e "$home/data/ft-0043/hold-pr-policy.json" ] \
+    || fail "the resumed settlement did not finish: $HOLD_OUT"
+  [ -z "$(posts_since "$before" /evidence-close)" ] || fail "the resumed settlement closed the row again: $(posts_since "$before" /evidence-close)"
+  forge_record "$home" ft-0044 "$pr" closed
+  before=$(wc -l < "$STUB_DIR/requests.log")
+  hold_run "$home" settle-pr ft-0044 "$pr" && fail "an unmerged PR closed a captain call: $HOLD_OUT"
+  printf '%s\n' "$HOLD_OUT" | grep -q 'only his own words or recorded evidence resolve it' || fail "the unmerged refusal said: $HOLD_OUT"
+  [ "$(stub_row ft-0044 .lane)" = '"captain"' ] && [ -z "$(posts_since "$before" '')" ] \
+    || fail "the refused unmerged close wrote to the store: $(posts_since "$before" '') $(stub_row ft-0044 .)"
+  pass "a Fleet Tasks captain call closes on recorded evidence (reconcile, a settled secondmate call, a merged PR) and on nothing less"
+}
+
+# old_build <home> <real tasks-axi>: the same tasks-axi with evidence-close
+# left off its help, as a fleet-tasks-v6 build lists it.
+old_build() {
+  cat > "$1/fakebin/tasks-axi" <<SH
+#!/usr/bin/env bash
+if [ "\$#" -eq 1 ] && [ "\$1" = --help ]; then
+  "$2" --help | sed 's/, evidence-close//'
+  exit 0
+fi
+exec "$2" "\$@"
+SH
+  chmod +x "$1/fakebin/tasks-axi"
+}
+
+test_evidence_close_needs_the_verb() {
+  local home real before id
+  real=$(command -v tasks-axi)
+  start_stub "{\"tasks\": [$(row ft-0045 ready task), $(row ft-0046 ready idea), $(row ft-0047 ready task)]}"
+  home=$(make_home ft-noverb fleet-tasks)
+  for id in ft-0045 ft-0046 ft-0047; do
+    hold_run "$home" hold "$id" --reason "Call $id" --kind arjun-only --ask "Go?" || fail "hold $id failed: $HOLD_OUT"
+  done
+  hold_run "$home" bind board-1 || fail "the board source was not bound: $HOLD_OUT"
+  printf 'ft-0045\nft-0046\nft-0047\n' | hold_run "$home" reconcile-requests --source-id board-1 --source test-board \
+    || fail "the reconcile requests were not filed: $HOLD_OUT"
+  printf 'Moot.\n' > "$home/evidence.txt"
+  printf ' \n' > "$home/blank.txt"
+  before=$(wc -l < "$STUB_DIR/requests.log")
+  # An idea stays his build or skip, and blank evidence is no evidence.
+  hold_run "$home" reconcile close ft-0046 --evidence-file "$home/evidence.txt" && fail "evidence closed an idea: $HOLD_OUT"
+  printf '%s\n' "$HOLD_OUT" | grep -q 'it is an idea' || fail "the idea refusal said: $HOLD_OUT"
+  hold_run "$home" reconcile close ft-0047 --evidence-file "$home/blank.txt" && fail "blank evidence closed a call: $HOLD_OUT"
+  printf '%s\n' "$HOLD_OUT" | grep -q 'its evidence is blank' || fail "the blank-evidence refusal said: $HOLD_OUT"
+  [ -z "$(posts_since "$before" '')" ] || fail "a refused evidence close wrote to the store: $(posts_since "$before" '')"
+  old_build "$home" "$real"
+  hold_run "$home" reconcile close ft-0045 --evidence-file "$home/evidence.txt" && fail "a build without evidence-close closed the call: $HOLD_OUT"
+  printf '%s\n' "$HOLD_OUT" | grep -q 'cannot close one on evidence' || fail "the old-build refusal said: $HOLD_OUT"
+  [ "$(stub_row ft-0045 .lane)" = '"captain"' ] && [ -z "$(posts_since "$before" '')" ] \
+    || fail "the old-build refusal wrote to the store: $(posts_since "$before" '')"
+
+  # A close cut short after its record was written: the same evidence finishes it.
+  cat > "$home/fakebin/tasks-axi" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = evidence-close ] && [ ! -e "$home/cut-once" ]; then
+  : > "$home/cut-once"
+  echo "error: connection reset" >&2
+  exit 1
+fi
+exec "$real" "\$@"
+SH
+  hold_run "$home" reconcile close ft-0045 --evidence-file "$home/evidence.txt" && fail "a cut-short close reported success: $HOLD_OUT"
+  [ "$(stub_row ft-0045 .lane)" = '"captain"' ] || fail "the cut-short close moved the call: $(stub_row ft-0045 .)"
+  stub_row ft-0045 .body | grep -q 'Resolution mode: reconciled' || fail "the cut-short close left no record: $(stub_row ft-0045 .body)"
+  # A retry that reuses the record on an older build refuses before it changes the row.
+  old_build "$home" "$real"
+  before=$(wc -l < "$STUB_DIR/requests.log")
+  hold_run "$home" reconcile close ft-0045 --evidence-file "$home/evidence.txt" && fail "an older build finished the close: $HOLD_OUT"
+  printf '%s\n' "$HOLD_OUT" | grep -q 'cannot close one on evidence' || fail "the old-build retry refusal said: $HOLD_OUT"
+  [ -z "$(posts_since "$before" '')" ] || fail "the old-build retry wrote to the store: $(posts_since "$before" '')"
+  rm -f "$home/fakebin/tasks-axi"
+  hold_run "$home" reconcile close ft-0045 --evidence-file "$home/evidence.txt" || fail "the retry did not finish the close: $HOLD_OUT"
+  [ "$HOLD_OUT" = "reconciled: ft-0045" ] && [ "$(stub_row ft-0045 '[.lane, .proof_json.evidence.kind]')" = '["done","recorded-answer"]' ] \
+    || fail "the retry did not close on the evidence: $HOLD_OUT $(stub_row ft-0045 .)"
+  [ "$(stub_row ft-0045 .body | grep -o 'Resolution mode: reconciled' | wc -l)" -eq 1 ] \
+    || fail "the retry wrote a second record: $(stub_row ft-0045 .body)"
+  pass "an evidence close refuses an idea, blank evidence and a tasks-axi without evidence-close before any write, and a cut-short one finishes on retry"
 }
 
 test_mirror_handoff_answer_relays_his_words_and_reparks() {
@@ -880,7 +1029,12 @@ if [ "$HOME_CAPABLE" = 1 ]; then
   test_wrapper_due_sets_the_column
   test_captain_hold_writes_structured_options
   test_captain_answers_relay_his_words
-  test_captain_call_closes_only_with_his_words
+  if [ "$EVIDENCE_CAPABLE" = 1 ]; then
+    test_captain_call_closes_on_recorded_evidence
+    test_evidence_close_needs_the_verb
+  else
+    echo "skip: this tasks-axi has no evidence-close; the evidence-close cases need the fleet-tasks-v7 build"
+  fi
   test_mirror_handoff_answer_relays_his_words_and_reparks
   test_carried_closes_a_released_store_call
   if early_capable; then
