@@ -1088,6 +1088,11 @@ out=$(FM_HOME="$RECV_HOME" "$ROOT/bin/fm-backlog-receive.sh" --backend 2>&1) && 
 rm -f "$RECV_HOME/config/tasks-axi-backend"
 printf 'main\n' > "$RECV_HOME/.fm-secondmate-home"
 out=$(FM_HOME="$RECV_HOME" "$ROOT/bin/fm-backlog-receive.sh" --backend 2>&1) && fail "a marker naming main answered: $out"
+# A markdown home answers under the registry's id rule, which allows an id the
+# Fleet Tasks store would not take.
+printf '_ios\n' > "$RECV_HOME/.fm-secondmate-home"
+out=$(FM_HOME="$RECV_HOME" "$ROOT/bin/fm-backlog-receive.sh" --backend 2>&1) || fail "a markdown home with a registry-valid id did not answer: $out"
+assert_equals 'markdown _ios' "$out" "a markdown home with a registry-valid id answered wrong"
 rm -f "$RECV_HOME/.fm-secondmate-home"
 out=$(FM_HOME="$RECV_HOME" "$ROOT/bin/fm-backlog-receive.sh" --backend 2>&1) && fail "an unseeded home answered: $out"
 pass "a receiver answers which backlog it keeps, refuses an unusable one, and a fleet-tasks home refuses an outbox"

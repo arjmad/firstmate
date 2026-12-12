@@ -660,7 +660,7 @@ That route keeps no two-phase journal and needs no additional tasks-axi release.
 
 A primary on the Fleet Tasks store first asks the remote home which backlog it keeps (`fm-backlog-receive.sh --backend`, through `bin/fm-on.sh`), and refuses when the home does not answer.
 A remote home on the same store takes each named row as one edit of the row's `home` plus the wake, with no outbox, no `tasks-axi mv` and no handoff record ([homes](fork-decisions/2026-12-11-fleet-tasks-homes.md)).
-That route refuses, naming the way by hand, while an outbox to the same home is unfinished or left over, when an open dependency link would cross homes, and when a row answers a handoff note with no reply yet.
+That route refuses, naming the way by hand, while an outbox to the same home is unfinished or left over, when an open row left behind would wait on a row that moves, and when a row answers a handoff note with no reply yet or carries a `<name>-request:` line.
 A wake that does not go stays pending for `--resume-pending`.
 
 ## Sync, update, and retirement

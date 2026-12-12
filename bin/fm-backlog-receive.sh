@@ -50,9 +50,9 @@ if [ "${1:-}" = --backend ]; then
   # shellcheck source=bin/fm-backlog-transition-lib.sh
   . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
   backend=$(fm_tasks_axi_backend "$FM_HOME" 2>/dev/null) || backend=unreadable
-  home=$(fm_backlog_fleet_tasks_home "$FM_HOME") || home=
   case "$backend" in
-    markdown | fleet-tasks) ;;
+    markdown) home=$(fm_secondmate_marker_id "$FM_HOME") || home= ;;
+    fleet-tasks) home=$(fm_backlog_fleet_tasks_home "$FM_HOME") || home= ;;
     *) echo "error: this home's backlog backend cannot be read ($backend)" >&2; exit 1 ;;
   esac
   [ "$backend" != fleet-tasks ] || fm_tasks_axi_has_home_scope \

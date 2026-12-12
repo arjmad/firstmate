@@ -1984,9 +1984,10 @@ test_store_sender_hands_a_row_to_a_local_mate() {
 # mate's, nothing moves, no forwarding row and no handoff record is left, the
 # main home's reads stop listing the rows and the mate's start, and the mate
 # is woken. A rerun writes nothing and wakes it again. A row another home
-# holds, a captain call, an unknown id, a dependency link that would cross
-# homes, an unfinished outbox handoff to the mate and a row owed a handoff
-# note's reply each refuse the whole batch before any write. Needs the
+# holds, a captain call, an unknown id, a row here left waiting on a moving
+# row, an unfinished outbox handoff to the mate, a row owed a handoff note's
+# reply and a row carrying a requester's line each refuse the whole batch
+# before any write; a moving row's own blocker may stay behind. Needs the
 # tasks-axi fork with its home scope.
 test_store_sender_hands_a_row_to_a_store_mate() {
   local home="$TMP_ROOT/homes-main" sub="$TMP_ROOT/homes-sub" store="$TMP_ROOT/homes-store" out before i=0 url refused holder pending woken
@@ -2005,6 +2006,8 @@ test_store_sender_hands_a_row_to_a_store_mate() {
       {id: "hm-3", title: "A third home row", home: "other"},
       {id: "hm-4", title: "Plain work"},
       {id: "hm-7", title: "Gated work", blocked_by: ["hm-3"]},
+      {id: "hm-11", title: "Work after the call", blocked_by: ["hm-cap"]},
+      {id: "hm-12", title: "Requested work", body: "The detail.\n\njade-request: j-1\nOwner: fleet"},
       {id: "hm-cap", title: "Which one?", lane: "captain", kind: "captain", owner: "arjun", options_json: {ask: "Which?"}}]
     | {tasks: map({body: "The detail.\n\nOwner: fleet", lane: "ready", home: null,
     kind: "task", repo: "alpha", domain: "fleet", priority: "p1", owner: "fleet", options_json: null,
@@ -2020,16 +2023,14 @@ test_store_sender_hands_a_row_to_a_store_mate() {
   done
   url="http://127.0.0.1:$(cat "$store/port")"
 
-  # A link that would cross homes refuses, whichever side stays: a blocker
-  # handed off without its dependent, a row without its blocker here, and a
-  # row whose blocker a third home holds.
-  for refused in 'hm-1:hm-1 and hm-2' 'hm-2:hm-2 and hm-1' 'hm-7:hm-7 and hm-3'; do
-    out=$(FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" \
-      "$ROOT/bin/fm-backlog-handoff.sh" design "${refused%%:*}" 2>&1) && fail "a handoff that splits a link (${refused%%:*}) was not refused: $out"
-    assert_contains "$out" "an open dependency link would cross into secondmate design's home (${refused#*:})" "the split link was not named: $out"
-    assert_contains "$out" 'tasks-axi unblock' "the split refusal did not name the way by hand: $out"
-    assert_contains "$out" 'nothing was handed off' "the split refusal did not say nothing moved: $out"
-  done
+  # A blocker handed off without the row here that waits on it refuses, since
+  # the store cannot drop the link and this home's work would wait on the
+  # mate's.
+  out=$(FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" \
+    "$ROOT/bin/fm-backlog-handoff.sh" design hm-1 2>&1) && fail "a blocker was handed off without the row waiting on it: $out"
+  assert_contains "$out" "an open row here would wait on a row going to secondmate design (hm-2 waits on hm-1)" "the waiting row was not named: $out"
+  assert_contains "$out" 'hand off each waiting row with its blocker' "the split refusal did not name the way: $out"
+  assert_contains "$out" 'nothing was handed off' "the split refusal did not say nothing moved: $out"
   ! jq -e 'select(.method == "POST")' "$store/requests.log" >/dev/null || fail "a refused split wrote to the store"
 
   # A row whose control lock another writer holds is not edited, and nothing
@@ -2058,8 +2059,8 @@ test_store_sender_hands_a_row_to_a_store_mate() {
   out=$(FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" "$ROOT/bin/fm-tasks-axi.sh" list 2>&1) \
     || fail "the main home could not list its rows: $out"
   assert_contains "$out" 'hm-4' "the main home lost its own row: $out"
-  assert_not_contains "$out" 'hm-1' "the main home still lists a handed-off row: $out"
-  assert_not_contains "$out" 'hm-2' "the main home still lists a handed-off row: $out"
+  assert_not_contains "$out" 'hm-1,' "the main home still lists a handed-off row: $out"
+  assert_not_contains "$out" 'hm-2,' "the main home still lists a handed-off row: $out"
   assert_not_contains "$out" 'hm-3' "the main home lists another home's row: $out"
   out=$(FM_HOME="$sub" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" "$ROOT/bin/fm-tasks-axi.sh" list 2>&1) \
     || fail "the mate could not list its rows: $out"
@@ -2090,12 +2091,21 @@ test_store_sender_hands_a_row_to_a_store_mate() {
     || fail "the store-to-store rerun wrote to the store"
   [ "$(inbox_record_count "$home/state" design)" -eq "$((woken + 1))" ] || fail "the rerun did not wake the mate again"
 
-  # A blocker the mate's home already holds keeps the link on its own side.
+  # A row's own blocker may stay where it is, in the mate's home, a third
+  # home or this one (a captain call this home keeps): the store keeps the
+  # link, so the row waits in the mate's home until the blocker closes.
   jq '.tasks += [(.tasks[] | select(.id == "hm-4") | .id = "hm-9" | .blocked_by = ["hm-1"])]' "$store/tasks.json" > "$store/tasks.next" \
     && mv "$store/tasks.next" "$store/tasks.json"
   out=$(FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" \
-    "$ROOT/bin/fm-backlog-handoff.sh" design hm-9 2>&1) || fail "a row whose blocker the mate holds was refused: $out"
-  [ "$(jq -r '.tasks[] | select(.id == "hm-9") | .home' "$store/tasks.json")" = design ] || fail "hm-9 did not move to the mate's home"
+    "$ROOT/bin/fm-backlog-handoff.sh" design hm-9 hm-7 hm-11 2>&1) || fail "rows whose blockers stay behind were refused: $out"
+  [ "$(jq -c '[.tasks[] | select(.id == "hm-9" or .id == "hm-7" or .id == "hm-11") | .home]' "$store/tasks.json")" = '["design","design","design"]' ] \
+    || fail "rows whose blockers stay behind did not move: $(jq -c '[.tasks[] | [.id, .home]]' "$store/tasks.json")"
+  [ "$(jq -c '[.tasks[] | select(.id == "hm-7" or .id == "hm-11") | .blocked_by]' "$store/tasks.json")" = '[["hm-3"],["hm-cap"]]' ] \
+    || fail "a moved row lost its link"
+  out=$(FM_HOME="$sub" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" "$ROOT/bin/fm-tasks-axi.sh" ready 2>&1) \
+    || fail "the mate could not read its ready rows: $out"
+  assert_not_contains "$out" 'hm-7' "the mate is offered a row whose third-home blocker is open: $out"
+  assert_not_contains "$out" 'hm-11' "the mate is offered a row whose captain call here is open: $out"
 
   for refused in 'hm-3' 'hm-cap' 'hm-4 hm-3' 'hm-4 hm-none'; do
     before=$(wc -l < "$store/requests.log")
@@ -2108,7 +2118,7 @@ test_store_sender_hands_a_row_to_a_store_mate() {
   done
   assert_contains "$(FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" \
     "$ROOT/bin/fm-backlog-handoff.sh" design hm-3 2>&1)" "it is home other's row" "a third home's row was not named as such"
-  [ "$(jq -c '[.tasks[] | select(.id == "hm-3" or .id == "hm-4" or .id == "hm-7" or .id == "hm-cap") | .home]' "$store/tasks.json")" = '["other",null,null,null]' ] \
+  [ "$(jq -c '[.tasks[] | select(.id == "hm-3" or .id == "hm-4" or .id == "hm-cap") | .home]' "$store/tasks.json")" = '["other",null,null]' ] \
     || fail "a refused handoff moved a row: $(jq -c '[.tasks[] | [.id, .home]]' "$store/tasks.json")"
 
   # An edit the store committed but whose answer was lost is read back and
@@ -2117,6 +2127,35 @@ test_store_sender_hands_a_row_to_a_store_mate() {
   out=$(FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" \
     "$ROOT/bin/fm-backlog-handoff.sh" design hm-4 2>&1) || fail "a handoff whose edit answer was lost failed: $out"
   assert_contains "$out" 'handed off 1 row(s) to secondmate design in the Fleet Tasks store: hm-4' "the lost answer was not read back: $out"
+
+  # A row carrying a requester's line refuses, naming the way by hand, since
+  # its requester follows it from this home and a store handoff leaves none.
+  before=$(wc -l < "$store/requests.log")
+  out=$(FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" \
+    "$ROOT/bin/fm-backlog-handoff.sh" design hm-12 2>&1) && fail "a row carrying a jade-request line was handed off: $out"
+  # shellcheck disable=SC2016  # The backticks are the message's own.
+  assert_contains "$out" 'it carries `jade-request: j-1`' "the request line was not named: $out"
+  assert_contains "$out" 'tasks-axi update hm-12 --meta home=design' "the request refusal did not name the way by hand: $out"
+  ! tail -n +"$((before + 1))" "$store/requests.log" | jq -e 'select(.method == "POST")' >/dev/null \
+    || fail "the refused request-line handoff wrote to the store"
+
+  # The wake is marked before the first edit: an edit that fails after
+  # another landed leaves the mate woken for the row that moved, and a run
+  # that moves nothing leaves no wake behind.
+  jq '.tasks += [(.tasks[] | select(.id == "hm-4") | (.id = "hm-13", .id = "hm-14") | .home = null)] | .fail_edit = ["hm-14"]' \
+    "$store/tasks.json" > "$store/tasks.next" && mv "$store/tasks.next" "$store/tasks.json"
+  out=$(FM_HOME="$home" FM_HANDOFF_STORE_EDIT_SECS=5 FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" \
+    "$ROOT/bin/fm-backlog-handoff.sh" design hm-14 2>&1) && fail "a failed store edit was reported handed off: $out"
+  assert_contains "$out" 'hm-14 could not be handed to secondmate design' "the failed edit was not named: $out"
+  assert_absent "$home/state/.backlog-handoff-design.wake-pending" "a run that moved nothing left a wake behind"
+  woken=$(inbox_record_count "$home/state" design)
+  out=$(FM_HOME="$home" FM_HANDOFF_STORE_EDIT_SECS=5 FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" \
+    "$ROOT/bin/fm-backlog-handoff.sh" design hm-13 hm-14 2>&1) && fail "a batch with a failed store edit succeeded: $out"
+  assert_contains "$out" 'handed off before it: hm-13' "the row handed off before the failure was not named: $out"
+  [ "$(inbox_record_count "$home/state" design)" -eq "$((woken + 1))" ] || fail "the mate was not woken for the row that moved"
+  [ "$(jq -c '[.tasks[] | select(.id == "hm-13" or .id == "hm-14") | .home]' "$store/tasks.json")" = '["design",null]' ] \
+    || fail "the failed batch moved the wrong rows"
+  jq 'del(.fail_edit)' "$store/tasks.json" > "$store/tasks.next" && mv "$store/tasks.next" "$store/tasks.json"
 
   # An unfinished outbox handoff to the same mate (its outbox or its stage
   # still holds rows, or a row here still carries its hold without being its
@@ -2137,6 +2176,11 @@ test_store_sender_hands_a_row_to_a_store_mate() {
       "$ROOT/bin/fm-backlog-handoff.sh" design hm-6 2>&1) && fail "a store handoff ran beside an unfinished outbox handoff ($pending): $out"
     assert_contains "$out" 'an outbox handoff to secondmate design is unfinished' "the refusal beside $pending gave another reason: $out"
     assert_contains "$out" '--resume-pending' "the refusal beside $pending did not name the way to finish it: $out"
+    assert_contains "$out" 'tasks-axi unhold <key> --backend fleet-tasks' "the refusal beside $pending did not name the way by hand: $out"
+    case "$pending" in
+    held) assert_contains "$out" 'bin/fm-backlog-handoff.sh design hm-held)' "the held row's rerun was not named: $out" ;;
+    *stage.md) assert_contains "$out" 'bin/fm-backlog-handoff.sh design md-out)' "the staged row's rerun was not named: $out" ;;
+    esac
     ! tail -n +"$((before + 1))" "$store/requests.log" | jq -e 'select(.method == "POST")' >/dev/null \
       || fail "the store handoff beside $pending wrote to the store"
     if [ "$pending" = held ]; then

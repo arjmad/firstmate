@@ -1904,6 +1904,8 @@ command -v tasks-axi >/dev/null 2>&1 || fail "tasks-axi is not on PATH; run bin/
 
 FM_BACKLOG_TRANSITION_ERROR=
 if ! fm_backlog_tasks_axi_addressing "$DATA"; then
+  # a write to the frozen markdown file is refused for that, whatever tasks-axi is installed
+  guard_frozen_markdown "$@"
   fail "${FM_BACKLOG_TRANSITION_ERROR:-data directory cannot be resolved: $DATA}"
 fi
 

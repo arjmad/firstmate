@@ -31,8 +31,10 @@ unset FLEET_TASKS_TOKEN TASKS_AXI_FILE TASKS_AXI_BACKEND TASKS_AXI_FLEET_TASKS_U
   FM_ROOT_OVERRIDE FM_DATA_OVERRIDE FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE
 
 # The seam's fleet-tasks path needs a tasks-axi with `list --json`,
-# `update --meta` and `answer`; an older pinned build skips those cases, and
-# the claim cases also need `renew` (fleet-tasks-v4).
+# `update --meta`, `answer` and the home scope, since every fleet-tasks call
+# refuses a build without it (fm_backlog_fleet_tasks_scoped); an older pinned
+# build skips those cases, and the claim cases also need `renew`
+# (fleet-tasks-v4).
 FLEET_CAPABLE=1
 tasks-axi update --help 2>&1 | grep -q -- '--meta' || FLEET_CAPABLE=0
 tasks-axi answer --help 2>&1 | grep -q -- '--words-file' || FLEET_CAPABLE=0
@@ -695,6 +697,43 @@ test_by_id_refuses_another_homes_row() {
 # reports lost is dropped and the close retried without it; and a markdown home
 # keeps no record.
 # shellcheck disable=SC2016 # lib_run evaluates its script in the library's shell.
+# Every fleet-tasks call refuses a tasks-axi whose `show --help` lists no
+# --any-home before it runs any other tasks-axi command, since that build
+# would read and write every home's rows as this one's. A pass is kept per
+# build, so a build swapped in at the same path is probed again. Runs with a
+# fake tasks-axi, on any host.
+test_an_unscoped_tasks_axi_is_refused_before_any_call() {
+  local home fake out log STUB_URL=http://127.0.0.1:9
+  home=$(make_home unscoped fleet-tasks)
+  fake="$home/fakebin/tasks-axi"
+  log="$home/axi-calls.log"
+  write_fake() {  # <help text>
+    rm -f "$fake"
+    printf '#!/usr/bin/env bash\nif [ "$1 $2" = "show --help" ]; then echo %q; exit 0; fi\necho "$*" >> %q\necho "count: 0"\n' \
+      "$1" "$log" > "$fake"
+    chmod +x "$fake"
+  }
+  write_fake 'usage: tasks-axi show <id> [--full] [--json]'
+  out=$(wrapper_run "$home" list) && fail "a tasks-axi without the home scope listed a fleet-tasks home: $out"
+  assert_contains "$out" 'cannot keep to one firstmate home' "the refusal did not say why: $out"
+  [ ! -s "$log" ] || fail "an unscoped tasks-axi ran a command: $(cat "$log")"
+  assert_absent "$home/state/.tasks-axi-home-scope" "a refused build was cached"
+  # A write to the frozen markdown file is still refused for that.
+  out=$(wrapper_run "$home" add md-2 "A write" --backend markdown) && fail "a frozen markdown write ran: $out"
+  assert_contains "$out" 'is read-only' "the frozen markdown refusal did not come first: $out"
+  # A build with the home scope at the same path is probed again and runs.
+  write_fake 'usage: tasks-axi show <id> [--full] [--json] [--any-home]'
+  out=$(wrapper_run "$home" list) || fail "a scoped tasks-axi was refused: $out"
+  [ "$(cut -d' ' -f1 "$log")" = list ] || fail "the scoped build did not run the list: $(cat "$log")"
+  [ "$(wc -l < "$home/state/.tasks-axi-home-scope")" -eq 1 ] || fail "the scoped build's pass was not kept"
+  # An older build swapped back in is refused again, though a pass is cached.
+  : > "$log"
+  write_fake 'usage: tasks-axi show <id> [--full]'
+  out=$(wrapper_run "$home" list) && fail "a swapped-in unscoped build used the cached pass: $out"
+  [ ! -s "$log" ] || fail "a swapped-in unscoped build ran a command: $(cat "$log")"
+  pass "every fleet-tasks call refuses a tasks-axi without the home scope, and probes a swapped build again"
+}
+
 test_fleet_tasks_claim_lifecycle() {
   local home record gen mode out
   start_stub "{\"tasks\": [$(row ft-0080 ready ship), $(row ft-0081 ready task), $(row ft-0082 ready ship), $(row ft-0083 ready ship), $(row ft-0084 ready task), $(row ft-0085 ready ship)]}"
@@ -824,9 +863,10 @@ test_fleet_tasks_lease_renewal() {
 
 test_markdown_home_reads_its_file
 test_markdown_home_missing_file_is_printed_verbatim
+test_an_unscoped_tasks_axi_is_refused_before_any_call
 test_translations_round_trip
 test_home_local_backend_precedence
-if [ "$FLEET_CAPABLE" = 1 ]; then
+if [ "$HOME_CAPABLE" = 1 ]; then
   test_home_local_backend_reaches_the_store
   test_fleet_tasks_token_fallback
   test_fleet_tasks_token_once_per_process
@@ -849,12 +889,8 @@ if [ "$FLEET_CAPABLE" = 1 ]; then
   else
     echo "skip: this tasks-axi has no renew; the claim cases need the fleet-tasks-v4 build"
   fi
-  if [ "$HOME_CAPABLE" = 1 ]; then
-    test_each_home_reads_and_files_only_its_own_rows
-    test_by_id_refuses_another_homes_row
-  else
-    echo "skip: this tasks-axi has no home scope; the home cases need the fleet-tasks-v6 build"
-  fi
+  test_each_home_reads_and_files_only_its_own_rows
+  test_by_id_refuses_another_homes_row
 else
-  echo "skip: this tasks-axi has no update --meta; the fleet-tasks cases need the step 2 build"
+  echo "skip: this tasks-axi has no home scope, which every fleet-tasks call needs; the fleet-tasks cases need the fleet-tasks-v6 build"
 fi

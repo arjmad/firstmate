@@ -25,7 +25,8 @@
 # claim is 409 claim_lost, and a claim the fixture marks "gone" answers
 # /heartbeat with 409 not_claimed. A row the fixture lists under
 # `lose_answer` has its next edit applied and then answered 500, once, as a
-# store that committed an edit and lost its answer would. A by-id write whose
+# store that committed an edit and lost its answer would, and one listed
+# under `fail_edit` has every edit answered 500 unapplied. A by-id write whose
 # x-fleet-expected-home header names a home that does not hold the row is 409
 # home_mismatch, and a blank one is 400 invalid_home, as apps/tasks refuses
 # a write from the wrong home.
@@ -163,6 +164,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if expected is not None and stored_home(expected) != row.get("home"):
             self.reply(409, {"error": "home_mismatch", "message": "task is not in the caller's home"})
+            return
+        if parts[4] == "edit" and row["id"] in (data.get("fail_edit") or []):
+            self.reply(500, {"error": "internal", "message": "the edit failed"})
             return
         words_needed = {"error": "captain_words_required", "message": "captain_words required"}
         if parts[4] in ("claim", "heartbeat", "release"):
