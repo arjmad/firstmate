@@ -10,8 +10,9 @@
 # Interim bridge (backlog row noticed-launchpad-fleet-tasks-cutover-firstmate-writers,
 # plan step 3): until the fresh re-import makes data/backlog.md read-only, an
 # agent can file a row only in Fleet Tasks (apps/tasks) that firstmate never
-# sees. This script lists the open rows over Fleet Tasks' HTTP API
-# (GET /api/tasks?limit=2000, which returns every lane but done and dropped)
+# sees. This script lists this home's open rows over Fleet Tasks' HTTP API
+# (GET /api/tasks?limit=2000&home=<home>, which returns every lane but done
+# and dropped; the home is `main`, or a secondmate home's marker id)
 # and treats a row as native when it carries no legacy_id and was not created
 # by the importer (created_by legacy-import). An imported row keeps its
 # firstmate id, so it is never an orphan, closed here or not.
@@ -42,7 +43,9 @@
 # that is a valid slug (fm_id owns the mapping), so the step-4 re-import, which
 # matches by id, meets the same row instead of a second one. Each row is
 # re-read (GET /api/tasks/<id>) just before it is filed, so one claimed,
-# linked or moved since the list was read is skipped.
+# linked or moved (to another lane or home) since the list was read is
+# skipped. Every request names this home as x-fleet-expected-home, so the
+# store refuses the close of a row a handoff took after that re-read.
 #
 # Not filed, only reported: a row with any claim, live or expired (another
 # session holds it, and the operator token cannot close it until the claim is
@@ -138,6 +141,10 @@ if [ "$backend" = fleet-tasks ]; then
   exit 0
 fi
 
+ft_home=$(fm_backlog_fleet_tasks_home "$backlog_root") || {
+  echo "FT_ORPHANS: this home's .fm-secondmate-home marker holds no secondmate id; orphan rows were not checked"
+  exit 3
+}
 command -v jq >/dev/null 2>&1 || { echo "FT_ORPHANS: jq is not installed; Fleet Tasks was not checked"; exit 3; }
 command -v curl >/dev/null 2>&1 || { echo "FT_ORPHANS: curl is not installed; Fleet Tasks was not checked"; exit 3; }
 
@@ -172,7 +179,8 @@ else
     fi
   fi
 fi
-printf 'x-fleet-actor: firstmate-ft-orphans\nx-fleet-harness: firstmate\nAccept: application/json\n' >> "$HEADERS"
+printf 'x-fleet-actor: firstmate-ft-orphans\nx-fleet-harness: firstmate\nx-fleet-expected-home: %s\nAccept: application/json\n' \
+  "$ft_home" >> "$HEADERS"
 
 # api <method> <path> [<json-body-file>]: prints the body to $WORK/resp and the
 # HTTP status on stdout; a transport failure prints 000.
@@ -195,7 +203,11 @@ api_error() {  # one line describing the last failed response
   printf '%s' "${msg:-no detail}"
 }
 
-code=$(api GET '/api/tasks?limit=2000')
+# Every home's rows are read, so a row another home's open work depends on is
+# still seen as a blocker; only this home's rows are candidates, since another
+# firstmate home's native rows are that home's own (fork patch,
+# docs/fork-decisions/2026-12-11-fleet-tasks-homes.md).
+code=$(api GET "/api/tasks?limit=2000")
 if [ "$code" != 200 ]; then
   if [ "$code" = 000 ]; then
     echo "FT_ORPHANS: Fleet Tasks at $url is unreachable ($(api_error)); orphan rows were not checked"
@@ -214,9 +226,10 @@ total=$(jq '.tasks | length' "$WORK/list.json")
 
 # One line per native row, oldest first: id, route, skip reason, lane, split
 # by the unit separator (a tab would collapse an empty skip field).
-jq -r '
+jq -r --arg home "$ft_home" '
   [.tasks[] | (.blocked_by // [])[]] as $blockers
   | .tasks
+  | map(select((.home // "main") == $home))
   | map(select((.legacy_id // null) == null and (.created_by // "") != "legacy-import"))
   | sort_by(.created_at // "")
   | .[]
@@ -304,7 +317,8 @@ add_due() {  # <args-array-name> <row-json>: append --due when the row has one
 }
 
 # still_fileable <ft-id> <lane>: re-read one row; print why not and fail when
-# it is gone, closed, moved, claimed or now has a dependency.
+# it is gone, closed, moved to another lane or home, claimed or now has a
+# dependency.
 still_fileable() {
   local code
   code=$(api GET "/api/tasks/$1")
@@ -312,8 +326,9 @@ still_fileable() {
     printf 'could not re-read it before filing (HTTP %s: %s)' "$code" "$(api_error)"
     return 1
   fi
-  jq -r --arg lane "$2" '
-    if .task.lane != $lane then "it moved to lane \(.task.lane) since the list was read"
+  jq -r --arg lane "$2" --arg home "$ft_home" '
+    if (.task.home // "main") != $home then "it moved to home \(.task.home // "main") since the list was read"
+    elif .task.lane != $lane then "it moved to lane \(.task.lane) since the list was read"
     elif .claim != null then "claimed by \(.claim.claimed_by // "unknown") since the list was read"
     elif ((.deps // []) | length) > 0 then "it has Fleet Tasks dependency links this filing would lose; left in Fleet Tasks"
     else empty end' "$WORK/resp" | grep . && return 1

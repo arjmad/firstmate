@@ -3,9 +3,12 @@
 # tasks-axi fork. Run as `python3 -I tests/assets/fleet-tasks-stub.py <tasks.json>
 # <port-file> <request-log>`; it serves on an ephemeral loopback port, which
 # it writes to <port-file>, and never reaches a real Fleet Tasks service.
-# It serves GET /api/tasks (rows filtered by ?lane=) and GET /api/tasks/<id>
+# It serves GET /api/tasks (rows filtered by ?lane= and ?home=, where `main`
+# reads the rows with no home and a blank one is 400 invalid_home) and GET /api/tasks/<id>
 # as {task, claim, deps, events}, and the superuser writes the store's rules
-# allow: POST /api/tasks/<id>/edit merges the editable fields; /lane moves a
+# allow: POST /api/tasks files a new row in the lane apps/tasks gives it (409
+# conflict on a taken id, its `home` stored as below); POST /api/tasks/<id>/edit merges the editable fields (a `home` of
+# `main` or none is stored as null, as apps/tasks stores it); /lane moves a
 # row (409 lane_mismatch off its expected_lane; the captain lane sets owner
 # arjun); /answer closes, releases or defers a captain call; /done closes an
 # open row as the store's assertCanClose allows (409 already_closed or
@@ -20,7 +23,13 @@
 # /heartbeat (which extends the lease), /release and /done on a claimed row
 # (409 claim_generation_mismatch); /done naming a generation on a row with no
 # claim is 409 claim_lost, and a claim the fixture marks "gone" answers
-# /heartbeat with 409 not_claimed.
+# /heartbeat with 409 not_claimed. A row the fixture lists under
+# `lose_answer` has its next edit applied and then answered 500, once, as a
+# store that committed an edit and lost its answer would, and one listed
+# under `fail_edit` has every edit answered 500 unapplied. A by-id write whose
+# x-fleet-expected-home header names a home that does not hold the row is 409
+# home_mismatch, and a blank one is 400 invalid_home, as apps/tasks refuses
+# a write from the wrong home.
 import json
 import sys
 import time
@@ -29,7 +38,11 @@ from urllib.parse import parse_qs, urlparse
 
 TASKS, PORT_FILE, LOG = sys.argv[1], sys.argv[2], sys.argv[3]
 EDITABLE = ("title", "body", "priority", "repo", "owner", "due_at", "batch_tag",
-            "asked_person", "options_json")
+            "asked_person", "options_json", "home")
+
+
+def stored_home(value):
+    return value if isinstance(value, str) and value and value != "main" else None
 
 
 def load():
@@ -69,6 +82,36 @@ class Handler(BaseHTTPRequestHandler):
             fh.write(json.dumps({"method": self.command, "path": self.path,
                                  "body": body, "headers": headers}) + "\n")
 
+    def create(self, body):
+        data = load()
+        if any(t["id"] == body.get("id") for t in data["tasks"]):
+            self.reply(409, {"error": "conflict", "message": "task exists"})
+            return
+        stamp = "2026-12-10T12:00:00.000Z"
+        # apps/tasks normalizeNewTask: a superuser files into ready, a noticed
+        # or idea row enters inbox, and a captain row (kind captain or owner
+        # arjun) enters the captain lane, owned by arjun.
+        kind = body.get("kind") or ("captain" if body.get("lane") == "captain" else "task")
+        owner = body.get("owner") or ("arjun" if kind == "captain" or body.get("lane") == "captain" else "fleet")
+        lane = body.get("lane") or "ready"
+        if kind in ("noticed", "idea") and lane in ("ready", "active"):
+            lane = "inbox"
+        if (kind == "captain" or owner == "arjun") and lane in ("ready", "inbox"):
+            lane = "captain"
+        if lane == "captain":
+            owner = "arjun"
+        row = {"id": body.get("id"), "legacy_id": None, "title": body.get("title"),
+               "body": body.get("body") or "", "lane": lane,
+               "kind": kind, "repo": body.get("repo"),
+               "domain": body.get("domain") or "fleet", "priority": body.get("priority") or "p2",
+               "owner": owner, "options_json": body.get("options_json"),
+               "created_by": "operator", "created_at": stamp, "updated_at": stamp, "wake_at": None,
+               "due_at": body.get("due_at"), "asked_person": body.get("asked_person"),
+               "batch_tag": body.get("batch_tag"), "claim": None, "home": stored_home(body.get("home"))}
+        data["tasks"].append(row)
+        save(data)
+        self.reply(201, {"task": row, "claim": None})
+
     def row(self, tid):
         return next((t for t in load()["tasks"] if t["id"] == tid), None)
 
@@ -76,9 +119,15 @@ class Handler(BaseHTTPRequestHandler):
         self.record()
         url = urlparse(self.path)
         if url.path == "/api/tasks":
-            lane = parse_qs(url.query).get("lane", [None])[0]
+            query = parse_qs(url.query, keep_blank_values=True)
+            lane = query.get("lane", [None])[0]
+            home = query.get("home", [None])[0]
+            if home is not None and not home.strip():
+                self.reply(400, {"error": "invalid_home", "message": "home filter must not be blank"})
+                return
             rows = [t for t in load()["tasks"]
-                    if (t["lane"] == lane if lane else t["lane"] not in ("done", "dropped"))]
+                    if (t["lane"] == lane if lane else t["lane"] not in ("done", "dropped"))
+                    and (home is None or t.get("home") == stored_home(home))]
             self.reply(200, {"count": len(rows), "tasks": rows})
             return
         parts = url.path.split("/")
@@ -95,6 +144,9 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length).decode() if length else ""
         self.record(raw)
+        if urlparse(self.path).path == "/api/tasks":
+            self.create(json.loads(raw or "{}"))
+            return
         parts = urlparse(self.path).path.split("/")
         if len(parts) != 5 or parts[1:3] != ["api", "tasks"] or parts[4] not in (
                 "edit", "lane", "answer", "claim", "heartbeat", "done", "release"):
@@ -106,6 +158,16 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, {"error": "not_found", "message": "task not found"})
             return
         body = json.loads(raw or "{}")
+        expected = self.headers.get("x-fleet-expected-home")
+        if expected is not None and not expected.strip():
+            self.reply(400, {"error": "invalid_home", "message": "x-fleet-expected-home must not be blank"})
+            return
+        if expected is not None and stored_home(expected) != row.get("home"):
+            self.reply(409, {"error": "home_mismatch", "message": "task is not in the caller's home"})
+            return
+        if parts[4] == "edit" and row["id"] in (data.get("fail_edit") or []):
+            self.reply(500, {"error": "internal", "message": "the edit failed"})
+            return
         words_needed = {"error": "captain_words_required", "message": "captain_words required"}
         if parts[4] in ("claim", "heartbeat", "release"):
             self.claims(data, row, parts[4], body)
@@ -118,7 +180,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             for key in EDITABLE:
                 if key in body:
-                    row[key] = body[key]
+                    row[key] = stored_home(body[key]) if key == "home" else body[key]
         elif parts[4] == "done":
             if row["lane"] in ("done", "dropped"):
                 self.reply(409, {"error": "already_closed", "message": "already closed"})
@@ -167,6 +229,12 @@ class Handler(BaseHTTPRequestHandler):
                 row.update(lane="done", closed_at="2026-12-10T12:00:00.000Z")
             row["proof_json"] = {"captain_decision": body.get("decision"),
                                  "captain_words": body["captain_words"]}
+        lost = data.get("lose_answer") or []
+        if parts[4] == "edit" and row["id"] in lost:
+            lost.remove(row["id"])
+            save(data)
+            self.reply(500, {"error": "internal", "message": "the answer was lost"})
+            return
         save(data)
         self.reply(200, {"task": row})
 

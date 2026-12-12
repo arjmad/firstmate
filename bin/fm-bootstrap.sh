@@ -939,8 +939,16 @@ secondmate_liveness_one() {  # <meta> <id>
   return 0
 }
 
+# A store handoff leaves no data/handoff directory, so its pending wake calls
+# for the same resume.
 secondmate_handoff_resume() {
-  [ -d "$DATA/handoff" ] || return 0
+  local f pending=0
+  [ ! -d "$DATA/handoff" ] || pending=1
+  for f in "$STATE"/.backlog-handoff-*.wake-pending; do
+    [ "$pending" -eq 0 ] || break
+    [ ! -e "$f" ] && [ ! -L "$f" ] || pending=1
+  done
+  [ "$pending" -eq 1 ] || return 0
   "$SCRIPT_DIR/fm-backlog-handoff.sh" --resume-pending >/dev/null 2>&1 || true
 }
 
@@ -1714,7 +1722,9 @@ backlog_is_fleet_tasks() {
 # that has the backend but not the captain answer relay; or `the fleet-tasks
 # done --words-file` for one that cannot relay his words on an idea's skip,
 # drop or build; or `the fleet-tasks renew command` for one that cannot keep a
-# claim's lease from lapsing), and fails when it lacks nothing. Only fleet-tasks is checked: it is the backend the
+# claim's lease from lapsing; or `the fleet-tasks home scope` for one that
+# would read every firstmate home's rows as this home's), and fails when it
+# lacks nothing. Only fleet-tasks is checked: it is the backend the
 # FM_TASKS_AXI_PACKAGE source supplies, so its upgrade line is a real remedy.
 tasks_axi_missing_backend() {
   local backend=fleet-tasks
@@ -1727,6 +1737,8 @@ tasks_axi_missing_backend() {
     printf 'the %s done --words-file\n' "$backend"
   elif ! fm_tasks_axi_has_command renew; then
     printf 'the %s renew command\n' "$backend"
+  elif ! fm_tasks_axi_has_home_scope; then
+    printf 'the %s home scope\n' "$backend"
   else
     return 1
   fi

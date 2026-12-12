@@ -30,7 +30,7 @@ set -u
 
 BASE_PATH=${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
 # The tasks-axi install source FM_TASKS_AXI_PACKAGE pins; rows write it as @TASKS_AXI_INSTALL@.
-TASKS_AXI_INSTALL='npm install -g https://github.com/arjmad/tasks-axi/releases/download/fleet-tasks-v5/tasks-axi-0.2.6.tgz'
+TASKS_AXI_INSTALL='npm install -g https://github.com/arjmad/tasks-axi/releases/download/fleet-tasks-v6/tasks-axi-0.2.6.tgz'
 TMP_ROOT=$(fm_test_tmproot fm-bootstrap-tests)
 # A fixture HOME keeps the operator's user-level config, such as a
 # ~/.tasks-axi/config.toml that selects a backend, out of exact-output cases.
@@ -120,7 +120,7 @@ SH
 }
 
 add_tasks_axi() {
-  local fakebin=$1 version=$2 archive_body=${3:-yes} multi_id=${4:-yes} help=${5:-} words_file=${6:-yes} archive_line mv_usage
+  local fakebin=$1 version=$2 archive_body=${3:-yes} multi_id=${4:-yes} help=${5:-} words_file=${6:-yes} home_scope=${7:-yes} archive_line mv_usage
   archive_line=""
   [ "$archive_body" = yes ] && archive_line='  --archive-body'
   mv_usage='usage: tasks-axi mv <id> [<id>...] --to <path-or-dir>'
@@ -144,6 +144,11 @@ fi
 if [ "\${1:-}" = done ] && [ "\${2:-}" = --help ]; then
   printf '%s\n' 'usage: tasks-axi done <id> [flags]'
   [ '$words_file' != yes ] || printf '%s\n' '  --words-file <path>'
+  exit 0
+fi
+if [ "\${1:-}" = show ] && [ "\${2:-}" = --help ]; then
+  printf '%s\n' 'usage: tasks-axi show <id> [flags]'
+  [ '$home_scope' != yes ] || printf '%s\n' '  --any-home   on fleet-tasks, read the task whatever TASKS_AXI_FLEET_TASKS_HOME'
   exit 0
 fi
 if [ "\${1:-}" = --help ]; then
@@ -676,7 +681,29 @@ ROWS
       assert_equals "" "$out" "a markdown home asked for done --words-file"
     fi
   done
-  pass "bootstrap requires fleet-tasks, its answer and renew commands and done --words-file in the tasks-axi build only for a home that selects it"
+  # A build with every command but no home scope (fleet-tasks-v5 and older)
+  # would read every firstmate home's rows as this home's; a markdown home
+  # never asks for it.
+  for backend in fleet-tasks markdown; do
+    case_dir="$TMP_ROOT/tasks-axi-backend-home-$backend"
+    mkdir -p "$case_dir/home/data" "$case_dir/user"
+    printf 'backend = "%s"\n' "$backend" > "$case_dir/home/.tasks.toml"
+    fakebin=$(make_fake_toolchain "$case_dir")
+    add_tasks_axi "$fakebin" 0.2.6 yes yes '  (none)=dashboard, add, start, renew, answer, setup\n  --backend <markdown|fleet-tasks> (after command)' yes no
+    out=$(cd "$case_dir/home" && PATH="$fakebin:$BASE_PATH" HOME="$case_dir/user" \
+      FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
+      FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
+    if [ "$backend" = fleet-tasks ]; then
+      # Every store read refuses such a build too, so a later startup step
+      # that reads the backlog may report its own failure after this line.
+      printf '%s\n' "$out" | grep -qxF "OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks home scope; upgrade: $TASKS_AXI_INSTALL)" \
+        || fail "a fleet-tasks build without the home scope was not reported: $out"
+      [ "$(printf '%s\n' "$out" | grep -c '^OUTDATED:')" -eq 1 ] || fail "bootstrap reported more than the home scope: $out"
+    else
+      assert_equals "" "$out" "a markdown home asked for the home scope"
+    fi
+  done
+  pass "bootstrap requires fleet-tasks, its answer and renew commands, done --words-file and the home scope in the tasks-axi build only for a home that selects it"
 }
 
 # Fork patch (docs/fork-decisions/2026-11-15-no-mistakes-not-a-required-tool.md):

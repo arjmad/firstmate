@@ -1534,8 +1534,9 @@ trap 'stop_fleet_tasks_stub; fm_test_cleanup' EXIT
 test_a_fleet_tasks_answer_carries_his_words() {
   local home stub dir i=0 out url idea rows='' words_tmp
   if ! command -v python3 >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1 \
-    || ! tasks-axi "done" --help 2>&1 | grep -q -- '--words-file'; then
-    echo "skip: a fleet-tasks answer needs python3, jq and a tasks-axi whose done takes --words-file"
+    || ! tasks-axi "done" --help 2>&1 | grep -q -- '--words-file' \
+    || ! tasks-axi show --help 2>&1 | grep -q -- --any-home; then
+    echo "skip: a fleet-tasks answer needs python3, jq and a tasks-axi whose done takes --words-file and that keeps to one home"
     return 0
   fi
   home="$TMP_ROOT/ft-answer"

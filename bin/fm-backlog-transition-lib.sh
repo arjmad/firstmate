@@ -340,7 +340,10 @@ fm_backlog_tasks_axi_addressing() {  # <data-dir>
   if [ "$backend" = markdown ]; then
     FM_BACKLOG_AXI_FILE=$(fm_backlog_file "$data") || return 1
   fi
-  [ "$backend" != fleet-tasks ] || fm_backlog_fleet_tasks_client "$root"
+  [ "$backend" != fleet-tasks ] || fm_backlog_fleet_tasks_client "$root" || {
+    FM_BACKLOG_TRANSITION_ERROR="the tasks-axi on PATH cannot keep to one firstmate home (install FM_TASKS_AXI_PACKAGE)"
+    return 2
+  }
 }
 
 # The operator token a fleet-tasks call sends, exported as
@@ -383,6 +386,82 @@ fm_backlog_fleet_tasks_token() {
   return 0
 }
 
+# The Fleet Tasks home of the firstmate home at <root>: the secondmate id its
+# .fm-secondmate-home marker holds (a regular file, never a symlink), else
+# `main`, the main home's reserved name. Fails, printing nothing, when the
+# marker is there but is not a regular file or holds no valid id
+# ([A-Za-z0-9][A-Za-z0-9._-]{0,63}, never `main`).
+fm_backlog_fleet_tasks_home() {  # <root>
+  local marker=${1%/}/.fm-secondmate-home id=''
+  if [ ! -e "$marker" ] && [ ! -L "$marker" ]; then
+    printf 'main\n'
+    return 0
+  fi
+  [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
+  IFS= read -r id < "$marker" || [ -n "$id" ] || return 1
+  id=${id%$'\r'}
+  [ "$id" != main ] || return 1
+  [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || return 1
+  printf '%s\n' "$id"
+}
+
+# The secondmate id in <root>'s .fm-secondmate-home marker under the
+# registry's own id rule (bin/fm-secondmate-registry-lib.sh), for a home that
+# keeps a markdown backlog, whose id never reaches the Fleet Tasks store; a
+# missing, unsafe or `main` marker fails.
+fm_secondmate_marker_id() {  # <root>
+  local marker=${1%/}/.fm-secondmate-home id=''
+  [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
+  IFS= read -r id < "$marker" || [ -n "$id" ] || return 1
+  id=${id%$'\r'}
+  case "$id" in '' | main | *[!A-Za-z0-9._-]*) return 1 ;; esac
+  printf '%s\n' "$id"
+}
+
+# Whether the tasks-axi on PATH keeps to one home (fm_tasks_axi_has_home_scope:
+# its `show --help` lists --any-home); a build that does not is named on
+# stderr. A pass for one build (its path, and the size and inode change time
+# of the file it links to, which any reinstall changes) is kept in
+# FM_TASKS_AXI_HOME_SCOPE_OK for this process and its children and in
+# <root>/state/.tasks-axi-home-scope when that directory exists, so a home
+# probes a build once, not on every call; a failure is never kept.
+fm_backlog_fleet_tasks_scoped() {  # <root>
+  local bin stamp key cache dir tmp
+  bin=$(command -v tasks-axi 2>/dev/null) || {
+    printf 'fm-backlog: tasks-axi is not on PATH (install FM_TASKS_AXI_PACKAGE)\n' >&2
+    return 1
+  }
+  # GNU stat -f is file-system status, so pick the form by platform (as bin/fm-busy-event.sh does).
+  if [ "$(uname)" = Darwin ]; then
+    stamp=$(/usr/bin/stat -L -f '%z:%c' "$bin" 2>/dev/null) || stamp=
+  else
+    stamp=$(stat -L -c '%s:%Z' "$bin" 2>/dev/null) || stamp=
+  fi
+  key="$bin:$stamp"
+  dir=${1%/}/state
+  cache="$dir/.tasks-axi-home-scope"
+  if [ -n "$stamp" ]; then
+    [ "${FM_TASKS_AXI_HOME_SCOPE_OK:-}" != "$key" ] || return 0
+    if [ -f "$cache" ] && [ ! -L "$cache" ] && grep -qxF -- "$key" "$cache" 2>/dev/null; then
+      export FM_TASKS_AXI_HOME_SCOPE_OK="$key"
+      return 0
+    fi
+  fi
+  if ! fm_tasks_axi_has_home_scope; then
+    printf 'fm-backlog: the tasks-axi at %s cannot keep to one firstmate home (its show --help lists no --any-home), so it would read and write every home'"'"'s Fleet Tasks rows as this one'"'"'s; install FM_TASKS_AXI_PACKAGE\n' "$bin" >&2
+    return 1
+  fi
+  [ -n "$stamp" ] || return 0
+  export FM_TASKS_AXI_HOME_SCOPE_OK="$key"
+  if [ -d "$dir" ] && [ ! -L "$dir" ] && tmp=$(mktemp "$dir/.tasks-axi-home-scope.XXXXXX" 2>/dev/null); then
+    if ! { { [ ! -f "$cache" ] || [ -L "$cache" ] || tail -n 7 "$cache"; printf '%s\n' "$key"; } > "$tmp" 2>/dev/null \
+      && mv -f -- "$tmp" "$cache" 2>/dev/null; }; then
+      rm -f -- "$tmp"
+    fi
+  fi
+  return 0
+}
+
 # Who a fleet-tasks tasks-axi call speaks as, for every call this home makes:
 # the operator token fm_backlog_fleet_tasks_token exports, the home's
 # directory name as the actor, `firstmate` as the harness,
@@ -401,9 +480,22 @@ fm_backlog_fleet_tasks_token() {
 # its tasks-axi child fall back to the tracked .tasks.toml markdown default and
 # write the frozen data/backlog.md (bin/fm-tasks-axi-lib.sh
 # fm_tasks_axi_backend_resolve).
+# It also exports TASKS_AXI_FLEET_TASKS_HOME, always from the root and never
+# from the caller's environment (fm_backlog_fleet_tasks_home): the main home
+# and each secondmate home share one store, and each lists, readies, files,
+# reads by id and writes only its own rows, so a row probe or start of a row
+# another home holds answers not found (fork patch,
+# docs/fork-decisions/2026-12-11-fleet-tasks-homes.md). A marker that cannot
+# be read exports a blank home, which tasks-axi refuses rather than read every
+# home. A tasks-axi without the home scope ignores that variable and would read
+# and write every home's rows as this home's, so the client refuses it, and
+# the call fails (fm_backlog_fleet_tasks_scoped).
 fm_backlog_fleet_tasks_client() {  # <root>
+  fm_backlog_fleet_tasks_scoped "$1" || return 1
   export TASKS_AXI_BACKEND=fleet-tasks
   export TASKS_AXI_FLEET_TASKS_LEASE_MINUTES="$FM_BACKLOG_FT_LEASE_MINUTES"
+  TASKS_AXI_FLEET_TASKS_HOME=$(fm_backlog_fleet_tasks_home "$1") || TASKS_AXI_FLEET_TASKS_HOME=
+  export TASKS_AXI_FLEET_TASKS_HOME
   fm_backlog_fleet_tasks_token
   local home=${1%/}
   home=${home##*/}

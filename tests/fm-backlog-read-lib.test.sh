@@ -31,13 +31,17 @@ unset FLEET_TASKS_TOKEN TASKS_AXI_FILE TASKS_AXI_BACKEND TASKS_AXI_FLEET_TASKS_U
   FM_ROOT_OVERRIDE FM_DATA_OVERRIDE FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE
 
 # The seam's fleet-tasks path needs a tasks-axi with `list --json`,
-# `update --meta` and `answer`; an older pinned build skips those cases, and
-# the claim cases also need `renew` (fleet-tasks-v4).
+# `update --meta`, `answer` and the home scope, since every fleet-tasks call
+# refuses a build without it (fm_backlog_fleet_tasks_scoped); an older pinned
+# build skips those cases, and the claim cases also need `renew`
+# (fleet-tasks-v4).
 FLEET_CAPABLE=1
 tasks-axi update --help 2>&1 | grep -q -- '--meta' || FLEET_CAPABLE=0
 tasks-axi answer --help 2>&1 | grep -q -- '--words-file' || FLEET_CAPABLE=0
 RENEW_CAPABLE=$FLEET_CAPABLE
 tasks-axi renew --help 2>&1 | grep -q -- 'usage: tasks-axi renew' || RENEW_CAPABLE=0
+HOME_CAPABLE=$FLEET_CAPABLE
+tasks-axi show --help 2>&1 | grep -q -- --any-home || HOME_CAPABLE=0
 
 STUB_PIDS=()
 stop_stubs() {
@@ -603,6 +607,132 @@ stub_bodies() {  # <path suffix> -> each logged POST body to it, one per line
   jq -r --arg suffix "$1" 'select(.method == "POST" and (.path | endswith($suffix))) | .body' "$STUB_DIR/requests.log"
 }
 
+# Each firstmate home on the one store is its own `home` (fork patch,
+# docs/fork-decisions/2026-12-11-fleet-tasks-homes.md): the main home, with no
+# .fm-secondmate-home marker, reads and files `main` rows, and a secondmate
+# home the rows its marker's id names, whatever home the caller's environment
+# named. A marker that names no usable id (`main`, a bad id, a symlink) leaves
+# the home blank, which tasks-axi refuses before any request, so a home never
+# falls back to reading every home's rows.
+# shellcheck disable=SC2016 # lib_run evaluates its script in the library's shell.
+test_each_home_reads_and_files_only_its_own_rows() {
+  local main mate bad
+  start_stub "{\"tasks\": [$(row hm-main ready task), $(row hm-mate ready task '{"home":"ios"}'), $(row hm-other ready task '{"home":"design"}')]}"
+  main=$(make_home homes-main fleet-tasks)
+  mate=$(make_home homes-mate fleet-tasks)
+  printf 'ios\n' > "$mate/.fm-secondmate-home"
+  out=$(TASKS_AXI_FLEET_TASKS_HOME=design wrapper_run "$main" list) || fail "the main home could not list: $out"
+  assert_contains "$out" 'hm-main' "the main home does not list its own row: $out"
+  assert_not_contains "$out" 'hm-mate' "the main home lists a secondmate's row: $out"
+  assert_not_contains "$out" 'hm-other' "the caller's home reached the main home's list: $out"
+  out=$(wrapper_run "$mate" list) || fail "the secondmate home could not list: $out"
+  assert_contains "$out" 'hm-mate' "the secondmate home does not list its own row: $out"
+  assert_not_contains "$out" 'hm-main' "the secondmate home lists the main home's row: $out"
+  out=$(wrapper_run "$mate" add hm-new "A new row" --repo firstmate --kind task) || fail "the secondmate home could not file a row: $out"
+  [ "$(jq -c '.tasks[] | select(.id == "hm-new") | .home' "$STUB_DIR/tasks.json")" = '"ios"' ] \
+    || fail "a row the secondmate home filed is not its own: $(jq -c '.tasks[] | select(.id == "hm-new")' "$STUB_DIR/tasks.json")"
+  for bad in main 'not an id' link; do
+    rm -f "$mate/.fm-secondmate-home"
+    if [ "$bad" = link ]; then
+      printf 'ios\n' > "$mate/marker-target"
+      ln -s "$mate/marker-target" "$mate/.fm-secondmate-home"
+    else
+      printf '%s\n' "$bad" > "$mate/.fm-secondmate-home"
+    fi
+    : > "$STUB_DIR/requests.log"
+    lib_run "$mate" 'fm_backlog_fleet_tasks_home "$H"'
+    [ "$LIB_STATUS" -ne 0 ] && [ -z "$LIB_OUT" ] || fail "a $bad marker named a home: $LIB_STATUS $LIB_OUT"
+    out=$(wrapper_run "$mate" list) && fail "a home with a $bad marker listed rows: $out"
+    # a by-id write refuses too, before it reaches the store
+    out=$(wrapper_run "$mate" update hm-mate --title 'Renamed') && fail "a home with a $bad marker wrote a row: $out"
+    [ ! -s "$STUB_DIR/requests.log" ] || fail "a home with a $bad marker reached the store: $(cat "$STUB_DIR/requests.log")"
+  done
+  [ "$(jq -r '.tasks[] | select(.id == "hm-mate") | .title' "$STUB_DIR/tasks.json")" != Renamed ] \
+    || fail "a home with no usable id renamed a row"
+  pass "each home reads and files only its own rows, and a marker with no usable id refuses before any request"
+}
+
+# A home reads and writes by id only its own rows (fork patch,
+# docs/fork-decisions/2026-12-11-fleet-tasks-homes.md): a row a handoff moved
+# into a secondmate's home is not found from the main home, so a dispatch
+# (queued or in flight) and every wrapper verb refuses it before any write,
+# whichever script holds the id, and the secondmate that holds it starts it.
+# shellcheck disable=SC2016 # lib_run evaluates its script in the library's shell.
+test_by_id_refuses_another_homes_row() {
+  local main mate verb out posts
+  start_stub "{\"tasks\": [$(row hs-mate ready task '{"home":"ios"}')]}"
+  main=$(make_home start-main fleet-tasks)
+  mate=$(make_home start-mate fleet-tasks)
+  printf 'ios\n' > "$mate/.fm-secondmate-home"
+  : > "$main/state/hs-mate.meta"
+  lib_run "$main" 'fm_backlog_atomic_transition dispatch "$H/state/hs-mate.meta" "$H/data" hs-mate "$H/state" || { echo "$FM_BACKLOG_TRANSITION_ERROR"; exit 1; }'
+  [ "$LIB_STATUS" -ne 0 ] || fail "the main home dispatched a secondmate's row: $LIB_OUT"
+  : > "$STUB_DIR/requests.log"
+  for verb in 'show hs-mate' 'start hs-mate' 'claim hs-mate --by cade' 'done hs-mate' \
+    'update hs-mate --title Renamed' 'hold hs-mate --reason wait --kind parked --until 2099-01-01' 'unhold hs-mate'; do
+    # shellcheck disable=SC2086 # each verb is its own word list
+    out=$(wrapper_run "$main" $verb) && fail "the main home ran '$verb' on a secondmate's row: $out"
+    case "$out" in
+      *NOT_FOUND* | *'no backlog row hs-mate in this home'*) ;;
+      *) fail "'$verb' from the main home did not answer not found: $out" ;;
+    esac
+  done
+  posts=$(jq -c 'select(.method == "POST")' "$STUB_DIR/requests.log")
+  [ -z "$posts" ] || fail "the main home wrote a secondmate's row: $posts"
+  [ "$(jq -r '.tasks[] | select(.id == "hs-mate") | "\(.lane) \(.title)"' "$STUB_DIR/tasks.json")" = 'ready Row hs-mate' ] \
+    || fail "the refused verbs changed the row: $(jq -c '.tasks[] | select(.id == "hs-mate")' "$STUB_DIR/tasks.json")"
+  lib_run "$mate" 'fm_backlog_start "$H/data" hs-mate "$H/state" || { echo "$FM_BACKLOG_TRANSITION_ERROR"; exit 1; }'
+  [ "$LIB_STATUS" -eq 0 ] || fail "the secondmate could not start its own row: $LIB_OUT"
+  [ -n "$(stub_bodies /hs-mate/claim)" ] || fail "the secondmate's start did not claim its row"
+  # Now in flight in the secondmate's home, the row is no main-home relaunch
+  # either: a dispatch that finds it in flight refuses it too.
+  lib_run "$main" 'fm_backlog_atomic_transition dispatch "$H/state/hs-mate.meta" "$H/data" hs-mate "$H/state" || { echo "$FM_BACKLOG_TRANSITION_ERROR"; exit 1; }'
+  [ "$LIB_STATUS" -ne 0 ] || fail "the main home dispatched a row in flight in a secondmate's home: $LIB_OUT"
+  pass "the main home's dispatch and every wrapper verb answer a secondmate's row not found, queued or in flight, before any write, and the holding home starts it"
+}
+
+# Every fleet-tasks call refuses a tasks-axi whose `show --help` lists no
+# --any-home before it runs any other tasks-axi command, since that build
+# would read and write every home's rows as this one's. A pass is kept per
+# build, so a build swapped in at the same path is probed again. Runs with a
+# fake tasks-axi, on any host.
+test_an_unscoped_tasks_axi_is_refused_before_any_call() {
+  local home fake out log STUB_URL=http://127.0.0.1:9
+  home=$(make_home unscoped fleet-tasks)
+  fake="$home/fakebin/tasks-axi"
+  log="$home/axi-calls.log"
+  write_fake() {  # <help text>
+    rm -f "$fake"
+    # shellcheck disable=SC2016  # The fake's own script, expanded when it runs.
+    printf '#!/usr/bin/env bash\nif [ "$1 $2" = "show --help" ]; then echo %q; exit 0; fi\necho "$*" >> %q\necho "count: 0"\n' \
+      "$1" "$log" > "$fake"
+    chmod +x "$fake"
+  }
+  write_fake 'usage: tasks-axi show <id> [--full] [--json]'
+  out=$(wrapper_run "$home" list) && fail "a tasks-axi without the home scope listed a fleet-tasks home: $out"
+  assert_contains "$out" 'cannot keep to one firstmate home' "the refusal did not say why: $out"
+  [ ! -s "$log" ] || fail "an unscoped tasks-axi ran a command: $(cat "$log")"
+  assert_absent "$home/state/.tasks-axi-home-scope" "a refused build was cached"
+  # A command naming the markdown backend never reaches the store: a write to
+  # the frozen file is still refused for that, and a read of it still runs.
+  out=$(wrapper_run "$home" add md-2 "A write" --backend markdown) && fail "a frozen markdown write ran: $out"
+  assert_contains "$out" 'is read-only' "the frozen markdown refusal did not come first: $out"
+  out=$(wrapper_run "$home" list --backend markdown) || fail "a read of the frozen file was refused: $out"
+  [ "$(cut -d' ' -f1-3 "$log")" = 'list --backend markdown' ] || fail "the frozen read did not run as a markdown read: $(cat "$log")"
+  : > "$log"
+  # A build with the home scope at the same path is probed again and runs.
+  write_fake 'usage: tasks-axi show <id> [--full] [--json] [--any-home]'
+  out=$(wrapper_run "$home" list) || fail "a scoped tasks-axi was refused: $out"
+  [ "$(cut -d' ' -f1 "$log")" = list ] || fail "the scoped build did not run the list: $(cat "$log")"
+  [ "$(wc -l < "$home/state/.tasks-axi-home-scope")" -eq 1 ] || fail "the scoped build's pass was not kept"
+  # An older build swapped back in is refused again, though a pass is cached.
+  : > "$log"
+  write_fake 'usage: tasks-axi show <id> [--full]'
+  out=$(wrapper_run "$home" list) && fail "a swapped-in unscoped build used the cached pass: $out"
+  [ ! -s "$log" ] || fail "a swapped-in unscoped build ran a command: $(cat "$log")"
+  pass "every fleet-tasks call refuses a tasks-axi without the home scope, and probes a swapped build again"
+}
+
 # Gate G3 of the Fleet Tasks cutover: a dispatch claims with a one-day lease and
 # keeps the generation the store prints once; completion closes with it and
 # retires the record; a retained row releases with it; a generation the store
@@ -738,9 +868,10 @@ test_fleet_tasks_lease_renewal() {
 
 test_markdown_home_reads_its_file
 test_markdown_home_missing_file_is_printed_verbatim
+test_an_unscoped_tasks_axi_is_refused_before_any_call
 test_translations_round_trip
 test_home_local_backend_precedence
-if [ "$FLEET_CAPABLE" = 1 ]; then
+if [ "$HOME_CAPABLE" = 1 ]; then
   test_home_local_backend_reaches_the_store
   test_fleet_tasks_token_fallback
   test_fleet_tasks_token_once_per_process
@@ -763,6 +894,8 @@ if [ "$FLEET_CAPABLE" = 1 ]; then
   else
     echo "skip: this tasks-axi has no renew; the claim cases need the fleet-tasks-v4 build"
   fi
+  test_each_home_reads_and_files_only_its_own_rows
+  test_by_id_refuses_another_homes_row
 else
-  echo "skip: this tasks-axi has no update --meta; the fleet-tasks cases need the step 2 build"
+  echo "skip: this tasks-axi has no home scope, which every fleet-tasks call needs; the fleet-tasks cases need the fleet-tasks-v6 build"
 fi

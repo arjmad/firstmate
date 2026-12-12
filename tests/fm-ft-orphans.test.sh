@@ -27,11 +27,14 @@ unset FLEET_TASKS_TOKEN FM_FT_URL FM_FT_AUTH_CMD TASKS_AXI_FILE TASKS_AXI_BACKEN
 
 # A stand-in for Fleet Tasks' HTTP API (apps/tasks), run as
 # `python3 -I "$STUB" <tasks.json> <port-file> <request-log>`. It serves
-# GET /api/tasks from the open rows of <tasks.json>, GET /api/tasks/<id> as
+# GET /api/tasks from the open rows of <tasks.json> (only the rows of the
+# ?home= it names, where `main` is the rows with no home), GET /api/tasks/<id> as
 # {task, claim, deps} (a row's _claim_on_show field is a claim taken after the
-# list was read), and answers
+# list was read, and its _home_on_show a handoff made then), and answers
 # POST /api/tasks/<id>/done the way the real store answers an operator: a
-# captain row is refused 403 captain_only, a lane other than expected_lane 409
+# row in a home other than the x-fleet-expected-home it names is refused 409
+# home_mismatch (a row's _home_on_done is a handoff made after the re-read),
+# a captain row 403 captain_only, a lane other than expected_lane 409
 # lane_mismatch, and an accepted close moves the row to lane done. Every
 # request is logged as "<METHOD> <path> <body>"; it listens on an ephemeral
 # loopback port and writes the port to <port-file>.
@@ -39,6 +42,7 @@ cat > "$STUB" <<'PY'
 import json
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlparse
 
 TASKS, PORT_FILE, LOG = sys.argv[1], sys.argv[2], sys.argv[3]
 
@@ -80,7 +84,10 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             return
         if self.path.startswith("/api/tasks?"):
-            rows = [t for t in load()["tasks"] if t["lane"] not in ("done", "dropped")]
+            home = parse_qs(urlparse(self.path).query).get("home", [None])[0]
+            want = None if home in (None, "main") else home
+            rows = [t for t in load()["tasks"] if t["lane"] not in ("done", "dropped")
+                    and (home is None or t.get("home") == want)]
             self.reply(200, {"count": len(rows), "tasks": rows})
             return
         if self.path.startswith("/api/tasks/"):
@@ -88,9 +95,11 @@ class Handler(BaseHTTPRequestHandler):
             if row is None:
                 self.reply(404, {"error": "not_found", "message": "task not found"})
                 return
-            # _claim_on_show stands for a claim taken after the list was read.
+            # _claim_on_show and _home_on_show stand for a claim or a handoff made
+            # after the list was read.
             claim = row.get("_claim_on_show") or row.get("claim")
-            self.reply(200, {"task": row, "claim": claim, "deps": [], "events": []})
+            task = dict(row, home=row["_home_on_show"]) if "_home_on_show" in row else row
+            self.reply(200, {"task": task, "claim": claim, "deps": [], "events": []})
             return
         self.reply(404, {"error": "not_found", "message": "no route"})
 
@@ -110,6 +119,13 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, {"error": "not_found", "message": f"task not found: {parts[3]}"})
             return
         opts = json.loads(raw or "{}")
+        if "_home_on_done" in row:
+            row["home"] = row.pop("_home_on_done")
+            save(data)
+        expected = self.headers.get("x-fleet-expected-home")
+        if expected is not None and (None if expected == "main" else expected) != row.get("home"):
+            self.reply(409, {"error": "home_mismatch", "message": "task is not in the caller's home"})
+            return
         if row["lane"] == "captain" or row["kind"] == "captain" or row.get("owner") == "arjun":
             self.reply(403, {"error": "captain_only", "message": f"task {row['id']} is a captain call"})
             return
@@ -203,6 +219,38 @@ test_new_orphan_filed_once_and_marked() {
   assert_equals 1 "$(posts "$home")" "exactly one Fleet Tasks write"
   assert_equals 1 "$(grep -c '^- \[.\] ft-aaaa0001 ' "$home/data/backlog.md")" "the row appears once in the backlog"
   pass "a new native row is filed once, named, and marked done in Fleet Tasks"
+}
+
+# Each firstmate home on the one store files only its own rows (fork patch,
+# docs/fork-decisions/2026-12-11-fleet-tasks-homes.md): another home's native
+# row is that home's, never an orphan here. The scan still reads every home,
+# so a row of this home that another home's open work depends on keeps its
+# dependency link in Fleet Tasks. A markdown secondmate home files the rows
+# its .fm-secondmate-home marker names, and a marker with no usable id checks
+# nothing.
+test_another_homes_rows_are_not_orphans() {
+  local home out
+  home=$(make_home orphan-homes)
+  start_stub "$home" "{\"tasks\": [$(row ft-main0001 inbox task), $(row ft-mate0001 inbox task '{"home": "ios"}'),
+    $(row ft-main0002 inbox task), $(row ft-dsgn0001 inbox task '{"home": "design", "blocked_by": ["ft-main0002"]}')]}"
+  out=$(run_orphans "$home") || fail "the main home's run failed: $out"
+  printf '%s\n' "$out" | grep -q '^would-file: ft-main0001' || fail "the main home's own row was not found: $out"
+  printf '%s\n' "$out" | grep -q 'ft-mate0001' && fail "the main home took a secondmate's row for an orphan: $out"
+  printf '%s\n' "$out" | grep -q 'ft-dsgn0001' && fail "the main home took another home's dependent row for an orphan: $out"
+  printf '%s\n' "$out" | grep -q '^skipped: ft-main0002 (it has Fleet Tasks dependency links' \
+    || fail "a row another home's work depends on was not left in Fleet Tasks: $out"
+  grep -q '^GET /api/tasks?limit=2000 ' "$home/ft-requests.log" \
+    || fail "the scan did not read every home's rows: $(cat "$home/ft-requests.log")"
+  printf 'ios\n' > "$home/.fm-secondmate-home"
+  out=$(run_orphans "$home") || fail "the secondmate home's run failed: $out"
+  printf '%s\n' "$out" | grep -q '^would-file: ft-mate0001' || fail "the secondmate home's own row was not found: $out"
+  printf '%s\n' "$out" | grep -q 'ft-main0001' && fail "the secondmate home took the main home's row for an orphan: $out"
+  printf 'main\n' > "$home/.fm-secondmate-home"
+  : > "$home/ft-requests.log"
+  out=$(run_orphans "$home") && fail "a marker with no usable id checked rows: $out"
+  assert_contains "$out" 'holds no secondmate id' "the unusable marker was not named: $out"
+  [ ! -s "$home/ft-requests.log" ] || fail "a marker with no usable id reached the store: $(cat "$home/ft-requests.log")"
+  pass "each home files only its own rows, a row another home depends on stays in Fleet Tasks, and an unusable marker checks nothing"
 }
 
 test_present_rows_skipped() {
@@ -352,6 +400,26 @@ test_awkward_rows_still_file() {
   pass "dated titles, due dates and odd ids file cleanly, and a row claimed mid-run is left alone"
 }
 
+# A row a handoff gives another home after the list was read is left alone
+# when the re-read sees it, and when the handoff lands after the re-read the
+# store refuses the close, since every request names this home, so the mate's
+# row is never closed as filed here.
+test_a_row_handed_off_mid_run_is_not_closed_here() {
+  local home out
+  home=$(make_home handed-mid-run)
+  start_stub "$home" "{\"tasks\": [$(row ft-bbbb0019 inbox task '{"_home_on_show": "mate"}'),
+    $(row ft-bbbb0020 inbox task '{"_home_on_done": "mate"}')]}"
+  out=$(run_orphans "$home" --file) && fail "a run whose close was refused reported success: $out"
+  printf '%s\n' "$out" | grep -q '^skipped: ft-bbbb0019 (it moved to home mate since the list was read)' \
+    || fail "a row handed off before the re-read was filed: $out"
+  show_task "$home" ft-bbbb0019 | grep -q 'Fleet Tasks row' && fail "the row handed off before the re-read was filed"
+  printf '%s\n' "$out" | grep -q 'ft-bbbb0020 mark refused by Fleet Tasks (HTTP 409' \
+    || fail "the close of a row handed off after the re-read was not refused: $out"
+  [ "$(jq -r '.tasks[] | select(.id == "ft-bbbb0020") | [.lane, .home] | join(" ")' "$home/ft-tasks.json")" = 'inbox mate' ] \
+    || fail "the mate's row was closed as filed here: $(jq -c '.tasks' "$home/ft-tasks.json")"
+  pass "a row handed off mid-run is not closed as filed here"
+}
+
 test_api_down_warns_and_files_nothing() {
   local home out rc=0
   home=$(make_home down)
@@ -422,6 +490,8 @@ test_fleet_tasks_home_needs_no_orphan_check() {
 fm_test_run \
   test_new_orphan_filed_once_and_marked \
   test_present_rows_skipped \
+  test_another_homes_rows_are_not_orphans \
+  test_a_row_handed_off_mid_run_is_not_closed_here \
   test_captain_row_filed_as_hold_with_options \
   test_noticed_and_untouchable_rows \
   test_deferred_rows_stay_out_of_dispatch \

@@ -10,6 +10,8 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 TMP_ROOT=$(fm_test_tmproot fm-mate-calls)
+STORE_STUB_PID=
+trap '[ -z "$STORE_STUB_PID" ] || kill "$STORE_STUB_PID" 2>/dev/null; fm_test_cleanup' EXIT
 TASKS_AXI_BIN=$(command -v tasks-axi || true)
 SYNC="$ROOT/bin/fm-mate-calls.sh"
 
@@ -573,7 +575,82 @@ SH
   pass "a forwarding row becomes the mirror, another row is a conflict, and the remote route retries until it lands"
 }
 
+# A secondmate home on the same Fleet Tasks store holds its call as its own row
+# (its `home`), which Launchpad shows once as the secondmate's: the sync holds
+# no mirror, writes nothing and reports nothing. A row a third home holds
+# under a call's id is a conflict. Needs the tasks-axi fork with its home
+# scope.
+test_a_store_mates_own_call_stands_aside() {
+  local pair main mate out store i=0 url before line
+  if ! tasks-axi show --help 2>&1 | grep -q -- --any-home || ! command -v python3 >/dev/null 2>&1; then
+    echo "skip: this tasks-axi has no home scope; the store-mate call case needs the fleet-tasks-v6 build"
+    return 0
+  fi
+  pair=$(make_pair homes); main=${pair% *}; mate=${pair#* }
+  printf 'fleet-tasks\n' > "$main/config/tasks-axi-backend"
+  printf 'fleet-tasks\n' > "$mate/config/tasks-axi-backend"
+  store="$TMP_ROOT/homes-store"
+  mkdir -p "$store"
+  jq -cn '{tasks: [{id: "elsewhere-call", legacy_id: null, title: "A third home call", body: "Owner: arjun",
+    lane: "captain", kind: "captain", repo: "sample", domain: "fleet", priority: "p1", owner: "arjun",
+    options_json: {ask: "Which?", hold_kind: "captain"}, home: "design", created_by: "operator",
+    created_at: "2026-12-10T12:00:00.000Z", updated_at: "2026-12-10T12:00:00.000Z", wake_at: null,
+    due_at: null, asked_person: null, batch_tag: null, claim: null}]}' > "$store/tasks.json"
+  : > "$store/requests.log"
+  python3 -I "$ROOT/tests/assets/fleet-tasks-stub.py" "$store/tasks.json" "$store/port" "$store/requests.log" &
+  STORE_STUB_PID=$!
+  while [ ! -s "$store/port" ]; do
+    i=$((i + 1))
+    [ "$i" -le 200 ] || fail "the Fleet Tasks stub did not start"
+    sleep 0.05
+  done
+  url="http://127.0.0.1:$(cat "$store/port")"
+
+  FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" run_captain "$mate" hold homes-call \
+    --title "Ship the homes PR?" --reason "PR needs his word" --kind reversible --options 'Ship it|Hold it' \
+    --recommend 'Ship it' --ask 'Ship the homes PR now?' --repo sample >/dev/null \
+    || fail "the store mate could not hold its call"
+  [ "$(jq -c '.tasks[] | select(.id == "homes-call") | [.home, .lane]' "$store/tasks.json")" = '["homes-mate","captain"]' ] \
+    || fail "the store mate's call is not its own captain row: $(jq -c '.tasks[] | select(.id == "homes-call")' "$store/tasks.json")"
+  before=$(wc -l < "$store/requests.log")
+  out=$(run_sync "$main" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url") \
+    || fail "a store mate's own call failed the sync: $out"
+  assert_equals "" "$out" "the sync acted on a store mate's own call"
+  ! tail -n +"$((before + 1))" "$store/requests.log" | jq -e 'select(.method == "POST")' >/dev/null \
+    || fail "the sync wrote to the store for a store mate's own call"
+
+  line=$(grep -F '[key=captain-hold-homes-call-1]' "$main/state/homes-mate.status" | tail -n 1)
+  [ -n "$line" ] || fail "the store mate's call reached no channel line"
+
+  # Firstmate relays his words to the mate the way the sync delivers a
+  # mirror's answer: the mate's own `fm-captain-hold.sh deliver`, keyed from
+  # its channel line (docs/secondmate-parent-channel.md).
+  out=$(printf 'Ship it' | FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" \
+    run_captain "$mate" deliver homes-call --key captain-hold-homes-call-1) \
+    || fail "the relayed words did not reach the store mate's call: $out"
+  assert_contains "$out" "delivered: homes-call" "the relay did not deliver: $out"
+  [ "$(jq -r '.tasks[] | select(.id == "homes-call") | .lane' "$store/tasks.json")" = "done" ] \
+    || fail "the relayed answer did not close the store mate's call: $(jq -c '.tasks[] | select(.id == "homes-call")' "$store/tasks.json")"
+  jq -e 'select(.method == "POST" and (.path | endswith("/homes-call/answer"))) | .body | fromjson | .captain_words | test("Ship it")' \
+    "$store/requests.log" >/dev/null || fail "the store mate's call was not answered with his words: $(grep homes-call/answer "$store/requests.log")"
+  out=$(run_sync "$main" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url") \
+    || fail "the sync after the relay failed: $out"
+  assert_equals "" "$out" "the sync acted on a store mate's answered call"
+
+  printf '%s\n' "${line//homes-call/elsewhere-call}" >> "$main/state/homes-mate.status"
+  out=$(run_sync "$main" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url") \
+    && fail "a third home's row under a call's id converged: $out"
+  assert_contains "$out" "conflict: elsewhere-call (secondmate homes-mate, captain-hold-elsewhere-call-1): home design holds the row" \
+    "a third home's row was not a conflict: $out"
+  assert_equals '"design"' "$(jq -c '.tasks[] | select(.id == "elsewhere-call") | .home' "$store/tasks.json")" \
+    "the conflict moved the third home's row"
+  kill "$STORE_STUB_PID" 2>/dev/null || true
+  STORE_STUB_PID=
+  pass "a store mate's own call stands aside in the sync, takes his relayed words through its own deliver, and a third home's row under its id is a conflict"
+}
+
 test_a_call_is_mirrored_once_and_answered_once
+test_a_store_mates_own_call_stands_aside
 test_retries_and_second_answers_keep_the_first
 test_stale_state_is_reported_and_settles
 test_a_stale_page_answer_never_lands_on_a_newer_call

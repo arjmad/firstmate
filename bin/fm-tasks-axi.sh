@@ -1882,29 +1882,42 @@ close_reply() {  # <verb>
 # other command is refused before it writes. FM_BACKLOG_AXI_BACKEND is the
 # switch as fm_backlog_tasks_axi_addressing resolved it.
 guard_frozen_markdown() {  # <the command line as given>
-  local verb=${1:-} arg value_next=0 named=0
+  local verb=${1:-}
   [ "${FM_BACKLOG_AXI_BACKEND:-}" = fleet-tasks ] || return 0
   case "$verb" in '' | list | show | view | ready) return 0 ;; esac
+  names_markdown_backend "$@" || return 0
+  fail "$(fm_tasks_axi_markdown_frozen_reason "$DATA/backlog.md")"
+}
+
+# Whether the command line names the markdown backend (`--backend markdown` or
+# `--backend=markdown`).
+names_markdown_backend() {  # <the command line as given>
+  local arg value_next=0
   for arg in "$@"; do
     if [ "$value_next" = 1 ]; then
-      [ "$arg" != markdown ] || named=1
+      [ "$arg" != markdown ] || return 0
       value_next=0
       continue
     fi
     case "$arg" in
       --backend) value_next=1 ;;
-      --backend=markdown) named=1 ;;
+      --backend=markdown) return 0 ;;
     esac
   done
-  [ "$named" = 1 ] || return 0
-  fail "$(fm_tasks_axi_markdown_frozen_reason "$DATA/backlog.md")"
+  return 1
 }
 
 command -v tasks-axi >/dev/null 2>&1 || fail "tasks-axi is not on PATH; run bin/fm-bootstrap.sh for the install command"
 
 FM_BACKLOG_TRANSITION_ERROR=
 if ! fm_backlog_tasks_axi_addressing "$DATA"; then
-  fail "${FM_BACKLOG_TRANSITION_ERROR:-data directory cannot be resolved: $DATA}"
+  # Past the backend switch only the store client fails (a tasks-axi without
+  # the home scope). A command naming the markdown backend never reaches the
+  # store, so a write to the frozen file is refused for that and a read of it
+  # still runs, whatever tasks-axi is installed.
+  if [ "${FM_BACKLOG_AXI_BACKEND:-}" != fleet-tasks ] || ! names_markdown_backend "$@"; then
+    fail "${FM_BACKLOG_TRANSITION_ERROR:-data directory cannot be resolved: $DATA}"
+  fi
 fi
 
 if [ -n "$FM_BACKLOG_AXI_FILE" ]; then

@@ -3,6 +3,7 @@
 #
 # Usage:
 #   fm-backlog-receive.sh state/handoff/<secondmate-id>.outbox.md <bytes> <sha256> <generation>
+#   fm-backlog-receive.sh --backend   (prints `<markdown|fleet-tasks> <home>`)
 #
 # The delivered file must be a non-symlink backlog-format scratch file confined
 # to FM_HOME/state/handoff. Every item must be Queued. Keys already present in
@@ -18,7 +19,7 @@
 # receipt the delivered scratch file is removed; no other path is deletable.
 set -eu
 
-usage() { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
 
 case "${1:-}" in
   -h|--help) usage 0 ;;
@@ -32,12 +33,41 @@ LOCK_STALE_SECS=30
 
 # shellcheck source=bin/fm-tasks-axi-lib.sh
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
-# Handoffs move rows between markdown backlog files (`tasks-axi mv`). A
-# fleet-tasks home keeps its rows in the Fleet Tasks store, so until handoff
-# moves rows there it refuses before any write rather than move rows out of a
-# frozen backlog file. An unreadable backend configuration refuses too.
+# `--backend` changes nothing: it prints `<backend> <home>`, this seeded
+# secondmate home's backlog backend (markdown or fleet-tasks) and its Fleet
+# Tasks home (bin/fm-backlog-transition-lib.sh fm_backlog_fleet_tasks_home),
+# and fails on any other answer. A sender's handoff asks it before any write
+# (bin/fm-backlog-handoff.sh receiver_backend), because a fleet-tasks home
+# takes a handed-off row as one store edit of the row's home, not as a
+# delivered outbox (fork patch, docs/fork-decisions/2026-12-11-fleet-tasks-homes.md).
+# A fleet-tasks home answers so only while its tasks-axi scopes a home
+# (fm_tasks_axi_has_home_scope): an older build would list every home's rows
+# as this home's and file its new rows as the main home's.
+if [ "${1:-}" = --backend ]; then
+  [ "$#" -eq 1 ] || usage
+  [ -f "$FM_HOME/.fm-secondmate-home" ] && [ ! -L "$FM_HOME/.fm-secondmate-home" ] \
+    || { echo "error: FM_HOME is not a seeded secondmate home" >&2; exit 1; }
+  # shellcheck source=bin/fm-backlog-transition-lib.sh
+  . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
+  backend=$(fm_tasks_axi_backend "$FM_HOME" 2>/dev/null) || backend=unreadable
+  case "$backend" in
+    markdown) home=$(fm_secondmate_marker_id "$FM_HOME") || home= ;;
+    fleet-tasks) home=$(fm_backlog_fleet_tasks_home "$FM_HOME") || home= ;;
+    *) echo "error: this home's backlog backend cannot be read ($backend)" >&2; exit 1 ;;
+  esac
+  [ "$backend" != fleet-tasks ] || fm_tasks_axi_has_home_scope \
+    || { echo "error: this home keeps its backlog in Fleet Tasks, but its tasks-axi cannot keep to one home (install FM_TASKS_AXI_PACKAGE)" >&2; exit 1; }
+  [ -n "$home" ] && [ "$home" != main ] || { echo "error: this home's .fm-secondmate-home marker holds no secondmate id" >&2; exit 1; }
+  printf '%s %s\n' "$backend" "$home"
+  exit 0
+fi
+# A delivered outbox moves rows between markdown backlog files (`tasks-axi
+# mv`). A fleet-tasks home keeps its rows in the Fleet Tasks store and takes a
+# handoff as a store edit of each row's home, so an outbox delivered to it
+# refuses before any write rather than move rows into a frozen backlog file.
+# An unreadable backend configuration refuses too.
 if [ "$(fm_tasks_axi_backend "$FM_HOME" 2>/dev/null || printf unreadable)" != markdown ]; then
-  printf '%s: this home does not keep its backlog in markdown (bin/fm-tasks-axi-lib.sh fm_tasks_axi_backend); handoffs run between markdown homes only\n' "$(basename "$0")" >&2
+  printf '%s: this home does not keep its backlog in markdown (bin/fm-tasks-axi-lib.sh fm_tasks_axi_backend); it takes a handoff as a Fleet Tasks edit, not an outbox\n' "$(basename "$0")" >&2
   exit 1
 fi
 # shellcheck source=bin/fm-wake-lib.sh

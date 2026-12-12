@@ -203,7 +203,7 @@ fm_backlog_read_file() {  # <data-dir> <cache-dir> [<markdown-path>]
     printf '%s\n' "$markdown"
     return 0
   fi
-  fm_backlog_fleet_tasks_client "$root"
+  fm_backlog_fleet_tasks_client "$root" || return 1
   snapshot="$cache/backlog.fleet-tasks.md"
   if ! mkdir -p -- "$cache" 2>/dev/null \
       || ! tmp=$(mktemp "$cache/.backlog.fleet-tasks.XXXXXX" 2>/dev/null); then

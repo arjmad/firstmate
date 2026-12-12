@@ -312,8 +312,9 @@ test_sync_retracts_stale_records_as_one_live_snapshot() {
 test_sync_exports_the_fleet_tasks_store_not_the_frozen_backlog() {
   local home export_root stub_dir stub_pid i=0 url generation rc=0
   if ! command -v tasks-axi >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1 \
-    || ! tasks-axi update --help 2>&1 | grep -q -- '--meta'; then
-    echo "skip: the Fleet Tasks export case needs jq and a tasks-axi with the fleet-tasks backend"
+    || ! tasks-axi update --help 2>&1 | grep -q -- '--meta' \
+    || ! tasks-axi show --help 2>&1 | grep -q -- --any-home; then
+    echo "skip: the Fleet Tasks export case needs jq and a tasks-axi with the fleet-tasks backend's home scope"
     return 0
   fi
   home=$(make_home sync-fleet-tasks)
