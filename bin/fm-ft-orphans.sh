@@ -4,7 +4,7 @@
 #
 # Usage:
 #   fm-ft-orphans.sh            report what --file would do; writes nothing
-#   fm-ft-orphans.sh --file     file each orphan here, then mark its Fleet Tasks row
+#   fm-ft-orphans.sh --file     file each orphan here; Fleet Tasks is only read
 #   fm-ft-orphans.sh --help
 #
 # Interim bridge (backlog row noticed-launchpad-fleet-tasks-cutover-firstmate-writers,
@@ -44,39 +44,36 @@
 # matches by id, meets the same row instead of a second one. Each row is
 # re-read (GET /api/tasks/<id>) just before it is filed, so one claimed,
 # linked or moved (to another lane or home) since the list was read is
-# skipped. Every request names this home as x-fleet-expected-home, so the
-# store refuses the close of a row a handoff took after that re-read.
+# skipped.
 #
 # Not filed, only reported: a row with any claim, live or expired (another
-# session holds it, and the operator token cannot close it until the claim is
-# released or reaped); a row with a Fleet Tasks dependency on either end
-# (closing it there would release its dependents while the work waits here,
-# and the filing would drop the link); and a row in Sapna's domain or asked of
-# her (her work stays outside this backlog).
+# session holds it); a row with a Fleet Tasks dependency on either end (the
+# filing would drop the link); and a row in Sapna's domain or asked of her
+# (her work stays outside this backlog).
 #
 # A second run files nothing twice. A row is already filed when its firstmate
 # id shows in this backlog (open or Done) or as an archived `- [x] <id> ` row in
 # the Done archive. A filing a run left part way (a scheduled or parked work
 # row with no hold, or a captain row whose own hold was never recorded) is
 # finished on the next --file run.
-# After filing, and on any later run that finds the
-# filed row carrying its `Fleet Tasks row:` line, --file marks the Fleet Tasks row:
-# POST /api/tasks/<id>/done with a reason naming the firstmate row and
-# expected_lane set to the lane just read. That is the only Fleet Tasks write.
-# The operator token cannot close a captain row, so a captain call stays open
-# in Fleet Tasks (reported `left-open`); the id check above keeps it from being
-# filed twice. A refused mark is reported and retried on the next run.
+#
+# A transfer is not delivery, so this script never writes to Fleet Tasks: the
+# row it filed stays open there in its own lane, under its one id. The
+# backlog.md re-import matches that id and carries firstmate's state onto the
+# open row, and it never reopens a closed one (apps/tasks policy.js
+# normalizeImportUpdate), so a close here would have stood as delivered work.
+# The row's outcome is settled only where the work is: verified (done with its
+# proof) or declined (dropped) by firstmate's own close, which the re-import or
+# the Fleet Tasks backend carries to the store. Until then it is unresolved.
 #
 # Output, one line each:
 #   would-file: <ft-id> as <route> <fm-id> - <title>     (read-only run)
-#   filed: <ft-id> as <route> <fm-id>
-#   already-filed: <ft-id> (firstmate <fm-id>)
+#   filed: <ft-id> as <route> <fm-id>                    (transferred; open in Fleet Tasks)
+#   already-filed: <ft-id> (firstmate <fm-id>)           (transferred earlier; still open there)
 #   held: <ft-id> (<why>)                                (a retried hold)
 #   note: <ft-id> <what changed>
-#   marked: <ft-id> done in Fleet Tasks (firstmate <fm-id>)
-#   left-open: <ft-id> (<why>)
-#   skipped: <ft-id> (<why>)
-#   error: <ft-id> <what failed>
+#   skipped: <ft-id> (<why>)                             (unresolved; not transferred)
+#   error: <ft-id> <what failed>                         (unresolved; the next run retries)
 #   FT_ORPHANS: <summary or warning>
 #
 # Environment:
@@ -100,8 +97,8 @@
 # writes nothing, and exits 0, and session start does not run it. A backend
 # that cannot be resolved checks nothing and exits 3.
 #
-# Exit: 0 done (also nothing to do); 1 at least one row failed to file or
-# mark; 2 usage; 3 Fleet Tasks unreachable or answered unusably (nothing filed).
+# Exit: 0 done (also nothing to do); 1 at least one row failed to file;
+# 2 usage; 3 Fleet Tasks unreachable or answered unusably (nothing filed).
 set -u
 
 case "${1:-}" in
@@ -179,20 +176,14 @@ else
     fi
   fi
 fi
-printf 'x-fleet-actor: firstmate-ft-orphans\nx-fleet-harness: firstmate\nx-fleet-expected-home: %s\nAccept: application/json\n' \
-  "$ft_home" >> "$HEADERS"
+printf 'x-fleet-actor: firstmate-ft-orphans\nx-fleet-harness: firstmate\nAccept: application/json\n' >> "$HEADERS"
 
-# api <method> <path> [<json-body-file>]: prints the body to $WORK/resp and the
-# HTTP status on stdout; a transport failure prints 000.
-api() {
-  local method=$1 path=$2 body=${3:-} code
-  if [ -n "$body" ]; then
-    code=$(curl -sS -m "$timeout" -X "$method" -H @"$HEADERS" -H 'Content-Type: application/json' \
-      --data-binary @"$body" -o "$WORK/resp" -w '%{http_code}' "$url$path" 2>"$WORK/curl.err") || code=000
-  else
-    code=$(curl -sS -m "$timeout" -X "$method" -H @"$HEADERS" \
-      -o "$WORK/resp" -w '%{http_code}' "$url$path" 2>"$WORK/curl.err") || code=000
-  fi
+# get <path>: a read, the only request this script makes. Prints the body to
+# $WORK/resp and the HTTP status on stdout; a transport failure prints 000.
+get() {
+  local code
+  code=$(curl -sS -m "$timeout" -H @"$HEADERS" \
+    -o "$WORK/resp" -w '%{http_code}' "$url$1" 2>"$WORK/curl.err") || code=000
   printf '%s' "${code:-000}"
 }
 
@@ -207,7 +198,7 @@ api_error() {  # one line describing the last failed response
 # still seen as a blocker; only this home's rows are candidates, since another
 # firstmate home's native rows are that home's own (fork patch,
 # docs/fork-decisions/2026-12-11-fleet-tasks-homes.md).
-code=$(api GET "/api/tasks?limit=2000")
+code=$(get "/api/tasks?limit=2000")
 if [ "$code" != 200 ]; then
   if [ "$code" = 000 ]; then
     echo "FT_ORPHANS: Fleet Tasks at $url is unreachable ($(api_error)); orphan rows were not checked"
@@ -321,7 +312,7 @@ add_due() {  # <args-array-name> <row-json>: append --due when the row has one
 # dependency.
 still_fileable() {
   local code
-  code=$(api GET "/api/tasks/$1")
+  code=$(get "/api/tasks/$1")
   if [ "$code" != 200 ]; then
     printf 'could not re-read it before filing (HTTP %s: %s)' "$code" "$(api_error)"
     return 1
@@ -513,20 +504,6 @@ file_task() {  # <fm-id> <row-json>
   hold_deferred "$fm" "$row"
 }
 
-mark() {  # <ft-id> <fm-id> <lane>
-  local ft=$1 fm=$2 lane=$3 code
-  jq -n --arg fm "$fm" --arg lane "$lane" \
-    '{reason: "Filed in the firstmate backlog as \($fm) by bin/fm-ft-orphans.sh until the Fleet Tasks cutover", expected_lane: $lane}' \
-    > "$WORK/mark.json"
-  code=$(api POST "/api/tasks/$ft/done" "$WORK/mark.json")
-  if [ "$code" = 200 ]; then
-    echo "marked: $ft done in Fleet Tasks (firstmate $fm)"
-    return 0
-  fi
-  echo "error: $ft mark refused by Fleet Tasks (HTTP $code: $(api_error)); the next run retries it"
-  return 1
-}
-
 orphans=0 filed=0 already=0 skipped=0 failed=0
 while IFS=$'\x1f' read -r ft route skip lane; do
   [ -n "$ft" ] || continue
@@ -544,17 +521,10 @@ while IFS=$'\x1f' read -r ft route skip lane; do
       continue
     fi
     echo "already-filed: $ft (firstmate $fm)"
-    if [ "$MODE" = file ]; then
-      if needs_hold "$route" "$fm" "$lane"; then
-        if [ "$route" = captain ]; then hold_captain "$fm" "$row"; else hold_deferred "$fm" "$row"; fi \
-          || { failed=$((failed + 1)); continue; }
-        echo "held: $ft (firstmate $fm; an earlier run filed it without its hold)"
-      fi
-      if [ "$route" = captain ]; then
-        echo "left-open: $ft (captain call; the operator token cannot close it in Fleet Tasks)"
-      else
-        mark "$ft" "$fm" "$lane" || failed=$((failed + 1))
-      fi
+    if [ "$MODE" = file ] && needs_hold "$route" "$fm" "$lane"; then
+      if [ "$route" = captain ]; then hold_captain "$fm" "$row"; else hold_deferred "$fm" "$row"; fi \
+        || { failed=$((failed + 1)); continue; }
+      echo "held: $ft (firstmate $fm; an earlier run filed it without its hold)"
     fi
     continue
   fi
@@ -584,17 +554,12 @@ while IFS=$'\x1f' read -r ft route skip lane; do
   fi
   echo "filed: $ft as $route $fm"
   filed=$((filed + 1))
-  if [ "$route" = captain ]; then
-    echo "left-open: $ft (captain call; the operator token cannot close it in Fleet Tasks)"
-  else
-    mark "$ft" "$fm" "$lane" || failed=$((failed + 1))
-  fi
 done < "$WORK/native.rows"
 
 if [ "$MODE" = report ]; then
   echo "FT_ORPHANS: $orphans native Fleet Tasks row(s) to file, $already already filed, $skipped skipped (read-only; --file files them)"
 else
-  echo "FT_ORPHANS: filed $filed, $already already filed, $skipped skipped, $failed failed"
+  echo "FT_ORPHANS: filed $filed, $already already filed, $skipped skipped, $failed failed (filed rows stay open in Fleet Tasks: a transfer is not delivery)"
 fi
 [ "$failed" = 0 ] || exit 1
 exit 0

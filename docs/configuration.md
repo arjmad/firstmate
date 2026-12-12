@@ -1178,7 +1178,7 @@ The flag is a home-local preference and is not inherited by secondmate homes.
 
 The optional local, gitignored `config/fleet-tasks-orphans` file opts this home into filing rows that agents filed only in Fleet Tasks (apps/tasks).
 With it present, the deferred half of session start runs `bin/fm-ft-orphans.sh --file`, bounded to 60 seconds.
-That script's header owns which rows it files, how it routes captain calls and noticed items, and its one Fleet Tasks write.
+That script's header owns which rows it files and how it routes captain calls and noticed items; it only reads Fleet Tasks, because a transfer is not delivery.
 Its first non-comment line, when present, is the Fleet Tasks base URL; an empty file uses `http://127.0.0.1:3109`.
 A filing, a failure, or an unreachable Fleet Tasks prints an `FT_ORPHANS:` line; a run that had nothing to file prints only `BOOTSTRAP_INFO` lines, and nothing blocks session start.
 Create it only in the home that owns the fleet backlog: it is not inherited by secondmate homes, which would otherwise file their own copy of each row.

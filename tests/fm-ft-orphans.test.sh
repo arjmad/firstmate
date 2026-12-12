@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Behavior tests for bin/fm-ft-orphans.sh against a stand-in Fleet Tasks API
 # (the Python stub written below) and an isolated fixture home: a native
-# row is filed once and marked, an imported or already-filed row is skipped, a
+# row is filed once and left open in Fleet Tasks (a transfer is not delivery),
+# an imported or already-filed row is skipped, a
 # captain row with options is filed as a captain hold keeping its choices, a
 # read-only run writes nothing, a live claim and a Sapna row are not filed,
 # an unreachable API warns (exit 3) and files nothing, and a home whose backlog
@@ -31,9 +32,9 @@ unset FLEET_TASKS_TOKEN FM_FT_URL FM_FT_AUTH_CMD TASKS_AXI_FILE TASKS_AXI_BACKEN
 # ?home= it names, where `main` is the rows with no home), GET /api/tasks/<id> as
 # {task, claim, deps} (a row's _claim_on_show field is a claim taken after the
 # list was read, and its _home_on_show a handoff made then), and answers
-# POST /api/tasks/<id>/done the way the real store answers an operator: a
-# row in a home other than the x-fleet-expected-home it names is refused 409
-# home_mismatch (a row's _home_on_done is a handoff made after the re-read),
+# POST /api/tasks/<id>/done the way the real store answers an operator, so a
+# close the script must never send would show in the rows: a row in a home
+# other than the x-fleet-expected-home it names is refused 409 home_mismatch,
 # a captain row 403 captain_only, a lane other than expected_lane 409
 # lane_mismatch, and an accepted close moves the row to lane done. Every
 # request is logged as "<METHOD> <path> <body>"; it listens on an ephemeral
@@ -119,9 +120,6 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, {"error": "not_found", "message": f"task not found: {parts[3]}"})
             return
         opts = json.loads(raw or "{}")
-        if "_home_on_done" in row:
-            row["home"] = row.pop("_home_on_done")
-            save(data)
         expected = self.headers.get("x-fleet-expected-home")
         if expected is not None and (None if expected == "main" else expected) != row.get("home"):
             self.reply(409, {"error": "home_mismatch", "message": "task is not in the caller's home"})
@@ -203,22 +201,22 @@ row() {  # <id> <lane> <kind> [extra-json]
       wake_at: null, due_at: null, asked_person: null, claim: null} + $extra'
 }
 
-test_new_orphan_filed_once_and_marked() {
+test_new_orphan_filed_once_and_left_open() {
   local home out
   home=$(make_home orphan-once)
   start_stub "$home" "{\"tasks\": [$(row ft-aaaa0001 inbox task)]}"
 
   out=$(run_orphans "$home" --file) || fail "first --file run failed: $out"
   printf '%s\n' "$out" | grep -qx 'filed: ft-aaaa0001 as task ft-aaaa0001' || fail "row not filed: $out"
-  printf '%s\n' "$out" | grep -q '^marked: ft-aaaa0001 done in Fleet Tasks' || fail "row not marked: $out"
   show_task "$home" ft-aaaa0001 | grep -q 'Fleet Tasks row: ft-aaaa0001' || fail "filed body lacks the Fleet Tasks line"
   show_task "$home" ft-aaaa0001 | grep -q 'Filed natively' || fail "filed body lost the row's own body"
-  jq -e '.tasks[0].lane == "done" and (.tasks[0].proof_json.reason | test("ft-aaaa0001"))' "$home/ft-tasks.json" >/dev/null \
-    || fail "the Fleet Tasks row was not closed with a reason naming the firstmate row"
+  out=$(run_orphans "$home" --file) || fail "second --file run failed: $out"
+  printf '%s\n' "$out" | grep -qx 'already-filed: ft-aaaa0001 (firstmate ft-aaaa0001)' || fail "second run did not see the filing: $out"
 
-  assert_equals 1 "$(posts "$home")" "exactly one Fleet Tasks write"
+  jq -e '.tasks[0].lane == "inbox"' "$home/ft-tasks.json" >/dev/null || fail "the Fleet Tasks row did not stay open"
+  assert_equals 0 "$(posts "$home")" "no Fleet Tasks write"
   assert_equals 1 "$(grep -c '^- \[.\] ft-aaaa0001 ' "$home/data/backlog.md")" "the row appears once in the backlog"
-  pass "a new native row is filed once, named, and marked done in Fleet Tasks"
+  pass "a new native row is filed once and named, and stays open in Fleet Tasks"
 }
 
 # Each firstmate home on the one store files only its own rows (fork patch,
@@ -271,10 +269,11 @@ test_present_rows_skipped() {
   assert_equals 0 "$(posts "$home")" "a read-only run writes nothing to Fleet Tasks"
 
   out=$(run_orphans "$home" --file) || fail "--file run failed: $out"
-  printf '%s\n' "$out" | grep -q '^marked: ft-bbbb0002' || fail "an already-filed row was not marked: $out"
-  printf '%s\n' "$out" | grep -q 'marked: ft-cccc0003' && fail "a colliding row was marked: $out"
+  printf '%s\n' "$out" | grep -qx 'already-filed: ft-bbbb0002 (firstmate ft-bbbb0002)' || fail "--file did not recognise the filed row: $out"
+  printf '%s\n' "$out" | grep -q '^skipped: ft-cccc0003 (firstmate already has a row' || fail "--file did not skip the id collision: $out"
   assert_equals 1 "$(grep -c '^- \[.\] ft-bbbb0002 ' "$home/data/backlog.md")" "an already-filed row is not added twice"
-  pass "imported and already-filed rows are skipped; only a row carrying the marker is marked"
+  assert_equals 0 "$(posts "$home")" "a --file run writes nothing to Fleet Tasks"
+  pass "imported and already-filed rows are skipped, and an id collision is left for the helm"
 }
 
 test_captain_row_filed_as_hold_with_options() {
@@ -285,7 +284,6 @@ test_captain_row_filed_as_hold_with_options() {
 
   out=$(run_orphans "$home" --file) || fail "--file run failed: $out"
   printf '%s\n' "$out" | grep -qx 'filed: ft-dddd0004 as captain ft-dddd0004' || fail "captain row not filed: $out"
-  printf '%s\n' "$out" | grep -q '^left-open: ft-dddd0004 (captain call' || fail "captain row not reported left open: $out"
   shown=$(show_task "$home" ft-dddd0004)
   printf '%s\n' "$shown" | grep -q 'hold_kind: captain' || fail "not held for the captain: $shown"
   printf '%s\n' "$shown" | grep -q 'reversible; options: Ship it|Hold it; recommended: Hold it; ask: Ship the widget now?' \
@@ -358,8 +356,8 @@ test_interrupted_deferred_filing_is_held_next_run() {
   printf '%s\n' "$out" | grep -q '^held: ft-5555a013' || fail "the unheld filing was not held: $out"
   shown=$(show_task "$home" ft-5555a013)
   printf '%s\n' "$shown" | grep -q 'hold_kind: parked' || fail "not parked: $shown"
-  printf '%s\n' "$out" | grep -q '^marked: ft-5555a013' || fail "not marked once held: $out"
-  pass "a parked filing cut off before its hold is held, then marked, on the next run"
+  jq -e '.tasks[0].lane == "parked"' "$home/ft-tasks.json" >/dev/null || fail "the Fleet Tasks row did not stay open"
+  pass "a parked filing cut off before its hold is held on the next run"
 }
 
 test_interrupted_captain_filing_is_finished_next_run() {
@@ -401,23 +399,16 @@ test_awkward_rows_still_file() {
 }
 
 # A row a handoff gives another home after the list was read is left alone
-# when the re-read sees it, and when the handoff lands after the re-read the
-# store refuses the close, since every request names this home, so the mate's
-# row is never closed as filed here.
-test_a_row_handed_off_mid_run_is_not_closed_here() {
+# when the re-read sees it.
+test_a_row_handed_off_mid_run_is_left_alone() {
   local home out
   home=$(make_home handed-mid-run)
-  start_stub "$home" "{\"tasks\": [$(row ft-bbbb0019 inbox task '{"_home_on_show": "mate"}'),
-    $(row ft-bbbb0020 inbox task '{"_home_on_done": "mate"}')]}"
-  out=$(run_orphans "$home" --file) && fail "a run whose close was refused reported success: $out"
+  start_stub "$home" "{\"tasks\": [$(row ft-bbbb0019 inbox task '{"_home_on_show": "mate"}')]}"
+  out=$(run_orphans "$home" --file) || fail "--file run failed: $out"
   printf '%s\n' "$out" | grep -q '^skipped: ft-bbbb0019 (it moved to home mate since the list was read)' \
     || fail "a row handed off before the re-read was filed: $out"
   show_task "$home" ft-bbbb0019 | grep -q 'Fleet Tasks row' && fail "the row handed off before the re-read was filed"
-  printf '%s\n' "$out" | grep -q 'ft-bbbb0020 mark refused by Fleet Tasks (HTTP 409' \
-    || fail "the close of a row handed off after the re-read was not refused: $out"
-  [ "$(jq -r '.tasks[] | select(.id == "ft-bbbb0020") | [.lane, .home] | join(" ")' "$home/ft-tasks.json")" = 'inbox mate' ] \
-    || fail "the mate's row was closed as filed here: $(jq -c '.tasks' "$home/ft-tasks.json")"
-  pass "a row handed off mid-run is not closed as filed here"
+  pass "a row handed off mid-run is left alone"
 }
 
 # A transfer is not delivery. The backlog.md re-import never reopens a closed
@@ -478,11 +469,14 @@ test_session_start_hook() {
   : > "$home/config/fleet-tasks-orphans"
   out=$(run_bootstrap_deferred "$home") || fail "bootstrap failed with opt-in: $out"
   printf '%s\n' "$out" | grep -qx 'FT_ORPHANS: filed: ft-9999a008 as task ft-9999a008' || fail "hook did not file: $out"
-  printf '%s\n' "$out" | grep -q '^BOOTSTRAP_INFO: ft-orphans: marked: ft-9999a008' || fail "mark not reported as info: $out"
+  printf '%s\n' "$out" | grep -q '^BOOTSTRAP_INFO: FT_ORPHANS: filed 1, ' || fail "the run summary was not reported as info: $out"
   show_task "$home" ft-9999a008 | grep -q 'Fleet Tasks row: ft-9999a008' || fail "hook did not file the row"
 
   out=$(run_bootstrap_deferred "$home") || fail "second bootstrap failed: $out"
   printf '%s\n' "$out" | grep '^FT_ORPHANS:' && fail "a clean second run printed an actionable line: $out"
+  printf '%s\n' "$out" | grep -q '^BOOTSTRAP_INFO: ft-orphans: already-filed: ft-9999a008' \
+    || fail "the second run did not report the open transferred row as info: $out"
+  assert_equals 0 "$(posts "$home")" "session start writes nothing to Fleet Tasks"
 
   STUB_URL="http://127.0.0.1:9"
   out=$(run_bootstrap_deferred "$home") || rc=$?
@@ -512,10 +506,10 @@ test_fleet_tasks_home_needs_no_orphan_check() {
 }
 
 fm_test_run \
-  test_new_orphan_filed_once_and_marked \
+  test_new_orphan_filed_once_and_left_open \
   test_present_rows_skipped \
   test_another_homes_rows_are_not_orphans \
-  test_a_row_handed_off_mid_run_is_not_closed_here \
+  test_a_row_handed_off_mid_run_is_left_alone \
   test_captain_row_filed_as_hold_with_options \
   test_noticed_and_untouchable_rows \
   test_deferred_rows_stay_out_of_dispatch \

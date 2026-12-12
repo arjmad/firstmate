@@ -2063,8 +2063,8 @@ if [ "${FM_BOOTSTRAP_DETECT_ONLY:-0}" != 1 ]; then
       fi
     fi
     # Rows agents filed only in Fleet Tasks are carried into this backlog
-    # (bin/fm-ft-orphans.sh's header owns what it files and its one Fleet Tasks
-    # write). Opt-in through config/fleet-tasks-orphans, so only the home that
+    # (bin/fm-ft-orphans.sh's header owns what it files; it only reads Fleet
+    # Tasks). Opt-in through config/fleet-tasks-orphans, so only the home that
     # owns the fleet backlog runs it. An unreachable Fleet Tasks prints a
     # warning and blocks nothing; the next session start retries. A home whose
     # backlog is the Fleet Tasks store has no orphans, so it skips the check.
