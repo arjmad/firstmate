@@ -2005,8 +2005,8 @@ test_store_sender_hands_a_row_to_a_local_mate() {
 # refuses the whole batch before any write. Needs the tasks-axi fork with its
 # home scope.
 test_store_sender_hands_a_row_to_a_store_mate() {
-  local home="$TMP_ROOT/homes-main" sub="$TMP_ROOT/homes-sub" store="$TMP_ROOT/homes-store" out before i=0 url refused holder
-  if ! tasks-axi list --help 2>&1 | grep -q TASKS_AXI_FLEET_TASKS_HOME || ! command -v python3 >/dev/null 2>&1; then
+  local home="$TMP_ROOT/homes-main" sub="$TMP_ROOT/homes-sub" store="$TMP_ROOT/homes-store" out before i=0 url refused holder pending woken
+  if ! tasks-axi show --help 2>&1 | grep -q -- --any-home || ! command -v python3 >/dev/null 2>&1; then
     echo "skip: this tasks-axi has no home scope; the store-to-store handoff needs the fork build"
     return 0
   fi
@@ -2113,9 +2113,49 @@ test_store_sender_hands_a_row_to_a_store_mate() {
     || fail "a row whose edit answer was lost is not watched: $(cat "$home/state/inbox/.handed-off/hm-4" 2>&1)"
   assert_absent "$home/state/.backlog-handoff-design.store-intent" "a finished handoff left its record"
 
+  # An unfinished outbox handoff to the same mate (its outbox or its stage
+  # still holds rows) refuses a store handoff before any write.
+  jq '.tasks += [(.tasks[] | select(.id == "hm-4") | .id = "hm-6" | .home = null)]' "$store/tasks.json" > "$store/tasks.next" \
+    && mv "$store/tasks.next" "$store/tasks.json"
+  for pending in "$home/data/handoff/design.outbox.md" "$home/state/.backlog-handoff-design.stage.md"; do
+    mkdir -p "${pending%/*}"
+    printf '## Queued\n- [ ] md-out - staged work (repo: alpha)\n' > "$pending"
+    before=$(wc -l < "$store/requests.log")
+    out=$(FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" \
+      "$ROOT/bin/fm-backlog-handoff.sh" design hm-6 2>&1) && fail "a store handoff ran beside an unfinished outbox handoff ($pending): $out"
+    assert_contains "$out" 'an outbox handoff to secondmate design is unfinished' "the refusal beside $pending gave another reason: $out"
+    ! tail -n +"$((before + 1))" "$store/requests.log" | jq -e 'select(.method == "POST")' >/dev/null \
+      || fail "the store handoff beside $pending wrote to the store"
+    rm -f "$pending"
+  done
+
+  # The steps gate each other: a row the mate could not record as handed in
+  # keeps the record and its wake pending, so the mate is not woken (and
+  # cannot close it unseen) until --resume-pending records it, then wakes it.
+  woken=$(inbox_record_count "$home/state" design)
+  chmod 555 "$sub/state/inbox/.handed-in"
+  out=$(FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" \
+    "$ROOT/bin/fm-backlog-handoff.sh" design hm-6 2>&1) && { chmod 755 "$sub/state/inbox/.handed-in"; fail "a local store handoff whose handed-in record failed succeeded: $out"; }
+  chmod 755 "$sub/state/inbox/.handed-in"
+  assert_contains "$out" 'not all are recorded as handed in there yet' "the unrecorded row was not reported: $out"
+  [ "$(jq -r '.tasks[] | select(.id == "hm-6") | .home' "$store/tasks.json")" = design ] || fail "the row did not move to the mate's home"
+  [ "$(cat "$home/state/.backlog-handoff-design.store-intent" 2>/dev/null)" = hm-6 ] \
+    || fail "the record went before its row was handed in: $(cat "$home/state/.backlog-handoff-design.store-intent" 2>&1)"
+  [ "$(inbox_record_count "$home/state" design)" -eq "$woken" ] \
+    || fail "the mate was woken before its row was handed in"
+  [ -f "$home/state/.backlog-handoff-design.wake-pending" ] || fail "the held wake was not kept pending"
+  FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" \
+    "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending > "$TMP_ROOT/store-handed-in.out" 2>&1 \
+    || fail "--resume-pending did not finish the held handoff: $(cat "$TMP_ROOT/store-handed-in.out")"
+  [ -f "$sub/state/inbox/.handed-in/hm-6" ] || fail "--resume-pending did not record the row as handed in"
+  assert_absent "$home/state/.backlog-handoff-design.store-intent" "--resume-pending left the finished record"
+  [ "$(inbox_record_count "$home/state" design)" -eq "$((woken + 1))" ] \
+    || fail "--resume-pending did not wake the local mate once its row was handed in: $(cat "$TMP_ROOT/store-handed-in.out"; cat "$home/state/.backlog-handoff-design.wake-pending" 2>&1)"
+  assert_absent "$home/state/.backlog-handoff-design.wake-pending" "the delivered local wake stayed pending"
+
   # A run stopped after its edit and before its record leaves the keys it
   # meant to edit; --resume-pending records each the store now holds in the
-  # mate's home, drops the rest, and removes the record.
+  # mate's home, names the rest, and removes the record.
   jq '.tasks += [(.tasks[] | select(.id == "hm-4") | .id = "hm-5")]' "$store/tasks.json" > "$store/tasks.next" \
     && mv "$store/tasks.next" "$store/tasks.json"
   printf 'hm-5\nhm-2\n' > "$home/state/.backlog-handoff-design.store-intent"
@@ -2126,6 +2166,8 @@ test_store_sender_hands_a_row_to_a_store_mate() {
     || fail "an interrupted store handoff's row is not watched: $(cat "$home/state/inbox/.handed-off/hm-5" 2>&1)"
   [ -f "$sub/state/inbox/.handed-in/hm-5" ] || fail "an interrupted store handoff's row was not recorded in the mate home"
   assert_absent "$home/state/inbox/.handed-off/hm-2" "a key the store still holds here was recorded as handed off"
+  assert_contains "$(cat "$TMP_ROOT/store-intent.out")" 'not handed off to secondmate design' "the key left here was not named"
+  assert_contains "$(cat "$TMP_ROOT/store-intent.out")" 'hm-2 (main)' "the key left here was not named with its home"
   assert_absent "$home/state/.backlog-handoff-design.store-intent" "--resume-pending left the finished record"
   [ "$(cksum < "$home/data/backlog.md")" = "$(printf '## In flight\n\n## Queued\n- [ ] md-frozen - only in the frozen file (repo: alpha)\n\n## Done\n' | cksum)" ] \
     || fail "the store-to-store handoff changed data/backlog.md"

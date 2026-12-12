@@ -39,7 +39,7 @@ tasks-axi answer --help 2>&1 | grep -q -- '--words-file' || FLEET_CAPABLE=0
 RENEW_CAPABLE=$FLEET_CAPABLE
 tasks-axi renew --help 2>&1 | grep -q -- 'usage: tasks-axi renew' || RENEW_CAPABLE=0
 HOME_CAPABLE=$FLEET_CAPABLE
-tasks-axi list --help 2>&1 | grep -q TASKS_AXI_FLEET_TASKS_HOME || HOME_CAPABLE=0
+tasks-axi show --help 2>&1 | grep -q -- --any-home || HOME_CAPABLE=0
 
 STUB_PIDS=()
 stop_stubs() {
@@ -650,13 +650,14 @@ test_each_home_reads_and_files_only_its_own_rows() {
   pass "each home reads and files only its own rows, and a marker with no usable id refuses before any request"
 }
 
-# A dispatch reads its row again by id under the task's control lock, and a
-# read by id sees every home's row; so a row a handoff moved into a secondmate's
-# home while the dispatch waited is refused before any claim, and the
-# secondmate that holds it still starts it (fm_backlog_start_home_check).
+# A home reads and writes by id only its own rows (fork patch,
+# docs/fork-decisions/2026-12-11-fleet-tasks-homes.md): a row a handoff moved
+# into a secondmate's home is not found from the main home, so a dispatch
+# (queued or in flight) and every wrapper verb refuses it before any write,
+# whichever script holds the id, and the secondmate that holds it starts it.
 # shellcheck disable=SC2016 # lib_run evaluates its script in the library's shell.
-test_start_refuses_another_homes_row() {
-  local main mate
+test_by_id_refuses_another_homes_row() {
+  local main mate verb out posts
   start_stub "{\"tasks\": [$(row hs-mate ready task '{"home":"ios"}')]}"
   main=$(make_home start-main fleet-tasks)
   mate=$(make_home start-mate fleet-tasks)
@@ -664,20 +665,28 @@ test_start_refuses_another_homes_row() {
   : > "$main/state/hs-mate.meta"
   lib_run "$main" 'fm_backlog_atomic_transition dispatch "$H/state/hs-mate.meta" "$H/data" hs-mate "$H/state" || { echo "$FM_BACKLOG_TRANSITION_ERROR"; exit 1; }'
   [ "$LIB_STATUS" -ne 0 ] || fail "the main home dispatched a secondmate's row: $LIB_OUT"
-  assert_contains "$LIB_OUT" "in home ios's backlog" "the refusal does not name the row's home: $LIB_OUT"
-  [ -z "$(stub_bodies /hs-mate/claim)" ] || fail "the main home claimed a secondmate's row: $(stub_bodies /hs-mate/claim)"
-  [ "$(jq -r '.tasks[] | select(.id == "hs-mate") | .lane' "$STUB_DIR/tasks.json")" = ready ] \
-    || fail "the refused dispatch moved the row: $(jq -c '.tasks[] | select(.id == "hs-mate")' "$STUB_DIR/tasks.json")"
+  : > "$STUB_DIR/requests.log"
+  for verb in 'show hs-mate' 'start hs-mate' 'claim hs-mate --by cade' 'done hs-mate' \
+    'update hs-mate --title Renamed' 'hold hs-mate --reason wait --kind parked --until 2099-01-01' 'unhold hs-mate'; do
+    # shellcheck disable=SC2086 # each verb is its own word list
+    out=$(wrapper_run "$main" $verb) && fail "the main home ran '$verb' on a secondmate's row: $out"
+    case "$out" in
+      *NOT_FOUND* | *'no backlog row hs-mate in this home'*) ;;
+      *) fail "'$verb' from the main home did not answer not found: $out" ;;
+    esac
+  done
+  posts=$(jq -c 'select(.method == "POST")' "$STUB_DIR/requests.log")
+  [ -z "$posts" ] || fail "the main home wrote a secondmate's row: $posts"
+  [ "$(jq -r '.tasks[] | select(.id == "hs-mate") | "\(.lane) \(.title)"' "$STUB_DIR/tasks.json")" = 'ready Row hs-mate' ] \
+    || fail "the refused verbs changed the row: $(jq -c '.tasks[] | select(.id == "hs-mate")' "$STUB_DIR/tasks.json")"
   lib_run "$mate" 'fm_backlog_start "$H/data" hs-mate "$H/state" || { echo "$FM_BACKLOG_TRANSITION_ERROR"; exit 1; }'
   [ "$LIB_STATUS" -eq 0 ] || fail "the secondmate could not start its own row: $LIB_OUT"
   [ -n "$(stub_bodies /hs-mate/claim)" ] || fail "the secondmate's start did not claim its row"
   # Now in flight in the secondmate's home, the row is no main-home relaunch
   # either: a dispatch that finds it in flight refuses it too.
-  : > "$main/state/hs-mate.meta"
   lib_run "$main" 'fm_backlog_atomic_transition dispatch "$H/state/hs-mate.meta" "$H/data" hs-mate "$H/state" || { echo "$FM_BACKLOG_TRANSITION_ERROR"; exit 1; }'
   [ "$LIB_STATUS" -ne 0 ] || fail "the main home dispatched a row in flight in a secondmate's home: $LIB_OUT"
-  assert_contains "$LIB_OUT" "in home ios's backlog" "the in-flight refusal does not name the row's home: $LIB_OUT"
-  pass "a dispatch refuses a row another home holds, queued or in flight, before any claim, and the holding home starts it"
+  pass "the main home's dispatch and every wrapper verb answer a secondmate's row not found, queued or in flight, before any write, and the holding home starts it"
 }
 
 # Gate G3 of the Fleet Tasks cutover: a dispatch claims with a one-day lease and
@@ -842,7 +851,7 @@ if [ "$FLEET_CAPABLE" = 1 ]; then
   fi
   if [ "$HOME_CAPABLE" = 1 ]; then
     test_each_home_reads_and_files_only_its_own_rows
-    test_start_refuses_another_homes_row
+    test_by_id_refuses_another_homes_row
   else
     echo "skip: this tasks-axi has no home scope; the home cases need the fleet-tasks-v6 build"
   fi

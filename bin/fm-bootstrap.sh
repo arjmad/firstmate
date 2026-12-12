@@ -1743,7 +1743,7 @@ tasks_axi_missing_backend() {
     printf 'the %s done --words-file\n' "$backend"
   elif ! fm_tasks_axi_has_command renew; then
     printf 'the %s renew command\n' "$backend"
-  elif ! fm_tasks_axi_list_has_home; then
+  elif ! fm_tasks_axi_has_home_scope; then
     printf 'the %s home scope\n' "$backend"
   else
     return 1

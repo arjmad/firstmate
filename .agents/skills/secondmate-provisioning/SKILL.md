@@ -190,10 +190,13 @@ bin/fm-backlog-handoff.sh <secondmate-id> <item-key>...
 
 After seeding, run this handoff for the new secondmate's in-scope queued items.
 For an existing or inherited domain, complete record intake first so no already-shipped plan row is handed off as open work.
-For a local route, the helper resolves and validates the secondmate home from `data/secondmates.md`, then delegates the item move to `tasks-axi mv` (the single owner of the backlog format), which moves each named item - and a whole connected set, blocker plus dependents, atomically - from the main `data/backlog.md` into the secondmate home's `data/backlog.md`.
+For a local route to a markdown home, the helper resolves and validates the secondmate home from `data/secondmates.md`, then delegates the item move to `tasks-axi mv` (the single owner of the backlog format), which moves each named item - and a whole connected set, blocker plus dependents, atomically - from the main `data/backlog.md` into the secondmate home's `data/backlog.md`.
 For a remote route to a markdown home, the same helper first moves the dependency-closed set atomically from the main backlog into `data/handoff/<id>.outbox.md`, then transfers that backlog-format outbox through `fm-on.sh` and lets the remote home's `fm-backlog-receive.sh` move every not-already-present key under the destination lock.
-A sender on the Fleet Tasks store first asks the receiver which backlog it keeps (`fm-backlog-receive.sh --backend`).
-A receiver on the same store, local or remote, takes each row as one edit of its `home`, with no outbox and no `tasks-axi mv`: the helper records the keys before the first edit, so a rerun or `--resume-pending` finishes an interrupted one, and a dependency link between the rows stays where it is ([homes](../../../docs/fork-decisions/2026-12-11-fleet-tasks-homes.md)).
+A sender on the Fleet Tasks store first asks the receiver which backlog it keeps (`fm-backlog-receive.sh --backend`), and refuses a mate that does not answer.
+A receiver on the same store, local or remote, takes each named row as one edit of its `home`, with no outbox, no `tasks-axi mv` and no dependency closure: a dependency link between rows stays where it is, so hand off only the rows that fit ([homes](../../../docs/fork-decisions/2026-12-11-fleet-tasks-homes.md)).
+That route refuses while an outbox handoff to the same mate is unfinished; finish it first, while the mate still keeps a markdown backlog.
+The helper keeps a record of the keys until each moved row is recorded as handed in to the mate, and wakes the mate only then.
+A rerun or `--resume-pending` records what an interrupted handoff moved and names each key it did not move; rerun the handoff for those.
 After a new local placement or a remote outbox receipt becomes durable, the helper attempts one marked routed-work instruction through the receiving secondmate's recorded endpoint.
 [`bin/fm-backlog-handoff.sh`](../../../bin/fm-backlog-handoff.sh) owns route-specific wake outcomes, remote outbox release after durable receipt, and stable wake-correlation retry behavior.
 The markdown routes keep no two-phase handoff journal and need no tasks-axi release beyond the already-required atomic `mv` capability.

@@ -648,7 +648,7 @@ Move already-judged queued work with the normal command:
 bin/fm-backlog-handoff.sh <id> <item-key>...
 ```
 
-For a remote route, the handoff takes these steps:
+For a remote route to a home that keeps a markdown backlog, the handoff takes these steps:
 
 1. `tasks-axi mv` first moves the dependency-closed set atomically from the primary backlog into `data/handoff/<id>.outbox.md`.
 2. The outbox is then copied to the remote handoff scratch directory.
@@ -656,7 +656,11 @@ For a remote route, the handoff takes these steps:
 
 The [`bin/fm-backlog-handoff.sh`](../bin/fm-backlog-handoff.sh) header owns remote outbox release after receipt and stable wake-correlation retry behavior.
 Bootstrap retries pending outboxes and wakes, and emits `SECONDMATE_HANDOFF:` only when an outbox remains.
-There is no two-phase journal and no additional tasks-axi release requirement.
+That route keeps no two-phase journal and needs no additional tasks-axi release.
+
+A primary on the Fleet Tasks store first asks the remote home which backlog it keeps (`fm-backlog-receive.sh --backend`, through `bin/fm-on.sh`), and refuses when the home does not answer.
+A remote home on the same store takes each named row as one edit of the row's `home`, with no outbox, no `tasks-axi mv` and no dependency closure ([homes](fork-decisions/2026-12-11-fleet-tasks-homes.md)).
+That route refuses while an outbox to the same home is unfinished, and it keeps a record of its keys until the remote home has recorded each moved row as handed in; only then does it wake the home, and `--resume-pending` finishes an interrupted one.
 
 ## Sync, update, and retirement
 

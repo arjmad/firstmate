@@ -60,7 +60,8 @@ That local row is only the gate's record: the main home holds the call for the c
 `bin/fm-mate-calls.sh sync`, which the main home's watcher runs (`mate_calls_tick`), mirrors each open `captain-hold-<task>-<n>` key into that row, delivers the answer recorded on it to the mate's own `answer` path, retries until the mate's `resolved` line for the key arrives, and retires the row when the mate's script settles the call itself; its header owns each case.
 A mate home that keeps its backlog in the same Fleet Tasks store holds its call as its own row (the row's `home` is its id), so the sync holds no mirror for it and delivers nothing ([homes](fork-decisions/2026-12-11-fleet-tasks-homes.md)).
 Launchpad shows that row once as the mate's call and takes words only, which reach firstmate.
-Firstmate relays them through the delivery the sync uses, keyed from the call's channel line: `printf '%s' '<his words>' | bin/fm-on.sh --stdin <mate-id> fm-captain-hold.sh deliver <task-id> --key captain-hold-<task-id>-<n>`.
+Firstmate relays them through the delivery the sync uses, keyed from the call's channel line: `printf '%s' '<his words>' | bin/fm-on.sh --stdin <mate-id> fm-captain-hold.sh deliver <task-id> --key captain-hold-<task-id>-<n>`, which closes the call.
+When his words send the work back to the mate's queue instead, the same command ends with `--release`.
 A local mate runs the same `fm-captain-hold.sh deliver` with its own `FM_HOME` and directory overrides.
 
 ## What is deliberately not built

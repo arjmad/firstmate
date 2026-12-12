@@ -38,8 +38,7 @@
 # top-level help, and fm_tasks_axi_has_command <name> whether its help lists
 # that command among its `(none)=...` commands,
 # fm_tasks_axi_done_has_words_file whether `done --help` lists --words-file,
-# and fm_tasks_axi_list_has_home whether `list --help` names
-# TASKS_AXI_FLEET_TASKS_HOME.
+# and fm_tasks_axi_has_home_scope whether `show --help` lists --any-home.
 # bin/fm-bootstrap.sh requires fleet-tasks, the backend this source supplies,
 # the `answer` command that relays a captain's words on it, the
 # `done`/`unhold --words-file` that relays his words on an idea's skip, drop or
@@ -51,9 +50,10 @@
 # verdict above. The fleet-tasks-v1 to -v6 releases all say 0.2.6, so
 # FM_TASKS_AXI_MIN cannot tell them apart; only v2 and later have `answer`,
 # only v3 and later have --words-file on `done`, only v4 and later have
-# `renew`, and only v6 and later scope a home (an older build ignores
-# TASKS_AXI_FLEET_TASKS_HOME and reads every home), which is why the commands,
-# the flag and the help line, not the version, are probed. Only v5 and later
+# `renew`, and only v6 and later scope a home (their `show --help` lists
+# --any-home, the one read past it; an older build ignores
+# TASKS_AXI_FLEET_TASKS_HOME and reads and writes every home's rows), which is
+# why the commands and the flags, not the version, are probed. Only v5 and later
 # bring a deferred captain call back before its date (an undated `hold --kind
 # captain`); it shows no help-text marker, so nothing probes it: an older build
 # refuses that hold, and bin/fm-captain-hold.sh fails without changing the call.
@@ -200,11 +200,11 @@ fm_tasks_axi_done_has_words_file() {
   printf '%s\n' "$output" | grep -F -- '--words-file' >/dev/null
 }
 
-fm_tasks_axi_list_has_home() {
+fm_tasks_axi_has_home_scope() {
   local output
   command -v tasks-axi >/dev/null 2>&1 || return 1
-  output=$(tasks-axi list --help 2>&1) || return 1
-  printf '%s\n' "$output" | grep -F -- 'TASKS_AXI_FLEET_TASKS_HOME' >/dev/null
+  output=$(tasks-axi show --help 2>&1) || return 1
+  printf '%s\n' "$output" | grep -F -- '--any-home' >/dev/null
 }
 
 fm_tasks_axi_mv_has_multi_id() {

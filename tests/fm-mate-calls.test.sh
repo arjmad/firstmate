@@ -582,7 +582,7 @@ SH
 # scope.
 test_a_store_mates_own_call_stands_aside() {
   local pair main mate out store i=0 url before line
-  if ! tasks-axi list --help 2>&1 | grep -q TASKS_AXI_FLEET_TASKS_HOME || ! command -v python3 >/dev/null 2>&1; then
+  if ! tasks-axi show --help 2>&1 | grep -q -- --any-home || ! command -v python3 >/dev/null 2>&1; then
     echo "skip: this tasks-axi has no home scope; the store-mate call case needs the fleet-tasks-v6 build"
     return 0
   fi

@@ -146,9 +146,9 @@ if [ "\${1:-}" = done ] && [ "\${2:-}" = --help ]; then
   [ '$words_file' != yes ] || printf '%s\n' '  --words-file <path>'
   exit 0
 fi
-if [ "\${1:-}" = list ] && [ "\${2:-}" = --help ]; then
-  printf '%s\n' 'usage: tasks-axi list [flags]'
-  [ '$home_scope' != yes ] || printf '%s\n' "fleet-tasks: TASKS_AXI_FLEET_TASKS_HOME=<main|secondmate-id> lists only that home's rows"
+if [ "\${1:-}" = show ] && [ "\${2:-}" = --help ]; then
+  printf '%s\n' 'usage: tasks-axi show <id> [flags]'
+  [ '$home_scope' != yes ] || printf '%s\n' '  --any-home   on fleet-tasks, read the task whatever TASKS_AXI_FLEET_TASKS_HOME'
   exit 0
 fi
 if [ "\${1:-}" = --help ]; then
