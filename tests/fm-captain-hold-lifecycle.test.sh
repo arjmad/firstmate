@@ -2134,6 +2134,89 @@ SH
   pass "reconcile outcomes apply durable mutations once across partial failures"
 }
 
+# A reconcile close cut short after its record was written leaves the call
+# open with that record on top; the record is the retry's own only while the
+# held question and the evidence are both the ones it recorded.
+test_reconcile_close_retry_matches_the_asked_question() {
+  local home id out rc show
+  home=$(make_home reconcile-retry-question)
+  for id in sample-retry-same sample-retry-asked sample-retry-refreshed sample-retry-legacy; do
+    tasks_in "$home" add "$id" "Captain call: $id" --repo sample >/dev/null
+    run_captain "$home" hold "$id" --reason "ship it for $id?" >/dev/null || fail "could not hold $id"
+  done
+  request_reconciles "$home" board-src sample-retry-same sample-retry-asked sample-retry-refreshed sample-retry-legacy \
+    || fail "could not file the reconcile requests"
+  printf 'The release shipped, so the call is moot.\n' > "$home/evidence.txt"
+  printf 'The release shipped, so the call is moot. Re-checked an hour later.\n' > "$home/refreshed.txt"
+  cat > "$home/fakebin/tasks-axi" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = done ] && [ ! -e "$FM_HOME/close-cut-$2" ]; then
+  : > "$FM_HOME/close-cut-$2"
+  exit 92
+fi
+exec "$REAL_TASKS_AXI" "$@"
+SH
+  chmod +x "$home/fakebin/tasks-axi"
+  for id in sample-retry-same sample-retry-asked sample-retry-refreshed sample-retry-legacy; do
+    set +e
+    out=$(run_captain "$home" reconcile close "$id" --evidence-file "$home/evidence.txt" 2>&1)
+    rc=$?
+    set -e
+    [ "$rc" -ne 0 ] || fail "the cut-short close of $id reported success"
+    assert_contains "$(tasks_in "$home" show "$id" --full)" "Resolution mode: reconciled" \
+      "the cut-short close of $id left no record"
+  done
+
+  # The question changed after the record: the old evidence must not close the new question.
+  run_captain "$home" hold sample-retry-asked --reason "ship the hotfix instead?" >/dev/null \
+    || fail "could not change the held question"
+  set +e
+  out=$(run_captain "$home" reconcile close sample-retry-asked --evidence-file "$home/evidence.txt" 2>&1)
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "a retry closed the changed question on the old evidence"
+  assert_contains "$out" "question changed" "the changed-question refusal said: $out"
+  show=$(tasks_in "$home" show sample-retry-asked --full)
+  assert_contains "$show" "held: yes" "the refused retry released the changed question"
+  [ "$(printf '%s\n' "$show" | grep -c 'Resolution recorded by fm-captain-hold')" -eq 1 ] \
+    || fail "the refused retry wrote a second record: $show"
+
+  # Refreshed evidence for the same question is a second answer to it, not a retry.
+  set +e
+  out=$(run_captain "$home" reconcile close sample-retry-refreshed --evidence-file "$home/refreshed.txt" 2>&1)
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "refreshed evidence wrote a second reconciliation of the same question"
+  assert_contains "$out" "original evidence" "the refreshed-evidence refusal said: $out"
+  show=$(tasks_in "$home" show sample-retry-refreshed --full)
+  assert_contains "$show" "held: yes" "the refused refreshed evidence released the call"
+  [ "$(printf '%s\n' "$show" | grep -c 'Resolution recorded by fm-captain-hold')" -eq 1 ] \
+    || fail "the refreshed evidence wrote a second record: $show"
+
+  # The same question and evidence finish the close, once.
+  run_captain "$home" reconcile close sample-retry-same --evidence-file "$home/evidence.txt" >/dev/null \
+    || fail "the plain retry did not finish the close"
+  show=$(tasks_in "$home" show sample-retry-same --full)
+  assert_contains "$show" "state: done" "the plain retry did not close the call"
+  [ "$(printf '%s\n' "$show" | grep -c 'Resolution recorded by fm-captain-hold')" -eq 1 ] \
+    || fail "the plain retry wrote a second record: $show"
+
+  # A record written before the question digest existed still matches on its
+  # evidence alone, as it did then, even after its question was re-worded.
+  sed '/Question digest: /d' "$home/data/backlog.md" > "$home/backlog.legacy" \
+    && cat "$home/backlog.legacy" > "$home/data/backlog.md" \
+    || fail "could not age the legacy row's record"
+  run_captain "$home" hold sample-retry-legacy --reason "ship it for sample-retry-legacy, re-worded?" >/dev/null \
+    || fail "could not change the legacy row's question"
+  run_captain "$home" reconcile close sample-retry-legacy --evidence-file "$home/evidence.txt" >/dev/null \
+    || fail "a retry over a record without a question digest no longer matched on its evidence"
+  show=$(tasks_in "$home" show sample-retry-legacy --full)
+  assert_contains "$show" "state: done" "the legacy retry did not close the call"
+  [ "$(printf '%s\n' "$show" | grep -c 'Resolution recorded by fm-captain-hold')" -eq 1 ] \
+    || fail "the legacy retry wrote a second record: $show"
+  pass "a reconcile close retry reuses its record only for the same question and evidence"
+}
+
 test_unbound_source_closes_no_hold() {
   local home id sid artifact result out show rc
   home=$(make_home lavish-unbound)
@@ -3182,6 +3265,7 @@ test_reconcile_never_closes_through_the_keyed_answer_intake
 test_normal_answers_retire_pending_reconcile_requests
 test_reconcile_closes_with_evidence_or_keeps_the_call_open
 test_reconcile_outcomes_retry_partial_failures_once
+test_reconcile_close_retry_matches_the_asked_question
 test_unbound_source_closes_no_hold
 test_legacy_identities_keep_working
 test_board_answer_reaches_the_keyed_answer_intake
