@@ -691,12 +691,6 @@ test_by_id_refuses_another_homes_row() {
   pass "the main home's dispatch and every wrapper verb answer a secondmate's row not found, queued or in flight, before any write, and the holding home starts it"
 }
 
-# Gate G3 of the Fleet Tasks cutover: a dispatch claims with a one-day lease and
-# keeps the generation the store prints once; completion closes with it and
-# retires the record; a retained row releases with it; a generation the store
-# reports lost is dropped and the close retried without it; and a markdown home
-# keeps no record.
-# shellcheck disable=SC2016 # lib_run evaluates its script in the library's shell.
 # Every fleet-tasks call refuses a tasks-axi whose `show --help` lists no
 # --any-home before it runs any other tasks-axi command, since that build
 # would read and write every home's rows as this one's. A pass is kept per
@@ -709,6 +703,7 @@ test_an_unscoped_tasks_axi_is_refused_before_any_call() {
   log="$home/axi-calls.log"
   write_fake() {  # <help text>
     rm -f "$fake"
+    # shellcheck disable=SC2016  # The fake's own script, expanded when it runs.
     printf '#!/usr/bin/env bash\nif [ "$1 $2" = "show --help" ]; then echo %q; exit 0; fi\necho "$*" >> %q\necho "count: 0"\n' \
       "$1" "$log" > "$fake"
     chmod +x "$fake"
@@ -734,6 +729,12 @@ test_an_unscoped_tasks_axi_is_refused_before_any_call() {
   pass "every fleet-tasks call refuses a tasks-axi without the home scope, and probes a swapped build again"
 }
 
+# Gate G3 of the Fleet Tasks cutover: a dispatch claims with a one-day lease and
+# keeps the generation the store prints once; completion closes with it and
+# retires the record; a retained row releases with it; a generation the store
+# reports lost is dropped and the close retried without it; and a markdown home
+# keeps no record.
+# shellcheck disable=SC2016 # lib_run evaluates its script in the library's shell.
 test_fleet_tasks_claim_lifecycle() {
   local home record gen mode out
   start_stub "{\"tasks\": [$(row ft-0080 ready ship), $(row ft-0081 ready task), $(row ft-0082 ready ship), $(row ft-0083 ready ship), $(row ft-0084 ready task), $(row ft-0085 ready ship)]}"
