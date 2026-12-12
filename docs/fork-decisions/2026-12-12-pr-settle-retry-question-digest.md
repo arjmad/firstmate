@@ -2,7 +2,7 @@
 Decision: a PR settlement policy carries the `question` it was declared against (`hold_question_digest`), its forge record carries that `Question digest:`, and a settle-pr retry reuses the record only when it answers that question and, while the call is still held, the call still asks it.
 Why: the retry matched by decision digest, mode and record count alone, on every backend, and the record's own count skips the fingerprint check, so after the title, reason, hold-set stamp or mirrored secondmate call changed, the merged PR closed the new question.
 A changed question drops the policy with the existing "question changed" refusal before anything is written; a settlement cut short after its close or release resumes on its record alone, since the row no longer holds the question.
-A policy written before the field existed, and the record it leads to, still match on the evidence alone, and the policy `fingerprint` is unchanged so no policy in flight goes stale.
+A policy written before the field existed, and a record written without its digest (as an older writer does after a rollback), still match on the evidence alone, and the policy `fingerprint` is unchanged so no policy in flight goes stale.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |

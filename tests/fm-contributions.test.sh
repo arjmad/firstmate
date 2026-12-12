@@ -2744,6 +2744,22 @@ test_forge_hold_settlement_retry_matches_the_asked_question() {
     || fail 'a retry over a record without a question digest no longer matched on its evidence'
   if with_home "$home" "$ROOT/bin/fm-captain-hold.sh" open delivery; then fail 'the legacy retry left the hold'; fi
   [ "$(resolution_records "$home")" = 1 ] || fail 'the legacy retry wrote a second record'
+
+  # A record without its digest under a policy that has one (an older writer
+  # after a rollback), cut short after the close, still finishes publication.
+  home=$(new_home hold-retry-closed-digestless)
+  cut_short_settlement "$home"
+  cp "$home/data/delivery/hold-pr-policy.json" "$home/policy.json"
+  with_home "$home" "$ROOT/bin/fm-captain-hold.sh" settle-pr delivery https://github.com/o/r/pull/8 >/dev/null \
+    || fail 'the settlement did not finish'
+  cp "$home/policy.json" "$home/data/delivery/hold-pr-policy.json"
+  sed '/Question digest: /d' "$home/data/backlog.md" > "$home/backlog.legacy" || fail 'could not age the record'
+  cat "$home/backlog.legacy" > "$home/data/backlog.md" || fail 'could not write the aged record'
+  out=$(with_home "$home" "$ROOT/bin/fm-captain-hold.sh" settle-pr delivery https://github.com/o/r/pull/8 2>&1) \
+    || fail "the resumed settlement failed: $out"
+  [ "$out" = 'pr-settled: delivery https://github.com/o/r/pull/8 merged close' ] \
+    || fail "a record without its digest was dropped instead of resumed: $out"
+  [ "$(resolution_records "$home")" = 1 ] || fail 'the digestless resume wrote a second record'
   pass 'a PR settlement retry reuses its record only for the question its policy was declared against'
 }
 

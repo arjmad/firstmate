@@ -3486,7 +3486,8 @@ command_pr_policy() {
 # names its question, recorded for that question. While the call is still held
 # it must still ask that question, or the policy is dropped before anything is
 # written; once closed or released, the record alone resumes it. A policy
-# written before the question field matches on the evidence alone, as before.
+# written before the question field, or a record written without its digest,
+# matches on the evidence alone, as before.
 pr_settle_record_is_retry() { # <task-id> <show-output> <policy-file> <mode>
   local id=$1 show=$2 policy=$3 body question recorded current
   body=$(show_field "$show" body)
@@ -3494,8 +3495,8 @@ pr_settle_record_is_retry() { # <task-id> <show-output> <policy-file> <mode>
     && [ "$(recorded_resolution_mode "$body" || true)" = "$4" ] \
     && [ "$(resolution_record_count "$body")" = "$(jq -r .occurrence "$policy")" ] || return 1
   question=$(jq -r '.question // empty' "$policy")
-  [ -n "$question" ] || return 0
   recorded=$(recorded_header_value "$body" 'Question digest')
+  [ -n "$question" ] && [ -n "$recorded" ] || return 0
   if [ "$(show_field "$show" state)" = "done" ] || [ "$(show_field_value "$show" hold_kind)" != captain ]; then
     [ "$recorded" = "$question" ]
     return
