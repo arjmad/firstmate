@@ -650,6 +650,30 @@ test_each_home_reads_and_files_only_its_own_rows() {
   pass "each home reads and files only its own rows, and a marker with no usable id refuses before any request"
 }
 
+# A dispatch reads its row again by id under the task's control lock, and a
+# read by id sees every home's row; so a row a handoff moved into a secondmate's
+# home while the dispatch waited is refused before any claim, and the
+# secondmate that holds it still starts it (fm_backlog_start_home_check).
+# shellcheck disable=SC2016 # lib_run evaluates its script in the library's shell.
+test_start_refuses_another_homes_row() {
+  local main mate
+  start_stub "{\"tasks\": [$(row hs-mate ready task '{"home":"ios"}')]}"
+  main=$(make_home start-main fleet-tasks)
+  mate=$(make_home start-mate fleet-tasks)
+  printf 'ios\n' > "$mate/.fm-secondmate-home"
+  : > "$main/state/hs-mate.meta"
+  lib_run "$main" 'fm_backlog_atomic_transition dispatch "$H/state/hs-mate.meta" "$H/data" hs-mate "$H/state" || { echo "$FM_BACKLOG_TRANSITION_ERROR"; exit 1; }'
+  [ "$LIB_STATUS" -ne 0 ] || fail "the main home dispatched a secondmate's row: $LIB_OUT"
+  assert_contains "$LIB_OUT" "in home ios's backlog" "the refusal does not name the row's home: $LIB_OUT"
+  [ -z "$(stub_bodies /hs-mate/claim)" ] || fail "the main home claimed a secondmate's row: $(stub_bodies /hs-mate/claim)"
+  [ "$(jq -r '.tasks[] | select(.id == "hs-mate") | .lane' "$STUB_DIR/tasks.json")" = ready ] \
+    || fail "the refused dispatch moved the row: $(jq -c '.tasks[] | select(.id == "hs-mate")' "$STUB_DIR/tasks.json")"
+  lib_run "$mate" 'fm_backlog_start "$H/data" hs-mate "$H/state" || { echo "$FM_BACKLOG_TRANSITION_ERROR"; exit 1; }'
+  [ "$LIB_STATUS" -eq 0 ] || fail "the secondmate could not start its own row: $LIB_OUT"
+  [ -n "$(stub_bodies /hs-mate/claim)" ] || fail "the secondmate's start did not claim its row"
+  pass "a start refuses a row another home holds before any claim, and the holding home starts it"
+}
+
 # Gate G3 of the Fleet Tasks cutover: a dispatch claims with a one-day lease and
 # keeps the generation the store prints once; completion closes with it and
 # retires the record; a retained row releases with it; a generation the store
@@ -812,6 +836,7 @@ if [ "$FLEET_CAPABLE" = 1 ]; then
   fi
   if [ "$HOME_CAPABLE" = 1 ]; then
     test_each_home_reads_and_files_only_its_own_rows
+    test_start_refuses_another_homes_row
   else
     echo "skip: this tasks-axi has no home scope; the home cases need the fleet-tasks-v6 build"
   fi

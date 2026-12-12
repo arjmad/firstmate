@@ -296,8 +296,24 @@ test_a_report_the_close_could_not_write_is_retried_by_the_poll() {
   pass "a report the close could not write is retried by the mate's poll"
 }
 
+# Bootstrap's call of that resume (bin/fm-bootstrap.sh secondmate_handoff_resume),
+# run alone in <home>.
+bootstrap_handoff_resume() {  # <home>
+  local fn
+  fn=$(awk '/^secondmate_handoff_resume\(\) \{/ { f = 1 } f { print } f && /^}/ { exit }' "$ROOT/bin/fm-bootstrap.sh")
+  [ -n "$fn" ] || fail "bin/fm-bootstrap.sh has no secondmate_handoff_resume"
+  (
+    export FM_HOME="$1"
+    # shellcheck disable=SC2034  # Read by the evaluated bootstrap function.
+    DATA="$1/data" STATE="$1/state" SCRIPT_DIR="$ROOT/bin"
+    eval "$fn"
+    secondmate_handoff_resume
+  )
+}
+
 # A row handed off before the mate recorded handed-in rows is adopted by the
-# parent's --resume-pending (run at bootstrap), so its close still reports back.
+# parent's --resume-pending, which bootstrap runs for it even with no
+# data/handoff directory, so its close still reports back.
 test_resume_pending_adopts_a_row_handed_off_before_the_record() {
   local home="$TMP_ROOT/adopt-main" sub="$TMP_ROOT/adopt-sub" out
   setup_homes "$home" "$sub"
@@ -311,8 +327,10 @@ test_resume_pending_adopts_a_row_handed_off_before_the_record() {
   rm -rf "$sub/state/inbox/.handed-in"
   sed -n 1,2p "$home/state/inbox/.handed-off/r-old" > "$TMP_ROOT/adopt-marker" \
     && cat "$TMP_ROOT/adopt-marker" > "$home/state/inbox/.handed-off/r-old"
-  FM_HOME="$home" "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending >/dev/null 2>&1 || fail "--resume-pending failed"
-  [ -f "$sub/state/inbox/.handed-in/r-old" ] || fail "--resume-pending did not record the older row in the mate home"
+  rmdir "$home/data/handoff" 2>/dev/null || true
+  [ ! -e "$home/data/handoff" ] || fail "the fixture keeps a data/handoff directory, so bootstrap's own trigger goes untested"
+  bootstrap_handoff_resume "$home"
+  [ -f "$sub/state/inbox/.handed-in/r-old" ] || fail "bootstrap's --resume-pending did not record the older row in the mate home"
   [ "$(sed -n 3p "$home/state/inbox/.handed-off/r-old")" = handed-in ] \
     || fail "--resume-pending did not mark the row as recorded, so every run would record it again"
   run_home_tasks "$sub" rm r-old --reason 'done by hand elsewhere' >/dev/null 2>&1 || fail "the mate's removal failed"
@@ -2083,6 +2101,32 @@ test_store_sender_hands_a_row_to_a_store_mate() {
     "$ROOT/bin/fm-backlog-handoff.sh" design hm-3 2>&1)" "it is home other's row" "a third home's row was not named as such"
   [ "$(jq -c '[.tasks[] | select(.id != "hm-1") | .home]' "$store/tasks.json")" = '[null,"other",null]' ] \
     || fail "a refused handoff moved a row: $(jq -c '[.tasks[] | [.id, .home]]' "$store/tasks.json")"
+
+  # An edit the store committed but whose answer was lost is read back and
+  # counted handed off, so its row is still recorded and watched.
+  jq '.tasks += [(.tasks[] | select(.id == "hm-2") | .id = "hm-4" | .blocked_by = [])] | .lose_answer = ["hm-4"]' \
+    "$store/tasks.json" > "$store/tasks.next" && mv "$store/tasks.next" "$store/tasks.json"
+  out=$(FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" \
+    "$ROOT/bin/fm-backlog-handoff.sh" design hm-4 2>&1) || fail "a handoff whose edit answer was lost failed: $out"
+  assert_contains "$out" 'handed off 1 row(s) to secondmate design in the Fleet Tasks store: hm-4' "the lost answer was not read back: $out"
+  [ "$(sed -n '1p;3p' "$home/state/inbox/.handed-off/hm-4" 2>/dev/null | tr '\n' ' ')" = 'design handed-in ' ] \
+    || fail "a row whose edit answer was lost is not watched: $(cat "$home/state/inbox/.handed-off/hm-4" 2>&1)"
+  assert_absent "$home/state/.backlog-handoff-design.store-intent" "a finished handoff left its record"
+
+  # A run stopped after its edit and before its record leaves the keys it
+  # meant to edit; --resume-pending records each the store now holds in the
+  # mate's home, drops the rest, and removes the record.
+  jq '.tasks += [(.tasks[] | select(.id == "hm-4") | .id = "hm-5")]' "$store/tasks.json" > "$store/tasks.next" \
+    && mv "$store/tasks.next" "$store/tasks.json"
+  printf 'hm-5\nhm-2\n' > "$home/state/.backlog-handoff-design.store-intent"
+  FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" \
+    "$ROOT/bin/fm-backlog-handoff.sh" --resume-pending > "$TMP_ROOT/store-intent.out" 2>&1 \
+    || fail "--resume-pending did not finish an interrupted store handoff: $(cat "$TMP_ROOT/store-intent.out")"
+  [ "$(sed -n '1p;3p' "$home/state/inbox/.handed-off/hm-5" 2>/dev/null | tr '\n' ' ')" = 'design handed-in ' ] \
+    || fail "an interrupted store handoff's row is not watched: $(cat "$home/state/inbox/.handed-off/hm-5" 2>&1)"
+  [ -f "$sub/state/inbox/.handed-in/hm-5" ] || fail "an interrupted store handoff's row was not recorded in the mate home"
+  assert_absent "$home/state/inbox/.handed-off/hm-2" "a key the store still holds here was recorded as handed off"
+  assert_absent "$home/state/.backlog-handoff-design.store-intent" "--resume-pending left the finished record"
   [ "$(cksum < "$home/data/backlog.md")" = "$(printf '## In flight\n\n## Queued\n- [ ] md-frozen - only in the frozen file (repo: alpha)\n\n## Done\n' | cksum)" ] \
     || fail "the store-to-store handoff changed data/backlog.md"
   kill "$STORE_STUB_PID" 2>/dev/null || true

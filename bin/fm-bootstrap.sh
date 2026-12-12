@@ -939,8 +939,22 @@ secondmate_liveness_one() {  # <meta> <id>
   return 0
 }
 
+# A store handoff leaves no data/handoff directory: its pending wake, its
+# interrupted handoff record, or a handed-off row not yet recorded in the
+# mate's home calls for the same resume.
 secondmate_handoff_resume() {
-  [ -d "$DATA/handoff" ] || return 0
+  local f pending=0
+  [ ! -d "$DATA/handoff" ] || pending=1
+  for f in "$STATE"/.backlog-handoff-*.wake-pending "$STATE"/.backlog-handoff-*.store-intent; do
+    [ "$pending" -eq 0 ] || break
+    [ ! -e "$f" ] && [ ! -L "$f" ] || pending=1
+  done
+  for f in "$STATE/inbox/.handed-off"/*; do
+    [ "$pending" -eq 0 ] || break
+    [ -f "$f" ] || continue
+    [ "$(sed -n 3p "$f" 2>/dev/null)" = handed-in ] || pending=1
+  done
+  [ "$pending" -eq 1 ] || return 0
   "$SCRIPT_DIR/fm-backlog-handoff.sh" --resume-pending >/dev/null 2>&1 || true
 }
 

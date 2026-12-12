@@ -182,7 +182,7 @@ Treat an inherited queue that carries plans with no matching delivery record as 
 Apply `AGENTS.md` section 10's work-items-only backlog contract before creation or handoff.
 When a secondmate is created for a domain, existing main-backlog items that fall under its scope should become its work instead of staying stranded in the main backlog.
 Scope-matching is firstmate's judgment against the secondmate's natural-language scope, not a keyword rule.
-Read `data/backlog.md`, pick queued items that fit the new scope, and move them with:
+Read the queue (`data/backlog.md` in a markdown home; `bin/fm-tasks-axi.sh list` where the home keeps its backlog in the Fleet Tasks store), pick queued items that fit the new scope, and move them with:
 
 ```sh
 bin/fm-backlog-handoff.sh <secondmate-id> <item-key>...
@@ -191,10 +191,12 @@ bin/fm-backlog-handoff.sh <secondmate-id> <item-key>...
 After seeding, run this handoff for the new secondmate's in-scope queued items.
 For an existing or inherited domain, complete record intake first so no already-shipped plan row is handed off as open work.
 For a local route, the helper resolves and validates the secondmate home from `data/secondmates.md`, then delegates the item move to `tasks-axi mv` (the single owner of the backlog format), which moves each named item - and a whole connected set, blocker plus dependents, atomically - from the main `data/backlog.md` into the secondmate home's `data/backlog.md`.
-For a remote route, the same helper first moves the dependency-closed set atomically from the main backlog into `data/handoff/<id>.outbox.md`, then transfers that backlog-format outbox through `fm-on.sh` and lets the remote home's `fm-backlog-receive.sh` move every not-already-present key under the destination lock.
+For a remote route to a markdown home, the same helper first moves the dependency-closed set atomically from the main backlog into `data/handoff/<id>.outbox.md`, then transfers that backlog-format outbox through `fm-on.sh` and lets the remote home's `fm-backlog-receive.sh` move every not-already-present key under the destination lock.
+A sender on the Fleet Tasks store first asks the receiver which backlog it keeps (`fm-backlog-receive.sh --backend`).
+A receiver on the same store, local or remote, takes each row as one edit of its `home`, with no outbox and no `tasks-axi mv`: the helper records the keys before the first edit, so a rerun or `--resume-pending` finishes an interrupted one, and a dependency link between the rows stays where it is ([homes](../../../docs/fork-decisions/2026-12-11-fleet-tasks-homes.md)).
 After a new local placement or a remote outbox receipt becomes durable, the helper attempts one marked routed-work instruction through the receiving secondmate's recorded endpoint.
 [`bin/fm-backlog-handoff.sh`](../../../bin/fm-backlog-handoff.sh) owns route-specific wake outcomes, remote outbox release after durable receipt, and stable wake-correlation retry behavior.
-There is no two-phase handoff journal and no tasks-axi release beyond the already-required atomic `mv` capability.
+The markdown routes keep no two-phase handoff journal and need no tasks-axi release beyond the already-required atomic `mv` capability.
 Bootstrap retries pending outboxes and wakes when mutation is authorized and emits `SECONDMATE_HANDOFF:` for any outboxes that remain.
 This delegated route remains required when `config/backlog-backend=manual`, which controls only routine firstmate backlog edits.
 It moves each queued item's whole block - the `- [ ] <id> ...` header plus every following two-or-more-space-indented body line and blank separator, up to the next item or column-0 section heading - byte-exact under the same section, treating an indented `## ...` line as body rather than a section boundary, so neither the header nor its body is duplicated or orphaned.

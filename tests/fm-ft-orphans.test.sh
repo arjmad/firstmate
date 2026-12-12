@@ -210,20 +210,26 @@ test_new_orphan_filed_once_and_marked() {
   pass "a new native row is filed once, named, and marked done in Fleet Tasks"
 }
 
-# Each firstmate home on the one store lists only its own rows (fork patch,
+# Each firstmate home on the one store files only its own rows (fork patch,
 # docs/fork-decisions/2026-12-11-fleet-tasks-homes.md): another home's native
-# row is that home's, never an orphan here. A markdown secondmate home lists
-# the rows its .fm-secondmate-home marker names, and a marker with no usable
-# id checks nothing.
+# row is that home's, never an orphan here. The scan still reads every home,
+# so a row of this home that another home's open work depends on keeps its
+# dependency link in Fleet Tasks. A markdown secondmate home files the rows
+# its .fm-secondmate-home marker names, and a marker with no usable id checks
+# nothing.
 test_another_homes_rows_are_not_orphans() {
   local home out
   home=$(make_home orphan-homes)
-  start_stub "$home" "{\"tasks\": [$(row ft-main0001 inbox task), $(row ft-mate0001 inbox task '{"home": "ios"}')]}"
+  start_stub "$home" "{\"tasks\": [$(row ft-main0001 inbox task), $(row ft-mate0001 inbox task '{"home": "ios"}'),
+    $(row ft-main0002 inbox task), $(row ft-dsgn0001 inbox task '{"home": "design", "blocked_by": ["ft-main0002"]}')]}"
   out=$(run_orphans "$home") || fail "the main home's run failed: $out"
   printf '%s\n' "$out" | grep -q '^would-file: ft-main0001' || fail "the main home's own row was not found: $out"
   printf '%s\n' "$out" | grep -q 'ft-mate0001' && fail "the main home took a secondmate's row for an orphan: $out"
-  grep -q '^GET /api/tasks?limit=2000&home=main ' "$home/ft-requests.log" \
-    || fail "the main home did not ask for its own rows: $(cat "$home/ft-requests.log")"
+  printf '%s\n' "$out" | grep -q 'ft-dsgn0001' && fail "the main home took another home's dependent row for an orphan: $out"
+  printf '%s\n' "$out" | grep -q '^skipped: ft-main0002 (it has Fleet Tasks dependency links' \
+    || fail "a row another home's work depends on was not left in Fleet Tasks: $out"
+  grep -q '^GET /api/tasks?limit=2000 ' "$home/ft-requests.log" \
+    || fail "the scan did not read every home's rows: $(cat "$home/ft-requests.log")"
   printf 'ios\n' > "$home/.fm-secondmate-home"
   out=$(run_orphans "$home") || fail "the secondmate home's run failed: $out"
   printf '%s\n' "$out" | grep -q '^would-file: ft-mate0001' || fail "the secondmate home's own row was not found: $out"
@@ -233,7 +239,7 @@ test_another_homes_rows_are_not_orphans() {
   out=$(run_orphans "$home") && fail "a marker with no usable id checked rows: $out"
   assert_contains "$out" 'holds no secondmate id' "the unusable marker was not named: $out"
   [ ! -s "$home/ft-requests.log" ] || fail "a marker with no usable id reached the store: $(cat "$home/ft-requests.log")"
-  pass "each home checks only its own rows for orphans, and an unusable marker checks nothing"
+  pass "each home files only its own rows, a row another home depends on stays in Fleet Tasks, and an unusable marker checks nothing"
 }
 
 test_present_rows_skipped() {

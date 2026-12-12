@@ -23,7 +23,9 @@
 # /heartbeat (which extends the lease), /release and /done on a claimed row
 # (409 claim_generation_mismatch); /done naming a generation on a row with no
 # claim is 409 claim_lost, and a claim the fixture marks "gone" answers
-# /heartbeat with 409 not_claimed.
+# /heartbeat with 409 not_claimed. A row the fixture lists under
+# `lose_answer` has its next edit applied and then answered 500, once, as a
+# store that committed an edit and lost its answer would.
 import json
 import sys
 import time
@@ -213,6 +215,12 @@ class Handler(BaseHTTPRequestHandler):
                 row.update(lane="done", closed_at="2026-12-10T12:00:00.000Z")
             row["proof_json"] = {"captain_decision": body.get("decision"),
                                  "captain_words": body["captain_words"]}
+        lost = data.get("lose_answer") or []
+        if parts[4] == "edit" and row["id"] in lost:
+            lost.remove(row["id"])
+            save(data)
+            self.reply(500, {"error": "internal", "message": "the answer was lost"})
+            return
         save(data)
         self.reply(200, {"task": row})
 

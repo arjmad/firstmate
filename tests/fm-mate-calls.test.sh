@@ -621,6 +621,22 @@ test_a_store_mates_own_call_stands_aside() {
 
   line=$(grep -F '[key=captain-hold-homes-call-1]' "$main/state/homes-mate.status" | tail -n 1)
   [ -n "$line" ] || fail "the store mate's call reached no channel line"
+
+  # Firstmate relays his words to the mate the way the sync delivers a
+  # mirror's answer: the mate's own `fm-captain-hold.sh deliver`, keyed from
+  # its channel line (docs/secondmate-parent-channel.md).
+  out=$(printf 'Ship it' | FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url" \
+    run_captain "$mate" deliver homes-call --key captain-hold-homes-call-1) \
+    || fail "the relayed words did not reach the store mate's call: $out"
+  assert_contains "$out" "delivered: homes-call" "the relay did not deliver: $out"
+  [ "$(jq -r '.tasks[] | select(.id == "homes-call") | .lane' "$store/tasks.json")" = "done" ] \
+    || fail "the relayed answer did not close the store mate's call: $(jq -c '.tasks[] | select(.id == "homes-call")' "$store/tasks.json")"
+  jq -e 'select(.method == "POST" and (.path | endswith("/homes-call/answer"))) | .body | fromjson | .captain_words | test("Ship it")' \
+    "$store/requests.log" >/dev/null || fail "the store mate's call was not answered with his words: $(grep homes-call/answer "$store/requests.log")"
+  out=$(run_sync "$main" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url") \
+    || fail "the sync after the relay failed: $out"
+  assert_equals "" "$out" "the sync acted on a store mate's answered call"
+
   printf '%s\n' "${line//homes-call/elsewhere-call}" >> "$main/state/homes-mate.status"
   out=$(run_sync "$main" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url") \
     && fail "a third home's row under a call's id converged: $out"
@@ -630,7 +646,7 @@ test_a_store_mates_own_call_stands_aside() {
     "the conflict moved the third home's row"
   kill "$STORE_STUB_PID" 2>/dev/null || true
   STORE_STUB_PID=
-  pass "a store mate's own call stands aside in the sync, and a third home's row under its id is a conflict"
+  pass "a store mate's own call stands aside in the sync, takes his relayed words through its own deliver, and a third home's row under its id is a conflict"
 }
 
 test_a_call_is_mirrored_once_and_answered_once

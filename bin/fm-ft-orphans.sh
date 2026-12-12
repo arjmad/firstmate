@@ -200,9 +200,11 @@ api_error() {  # one line describing the last failed response
   printf '%s' "${msg:-no detail}"
 }
 
-# Only this home's rows: another firstmate home's native rows are that home's
-# own (fork patch, docs/fork-decisions/2026-12-11-fleet-tasks-homes.md).
-code=$(api GET "/api/tasks?limit=2000&home=$ft_home")
+# Every home's rows are read, so a row another home's open work depends on is
+# still seen as a blocker; only this home's rows are candidates, since another
+# firstmate home's native rows are that home's own (fork patch,
+# docs/fork-decisions/2026-12-11-fleet-tasks-homes.md).
+code=$(api GET "/api/tasks?limit=2000")
 if [ "$code" != 200 ]; then
   if [ "$code" = 000 ]; then
     echo "FT_ORPHANS: Fleet Tasks at $url is unreachable ($(api_error)); orphan rows were not checked"
@@ -221,9 +223,10 @@ total=$(jq '.tasks | length' "$WORK/list.json")
 
 # One line per native row, oldest first: id, route, skip reason, lane, split
 # by the unit separator (a tab would collapse an empty skip field).
-jq -r '
+jq -r --arg home "$ft_home" '
   [.tasks[] | (.blocked_by // [])[]] as $blockers
   | .tasks
+  | map(select((.home // "main") == $home))
   | map(select((.legacy_id // null) == null and (.created_by // "") != "legacy-import"))
   | sort_by(.created_at // "")
   | .[]

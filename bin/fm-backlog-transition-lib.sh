@@ -679,9 +679,42 @@ fm_backlog_mutate() {  # <data-dir> <verb> <id> [flag...]
 # With a state directory, keep a fresh claim's generation in that task's claim
 # record (FLEET TASKS CLAIMS).
 fm_backlog_start() {  # <data-dir> <id> [state-dir]
+  fm_backlog_start_home_check "$1" "$2" || return
   fm_backlog_mutate "$1" start "$2" || return
   [ -n "${3:-}" ] || return 0
   fm_backlog_ft_claim_keep "$3" "$2" "$FM_BACKLOG_MUTATE_OUTPUT"
+}
+
+# A Fleet Tasks read by id sees every home's row, and a handoff can move a
+# queued row into a secondmate's home while a dispatch waits on that task's
+# control lock (bin/fm-backlog-handoff.sh store_home_handoff). So a start on a
+# fleet-tasks home first reads the row's home, within the backlog read bound,
+# and refuses a row another home holds; a markdown home has nothing to check.
+# An unreadable home marker or row refuses too. Addressing errors are left to
+# the start itself, which reports them.
+fm_backlog_start_home_check() {  # <data-dir> <id>
+  local data out status row_home own
+  data=$(fm_backlog_data_absolute "$1") || return 0
+  fm_backlog_tasks_axi_addressing "$data" || return 0
+  [ "$FM_BACKLOG_AXI_BACKEND" = fleet-tasks ] || return 0
+  own=${TASKS_AXI_FLEET_TASKS_HOME:-}
+  if [ -z "$own" ]; then
+    FM_BACKLOG_TRANSITION_ERROR="backlog item $2 was not started: this home's .fm-secondmate-home marker names no usable Fleet Tasks home"
+    return 1
+  fi
+  out=$(fm_backlog_row_show "$data" "$2" --json)
+  status=$?
+  [ "$status" -ne 124 ] || FM_BACKLOG_ROW_SHOW_WEDGED=1
+  if [ "$status" -ne 0 ]; then
+    FM_BACKLOG_TRANSITION_ERROR=$(printf '%s\n' "$out" | sed -n '1p')
+    [ -n "$FM_BACKLOG_TRANSITION_ERROR" ] || FM_BACKLOG_TRANSITION_ERROR="tasks-axi show $2 failed with no output"
+    return "$status"
+  fi
+  row_home=$(printf '%s' "$out" | jq -r '.task.meta.home // "main"' 2>/dev/null) || row_home=
+  if [ "$row_home" != "$own" ]; then
+    FM_BACKLOG_TRANSITION_ERROR="backlog item $2 was not started: it is in home ${row_home:-(unreadable)}'s backlog, not this home's ($own)"
+    return 1
+  fi
 }
 
 # A fresh fleet-tasks claim's generation is printed once, on the start's
