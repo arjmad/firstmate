@@ -434,10 +434,11 @@
 # line and the labelled payload. An exact retry keeps the first record and its
 # stamp; a record written before the stamp existed simply lacks the line.
 # A `reconcile close` record also carries a `Question digest:` of the call it
-# settles (SHA-256 of the shown reason, the title without its structured links
-# and the hold-set timestamp), so a retry reuses the record only while both
-# that question and its evidence are unchanged; a record without one matches
-# on its evidence alone, as before (reconcile_close).
+# settles (SHA-256 of its reason, the title without its structured links, the
+# hold-set timestamp and the secondmate call it mirrors), so a retry reuses the
+# record only while both that question and its evidence are unchanged; a
+# record without one matches on its evidence alone, as before
+# (reconcile_question_digest, reconcile_record_is_retry).
 # Records written by the retired fm-decision-hold.sh (routed, declined,
 # answered, repaired) and the `defaulted` records of the retired default
 # release are recognized everywhere a record is read, so nothing already
@@ -1023,15 +1024,15 @@ recorded_resolution_mode() {  # <task-body>
   printf '%s' "$rest"
 }
 
-# The newest record's `Question digest:` value; empty for a record without one,
-# never a line from an older record or from quoted evidence.
-recorded_question_digest() {  # <task-body>
+# The value of the newest record's `<label>:` header line; empty when that
+# record has none, never a line from an older record or from quoted evidence.
+recorded_header_value() {  # <task-body> <label>
   local body
   body=$(decode_shown_value "$1" 2>/dev/null) || body=$1
-  printf '%s\n' "$body" | awk '
+  printf '%s\n' "$body" | FM_RECORD_LABEL="$2: " awk '
     /^Resolution recorded by fm-(captain|decision)-hold\.$/ { if (seen) exit; seen = 1; next }
     seen && /^$/ { exit }
-    seen && /^Question digest: / { sub(/^Question digest: /, ""); print; exit }'
+    seen && index($0, ENVIRON["FM_RECORD_LABEL"]) == 1 { print substr($0, length(ENVIRON["FM_RECORD_LABEL"]) + 1); exit }'
 }
 
 closed_answer_replay_mode_compatible() {  # <mode> <task-body>
@@ -3416,12 +3417,26 @@ hold_question_title() { # <show-output>
   printf '%s' "$title"
 }
 
-# The question an open hold asks: its shown reason, its title and its hold-set
-# timestamp, so editing the reason or title or re-holding asks a new one.
-hold_question_digest() { # <show-output>
-  sha256_text "$(show_field "$1" hold_reason)
-$(hold_question_title "$1")
-$(body_hold_set_timestamp "$(show_field_value "$1" body)")"
+# The question an open captain call asks: its reason, its title, its hold-set
+# timestamp and the secondmate call it mirrors, so editing any of them,
+# re-holding or rebinding asks a new one. On a fleet-tasks home the reason is
+# the store's options_json, read fail-closed, never the shown fallback a failed
+# read leaves (fm_ft_show_reason).
+reconcile_question_digest() { # <task-id> <show-output>
+  local reason options body
+  reason=$(show_field "$2" hold_reason)
+  if fleet_tasks_home; then
+    if ! fleet_tasks_row "$1" \
+      || ! options=$(printf '%s' "$FLEET_ROW_JSON" | jq -cS '.task.meta.options_json // empty'); then
+      fail "the question of task $1 could not be read from this home's Fleet Tasks store"
+    fi
+    [ -z "$options" ] || reason=$options
+  fi
+  body=$(decode_shown_value "$(show_field "$2" body)") || fail "could not decode the existing body for $1"
+  sha256_text "$reason
+$(hold_question_title "$2")
+$(body_hold_set_timestamp "$body")
+$(mate_call_binding "$body")"
 }
 
 pr_hold_fingerprint() { # <show-output>
@@ -3568,26 +3583,26 @@ reconcile_list() {
 
 # Whether the newest record on an open call is this close's own, cut short
 # before the row closed: it holds this evidence for the question asked now.
-# A record without a question digest predates it and matches on its evidence
-# alone. A changed question with this evidence, or other evidence for this
-# question, is refused before anything is written.
+# A record without a question digest predates the digest and matches on its
+# evidence alone. A record written before the pending request answered an
+# earlier one, so the request writes its own. Under this request, a changed
+# question with this evidence, or other evidence for this question, is refused
+# before anything is written.
 reconcile_record_is_retry() {  # <task-id> <shown-body> <question-digest>
   local id=$1 body=$2 question=$3 recorded_digest recorded_question
   body_has_resolution_record "$body" || return 1
   recorded_digest=$(recorded_decision_digest "$body" || true)
-  recorded_question=$(recorded_question_digest "$body")
+  recorded_question=$(recorded_header_value "$body" 'Question digest')
   if [ -z "$recorded_question" ]; then
     [ "$recorded_digest" = "$DECISION_DIGEST" ]
     return
   fi
-  if [ "$recorded_question" = "$question" ]; then
-    [ "$recorded_digest" = "$DECISION_DIGEST" ] \
-      || fail "task $id already records different reconciliation evidence for this question; retry with the original evidence, which its resolution record carries"
-    return 0
-  fi
-  if [ "$recorded_digest" = "$DECISION_DIGEST" ] && ! held_again_since_record "$body"; then
-    fail "task $id's held question changed after this evidence was recorded for it; re-verify the question it asks now"
-  fi
+  [ "$recorded_question" = "$question" ] && [ "$recorded_digest" = "$DECISION_DIGEST" ] && return 0
+  [[ "$(recorded_header_value "$body" 'Resolved at')" < "$RECONCILE_REQUESTED" ]] && return 1
+  [ "$recorded_question" != "$question" ] \
+    || fail "task $id already records different reconciliation evidence for this question; retry with the original evidence, which its resolution record carries"
+  [ "$recorded_digest" != "$DECISION_DIGEST" ] \
+    || fail "task $id's held question changed after this evidence was recorded for it; re-verify the question it asks now"
   return 1
 }
 
@@ -3640,7 +3655,7 @@ reconcile_close() {
   fi
   [ "$hold_kind" = captain ] \
     || fail "task $id is not held for the captain; there is no captain call to reconcile"
-  RESOLUTION_QUESTION_DIGEST=$(hold_question_digest "$show")
+  RESOLUTION_QUESTION_DIGEST=$(reconcile_question_digest "$id" "$show") || exit 1
   if reconcile_record_is_retry "$id" "$body" "$RESOLUTION_QUESTION_DIGEST"; then
     recorded_mode=$(recorded_resolution_mode "$body" || true)
     [ "$recorded_mode" = reconciled ] \

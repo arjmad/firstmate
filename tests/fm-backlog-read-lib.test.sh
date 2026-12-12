@@ -470,11 +470,18 @@ test_evidence_close_retry_matches_the_asked_question() {
     || fail "the reconcile requests were not filed: $HOLD_OUT"
   printf 'Moot.\n' > "$home/evidence.txt"
   printf 'Moot, re-checked.\n' > "$home/refreshed.txt"
+  # The first close of ft-0048 also loses its first JSON read, which leaves the
+  # shown reason without its options_json; its question must still read the same.
   cat > "$home/fakebin/tasks-axi" <<SH
 #!/usr/bin/env bash
 if [ "\${1:-}" = evidence-close ] && [ ! -e "$home/cut-\$2" ]; then
   : > "$home/cut-\$2"
   echo "error: connection reset" >&2
+  exit 1
+fi
+if [ "\${1:-}" = show ] && [ "\${2:-}" = ft-0048 ] && [[ " \$* " == *" --json "* ]] && [ ! -e "$home/json-cut" ]; then
+  : > "$home/json-cut"
+  echo "error: read timed out" >&2
   exit 1
 fi
 exec "$real" "\$@"

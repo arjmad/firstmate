@@ -2137,12 +2137,18 @@ SH
 test_reconcile_close_retry_matches_the_asked_question() {
   local home id out rc show
   home=$(make_home reconcile-retry-question)
-  for id in sample-retry-same sample-retry-asked sample-retry-refreshed sample-retry-legacy; do
+  local ids='sample-retry-same sample-retry-asked sample-retry-refreshed sample-retry-rebound sample-retry-renoted sample-retry-legacy'
+  for id in $ids; do
     tasks_in "$home" add "$id" "Captain call: $id" --repo sample >/dev/null
+  done
+  printf 'Secondmate call: five-mate captain-hold-sample-retry-rebound-1\n' > "$home/mate-body.txt"
+  tasks_in "$home" update sample-retry-rebound --body-file "$home/mate-body.txt" >/dev/null \
+    || fail "could not bind the mirror fixture to its secondmate call"
+  for id in $ids; do
     run_captain "$home" hold "$id" --reason "ship it for $id?" >/dev/null || fail "could not hold $id"
   done
-  request_reconciles "$home" board-src sample-retry-same sample-retry-asked sample-retry-refreshed sample-retry-legacy \
-    || fail "could not file the reconcile requests"
+  # shellcheck disable=SC2086
+  request_reconciles "$home" board-src $ids || fail "could not file the reconcile requests"
   printf 'The release shipped, so the call is moot.\n' > "$home/evidence.txt"
   printf 'The release shipped, so the call is moot. Re-checked an hour later.\n' > "$home/refreshed.txt"
   cat > "$home/fakebin/tasks-axi" <<'SH'
@@ -2154,7 +2160,7 @@ fi
 exec "$REAL_TASKS_AXI" "$@"
 SH
   chmod +x "$home/fakebin/tasks-axi"
-  for id in sample-retry-same sample-retry-asked sample-retry-refreshed sample-retry-legacy; do
+  for id in $ids; do
     set +e
     out=$(run_captain "$home" reconcile close "$id" --evidence-file "$home/evidence.txt" 2>&1)
     rc=$?
@@ -2189,6 +2195,31 @@ SH
   assert_contains "$show" "held: yes" "the refused refreshed evidence released the call"
   [ "$(printf '%s\n' "$show" | grep -c 'Resolution recorded by fm-captain-hold')" -eq 1 ] \
     || fail "the refreshed evidence wrote a second record: $show"
+
+  # A mirror rebound to the secondmate's next call asks a new question, even in the same words.
+  sed 's/captain-hold-sample-retry-rebound-1$/captain-hold-sample-retry-rebound-2/' "$home/data/backlog.md" > "$home/backlog.rebound" \
+    || fail "could not rebind the mirror fixture"
+  cat "$home/backlog.rebound" > "$home/data/backlog.md" || fail "could not write the rebound mirror fixture"
+  set +e
+  out=$(run_captain "$home" reconcile close sample-retry-rebound --evidence-file "$home/evidence.txt" 2>&1)
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "a retry closed the rebound call on the earlier call's evidence"
+  assert_contains "$out" "question changed" "the rebound-call refusal said: $out"
+  assert_contains "$(tasks_in "$home" show sample-retry-rebound --full)" "held: yes" \
+    "the refused retry released the rebound call"
+
+  # A note retires the request the cut-short close answered; a later request writes its own record.
+  printf 'Rolled back: the call is live again.\n' > "$home/note.txt"
+  run_captain "$home" reconcile note sample-retry-renoted --note-file "$home/note.txt" >/dev/null \
+    || fail "could not note the call live again"
+  printf 'sample-retry-renoted\n' | FM_CAPTAIN_HOLD_NOW=2099-01-01T00:00:00Z run_captain "$home" reconcile-requests \
+    --source-id board-src --source "captured board result sequence 2" >/dev/null \
+    || fail "could not file the later reconcile request"
+  run_captain "$home" reconcile close sample-retry-renoted --evidence-file "$home/refreshed.txt" >/dev/null \
+    || fail "the later request's evidence was refused as a retry of the earlier one"
+  assert_contains "$(tasks_in "$home" show sample-retry-renoted --full)" "state: done" \
+    "the later request's evidence did not close the call"
 
   # The same question and evidence finish the close, once.
   run_captain "$home" reconcile close sample-retry-same --evidence-file "$home/evidence.txt" >/dev/null \
