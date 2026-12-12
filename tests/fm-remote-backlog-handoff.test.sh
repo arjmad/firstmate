@@ -1090,8 +1090,14 @@ out=$(FM_HOME="$RECV_HOME" "$ROOT/bin/fm-backlog-receive.sh" --backend 2>&1) || 
 assert_equals 'markdown ios' "$out" "a markdown home answered wrong"
 mkdir -p "$RECV_HOME/config"
 printf 'fleet-tasks\n' > "$RECV_HOME/config/tasks-axi-backend"
-out=$(FM_HOME="$RECV_HOME" "$ROOT/bin/fm-backlog-receive.sh" --backend 2>&1) || fail "a fleet-tasks home did not answer: $out"
-assert_equals 'fleet-tasks ios' "$out" "a fleet-tasks home answered wrong"
+if tasks-axi show --help 2>&1 | grep -q -- --any-home; then
+  out=$(FM_HOME="$RECV_HOME" "$ROOT/bin/fm-backlog-receive.sh" --backend 2>&1) || fail "a fleet-tasks home did not answer: $out"
+  assert_equals 'fleet-tasks ios' "$out" "a fleet-tasks home answered wrong"
+else
+  # A tasks-axi without the home scope would read every home's rows as this one's.
+  out=$(FM_HOME="$RECV_HOME" "$ROOT/bin/fm-backlog-receive.sh" --backend 2>&1) && fail "a fleet-tasks home with no home scope answered: $out"
+  assert_contains "$out" "cannot keep to one home" "a fleet-tasks home with no home scope refused for the wrong reason"
+fi
 printf '## Queued\n- [ ] late-recv - sent to a fleet-tasks home (repo: alpha)\n\n## Done\n' > "$RECV_HOME/state/handoff/ios.outbox.md"
 recv_bytes=$(LC_ALL=C wc -c < "$RECV_HOME/state/handoff/ios.outbox.md" | tr -d ' ')
 recv_hash=$(sha256_file "$RECV_HOME/state/handoff/ios.outbox.md")
