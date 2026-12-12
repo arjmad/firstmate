@@ -14,7 +14,7 @@ No upstream proposal: the two-account drain, its quota watch and the start comma
 | --- | --- | --- | --- | --- |
 | Account drain: move check, helm handover, both-low answer, capability marker | `bin/fm-account-drain.sh`, `tests/fm-account-drain.test.sh` | none (fork-owned script) | carried | 5091e530 |
 | Session start records the helm's account | `bin/fm-session-start.sh` (locked side-band step) | same file | carried | 5091e530 |
-| Spawn refuses a fresh Claude ship or scout while both accounts are low, and names an account handover holding the task set | `bin/fm-spawn.sh` | same file | carried | 5091e530 |
+| Spawn refuses a fresh Claude ship or scout while both accounts are low, and names an account handover holding the task set | `bin/fm-spawn.sh` | same file | conflicted | 5091e530 |
 | The `account-handover` task-set lock role | `bin/fm-wake-lib.sh` (`fm_lock_set_role`) | same function | carried | 5091e530 |
 | Dispatch routes ships and scouts to the spill profile while both accounts are low | `.agents/skills/harness-adapters/references/common/dispatch.md` | same file | carried | 5091e530 |
 | `config/account-drain` schema | `docs/configuration.md` | same file | carried | 5091e530 |
