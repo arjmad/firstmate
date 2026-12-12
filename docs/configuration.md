@@ -342,9 +342,9 @@ A task-level routine no-change outcome or a no-change heartbeat explicitly repor
 The merge-gate review a ship worker runs on its own PR always names the Claude reviewer's model: the brief's command is `bin/fm-code-review.sh review <pr-url> --model <model> --author <family>`, which runs `claude -p --model <model> ...` when Claude is the reviewer, that is, when Codex wrote the PR.
 A Claude-written PR is reviewed by Codex on the model the next section names, so this file does not change it.
 `<model>` is the first line of gitignored `config/code-review-model`, trimmed, or `claude-opus-5-5` when the file is absent or empty, or holds characters a model id does not.
-The fleet's `fleet-mode` command writes this file (normal: `claude-opus-5-5`, heavy: `claude-fable-5-2`); firstmate only reads it, when it writes a brief, so a change reaches the next brief and not a running worker.
+The fleet's `fleet-mode normal` command writes the review model (`claude-opus-5-5`). Firstmate reads it when it writes a brief. A change reaches the next brief. Running workers keep their models.
 `bin/fm-dod-lib.sh` (`fm_dod_code_review_model`) owns the read.
-A secondmate home inherits the primary's file like the rest of the inheritable config (`FM_INHERITABLE_CONFIG` in `bin/fm-config-inherit-lib.sh`), so a `fleet-mode` switch reaches a secondmate's briefs at its next inheritance convergence (its spawn, the bootstrap secondmate sweep, or `bin/fm-config-push.sh`).
+A secondmate home inherits the primary's file like the rest of the inheritable config (`FM_INHERITABLE_CONFIG` in `bin/fm-config-inherit-lib.sh`), so a `fleet-mode normal` update reaches a secondmate's briefs at its next inheritance convergence (its spawn, the bootstrap secondmate sweep, or `bin/fm-config-push.sh`).
 
 ## Codex review model (config/code-review-codex-model)
 
@@ -2649,7 +2649,7 @@ Firstmate cannot see which part of a worker's life uses the resource, so the num
 ## Crew dispatch profiles (config/crew-dispatch.json)
 
 `config/crew-dispatch.json` is an optional local, gitignored file containing natural-language rules that firstmate reads before dispatching a crewmate or scout.
-Where the fleet's `fleet-mode` command runs, it writes this file from `config/crew-dispatch.normal.json` or `config/crew-dispatch.heavy.json`: edit the mode file, then run `fleet-mode <current mode>` (see `fleet-mode status`), because running the other mode switches the whole fleet; an edit to the other mode's file needs no run until that mode is chosen; a hand edit of `crew-dispatch.json` is set aside as `crew-dispatch.json.fleet-mode-<epoch>` at the next switch (`~/nix/docs/fleet-mode.md`).
+Where the fleet uses `fleet-mode`, edit `config/crew-dispatch.normal.json` and run `fleet-mode normal --dry-run`, then `fleet-mode normal`. Check the result with `fleet-mode status`. A sync preserves hand edits to the rendered file as `crew-dispatch.json.fleet-mode-<epoch>`. See `~/nix/docs/fleet-mode.md`.
 Firstmate chooses the best matching rule with judgment; shell scripts do not match the natural-language rules.
 Firstmate resolves the rule's profile object or array under `AGENTS.md` section 4 and `quota-array-dispatch`, then passes only concrete `--harness`, `--model`, `--effort`, and `--advisor` flags to `fm-spawn.sh`.
 
