@@ -25,7 +25,10 @@
 # answering - no classifier, a file list that cannot be read or reaches
 # GitHub's 3000-file cap, an answer that is not a tier - reads as high with a
 # warning, so a failure never skips a review, and a pull request that edits
-# its own gate files (below) is high whatever the table says.
+# its own gate files (below) is high whatever the table says, in every gate
+# self-edit mode, as is one whose gate files cannot be listed. `review` reads
+# the tier at the head it then reviews, and a head that moved in between fails
+# the review.
 #
 # The review is the cross-family merge gate (fork patch,
 # docs/fork-decisions/2026-12-11-cross-family-gate.md; Arjun, 2026-12-10,
@@ -119,7 +122,8 @@
 # say "nothing loosened", so it holds "loosen" or "tighten" in any case. The
 # config/gate-self-edit mode, read from FM_CONFIG_OVERRIDE, else
 # $FM_HOME/config, else this script's home, decides what a missing statement
-# does: `off` reads nothing; `observe`, the default, keeps every verdict and
+# does: `off` asks for no statement (the review tier still lists the gate
+# files, so a gate edit stays high); `observe`, the default, keeps every verdict and
 # prints a second status line `gate-observe: <why>` when enforce would refuse,
 # or when the gate files could not be read, which bin/fm-pr-merge.sh logs once
 # the merge lands; `enforce` reads such a pull request unreviewed until a
@@ -154,8 +158,9 @@
 #                            [--family claude|codex|both]
 #       Prints one `review:` line naming the tier, the author's family and
 #       where it came from, and the reviewer; on a low-tier pull request that
-#       line says it merges on its checks alone, and nothing runs or posts
-#       unless --family asks for a reviewer; then, for each reviewer, in a
+#       line says it merges on its checks alone, then a `posted:` line counts
+#       0 findings, and nothing runs or posts unless --family asks for a
+#       reviewer; then, for each reviewer, in a
 #       throwaway clone detached at the base branch, never in the caller's
 #       checkout, writes the shared prompt (the reviewer's bounds, the PR's
 #       title and description, the change, the merge-gate focus, and the base
@@ -202,9 +207,9 @@
 #       not a GitHub pull request.
 #   fm-code-review.sh status <pr-url>
 #       Prints one line: `exempt: ...` (an Infinitary pull request, or a low
-#       review tier), `reviewed: diff <id> ...`, or `unreviewed: diff <id>
-#       ...` naming its tier, then in observe mode the optional
-#       `gate-observe: ...` line. Exits 0 for exempt or reviewed, 1 for
+#       review tier, which it names), `reviewed: diff <id> ...`, or
+#       `unreviewed: diff <id> ...`, which alone of the two names its tier,
+#       then in observe mode the optional `gate-observe: ...` line. Exits 0 for exempt or reviewed, 1 for
 #       unreviewed, and 2 when the pull request cannot be read or the URL is
 #       not a GitHub pull request.
 #   fm-code-review.sh publish <pr-url>
@@ -339,46 +344,66 @@ CODE_REVIEW_FILES_READ=0
 CODE_REVIEW_GATE_FILES=
 CODE_REVIEW_GATE_STATED=0
 CODE_REVIEW_GATE_NOTE=
+CODE_REVIEW_GATE_SCANNED=0
+CODE_REVIEW_GATE_FOUND=
+CODE_REVIEW_GATE_WHY=
+# Lists the gate files the pull request edits (see the header), whatever the
+# gate self-edit mode: sets CODE_REVIEW_GATE_FOUND to them, comma-separated,
+# once per run. Returns 1, with CODE_REVIEW_GATE_WHY saying why, when its
+# changed files or its base branch's check.sh cannot be read.
+code_review_gate_scan() {
+  local check sourced='' rc=0 path found=''
+  [ "$CODE_REVIEW_GATE_SCANNED" = 0 ] || return 0
+  if [ "$CODE_REVIEW_FILES_READ" = 0 ]; then
+    if CODE_REVIEW_FILES=$(code_review_files); then
+      CODE_REVIEW_FILES_READ=1
+    else
+      CODE_REVIEW_GATE_WHY="its changed files could not be read"
+      return 1
+    fi
+  fi
+  check=$(code_review_base_file check.sh) || rc=$?
+  case $rc in
+    0) sourced=$(printf '%s\n' "$check" | code_review_gate_sourced) ;;
+    1) ;;
+    *)
+      CODE_REVIEW_GATE_WHY="check.sh on its base branch could not be read"
+      return 1
+      ;;
+  esac
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    case "$path" in
+      check.sh|.github/workflows/*|.claude/skills/verify*/*|REVIEW.md) ;;
+      *) printf '%s\n' "$sourced" | grep -qxF -- "$path" || continue ;;
+    esac
+    case ", $found, " in
+      *", $path, "*) ;;
+      *) found=${found:+$found, }$path ;;
+    esac
+  done <<EOF
+$(printf '%s\n' "$CODE_REVIEW_FILES" | sed 's/^[FP] //')
+EOF
+  CODE_REVIEW_GATE_FOUND=$found
+  CODE_REVIEW_GATE_SCANNED=1
+}
+
 # Reads whether the pull request edits its own gate files (see the header):
 # sets CODE_REVIEW_GATE_FILES to them, comma-separated, and for any sets
 # CODE_REVIEW_DIFF_ID and CODE_REVIEW_GATE_STATED (1 when a trusted record for
 # that diff states the gate change). In observe mode it sets
 # CODE_REVIEW_GATE_NOTE when enforce would refuse or nothing could be read, and
-# never fails; in enforce mode an unreadable state returns 2.
+# never fails; in enforce mode an unreadable state returns 2. In off mode it
+# reads nothing, but the review tier still scans for gate files.
 code_review_gate_check() {
-  local check sourced='' rc=0 path found='' ids why=''
+  local found='' ids why=''
   code_review_gate_mode
   [ "$CODE_REVIEW_GATE_MODE" != off ] || return 0
-  if [ "$CODE_REVIEW_FILES_READ" = 0 ]; then
-    if CODE_REVIEW_FILES=$(code_review_files); then
-      CODE_REVIEW_FILES_READ=1
-    else
-      why="its changed files could not be read"
-    fi
-  fi
-  if [ -z "$why" ]; then
-    check=$(code_review_base_file check.sh) || rc=$?
-    case $rc in
-      0) sourced=$(printf '%s\n' "$check" | code_review_gate_sourced) ;;
-      1) ;;
-      *) why="check.sh on its base branch could not be read" ;;
-    esac
-  fi
-  if [ -z "$why" ]; then
-    while IFS= read -r path; do
-      [ -n "$path" ] || continue
-      case "$path" in
-        check.sh|.github/workflows/*|.claude/skills/verify*/*|REVIEW.md) ;;
-        *) printf '%s\n' "$sourced" | grep -qxF -- "$path" || continue ;;
-      esac
-      case ", $found, " in
-        *", $path, "*) ;;
-        *) found=${found:+$found, }$path ;;
-      esac
-    done <<EOF
-$(printf '%s\n' "$CODE_REVIEW_FILES" | sed 's/^[FP] //')
-EOF
+  if code_review_gate_scan; then
+    found=$CODE_REVIEW_GATE_FOUND
     CODE_REVIEW_GATE_FILES=$found
+  else
+    why=$CODE_REVIEW_GATE_WHY
   fi
   if [ -z "$why" ] && [ -n "$found" ]; then
     if ! CODE_REVIEW_DIFF_ID=$(code_review_diff_id); then
@@ -843,9 +868,9 @@ CODE_REVIEW_TIER_WHY=
 # a private directory ahead of PATH whose only entry is `python3`, linked to
 # code_review_tomllib_python's pick, and reads the changed files as GitHub
 # lists them, one per line: status, changed lines, path, and a rename's
-# previous path. Every failure reads as high with a warning, and a pull request
-# whose gate check (code_review_gate_check, run first) found it editing its
-# own gate files is high.
+# previous path. Every failure reads as high with a warning, and so does a pull
+# request that edits its own gate files or whose gate files cannot be listed
+# (code_review_gate_scan, in every gate self-edit mode).
 code_review_tier() {
   local classifier=${FM_RISK_TIER:-${FLEET_NIX:-$HOME/nix}/bin/risk-tier} dir='' line python shim='' why=''
   if [ -z "$CODE_REVIEW_TIER" ]; then
@@ -881,9 +906,16 @@ code_review_tier() {
       CODE_REVIEW_TIER_WHY="read as high, because $why"
     fi
   fi
-  if [ -n "$CODE_REVIEW_GATE_FILES" ] && [ "$CODE_REVIEW_TIER" != high ]; then
+  # The gate scan runs whatever the gate self-edit mode, so a gate file the
+  # table calls low or standard, or a scan that cannot run, is high.
+  [ "$CODE_REVIEW_TIER" != high ] || return 0
+  if ! code_review_gate_scan; then
+    echo "warning: the review tier of $FM_PR_URL reads as high, because its gate files could not be listed: $CODE_REVIEW_GATE_WHY" >&2
     CODE_REVIEW_TIER=high
-    CODE_REVIEW_TIER_WHY="it edits its own gate files ($CODE_REVIEW_GATE_FILES)"
+    CODE_REVIEW_TIER_WHY="read as high, because its gate files could not be listed: $CODE_REVIEW_GATE_WHY"
+  elif [ -n "$CODE_REVIEW_GATE_FOUND" ]; then
+    CODE_REVIEW_TIER=high
+    CODE_REVIEW_TIER_WHY="it edits its own gate files ($CODE_REVIEW_GATE_FOUND)"
   fi
 }
 
@@ -1153,16 +1185,23 @@ CODE_REVIEW_LABEL=
 # one run comment says who reviewed which head and found what, so a clean
 # review shows on the pull request too and `record` can name its reviewer.
 code_review_run() {
-  local tier reviewers family model out findings prompt rules core rc=0 now n base posted='' run
+  local tier reviewers family model out findings prompt rules core rc=0 now n base posted='' run tier_head
   local total_inline=0 total_file=0 total_general=0 total=0 nrev=0
   code_review_run_dir || { echo "error: could not make the review's scratch directory, so no review ran" >&2; return 1; }
-  # The tier after the gate check, as status reads it; a gate check that
-  # cannot run leaves the table's tier, which status then refuses anyway.
+  # The tier as status reads it, at a head read first, which the checkout
+  # below must still find, so a push in between never gets this tier's review.
+  if ! tier_head=$(code_review_head) || ! fm_pr_head_valid "$tier_head"; then
+    echo "error: could not read the head commit of $FM_PR_URL, so no review ran" >&2
+    return 1
+  fi
   code_review_gate_check || true
   code_review_tier
   tier=$CODE_REVIEW_TIER
   if [ "$tier" = low ] && [ -z "$CODE_REVIEW_FAMILY_ARG" ]; then
     echo "review: $FM_PR_URL is low tier ($CODE_REVIEW_TIER_WHY), so it merges on its checks alone and no review ran"
+    # The finding count every successful review ends with, which
+    # fm-capture-land.sh reads.
+    echo "posted: 0 inline, 0 file and 0 general comments for 0 findings on $FM_PR_URL, since no review ran"
     return 0
   fi
   rules=$(code_review_rules_line) || { echo "error: no review ran" >&2; return 1; }
@@ -1190,6 +1229,10 @@ code_review_run() {
   code_review_checkout || return 1
   [ "$rc" = 3 ] || rc=0
   code_review_local_target "$((rc == 3 ? 1 : 0))" || return 1
+  if [ "$CODE_REVIEW_LOCAL_HEAD" != "$tier_head" ]; then
+    echo "error: the head of $FM_PR_URL moved from $tier_head to $CODE_REVIEW_LOCAL_HEAD after its review tier was read, so no review ran; run the review again" >&2
+    return 1
+  fi
   prompt=$CODE_REVIEW_RUN/prompt.md
   code_review_prompt "$prompt" "$rules" || { echo "error: could not read the title and description of $FM_PR_URL, so no review ran" >&2; return 1; }
   core=$(code_review_core)

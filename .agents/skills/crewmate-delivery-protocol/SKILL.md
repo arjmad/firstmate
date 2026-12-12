@@ -20,7 +20,9 @@ Where a step says to push, a direct-PR worker pushes from its copy, and a no-mis
 This step applies to a code-changing GitHub PR, before the done report; a PR on any other forge skips it.
 
 1. Run `<review script> status <pr-url>`.
-   `exempt` or `reviewed` needs nothing more, except the gate statement in step 4 when `status` says the PR edits its own gate files, so a low review tier PR (docs, one machine's config, business records, as the fleet's table names them) or an Infinitary `inf/` PR, the two exempt kinds, runs no review.
+   `reviewed` needs nothing more, except the gate statement in step 4 when `status` says the PR edits its own gate files.
+   `exempt` runs no review: a low review tier PR (docs, one machine's config, business records, as the fleet's table names them) or an Infinitary `inf/` PR, the two exempt kinds.
+   On a low-tier `exempt`, run `<review script> publish <pr-url>`, which posts the exempt `review` status at the head, so a branch that requires that status does not wait for the merge to post it.
 2. On `unreviewed`, once the local checks the repository's own guidance names pass on your pushed branch, run the merge-gate review once with the shell command `<review script> review <pr-url> --model <model> --author <family>`, where `<family>` is the model family that wrote the PR's changes, which is yours unless an earlier worker on another model pushed them: `claude` for a Claude model, `codex` for a Codex or other OpenAI model, and `claude` for any other model, so Codex reviews it.
    It is the cross-family gate: one shared review prompt, run headless by the other model family than yours (Codex Sol reviews a Claude-written PR, Claude on `<model>` a Codex-written one), and by both families when its first line names the PR high tier, in a throwaway checkout, never your own, then posts each finding to the PR itself, with one run comment per reviewer; a refused URL runs no review.
    Do not invoke a review in your own session instead: your session runs your own family with your full kit, so only the headless command gives the PR its cross-family gate.
@@ -29,7 +31,10 @@ This step applies to a code-changing GitHub PR, before the done report; a PR on 
    A review takes longer than a shell tool's default time limit, so run that command in the background or with your harness's longest command timeout, and wait for it to exit before you go on.
    If the command cannot run here, or `review` exits non-zero, append `blocked:` naming its error instead of done; that includes Codex not signed in or out of quota, because the gate never falls back to your own family.
 3. Then push a fix for every finding you agree is real, and reply in the PR thread of every finding you do not.
-   After your last push, run `<review script> record <pr-url>` and confirm it prints `reviewed`.
+   After your last push, run `<review script> status <pr-url>` once more, because a fix can change the PR's tier.
+   When it names a higher tier than the review's first line did (standard to high), run `<review script> review <pr-url> --model <model> --author <family> --family <the family that has not reviewed it>` first, because `record` does not yet check that both families ran.
+   When it reads `exempt`, your fixes left a low-tier diff: publish as in step 1 and record nothing.
+   Otherwise run `<review script> record <pr-url>` and confirm it prints `reviewed`.
 4. When `status` or `record` says the PR edits its own gate files, also pass `--gate '<what the change loosens or tightens against the base branch gate, or nothing loosened>'` to that `record`, with no apostrophe in it.
    Run it even on `reviewed` until `status` no longer says the PR edits its own gate files; an `exempt` PR needs no statement.
 5. Pushes that fix or answer this review's findings are covered by the one `record` you run after your last push.

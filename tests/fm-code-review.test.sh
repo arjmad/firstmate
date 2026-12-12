@@ -1177,10 +1177,25 @@ test_review_runs_the_other_family() {
   printf 'low: every changed path is low for example/repo: docs/guide.md\n' > "$dir/tier"
   CODEX_HOME="$dir/codex-login" run_review "$dir" "$URL" --model claude-opus-5-5
   expect_code 0 "$RC" "tier-low-none: a low review should succeed with nothing to run: $ERR"
-  [ "$OUT" = "review: $URL is low tier (every changed path is low for example/repo: docs/guide.md), so it merges on its checks alone and no review ran" ] \
+  [ "$OUT" = "review: $URL is low tier (every changed path is low for example/repo: docs/guide.md), so it merges on its checks alone and no review ran
+posted: 0 inline, 0 file and 0 general comments for 0 findings on $URL, since no review ran" ] \
     || fail "tier-low-none: got '$OUT'"
   [ ! -e "$dir/claude.log" ] && [ ! -e "$dir/codex.log" ] && [ "$(jq length "$dir/comments.json")" = 0 ] \
     || fail "tier-low-none: a reviewer ran or something posted on a low pull request"
+
+  # A push between the tier read and the checkout runs no review, so a tier
+  # read at one head never reviews another.
+  dir=$(make_case tier-head-moved bin/tool.sh)
+  make_claude "$dir"
+  make_codex "$dir"
+  printf '```json\n[]\n```\n' > "$dir/claude-out"
+  printf '```json\n[]\n```\n' > "$dir/codex-out"
+  printf '%040d\n' 1 > "$dir/heads"
+  CODEX_HOME="$dir/codex-login" run_review "$dir" "$URL" --model claude-opus-5-5
+  expect_code 1 "$RC" "tier-head-moved: a head that moved after the tier read must fail the review"
+  assert_contains "$ERR" "after its review tier was read, so no review ran; run the review again" "tier-head-moved: got '$ERR'"
+  [ ! -e "$dir/claude.log" ] && [ ! -e "$dir/codex.log" ] && [ "$(jq length "$dir/comments.json")" = 0 ] \
+    || fail "tier-head-moved: a reviewer ran or something posted for a moved head"
   pass "fm-code-review review runs the other family than the author, with the lean kit, and the record names it"
 }
 
@@ -1335,12 +1350,27 @@ test_status_reads_the_review_tier() {
   expect_code 0 "$RC" "tier-low: record on a low pull request needs nothing: $ERR"
   [ "$(jq length "$dir/comments.json")" = 0 ] || fail "tier-low: a record posted on a low pull request"
 
-  # Low but editing its own gate file: high, never exempt.
-  dir=$(make_case tier-low-gate REVIEW.md)
-  printf 'low: every changed path is low for example/repo: REVIEW.md\n' > "$dir/tier"
-  run_case "$dir" status "$URL"
-  expect_code 1 "$RC" "tier-low-gate: a gate edit is never exempt"
-  assert_contains "$OUT" "is high tier for review (it edits its own gate files (REVIEW.md))" "tier-low-gate: got '$OUT'"
+  # Low but editing its own gate file: high, never exempt, in every gate
+  # self-edit mode, and so is a low pull request whose gate files cannot be
+  # listed.
+  for mode in observe off enforce; do
+    dir=$(make_case "tier-low-gate-$mode" REVIEW.md)
+    gate_mode "$dir" "$mode"
+    printf 'low: every changed path is low for example/repo: REVIEW.md\n' > "$dir/tier"
+    run_case "$dir" status "$URL"
+    expect_code 1 "$RC" "tier-low-gate-$mode: a gate edit is never exempt"
+    assert_contains "$OUT" "is high tier for review (it edits its own gate files (REVIEW.md))" "tier-low-gate-$mode: got '$OUT'"
+  done
+  for mode in observe off; do
+    dir=$(make_case "tier-low-unlisted-$mode" docs/guide.md)
+    gate_mode "$dir" "$mode"
+    printf 'low: every changed path is low for example/repo: docs/guide.md\n' > "$dir/tier"
+    : > "$dir/contents-fail"
+    run_case "$dir" status "$URL"
+    expect_code 1 "$RC" "tier-low-unlisted-$mode: a low pull request whose gate files cannot be listed is not exempt"
+    assert_contains "$OUT" "is high tier for review (read as high, because its gate files could not be listed: check.sh on its base branch could not be read)" \
+      "tier-low-unlisted-$mode: got '$OUT'"
+  done
 
   # No classifier, an answer that is no tier, an unreadable file list, or a
   # list at GitHub's cap: high, with a warning, never exempt.
@@ -1895,7 +1925,9 @@ test_gate_self_edit_enforce_holds_until_the_record_states_the_change() {
   run_case "$dir" status "$URL"
   expect_code 1 "$RC" "gate-off: off mode keeps the unreviewed verdict"
   [ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 1 ] || fail "gate-off: off mode printed a note: $OUT"
-  assert_no_grep 'contents/check.sh' "$dir/gh.log" "gate-off: off mode read the gate"
+  # Off mode asks for no statement, but the review tier still lists the gate
+  # files, so a gate edit is high.
+  assert_contains "$OUT" "is high tier for review (it edits its own gate files (REVIEW.md))" "gate-off: got '$OUT'"
   dir=$(make_case gate-typo REVIEW.md)
   gate_mode "$dir" enfroce
   run_case "$dir" status "$URL"
