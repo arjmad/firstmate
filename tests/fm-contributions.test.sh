@@ -2735,10 +2735,10 @@ test_forge_hold_settlement_retry_matches_the_asked_question() {
   home=$(new_home hold-retry-legacy)
   cut_short_settlement "$home"
   grep -q 'Question digest: ' "$home/data/backlog.md" || fail 'the settlement record carries no question digest'
-  jq 'del(.question)' "$home/data/delivery/hold-pr-policy.json" > "$home/policy.legacy" \
-    && mv "$home/policy.legacy" "$home/data/delivery/hold-pr-policy.json" || fail 'could not age the policy'
-  sed '/Question digest: /d' "$home/data/backlog.md" > "$home/backlog.legacy" \
-    && cat "$home/backlog.legacy" > "$home/data/backlog.md" || fail 'could not age the record'
+  jq 'del(.question)' "$home/data/delivery/hold-pr-policy.json" > "$home/policy.legacy" || fail 'could not age the policy'
+  mv "$home/policy.legacy" "$home/data/delivery/hold-pr-policy.json" || fail 'could not write the aged policy'
+  sed '/Question digest: /d' "$home/data/backlog.md" > "$home/backlog.legacy" || fail 'could not age the record'
+  cat "$home/backlog.legacy" > "$home/data/backlog.md" || fail 'could not write the aged record'
   with_home "$home" "$ROOT/bin/fm-tasks-axi.sh" update delivery --title 'A different question' >/dev/null || fail 'legacy title update failed'
   with_home "$home" "$ROOT/bin/fm-captain-hold.sh" settle-pr delivery https://github.com/o/r/pull/8 >/dev/null \
     || fail 'a retry over a record without a question digest no longer matched on its evidence'

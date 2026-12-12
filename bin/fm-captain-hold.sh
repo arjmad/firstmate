@@ -409,7 +409,9 @@
 # answer this particular hold. It adds the structured PR link and atomically
 # records data/<task>/hold-pr-policy.json: schema fm-hold-pr.v1, task, url, on,
 # action, fingerprint (SHA-256 of the shown reason, title without its structured
-# links, hold-set timestamp and resolution count), occurrence.
+# links, hold-set timestamp and resolution count), occurrence, and question (the
+# hold_question_digest of the call it was declared against; a policy written
+# before the field existed lacks it).
 # `close` asserts the task contains only the decision; `release` preserves
 # unfinished work. `terminal` accepts either merge or unmerged closure.
 # No policy is inferred from links or prose. Re-holding invalidates the policy,
@@ -422,7 +424,9 @@
 # by the contribution observer qualify. settle-pr reads that observer's durable,
 # validated terminal evidence, never caller-supplied state or a captain answer.
 # It records forge-closed/forge-released reconciliation evidence before changing
-# the task, and retries interrupted settlement without duplicating the record.
+# the task, and retries interrupted settlement without duplicating the record
+# only while the record answers the policy's question and, on a call still
+# held, the call still asks it (pr_settle_record_is_retry).
 # Successful settlement removes the policy after parent-channel publication.
 # Removing the presence flag disables policy registration and settlement.
 #
@@ -433,12 +437,13 @@
 # docs/fork-decisions/2026-11-26-captain-answer-resolved-at.md), then a blank
 # line and the labelled payload. An exact retry keeps the first record and its
 # stamp; a record written before the stamp existed simply lacks the line.
-# A `reconcile close` record also carries a `Question digest:` of the call it
-# settles (SHA-256 of its reason, the title without its structured links, the
-# hold-set timestamp and the secondmate call it mirrors), so a retry reuses the
-# record only while both that question and its evidence are unchanged; a
-# record without one matches on its evidence alone, as before
-# (reconcile_question_digest, reconcile_record_is_retry).
+# A `reconcile close` record, and a forge record under a policy that names its
+# question, also carries a `Question digest:` of the call it settles (SHA-256
+# of its reason, the title without its structured links, the hold-set
+# timestamp and the secondmate call it mirrors), so a retry reuses the record
+# only while both that question and its evidence are unchanged; a record
+# without one matches on its evidence alone, as before (hold_question_digest,
+# reconcile_record_is_retry, pr_settle_record_is_retry).
 # Records written by the retired fm-decision-hold.sh (routed, declined,
 # answered, repaired) and the `defaulted` records of the retired default
 # release are recognized everywhere a record is read, so nothing already
@@ -1054,7 +1059,7 @@ resolution_block() {  # <mode>
   resolved_at=${FM_CAPTAIN_HOLD_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
   printf 'Resolution recorded by fm-captain-hold.\nDecision digest: %s\nResolution mode: %s\nResolved at: %s\n' \
     "$DECISION_DIGEST" "$1" "$resolved_at"
-  # On a reconcile close, the question the evidence answers.
+  # On a reconcile close or a PR settlement, the question the evidence answers.
   [ -z "${RESOLUTION_QUESTION_DIGEST:-}" ] || printf 'Question digest: %s\n' "$RESOLUTION_QUESTION_DIGEST"
   # On a mirror of a secondmate's call, the call this record settles.
   [ -z "${RESOLUTION_MATE_KEY:-}" ] || printf 'Secondmate call answered: %s\n' "$RESOLUTION_MATE_KEY"
@@ -3422,7 +3427,7 @@ hold_question_title() { # <show-output>
 # re-holding or rebinding asks a new one. On a fleet-tasks home the reason is
 # the store's options_json, read fail-closed, never the shown fallback a failed
 # read leaves (fm_ft_show_reason).
-reconcile_question_digest() { # <task-id> <show-output>
+hold_question_digest() { # <task-id> <show-output>
   local reason options body
   reason=$(show_field "$2" hold_reason)
   if fleet_tasks_home; then
@@ -3447,7 +3452,7 @@ $(resolution_record_count "$(show_field "$1" body)")"
 }
 
 command_pr_policy() {
-  local id=${1:-} url=${2:-} event=${3:-} action=${4:-} show dir tmp occurrence fingerprint
+  local id=${1:-} url=${2:-} event=${3:-} action=${4:-} show dir tmp occurrence fingerprint question
   [ "$#" -eq 4 ] || { usage >&2; exit 2; }
   [ -f "$CONFIG/hold-pr-settle" ] || fail 'config/hold-pr-settle is required'
   validate_slug task-id "$id"
@@ -3461,6 +3466,7 @@ command_pr_policy() {
   tasks_axi update "$id" --pr "$url" >/dev/null || fail "could not link the PR on $id"
   task_show_or_fail "$id" "task $id disappeared while declaring its PR policy"
   fingerprint=$(pr_hold_fingerprint "$show")
+  question=$(hold_question_digest "$id" "$show") || exit 1
   occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
   dir="$DATA/$id"
   [ ! -L "$dir" ] || fail 'PR policy directory is a symlink'
@@ -3469,14 +3475,40 @@ command_pr_policy() {
   [ ! -e "$dir/hold-pr-policy.json" ] || [ -f "$dir/hold-pr-policy.json" ] || fail 'PR policy is not a regular file'
   tmp=$(umask 077; mktemp "$dir/.hold-pr-policy.XXXXXX")
   jq -n --arg task "$id" --arg url "$url" --arg on "$event" --arg action "$action" \
-    --arg fingerprint "$fingerprint" --argjson occurrence "$occurrence" \
-    '{schema:"fm-hold-pr.v1",task:$task,url:$url,on:$on,action:$action,fingerprint:$fingerprint,occurrence:$occurrence}' > "$tmp"
+    --arg fingerprint "$fingerprint" --argjson occurrence "$occurrence" --arg question "$question" \
+    '{schema:"fm-hold-pr.v1",task:$task,url:$url,on:$on,action:$action,fingerprint:$fingerprint,occurrence:$occurrence,question:$question}' > "$tmp"
   mv -f -- "$tmp" "$dir/hold-pr-policy.json"
   printf 'pr-policy: %s %s %s %s\n' "$id" "$url" "$event" "$action"
 }
 
+# Whether the newest record is this settlement's own, cut short before it
+# finished: the same evidence, mode and occurrence and, under a policy that
+# names its question, recorded for that question. While the call is still held
+# it must still ask that question, or the policy is dropped before anything is
+# written; once closed or released, the record alone resumes it. A policy
+# written before the question field matches on the evidence alone, as before.
+pr_settle_record_is_retry() { # <task-id> <show-output> <policy-file> <mode>
+  local id=$1 show=$2 policy=$3 body question recorded current
+  body=$(show_field "$show" body)
+  [ "$(recorded_decision_digest "$body" || true)" = "$DECISION_DIGEST" ] \
+    && [ "$(recorded_resolution_mode "$body" || true)" = "$4" ] \
+    && [ "$(resolution_record_count "$body")" = "$(jq -r .occurrence "$policy")" ] || return 1
+  question=$(jq -r '.question // empty' "$policy")
+  [ -n "$question" ] || return 0
+  recorded=$(recorded_header_value "$body" 'Question digest')
+  if [ "$(show_field "$show" state)" = "done" ] || [ "$(show_field_value "$show" hold_kind)" != captain ]; then
+    [ "$recorded" = "$question" ]
+    return
+  fi
+  current=$(hold_question_digest "$id" "$show") || exit 1
+  [ "$recorded" = "$question" ] && [ "$current" = "$question" ] && return 0
+  rm -f -- "$policy"
+  fail "dropped the PR policy for $id: its question changed after the policy was declared; the hold stays open"
+}
+
 command_settle_pr() {
   local id=${1:-} url=${2:-} policy record show body event action mode occurrence observed fingerprint evidence
+  local question current RESOLUTION_QUESTION_DIGEST=''
   [ "$#" -eq 2 ] || { usage >&2; exit 2; }
   [ -f "$CONFIG/hold-pr-settle" ] || return 0
   validate_slug task-id "$id"
@@ -3492,7 +3524,8 @@ command_settle_pr() {
   jq -e --arg task "$id" '.schema == "fm-hold-pr.v1" and .task == $task
     and (.on | IN("merged","closed","terminal")) and (.action | IN("close","release"))
     and (.fingerprint | test("^[a-f0-9]{64}$"))
-    and (.occurrence | type == "number" and . > 0 and floor == .)' "$policy" >/dev/null \
+    and (.occurrence | type == "number" and . > 0 and floor == .)
+    and ((has("question") | not) or (.question | type == "string" and test("^[a-f0-9]{64}$")))' "$policy" >/dev/null \
     || fail "invalid PR settlement policy for $id"
   [ "$(jq -r .url "$policy")" = "$url" ] || return 0
   record="$DATA/$id/contributions.json"
@@ -3528,19 +3561,21 @@ Settlement policy: $(jq -r .on "$policy") -> $action"
   require_tasks_axi
   task_show_or_fail "$id" "task $id is absent while settling its PR hold"
   body=$(show_field "$show" body)
-  if [ "$(recorded_decision_digest "$body" || true)" = "$DECISION_DIGEST" ] \
-    && [ "$(recorded_resolution_mode "$body" || true)" = "$mode" ] \
-    && [ "$(resolution_record_count "$body")" = "$occurrence" ]; then
+  if pr_settle_record_is_retry "$id" "$show" "$policy" "$mode"; then
     : # Resume an interrupted settlement after its evidence was recorded.
   else
     if [ "$(show_field "$show" state)" = "done" ] || [ "$(show_field_value "$show" hold_kind)" != captain ]; then
       rm -f -- "$policy"
       return 0
     fi
-    if [ "$(pr_hold_fingerprint "$show")" != "$fingerprint" ]; then
+    question=$(jq -r '.question // empty' "$policy")
+    current=''
+    [ -z "$question" ] || { current=$(hold_question_digest "$id" "$show") || exit 1; }
+    if [ "$(pr_hold_fingerprint "$show")" != "$fingerprint" ] || [ "$current" != "$question" ]; then
       rm -f -- "$policy"
       fail "dropped the PR policy for $id: its question changed after the policy was declared; the hold stays open"
     fi
+    RESOLUTION_QUESTION_DIGEST=$question
     write_resolution_record "$id" "$mode" "$body"
   fi
   if [ "$action" = close ]; then close_answered "$id" 0
@@ -3655,7 +3690,7 @@ reconcile_close() {
   fi
   [ "$hold_kind" = captain ] \
     || fail "task $id is not held for the captain; there is no captain call to reconcile"
-  RESOLUTION_QUESTION_DIGEST=$(reconcile_question_digest "$id" "$show") || exit 1
+  RESOLUTION_QUESTION_DIGEST=$(hold_question_digest "$id" "$show") || exit 1
   if reconcile_record_is_retry "$id" "$body" "$RESOLUTION_QUESTION_DIGEST"; then
     recorded_mode=$(recorded_resolution_mode "$body" || true)
     [ "$recorded_mode" = reconciled ] \
