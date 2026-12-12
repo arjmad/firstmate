@@ -671,7 +671,13 @@ test_start_refuses_another_homes_row() {
   lib_run "$mate" 'fm_backlog_start "$H/data" hs-mate "$H/state" || { echo "$FM_BACKLOG_TRANSITION_ERROR"; exit 1; }'
   [ "$LIB_STATUS" -eq 0 ] || fail "the secondmate could not start its own row: $LIB_OUT"
   [ -n "$(stub_bodies /hs-mate/claim)" ] || fail "the secondmate's start did not claim its row"
-  pass "a start refuses a row another home holds before any claim, and the holding home starts it"
+  # Now in flight in the secondmate's home, the row is no main-home relaunch
+  # either: a dispatch that finds it in flight refuses it too.
+  : > "$main/state/hs-mate.meta"
+  lib_run "$main" 'fm_backlog_atomic_transition dispatch "$H/state/hs-mate.meta" "$H/data" hs-mate "$H/state" || { echo "$FM_BACKLOG_TRANSITION_ERROR"; exit 1; }'
+  [ "$LIB_STATUS" -ne 0 ] || fail "the main home dispatched a row in flight in a secondmate's home: $LIB_OUT"
+  assert_contains "$LIB_OUT" "in home ios's backlog" "the in-flight refusal does not name the row's home: $LIB_OUT"
+  pass "a dispatch refuses a row another home holds, queued or in flight, before any claim, and the holding home starts it"
 }
 
 # Gate G3 of the Fleet Tasks cutover: a dispatch claims with a one-day lease and

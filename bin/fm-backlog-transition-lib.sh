@@ -1109,8 +1109,10 @@ fm_backlog_dispatch_transition() {
     FM_BACKLOG_TRANSITION_ERROR="backlog item $id is not dispatchable in state $row"
     return 1
   fi
+  # A row already in flight is a relaunch here only while this home holds it
+  # (fm_backlog_start_home_check); a queued one is checked by its start.
   case "$row" in
-    in_flight\ no\ no) return 0 ;;
+    in_flight\ no\ no) fm_backlog_start_home_check "$data" "$id" ;;
     queued\ no\ no) fm_backlog_start "$data" "$id" "$state" ;;
   esac
 }
