@@ -8,6 +8,6 @@ This extends [2026-11-26-landing-covers.md](2026-11-26-landing-covers.md), whose
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| `carried` closes a released captain call a landed follow-up carried out | `bin/fm-captain-hold.sh` (header, `command_carried`) | none (fork file) | carried | ac3e1a56 |
-| Teardown closes a covered released call and names the rest | `bin/fm-teardown.sh` (`teardown_covers_report`), `bin/fm-backlog-row-lib.sh` (header), `tests/fm-teardown.test.sh` (`test_teardown_closes_a_released_call_its_row_covers`) | `bin/fm-teardown.sh` | carried | ac3e1a56 |
-| A released call's follow-up row names the call it carries | `.agents/skills/captain-hold-lifecycle/SKILL.md`, `.agents/skills/ship-landing/SKILL.md`, `docs/task-lifecycle.md` "Backlog contract" | `.agents/skills/ship-landing/SKILL.md` | carried | ac3e1a56 |
+| `carried` closes a released captain call a landed follow-up carried out | `bin/fm-captain-hold.sh` (header, `command_carried`) | none (fork file) | carried | 5091e530 |
+| Teardown closes a covered released call and names the rest | `bin/fm-teardown.sh` (`teardown_covers_report`), `bin/fm-backlog-row-lib.sh` (header), `tests/fm-teardown.test.sh` (`test_teardown_closes_a_released_call_its_row_covers`) | `bin/fm-teardown.sh` | carried | 5091e530 |
+| A released call's follow-up row names the call it carries | `.agents/skills/captain-hold-lifecycle/SKILL.md`, `.agents/skills/ship-landing/SKILL.md`, `docs/task-lifecycle.md` "Backlog contract" | `.agents/skills/ship-landing/SKILL.md` | carried | 5091e530 |

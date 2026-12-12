@@ -5,4 +5,4 @@ No upstream proposal yet.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| One line in "Scope and act on the result": rule out a guidance or config fix that would not have been in context at the failing call | `.agents/skills/diagnostic-reasoning/SKILL.md` | same file | carried | ac3e1a56 |
+| One line in "Scope and act on the result": rule out a guidance or config fix that would not have been in context at the failing call | `.agents/skills/diagnostic-reasoning/SKILL.md` | same file | carried | 5091e530 |

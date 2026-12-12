@@ -5,4 +5,4 @@ No upstream proposal: the hand-kept list grew from this fork's teardown sources.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| gotmp teardown fixture derives its linked libraries from teardown's source list | `tests/fm-gotmp.test.sh` (`TEARDOWN_SOURCES`, `make_fake_root`, `test_teardown_skips_gracefully_without_tasktmp`) | `tests/fm-gotmp.test.sh` | carried | ac3e1a56 |
+| gotmp teardown fixture derives its linked libraries from teardown's source list | `tests/fm-gotmp.test.sh` (`TEARDOWN_SOURCES`, `make_fake_root`, `test_teardown_skips_gracefully_without_tasktmp`) | `tests/fm-gotmp.test.sh` | carried | 5091e530 |

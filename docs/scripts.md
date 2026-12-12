@@ -99,6 +99,9 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-backend-hometag-lib.sh` | Shared per-installation home-tag derivation for zellij tab, cmux workspace, and tern session titles |
 | `fm-composer-lib.sh`     | Single fleet-wide owner of composer shapes, capability-aware screen classification, and verdicts |
 | `fm-agent-process-lib.sh` | Backend-neutral harness-process name classifier shared by recovery-grade adapters |
+| `fm-agy-process-lib.sh` | agy (Antigravity CLI) process identity shared by harness detection, the session-lock ancestry walk, and agent liveness |
+| `fm-abacusai-lib.sh` | Abacus AI CLI worker adapter: per-task hook settings, the launch screen gate, and the version-pinned interrupt screen read (crewmate and scout only) |
+| `fm-abacusai-exec.sh` | Launch boundary for an Abacus AI CLI worker, run in the worker's pane before it replaces itself with `abacusai` |
 | `backends/tmux.sh`       | Verified tmux session-provider adapter                                               |
 | `backends/herdr.sh`      | Herdr session-provider adapter with its own required CI lane                         |
 | `backends/zellij.sh`     | Experimental zellij session-provider adapter                                         |
@@ -114,7 +117,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-config-push.sh`      | Push declared inherited local material to live local or remote secondmates and send the placement-specific config reread when changed |
 | `fm-project-mode.sh`     | Resolve a project's registered delivery posture, forge binding, PR-text binding, draft-until-ready token, or ship-branch prefix from `data/projects.md` for fleet sync, home seeding, the Definition of done's draft wording, and the forge and PR-text agreements a ship spawn or scout promotion applies, or list every project's bracket tokens for session start's cross-home posture-drift check |
 | `fm-forge-detect.sh`     | Propose a clone's forge binding from its origin remote for project-add intake, never recording it |
-| [`fm-merge-local.sh`](../bin/fm-merge-local.sh) | Fast-forward a `local-only` project's local default branch to the approved recorded commit |
+| [`fm-merge-local.sh`](../bin/fm-merge-local.sh) | Fast-forward a `local-only` task's local landing branch (its recorded base branch, else the default branch) to the approved recorded commit |
 | `fm-review-diff.sh`      | Review a crewmate branch or resolved PR head against the authoritative base          |
 | `fm-marker-lib.sh`       | Compatibility entry point for the from-firstmate carrier owned by `fm-operational-input.sh` |
 | `fm-task-inbox-lib.sh`   | Single owner of durable steering-inbox records, acknowledgement, doorbells, and the delivery-attempt ladder |

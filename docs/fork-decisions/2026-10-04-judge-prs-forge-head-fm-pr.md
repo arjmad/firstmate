@@ -2,4 +2,4 @@ PR: #54
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| Judge the PR's forge head when `fm-pr-merge` records the PR | `bin/fm-pr-check.sh` | same file | carried | ac3e1a56 |
+| Judge the PR's forge head when `fm-pr-merge` records the PR | `bin/fm-pr-check.sh` | same file | carried | 5091e530 |

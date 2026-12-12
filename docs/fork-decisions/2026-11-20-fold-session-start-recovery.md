@@ -4,4 +4,4 @@ No upstream proposal: upstream keeps the skill.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| `session-start-recovery` is removed and its citers point at its owners | `.agents/skills/session-start-recovery/SKILL.md` (removed), `.agents/skills/bootstrap-diagnostics/SKILL.md`, `.agents/skills/harness-adapters/references/common/primary-hooks.md`, `docs/documentation-audiences.json` | same files | carried | ac3e1a56 |
+| `session-start-recovery` is removed and its citers point at its owners | `.agents/skills/session-start-recovery/SKILL.md` (removed), `.agents/skills/bootstrap-diagnostics/SKILL.md`, `.agents/skills/harness-adapters/references/common/primary-hooks.md`, `docs/documentation-audiences.json` | same files | carried | 5091e530 |

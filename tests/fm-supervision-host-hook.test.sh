@@ -577,7 +577,7 @@ test_claude_stop_hook_runs_the_host_without_the_file_and_off_opts_out() {
 # Quiet: a decision line written at the turn is a real wake the successor
 # closes on within its poll, which would race the live-watcher check below.
 test_claude_stop_hook_delivers_a_close_that_turns_main_only_at_its_turn() {
-  local home
+  local home arm
   home=$(make_primary_home hook-turns-main-only)
   turn_main_only_at_second_offer "$home" quiet
   start_hook_session "$home"
@@ -588,8 +588,17 @@ test_claude_stop_hook_delivers_a_close_that_turns_main_only_at_its_turn() {
   [ "$(cat "$home/offer-count" 2>/dev/null)" -ge 2 ] || fail "fixture: the close was not accepted before it turned main-only"
   [ "$(engine_calls "$home")" -eq 0 ] || fail "hook turns-main-only: the engine ran on a stale offer"
   assert_rewoke_main "$home" "hook turns-main-only"
-  watcher_live "$home" || fail "hook turns-main-only: the pass-through left no successor watcher"
-  pass "host+hook: a close that turns main-only at its turn rewakes main and keeps its successor watcher"
+  # The fixture's decision lands after the successor started, so the one-shot
+  # successor closes on it, on a slow runner before a liveness check could run
+  # (issue 8516). That close is the proof the successor was left watching.
+  arm=$(cut -f1 "$home/state/.supervision-host-left" 2>/dev/null) || arm=
+  [ -n "$arm" ] || fail "hook turns-main-only: the pass-through left no successor watcher"
+  # On this fork the hand-back owner (#401) may take over the recorded arm and
+  # re-arm it before the decision lands, so the cycle that closes on the
+  # decision is a host-started arm, not always the one first recorded.
+  wait_until 150 grep -Eq "^arm_pid=[0-9]+	.*	origin=started	.*	reason=actionable-signal(	|$)" "$home/state/.watch-cycle-exits.log" \
+    || fail "hook turns-main-only: the pass-through left no successor watcher: $(cat "$home/state/.watch-cycle-exits.log" 2>/dev/null)"
+  pass "host+hook: a close that turns main-only at its turn rewakes main and leaves a successor watcher that catches the next event"
 }
 
 
