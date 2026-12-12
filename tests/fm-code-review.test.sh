@@ -13,6 +13,10 @@ TMP_ROOT=$(fm_test_tmproot fm-code-review-tests)
 command -v jq >/dev/null 2>&1 || fail "these tests apply gh's --jq filters with the real jq, which was not found"
 URL=https://github.com/example/repo/pull/12
 HEAD_SHA=1234567890abcdef1234567890abcdef12345678
+# The fleet's review classifier, a stand-in reading each case's tier file, so
+# no case reads the host's ~/nix; a case sets FM_RISK_TIER to test another.
+fm_fake_risk_tier "$TMP_ROOT/classifier"
+export FM_RISK_TIER="$TMP_ROOT/classifier/risk-tier"
 
 # A fixture directory holding the PR's files, diff, comments, and head, and a
 # fake gh over it. Main keeps no risk-tiers.toml until a case builds a remote
@@ -270,7 +274,7 @@ test_status_reviews_every_path() {
   id=$(diff_id "$dir")
   run_case "$dir" status "$URL"
   expect_code 1 "$RC" "status-paths: a records and Markdown-only PR must need a review"
-  [ "$OUT" = "unreviewed: diff $id of $URL is not an Infinitary pull request, so it is reviewed whatever it changes, and carries no code review record for it" ] \
+  [ "$OUT" = "unreviewed: diff $id of $URL is standard tier for review (the test table names it standard), and carries no code review record for it" ] \
     || fail "status-paths: got '$OUT'"
   run_case "$dir" classify docs/records/a.json
   [ "$RC" != 0 ] || fail "status-paths: the classify subcommand should be gone"
@@ -296,7 +300,7 @@ test_status_reads_unreviewed_and_reviewed() {
     > "$dir/comments.json"
   run_case "$dir" status "$URL"
   expect_code 1 "$RC" "status-unreviewed: an untrusted or inexact record must not count"
-  [ "$OUT" = "unreviewed: diff $id of $URL is not an Infinitary pull request, so it is reviewed whatever it changes, and carries no code review record for it" ] \
+  [ "$OUT" = "unreviewed: diff $id of $URL is standard tier for review (the test table names it standard), and carries no code review record for it" ] \
     || fail "status-unreviewed: got '$OUT'"
 
   jq -nc --arg b "note above
@@ -1150,6 +1154,48 @@ test_review_runs_the_other_family() {
   expect_code 0 "$RC" "family-both: the record should post: $ERR"
   assert_contains "$(jq -r '.[-1].body' "$dir/comments.json")" '<!-- fm-code-review-by reviewers=codex:gpt-test-sol,claude:claude-opus-5-5 author=codex -->' \
     "family-both: the record does not name both reviewers"
+
+  # A high-tier pull request gets both families without --family.
+  dir=$(make_case tier-high-both bin/tool.sh)
+  make_claude "$dir"
+  make_codex "$dir"
+  printf 'high: bin/tool.sh is high (bin/**) in example/repo\n' > "$dir/tier"
+  printf '```json\n[]\n```\n' > "$dir/claude-out"
+  printf '```json\n[]\n```\n' > "$dir/codex-out"
+  CODEX_HOME="$dir/codex-login" run_review "$dir" "$URL" --model claude-opus-5-5
+  expect_code 0 "$RC" "tier-high-both: the review should succeed: $ERR"
+  assert_contains "$OUT" "is high tier (bin/tool.sh is high (bin/**) in example/repo); its author is codex" "tier-high-both: the tier was not named: $OUT"
+  assert_contains "$OUT" 'reviewer: codex claude' "tier-high-both: a high pull request did not get both families: $OUT"
+  [ "$(jq -r '[.[] | select(.body | startswith("<!-- fm-code-review-run v1 ")) | .body | capture("reviewer=(?<r>[a-z]+) .* tier=(?<t>[a-z]+)") | .r + ":" + .t] | join(" ")' "$dir/comments.json")" = 'codex:high claude:high' ] \
+    || fail "tier-high-both: both run comments did not post on the high tier: $(cat "$dir/comments.json")"
+  assert_contains "$(jq -r '.[].body' "$dir/comments.json")" "the author's own family, which the high tier adds" "tier-high-both: the same-family run did not say why it ran"
+
+  # A low-tier pull request runs no reviewer and posts nothing.
+  dir=$(make_case tier-low-none docs/guide.md)
+  make_claude "$dir"
+  make_codex "$dir"
+  printf 'low: every changed path is low for example/repo: docs/guide.md\n' > "$dir/tier"
+  CODEX_HOME="$dir/codex-login" run_review "$dir" "$URL" --model claude-opus-5-5
+  expect_code 0 "$RC" "tier-low-none: a low review should succeed with nothing to run: $ERR"
+  [ "$OUT" = "review: $URL is low tier (every changed path is low for example/repo: docs/guide.md), so it merges on its checks alone and no review ran
+posted: 0 inline, 0 file and 0 general comments for 0 findings on $URL, since no review ran" ] \
+    || fail "tier-low-none: got '$OUT'"
+  [ ! -e "$dir/claude.log" ] && [ ! -e "$dir/codex.log" ] && [ "$(jq length "$dir/comments.json")" = 0 ] \
+    || fail "tier-low-none: a reviewer ran or something posted on a low pull request"
+
+  # A push between the tier read and the checkout runs no review, so a tier
+  # read at one head never reviews another.
+  dir=$(make_case tier-head-moved bin/tool.sh)
+  make_claude "$dir"
+  make_codex "$dir"
+  printf '```json\n[]\n```\n' > "$dir/claude-out"
+  printf '```json\n[]\n```\n' > "$dir/codex-out"
+  printf '%040d\n' 1 > "$dir/heads"
+  CODEX_HOME="$dir/codex-login" run_review "$dir" "$URL" --model claude-opus-5-5
+  expect_code 1 "$RC" "tier-head-moved: a head that moved after the tier read must fail the review"
+  assert_contains "$ERR" "after its review tier was read, so no review ran; run the review again" "tier-head-moved: got '$ERR'"
+  [ ! -e "$dir/claude.log" ] && [ ! -e "$dir/codex.log" ] && [ "$(jq length "$dir/comments.json")" = 0 ] \
+    || fail "tier-head-moved: a reviewer ran or something posted for a moved head"
   pass "fm-code-review review runs the other family than the author, with the lean kit, and the record names it"
 }
 
@@ -1269,18 +1315,100 @@ test_record_posts_once_for_the_current_diff() {
 
 # Arjun's 2026-11-10 ruling: no tier exempts a pull request, so under a table
 # every one is reviewed, the table's tinker paths and seed/ included.
-test_status_with_a_table_reviews_every_pull_request() {
+# The review tier (Arjun, 2026-12-10, review redesign spec item 1) comes from
+# the fleet's classifier alone, given the changed files and their statuses: a
+# low tier is exempt and publishes a success saying so, every failure to read
+# it is high, and a pull request that edits its own gate files is high.
+test_status_reads_the_review_tier() {
   local dir id
+  dir=$(make_case tier-standard hosts/thor/homebrew.nix)
+  jq -c '.[0] += {status: "renamed", changes: 4, previous_filename: "hosts/thor/old.nix"}' "$dir/files.json" \
+    > "$dir/files.next" && mv "$dir/files.next" "$dir/files.json"
+  run_case "$dir" status "$URL"
+  expect_code 1 "$RC" "tier-standard: a standard pull request needs a review"
+  id=$(diff_id "$dir")
+  [ "$OUT" = "unreviewed: diff $id of $URL is standard tier for review (the test table names it standard), and carries no code review record for it" ] \
+    || fail "tier-standard: got '$OUT' ($ERR)"
+  [ "$(cat "$dir/risk-tier.log")" = "--review example/repo --files $(sed -n 's/^--review example\/repo --files //p' "$dir/risk-tier.log")" ] \
+    || fail "tier-standard: the classifier was not asked for the review tier: $(cat "$dir/risk-tier.log")"
+  [ "$(cat "$dir/risk-tier-files")" = "$(printf 'renamed\t4\thosts/thor/homebrew.nix\thosts/thor/old.nix')" ] \
+    || fail "tier-standard: the classifier did not get each file's status, size and old name: $(cat "$dir/risk-tier-files")"
+  [ -z "$(ls -A "$dir/tmp")" ] || fail "tier-standard: a scratch file was left behind"
+
+  # Low: exempt, a success status that says why, and no record.
+  dir=$(make_case tier-low docs/guide.md)
+  printf 'low: every changed path is low for example/repo: docs/guide.md\n' > "$dir/tier"
+  run_case "$dir" status "$URL"
+  expect_code 0 "$RC" "tier-low: a low pull request is exempt: $OUT $ERR"
+  [ "$OUT" = "exempt: $URL is low tier for review (every changed path is low for example/repo: docs/guide.md), so it merges on its checks alone" ] \
+    || fail "tier-low: got '$OUT'"
+  run_case "$dir" publish "$URL"
+  expect_code 0 "$RC" "tier-low: publish should post the exempt status: $ERR"
+  assert_grep "state=success context=review description=exempt: low review tier, so it merges on its checks alone" \
+    "$dir/statuses.log" "tier-low: the published status did not say the tier exempts it"
+  run_case "$dir" record "$URL"
+  expect_code 0 "$RC" "tier-low: record on a low pull request needs nothing: $ERR"
+  [ "$(jq length "$dir/comments.json")" = 0 ] || fail "tier-low: a record posted on a low pull request"
+
+  # Low but editing its own gate file: high, never exempt, in every gate
+  # self-edit mode, and so is a low pull request whose gate files cannot be
+  # listed.
+  for mode in observe off enforce; do
+    dir=$(make_case "tier-low-gate-$mode" REVIEW.md)
+    gate_mode "$dir" "$mode"
+    printf 'low: every changed path is low for example/repo: REVIEW.md\n' > "$dir/tier"
+    run_case "$dir" status "$URL"
+    expect_code 1 "$RC" "tier-low-gate-$mode: a gate edit is never exempt"
+    assert_contains "$OUT" "is high tier for review (it edits its own gate files (REVIEW.md))" "tier-low-gate-$mode: got '$OUT'"
+  done
+  for mode in observe off; do
+    dir=$(make_case "tier-low-unlisted-$mode" docs/guide.md)
+    gate_mode "$dir" "$mode"
+    printf 'low: every changed path is low for example/repo: docs/guide.md\n' > "$dir/tier"
+    : > "$dir/contents-fail"
+    run_case "$dir" status "$URL"
+    expect_code 1 "$RC" "tier-low-unlisted-$mode: a low pull request whose gate files cannot be listed is not exempt"
+    assert_contains "$OUT" "is high tier for review (read as high, because its gate files could not be listed: check.sh on its base branch could not be read)" \
+      "tier-low-unlisted-$mode: got '$OUT'"
+  done
+
+  # No classifier, an answer that is no tier, an unreadable file list, or a
+  # list at GitHub's cap: high, with a warning, never exempt.
+  dir=$(make_case tier-none docs/guide.md)
+  FM_RISK_TIER="$dir/nowhere/risk-tier" run_case "$dir" status "$URL"
+  expect_code 1 "$RC" "tier-none: with no classifier the pull request needs a review"
+  assert_contains "$OUT" "is high tier for review (read as high, because the fleet's classifier $dir/nowhere/risk-tier is not an executable file)" \
+    "tier-none: got '$OUT'"
+  assert_contains "$ERR" "warning: the review tier of $URL reads as high" "tier-none: no warning"
+  printf 'risk-tier: the table does not parse\n' > "$dir/tier"
+  printf '2\n' > "$dir/tier-rc"
+  run_case "$dir" status "$URL"
+  expect_code 1 "$RC" "tier-garbled: a classifier that gives no tier leaves a review"
+  assert_contains "$OUT" "is high tier for review (read as high, because the fleet's classifier" "tier-garbled: got '$OUT'"
+  rm "$dir/tier" "$dir/tier-rc"
+  : > "$dir/files-fail"
+  run_case "$dir" status "$URL"
+  expect_code 1 "$RC" "tier-files: an unreadable file list leaves a review"
+  assert_contains "$OUT" "is high tier for review (read as high, because its changed files could not be read)" "tier-files: got '$OUT'"
+  rm "$dir/files-fail"
+  printf 'low: all low\n' > "$dir/tier"
+  jq -nc '[range(3000) | {filename: "docs/f\(.).md"}]' > "$dir/files.json"
+  run_case "$dir" status "$URL"
+  expect_code 1 "$RC" "tier-cap: a file list at GitHub's cap leaves a review"
+  assert_contains "$OUT" "is high tier for review (read as high, because GitHub lists at most 3000 changed files" "tier-cap: got '$OUT'"
+
+  # A repository's own risk-tiers.toml decides nothing; only the fleet's
+  # classifier does.
   dir=$(make_case table-tinker hosts/thor/homebrew.nix)
   gate_mode "$dir" off
   write_table "$dir"
   make_remote "$dir" hosts/thor/homebrew.nix
   run_case "$dir" status "$URL"
-  expect_code 1 "$RC" "table-tinker: a pull request the table calls tinker still needs a review"
+  expect_code 1 "$RC" "table-tinker: a pull request its own table calls tinker still takes the fleet's tier"
   id=$(diff_id "$dir")
-  [ "$OUT" = "unreviewed: diff $id of $URL is not an Infinitary pull request, so it is reviewed whatever it changes, and carries no code review record for it" ] \
+  [ "$OUT" = "unreviewed: diff $id of $URL is standard tier for review (the test table names it standard), and carries no code review record for it" ] \
     || fail "table-tinker: got '$OUT' ($ERR)"
-  assert_no_grep 'pulls/12/files' "$dir/gh.log" "table-tinker: the path list decides nothing"
+  assert_no_grep 'risk-tiers.toml' "$dir/gh.log" "table-tinker: status read the repository's own table"
 
   dir=$(make_case table-seed seed/ads.json)
   write_table "$dir"
@@ -1295,7 +1423,7 @@ test_status_with_a_table_reviews_every_pull_request() {
   expect_code 0 "$RC" "table-shared: recording a tabled pull request's review should succeed"
   assert_contains "$OUT" 'reviewed: diff' "table-shared: record read back '$OUT'"
   [ -z "$(ls -A "$dir/tmp")" ] || fail "table-shared: a scratch file was left behind"
-  pass "fm-code-review status reviews every pull request of a tabled repository, tinker paths included"
+  pass "fm-code-review status takes the review tier from the fleet's classifier: low is exempt, a failure or a gate edit is high"
 }
 
 # Only a carry reads the table, so an unreadable one leaves status and a full
@@ -1370,7 +1498,7 @@ test_publish_posts_the_review_status_at_the_head() {
   id=$(diff_id "$dir")
   run_case "$dir" publish "$URL"
   expect_code 1 "$RC" "publish: an unreviewed pull request should exit 1"
-  [ "$OUT" = "unreviewed: diff $id of $URL is not an Infinitary pull request, so it is reviewed whatever it changes, and carries no code review record for it" ] \
+  [ "$OUT" = "unreviewed: diff $id of $URL is standard tier for review (the test table names it standard), and carries no code review record for it" ] \
     || fail "publish: status line was '$OUT'"
   assert_contains "$ERR" "published: review left unposted at $HEAD_SHA" "publish: no published line"
   [ ! -s "$dir/statuses.log" ] || fail "publish: an unreviewed head with no review status should get none"
@@ -1720,7 +1848,7 @@ test_gate_self_edit_enforce_holds_until_the_record_states_the_change() {
   id=$(diff_id "$dir")
   run_case "$dir" status "$URL"
   expect_code 1 "$RC" "gate-enforce-prose: a REVIEW.md-only PR must need a review in enforce mode"
-  [ "$OUT" = "unreviewed: diff $id of $URL is not an Infinitary pull request, so it is reviewed whatever it changes, and carries no code review record for it; it also edits its own gate files (REVIEW.md), so after its /code-review the record needs --gate <statement>" ] \
+  [ "$OUT" = "unreviewed: diff $id of $URL is high tier for review (it edits its own gate files (REVIEW.md)), and carries no code review record for it; it also edits its own gate files (REVIEW.md), so after its /code-review the record needs --gate <statement>" ] \
     || fail "gate-enforce-prose: got '$OUT'"
 
   # A plain record cannot pass the gate, nor can a carry, nor a statement
@@ -1797,7 +1925,9 @@ test_gate_self_edit_enforce_holds_until_the_record_states_the_change() {
   run_case "$dir" status "$URL"
   expect_code 1 "$RC" "gate-off: off mode keeps the unreviewed verdict"
   [ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 1 ] || fail "gate-off: off mode printed a note: $OUT"
-  assert_no_grep 'contents/check.sh' "$dir/gh.log" "gate-off: off mode read the gate"
+  # Off mode asks for no statement, but the review tier still lists the gate
+  # files, so a gate edit is high.
+  assert_contains "$OUT" "is high tier for review (it edits its own gate files (REVIEW.md))" "gate-off: got '$OUT'"
   dir=$(make_case gate-typo REVIEW.md)
   gate_mode "$dir" enfroce
   run_case "$dir" status "$URL"
@@ -1840,7 +1970,8 @@ test_review_reads_review_md_from_the_base_branch() {
   printf 'release\n' > "$dir/base-ref"
   mkdir -p "$dir/base"
   printf '%s\n' '# Review rules' '- When the diff touches bin/: every new script has a test.' > "$dir/base/REVIEW.md"
-  run_review "$dir" "$URL" --model claude-opus-5-5
+  # Its own REVIEW.md edit makes it high tier; --family keeps this to Claude.
+  run_review "$dir" "$URL" --model claude-opus-5-5 --family claude
   expect_code 0 "$RC" "review-rules: the review should run with the base rules: $ERR"
   case "$(grep -A1 '^10\. In your findings list' "$dir/claude.prompt" | sed -n 2p)" in
     "Repository review rules: the REVIEW.md text below is as committed on the base branch release, with the files it includes in place; "*"Check only the items whose trigger matches this diff"*"REVIEW.md begins: # Review rules - When the diff touches bin/: every new script has a test. REVIEW.md ends.") ;;
@@ -1936,7 +2067,7 @@ test_review_md_includes_follow_the_service_rules() {
 }
 
 test_status_reviews_every_path
-test_status_with_a_table_reviews_every_pull_request
+test_status_reads_the_review_tier
 test_unreadable_table_refuses_only_a_carry
 test_status_exempts_only_a_same_repository_inf_branch
 test_publish_posts_the_review_status_at_the_head

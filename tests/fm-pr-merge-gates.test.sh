@@ -1924,7 +1924,7 @@ add_tier_remote() {
 # Arjun's 2026-11-10 ruling: no tier exempts a pull request, so under a table
 # every merge needs its review, a path the table calls tinker and a record
 # included, and the refusal names the exact commands that give it one.
-test_tier_table_never_exempts_a_merge_from_review() {
+test_review_tier_decides_whether_a_merge_needs_a_review() {
   local case_dir
   case_dir=$(make_case review-tinker)
   mkdir -p "$case_dir/wt"
@@ -1933,8 +1933,8 @@ test_tier_table_never_exempts_a_merge_from_review() {
   write_github_pr_files "$case_dir" hosts/thor/homebrew.nix
   clear_github_pr_review "$case_dir"
   run_review_case "$case_dir" 86
-  expect_code 1 "$RC" "review-tinker: a PR the table calls tinker must be refused without a review"
-  assert_grep "is not an Infinitary pull request, so it is reviewed whatever it changes" "$case_dir/stderr" "review-tinker: refusal did not say why"
+  expect_code 1 "$RC" "review-tinker: a PR the fleet's classifier calls standard must be refused without a review"
+  assert_grep "is standard tier for review (the test table names it standard)" "$case_dir/stderr" "review-tinker: refusal did not say why"
   assert_grep "run $ROOT/bin/fm-code-review.sh review https://github.com/example/repo/pull/86 --model claude-opus-5-5 --author <family>," "$case_dir/stderr" "review-tinker: refusal did not name the resolved review command"
   assert_grep "then run $ROOT/bin/fm-code-review.sh record https://github.com/example/repo/pull/86," "$case_dir/stderr" "review-tinker: refusal did not name the record command"
   assert_no_grep 'pr merge' "$case_dir/gh.log" "review-tinker: gh pr merge ran without a review"
@@ -1946,9 +1946,23 @@ test_tier_table_never_exempts_a_merge_from_review() {
   write_github_pr_files "$case_dir" docs/records/a.json
   clear_github_pr_review "$case_dir"
   run_review_case "$case_dir" 87
-  expect_code 1 "$RC" "review-table-records: a records-only PR under a table must be refused without a review"
+  expect_code 1 "$RC" "review-table-records: a records-only PR its own table calls tinker still takes the fleet's tier"
   assert_no_grep 'pr merge' "$case_dir/gh.log" "review-table-records: gh pr merge ran without a review"
-  pass "fm-pr-merge needs a review for every PR of a tabled repository and names the exact review commands"
+
+  # Low review tier (Arjun, 2026-12-10, review redesign spec item 1): the
+  # merge needs no record, and the published review status says why.
+  case_dir=$(make_case review-low)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" cccccccccccccccccccccccccccccccccccccccc
+  write_github_pr_files "$case_dir" docs/records/a.json
+  clear_github_pr_review "$case_dir"
+  printf 'low: every changed path is low for example/repo: docs/records/a.json\n' > "$case_dir/tier"
+  run_review_case "$case_dir" 88
+  expect_code 0 "$RC" "review-low: a low-tier PR must merge on its checks alone: $(cat "$case_dir/stderr")"
+  assert_grep "verified: exempt: https://github.com/example/repo/pull/88 is low tier for review" "$case_dir/stderr" "review-low: the exemption was not reported"
+  assert_grep '--review example/repo --files ' "$case_dir/risk-tier.log" "review-low: the merge did not ask the fleet's classifier"
+  assert_logged_gh_merge "$case_dir" 88 example/repo --squash
+  pass "fm-pr-merge merges a low review tier on its checks alone and names the exact review commands for any other"
 }
 
 test_review_state_unreadable_refuses() {
@@ -2205,7 +2219,7 @@ test_allow_red_refused_on_forgejo
 test_allow_missing_refused_on_forgejo
 test_code_changing_pr_needs_a_trusted_review_record_for_its_diff
 test_gate_self_edit_observe_logs_and_enforce_refuses
-test_tier_table_never_exempts_a_merge_from_review
+test_review_tier_decides_whether_a_merge_needs_a_review
 test_review_state_unreadable_refuses
 test_waive_review_merges_once_and_is_logged
 test_waive_review_is_attended_github_only_and_well_formed
