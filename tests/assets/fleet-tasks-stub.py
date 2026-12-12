@@ -25,7 +25,10 @@
 # claim is 409 claim_lost, and a claim the fixture marks "gone" answers
 # /heartbeat with 409 not_claimed. A row the fixture lists under
 # `lose_answer` has its next edit applied and then answered 500, once, as a
-# store that committed an edit and lost its answer would.
+# store that committed an edit and lost its answer would. A by-id write whose
+# x-fleet-expected-home header names a home that does not hold the row is 409
+# home_mismatch, and a blank one is 400 invalid_home, as apps/tasks refuses
+# a write from the wrong home.
 import json
 import sys
 import time
@@ -154,6 +157,13 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, {"error": "not_found", "message": "task not found"})
             return
         body = json.loads(raw or "{}")
+        expected = self.headers.get("x-fleet-expected-home")
+        if expected is not None and not expected.strip():
+            self.reply(400, {"error": "invalid_home", "message": "x-fleet-expected-home must not be blank"})
+            return
+        if expected is not None and stored_home(expected) != row.get("home"):
+            self.reply(409, {"error": "home_mismatch", "message": "task is not in the caller's home"})
+            return
         words_needed = {"error": "captain_words_required", "message": "captain_words required"}
         if parts[4] in ("claim", "heartbeat", "release"):
             self.claims(data, row, parts[4], body)

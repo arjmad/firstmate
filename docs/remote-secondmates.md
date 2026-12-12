@@ -659,8 +659,9 @@ Bootstrap retries pending outboxes and wakes, and emits `SECONDMATE_HANDOFF:` on
 That route keeps no two-phase journal and needs no additional tasks-axi release.
 
 A primary on the Fleet Tasks store first asks the remote home which backlog it keeps (`fm-backlog-receive.sh --backend`, through `bin/fm-on.sh`), and refuses when the home does not answer.
-A remote home on the same store takes each named row as one edit of the row's `home`, with no outbox, no `tasks-axi mv` and no dependency closure ([homes](fork-decisions/2026-12-11-fleet-tasks-homes.md)).
-That route refuses while an outbox to the same home is unfinished, and it keeps a record of its keys until the remote home has recorded each moved row as handed in; only then does it wake the home, and `--resume-pending` finishes an interrupted one.
+A remote home on the same store takes each named row as one edit of the row's `home` plus the wake, with no outbox, no `tasks-axi mv` and no handoff record ([homes](fork-decisions/2026-12-11-fleet-tasks-homes.md)).
+That route refuses, naming the way by hand, while an outbox to the same home is unfinished or left over, when an open dependency link would cross homes, and when a row answers a handoff note with no reply yet.
+A wake that does not go stays pending for `--resume-pending`.
 
 ## Sync, update, and retirement
 
