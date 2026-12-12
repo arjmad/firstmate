@@ -420,6 +420,30 @@ test_a_row_handed_off_mid_run_is_not_closed_here() {
   pass "a row handed off mid-run is not closed as filed here"
 }
 
+# A transfer is not delivery. The backlog.md re-import never reopens a closed
+# row (apps/tasks policy.js normalizeImportUpdate holds it `closed_in_store`),
+# so a ship the bridge closed on transfer would stay closed as if delivered.
+# Neither close site may write: not the fresh filing, not a later run that
+# finds the row already filed, and not a resumed run after either.
+test_a_transfer_never_closes_the_fleet_tasks_row() {
+  local home out
+  home=$(make_home transfer-open)
+  FM_HOME="$home" "$ROOT/bin/fm-tasks-axi.sh" add ft-5a1p0022 "Native row ft-5a1p0022" --kind ship \
+    --body "Fleet Tasks row: ft-5a1p0022 (lane ready)" >/dev/null || fail "seed add failed"
+  start_stub "$home" "{\"tasks\": [$(row ft-5a1p0021 ready ship), $(row ft-5a1p0022 ready ship)]}"
+
+  out=$(run_orphans "$home" --file) || fail "--file run failed: $out"
+  printf '%s\n' "$out" | grep -qx 'filed: ft-5a1p0021 as task ft-5a1p0021' || fail "the native ship was not filed: $out"
+  printf '%s\n' "$out" | grep -qx 'already-filed: ft-5a1p0022 (firstmate ft-5a1p0022)' || fail "the filed ship was not recognised: $out"
+  [ "$(jq -r '[.tasks[] | .lane] | join(" ")' "$home/ft-tasks.json")" = 'ready ready' ] \
+    || fail "a transferred ship was closed in Fleet Tasks: $(jq -c '[.tasks[] | {id, lane, proof_json}]' "$home/ft-tasks.json")"
+  out=$(run_orphans "$home" --file) || fail "the resumed --file run failed: $out"
+  printf '%s\n' "$out" | grep -qx 'already-filed: ft-5a1p0021 (firstmate ft-5a1p0021)' || fail "the resumed run did not see the transfer: $out"
+  show_task "$home" ft-5a1p0021 | grep -q 'Fleet Tasks row: ft-5a1p0021' || fail "the transfer does not read back in firstmate"
+  assert_equals 0 "$(posts "$home")" "a transfer writes nothing to Fleet Tasks"
+  pass "a transferred ship stays open in Fleet Tasks across filing, an already-filed run and a resume"
+}
+
 test_api_down_warns_and_files_nothing() {
   local home out rc=0
   home=$(make_home down)
@@ -498,6 +522,7 @@ fm_test_run \
   test_interrupted_deferred_filing_is_held_next_run \
   test_interrupted_captain_filing_is_finished_next_run \
   test_awkward_rows_still_file \
+  test_a_transfer_never_closes_the_fleet_tasks_row \
   test_api_down_warns_and_files_nothing \
   test_session_start_hook \
   test_fleet_tasks_home_needs_no_orphan_check
