@@ -727,10 +727,11 @@ pass "undeletable invalid wake state cannot block remote handoffs"
 # port. Its handoff reads the rows through the read seam, stages them in the
 # outbox, and converts each store row in place into its held forwarding row;
 # the receiver stays markdown and data/backlog.md is never touched. The way
-# back closes the store row from the mate's report. The real tasks-axi fork is
-# needed; an upstream build without `update --meta` skips these cases.
-if tasks-axi update --help 2>&1 | grep -q -- '--meta' && command -v python3 >/dev/null 2>&1 \
-  && command -v jq >/dev/null 2>&1; then
+# back closes the store row from the mate's report. The real tasks-axi fork
+# with its home scope is needed, since every fleet-tasks call refuses a build
+# without it; an older build skips these cases.
+if tasks-axi update --help 2>&1 | grep -q -- '--meta' && tasks-axi show --help 2>&1 | grep -q -- --any-home \
+  && command -v python3 >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
   STORE_DIR="$TMP_ROOT/store"
   mkdir -p "$STORE_DIR" "$PARENT/config"
   store_row() {  # <id> <lane> <kind> [extra-json]
@@ -916,8 +917,8 @@ OLD
   # not go warns and stays pending for --resume-pending; a mate that does not
   # answer, or one with an unfinished outbox, is refused before any write.
   # The mate's later report writes nothing to its row here. Needs the fork's
-  # home scope.
-  if tasks-axi show --help 2>&1 | grep -q -- --any-home; then
+  # home scope, which the enclosing gate checks.
+  {
     jq --argjson s "$(store_row ft-s ready task)" --argjson u "$(store_row ft-u ready task)" \
       '.tasks += [$s, $u]' "$STORE_DIR/tasks.json" > "$STORE_DIR/tasks.next" && mv "$STORE_DIR/tasks.next" "$STORE_DIR/tasks.json"
     printf 'fleet-tasks\n' > "$REMOTE/config/tasks-axi-backend"
@@ -977,15 +978,13 @@ OLD
     [ "$(cksum < "$PARENT/data/backlog.md")" = "$frozen_sum" ] || fail "the store-mate handoff changed data/backlog.md"
     rm -f "$REMOTE/config/tasks-axi-backend"
     pass "a store mate takes a row as a row edit plus the wake, keeps a failed wake pending, is refused silent or beside an outbox, and its report writes nothing here"
-  else
-    echo "skip: this tasks-axi has no home scope; the store-mate cases need the fork build"
-  fi
+  }
 
   kill "$STORE_STUB_PID" 2>/dev/null || true
   STORE_STUB_PID=
   rm -f "$PARENT/config/tasks-axi-backend"
 else
-  echo "skip: this tasks-axi has no update --meta; the Fleet Tasks sender cases need the fork build"
+  echo "skip: this tasks-axi has no update --meta or no home scope; the Fleet Tasks sender cases need the fleet-tasks-v6 build"
 fi
 
 write_backlog '- [ ] route-race - remains dispatchable through retirement (repo: alpha)'

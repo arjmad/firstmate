@@ -713,9 +713,13 @@ test_an_unscoped_tasks_axi_is_refused_before_any_call() {
   assert_contains "$out" 'cannot keep to one firstmate home' "the refusal did not say why: $out"
   [ ! -s "$log" ] || fail "an unscoped tasks-axi ran a command: $(cat "$log")"
   assert_absent "$home/state/.tasks-axi-home-scope" "a refused build was cached"
-  # A write to the frozen markdown file is still refused for that.
+  # A command naming the markdown backend never reaches the store: a write to
+  # the frozen file is still refused for that, and a read of it still runs.
   out=$(wrapper_run "$home" add md-2 "A write" --backend markdown) && fail "a frozen markdown write ran: $out"
   assert_contains "$out" 'is read-only' "the frozen markdown refusal did not come first: $out"
+  out=$(wrapper_run "$home" list --backend markdown) || fail "a read of the frozen file was refused: $out"
+  [ "$(cut -d' ' -f1-3 "$log")" = 'list --backend markdown' ] || fail "the frozen read did not run as a markdown read: $(cat "$log")"
+  : > "$log"
   # A build with the home scope at the same path is probed again and runs.
   write_fake 'usage: tasks-axi show <id> [--full] [--json] [--any-home]'
   out=$(wrapper_run "$home" list) || fail "a scoped tasks-axi was refused: $out"

@@ -694,8 +694,11 @@ ROWS
       FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
       FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
     if [ "$backend" = fleet-tasks ]; then
-      assert_equals "OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks home scope; upgrade: $TASKS_AXI_INSTALL)" \
-        "$out" "a fleet-tasks build without the home scope was not reported"
+      # Every store read refuses such a build too, so a later startup step
+      # that reads the backlog may report its own failure after this line.
+      printf '%s\n' "$out" | grep -qxF "OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks home scope; upgrade: $TASKS_AXI_INSTALL)" \
+        || fail "a fleet-tasks build without the home scope was not reported: $out"
+      [ "$(printf '%s\n' "$out" | grep -c '^OUTDATED:')" -eq 1 ] || fail "bootstrap reported more than the home scope: $out"
     else
       assert_equals "" "$out" "a markdown home asked for the home scope"
     fi

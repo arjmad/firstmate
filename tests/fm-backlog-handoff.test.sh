@@ -1924,8 +1924,9 @@ EOF
 # tests/fm-remote-backlog-handoff.test.sh. Needs the tasks-axi fork.
 test_store_sender_hands_a_row_to_a_local_mate() {
   local home="$TMP_ROOT/store-main" sub="$TMP_ROOT/store-sub" store="$TMP_ROOT/store-local" out sum before i=0
-  if ! tasks-axi update --help 2>&1 | grep -q -- '--meta' || ! command -v python3 >/dev/null 2>&1; then
-    echo "skip: this tasks-axi has no update --meta; the Fleet Tasks sender case needs the fork build"
+  if ! tasks-axi update --help 2>&1 | grep -q -- '--meta' || ! tasks-axi show --help 2>&1 | grep -q -- --any-home \
+    || ! command -v python3 >/dev/null 2>&1; then
+    echo "skip: this tasks-axi has no update --meta or no home scope; the Fleet Tasks sender case needs the fleet-tasks-v6 build"
     return 0
   fi
   setup_homes "$home" "$sub"
