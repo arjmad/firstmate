@@ -2134,6 +2134,141 @@ SH
   pass "reconcile outcomes apply durable mutations once across partial failures"
 }
 
+rewrite_row_body() {  # <home> <id> <sed-expression>
+  tasks_in "$1" show "$2" --full | sed -n 's/^  body: //p' | jq -r . | sed "$3" > "$1/rewritten-body.txt" \
+    && tasks_in "$1" update "$2" --body-file "$1/rewritten-body.txt" >/dev/null
+}
+
+test_reconcile_close_retry_matches_the_asked_question() {
+  local home id out rc show
+  home=$(make_home reconcile-retry-question)
+  local ids='sample-retry-same sample-retry-asked sample-retry-refreshed sample-retry-rebound sample-retry-restamped sample-retry-renoted sample-retry-legacy'
+  for id in $ids; do
+    tasks_in "$home" add "$id" "Captain call: $id" --repo sample >/dev/null
+  done
+  printf 'Secondmate call: five-mate captain-hold-sample-retry-rebound-1\n' > "$home/mate-body.txt"
+  tasks_in "$home" update sample-retry-rebound --body-file "$home/mate-body.txt" >/dev/null \
+    || fail "could not bind the mirror fixture to its secondmate call"
+  for id in $ids; do
+    run_captain "$home" hold "$id" --reason "ship it for $id?" >/dev/null || fail "could not hold $id"
+  done
+  # shellcheck disable=SC2086
+  request_reconciles "$home" board-src $ids || fail "could not file the reconcile requests"
+  printf 'The release shipped, so the call is moot.\n' > "$home/evidence.txt"
+  printf 'The release shipped, so the call is moot. Re-checked an hour later.\n' > "$home/refreshed.txt"
+  cat > "$home/fakebin/tasks-axi" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = done ] && [ ! -e "$FM_HOME/close-cut-$2" ]; then
+  : > "$FM_HOME/close-cut-$2"
+  exit 92
+fi
+exec "$REAL_TASKS_AXI" "$@"
+SH
+  chmod +x "$home/fakebin/tasks-axi"
+  for id in $ids; do
+    set +e
+    out=$(run_captain "$home" reconcile close "$id" --evidence-file "$home/evidence.txt" 2>&1)
+    rc=$?
+    set -e
+    [ "$rc" -ne 0 ] || fail "the cut-short close of $id reported success"
+    assert_contains "$(tasks_in "$home" show "$id" --full)" "Resolution mode: reconciled" \
+      "the cut-short close of $id left no record"
+  done
+
+  # The question changed after the record: the old evidence must not close the new question.
+  run_captain "$home" hold sample-retry-asked --reason "ship the hotfix instead?" >/dev/null \
+    || fail "could not change the held question"
+  set +e
+  out=$(run_captain "$home" reconcile close sample-retry-asked --evidence-file "$home/evidence.txt" 2>&1)
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "a retry closed the changed question on the old evidence"
+  assert_contains "$out" "question changed" "the changed-question refusal said: $out"
+  show=$(tasks_in "$home" show sample-retry-asked --full)
+  assert_contains "$show" "held: yes" "the refused retry released the changed question"
+  [ "$(printf '%s\n' "$show" | grep -c 'Resolution recorded by fm-captain-hold')" -eq 1 ] \
+    || fail "the refused retry wrote a second record: $show"
+
+  # Refreshed evidence for the same question is a second answer to it, not a retry.
+  set +e
+  out=$(run_captain "$home" reconcile close sample-retry-refreshed --evidence-file "$home/refreshed.txt" 2>&1)
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "refreshed evidence wrote a second reconciliation of the same question"
+  assert_contains "$out" "original evidence" "the refreshed-evidence refusal said: $out"
+  show=$(tasks_in "$home" show sample-retry-refreshed --full)
+  assert_contains "$show" "held: yes" "the refused refreshed evidence released the call"
+  [ "$(printf '%s\n' "$show" | grep -c 'Resolution recorded by fm-captain-hold')" -eq 1 ] \
+    || fail "the refreshed evidence wrote a second record: $show"
+
+  # A mirror rebound to the secondmate's next call asks a new question, even in the same words.
+  rewrite_row_body "$home" sample-retry-rebound \
+    's/^Secondmate call: five-mate captain-hold-sample-retry-rebound-1$/Secondmate call: five-mate captain-hold-sample-retry-rebound-2/' \
+    || fail "could not rebind the mirror fixture"
+  set +e
+  out=$(run_captain "$home" reconcile close sample-retry-rebound --evidence-file "$home/evidence.txt" 2>&1)
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "a retry closed the rebound call on the earlier call's evidence"
+  assert_contains "$out" "question changed" "the rebound-call refusal said: $out"
+  assert_contains "$(tasks_in "$home" show sample-retry-rebound --full)" "held: yes" \
+    "the refused retry released the rebound call"
+
+  # A refresh that restamps the hold under the same request still meets this request's record.
+  rewrite_row_body "$home" sample-retry-restamped '1s/^Captain hold set: .*$/Captain hold set: 2099-01-01T00:00:00Z/' \
+    || fail "could not restamp the hold fixture"
+  run_captain "$home" hold sample-retry-restamped --reason "ship the restamped choice instead?" >/dev/null \
+    || fail "could not change the restamped question"
+  assert_contains "$(tasks_in "$home" show sample-retry-restamped --full)" "Captain hold set: 2099-01-01T00:00:00Z" \
+    "the restamped fixture lost its later hold-set stamp"
+  set +e
+  out=$(run_captain "$home" reconcile close sample-retry-restamped --evidence-file "$home/evidence.txt" 2>&1)
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "a restamped hold closed its changed question on the old evidence"
+  assert_contains "$out" "question changed" "the restamped refusal said: $out"
+  show=$(tasks_in "$home" show sample-retry-restamped --full)
+  assert_contains "$show" "held: yes" "the refused retry released the restamped call"
+  [ "$(printf '%s\n' "$show" | grep -c 'Resolution recorded by fm-captain-hold')" -eq 1 ] \
+    || fail "the restamped retry wrote a second record: $show"
+
+  # A note retires the request the cut-short close answered; a later request writes its own record.
+  printf 'Rolled back: the call is live again.\n' > "$home/note.txt"
+  run_captain "$home" reconcile note sample-retry-renoted --note-file "$home/note.txt" >/dev/null \
+    || fail "could not note the call live again"
+  printf 'sample-retry-renoted\n' | FM_CAPTAIN_HOLD_NOW=2099-01-01T00:00:00Z run_captain "$home" reconcile-requests \
+    --source-id board-src --source "captured board result sequence 2" >/dev/null \
+    || fail "could not file the later reconcile request"
+  run_captain "$home" reconcile close sample-retry-renoted --evidence-file "$home/refreshed.txt" >/dev/null \
+    || fail "the later request's evidence was refused as a retry of the earlier one"
+  assert_contains "$(tasks_in "$home" show sample-retry-renoted --full)" "state: done" \
+    "the later request's evidence did not close the call"
+
+  # The same question and evidence finish the close, once.
+  run_captain "$home" reconcile close sample-retry-same --evidence-file "$home/evidence.txt" >/dev/null \
+    || fail "the plain retry did not finish the close"
+  show=$(tasks_in "$home" show sample-retry-same --full)
+  assert_contains "$show" "state: done" "the plain retry did not close the call"
+  [ "$(printf '%s\n' "$show" | grep -c 'Resolution recorded by fm-captain-hold')" -eq 1 ] \
+    || fail "the plain retry wrote a second record: $show"
+
+  # A record written before the question digest existed still matches on its
+  # evidence alone, as it did then, even after its question was re-worded.
+  grep -q 'Question digest: ' "$home/data/backlog.md" || fail "the reconcile record carries no question digest"
+  sed '/Question digest: /d' "$home/data/backlog.md" > "$home/backlog.legacy" \
+    || fail "could not age the legacy row's record"
+  cat "$home/backlog.legacy" > "$home/data/backlog.md" || fail "could not write the aged legacy record"
+  run_captain "$home" hold sample-retry-legacy --reason "ship it for sample-retry-legacy, re-worded?" >/dev/null \
+    || fail "could not change the legacy row's question"
+  run_captain "$home" reconcile close sample-retry-legacy --evidence-file "$home/evidence.txt" >/dev/null \
+    || fail "a retry over a record without a question digest no longer matched on its evidence"
+  show=$(tasks_in "$home" show sample-retry-legacy --full)
+  assert_contains "$show" "state: done" "the legacy retry did not close the call"
+  [ "$(printf '%s\n' "$show" | grep -c 'Resolution recorded by fm-captain-hold')" -eq 1 ] \
+    || fail "the legacy retry wrote a second record: $show"
+  pass "a reconcile close retry reuses its record only for the same question and evidence"
+}
+
 test_unbound_source_closes_no_hold() {
   local home id sid artifact result out show rc
   home=$(make_home lavish-unbound)
@@ -3182,6 +3317,7 @@ test_reconcile_never_closes_through_the_keyed_answer_intake
 test_normal_answers_retire_pending_reconcile_requests
 test_reconcile_closes_with_evidence_or_keeps_the_call_open
 test_reconcile_outcomes_retry_partial_failures_once
+test_reconcile_close_retry_matches_the_asked_question
 test_unbound_source_closes_no_hold
 test_legacy_identities_keep_working
 test_board_answer_reaches_the_keyed_answer_intake

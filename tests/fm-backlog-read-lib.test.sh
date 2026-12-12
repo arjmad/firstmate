@@ -457,6 +457,66 @@ SH
   pass "an evidence close refuses an idea, blank evidence and a tasks-axi without evidence-close before any write, and a cut-short one finishes on retry"
 }
 
+test_evidence_close_retry_matches_the_asked_question() {
+  local home real before id
+  real=$(command -v tasks-axi)
+  start_stub "{\"tasks\": [$(row ft-0048 ready task), $(row ft-0049 ready task), $(row ft-0050 ready task)]}"
+  home=$(make_home ft-retry-question fleet-tasks)
+  for id in ft-0048 ft-0049 ft-0050; do
+    hold_run "$home" hold "$id" --reason "Call $id" --kind arjun-only --ask "Go?" || fail "hold $id failed: $HOLD_OUT"
+  done
+  hold_run "$home" bind board-1 || fail "the board source was not bound: $HOLD_OUT"
+  printf 'ft-0048\nft-0049\nft-0050\n' | hold_run "$home" reconcile-requests --source-id board-1 --source test-board \
+    || fail "the reconcile requests were not filed: $HOLD_OUT"
+  printf 'Moot.\n' > "$home/evidence.txt"
+  printf 'Moot, re-checked.\n' > "$home/refreshed.txt"
+  # The first close of ft-0048 also loses its first JSON read, which leaves the
+  # shown reason without its options_json; its question must still read the same.
+  cat > "$home/fakebin/tasks-axi" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = evidence-close ] && [ ! -e "$home/cut-\$2" ]; then
+  : > "$home/cut-\$2"
+  echo "error: connection reset" >&2
+  exit 1
+fi
+if [ "\${1:-}" = show ] && [ "\${2:-}" = ft-0048 ] && [[ " \$* " == *" --json "* ]] && [ ! -e "$home/json-cut" ]; then
+  : > "$home/json-cut"
+  echo "error: read timed out" >&2
+  exit 1
+fi
+exec "$real" "\$@"
+SH
+  chmod +x "$home/fakebin/tasks-axi"
+  for id in ft-0048 ft-0049 ft-0050; do
+    hold_run "$home" reconcile close "$id" --evidence-file "$home/evidence.txt" && fail "the cut-short close of $id reported success: $HOLD_OUT"
+    stub_row "$id" .body | grep -q 'Resolution mode: reconciled' || fail "the cut-short close of $id left no record: $(stub_row "$id" .body)"
+  done
+
+  # The question changed after the record: the old evidence must not close the new question.
+  hold_run "$home" hold ft-0049 --reason "Call ft-0049, now about the hotfix" --kind arjun-only --ask "Go?" \
+    || fail "could not change the held question: $HOLD_OUT"
+  before=$(wc -l < "$STUB_DIR/requests.log")
+  hold_run "$home" reconcile close ft-0049 --evidence-file "$home/evidence.txt" && fail "a retry closed the changed question: $HOLD_OUT"
+  printf '%s\n' "$HOLD_OUT" | grep -q 'question changed' || fail "the changed-question refusal said: $HOLD_OUT"
+  [ "$(stub_row ft-0049 .lane)" = '"captain"' ] && [ -z "$(posts_since "$before" '')" ] \
+    || fail "the changed-question retry wrote to the store: $(posts_since "$before" '') $(stub_row ft-0049 .)"
+
+  # Refreshed evidence for the same question is a second answer to it, not a retry.
+  before=$(wc -l < "$STUB_DIR/requests.log")
+  hold_run "$home" reconcile close ft-0050 --evidence-file "$home/refreshed.txt" && fail "refreshed evidence closed the call: $HOLD_OUT"
+  printf '%s\n' "$HOLD_OUT" | grep -q 'original evidence' || fail "the refreshed-evidence refusal said: $HOLD_OUT"
+  [ "$(stub_row ft-0050 .lane)" = '"captain"' ] && [ -z "$(posts_since "$before" '')" ] \
+    || fail "the refreshed-evidence retry wrote to the store: $(posts_since "$before" '') $(stub_row ft-0050 .)"
+
+  # The same question and evidence finish the close, once.
+  hold_run "$home" reconcile close ft-0048 --evidence-file "$home/evidence.txt" || fail "the plain retry failed: $HOLD_OUT"
+  [ "$HOLD_OUT" = "reconciled: ft-0048" ] && [ "$(stub_row ft-0048 '[.lane, .proof_json.evidence.kind]')" = '["done","recorded-answer"]' ] \
+    || fail "the plain retry did not close on the evidence: $HOLD_OUT $(stub_row ft-0048 .)"
+  [ "$(stub_row ft-0048 .body | grep -o 'Resolution recorded by fm-captain-hold' | wc -l)" -eq 1 ] \
+    || fail "the plain retry wrote a second record: $(stub_row ft-0048 .body)"
+  pass "a reconcile close retry on a Fleet Tasks call reuses its record only for the same question and evidence"
+}
+
 test_mirror_handoff_answer_relays_his_words_and_reparks() {
   local home out
   start_stub "{\"tasks\": [$(row ft-0050 ready task)]}"
@@ -1032,6 +1092,7 @@ if [ "$HOME_CAPABLE" = 1 ]; then
   if [ "$EVIDENCE_CAPABLE" = 1 ]; then
     test_captain_call_closes_on_recorded_evidence
     test_evidence_close_needs_the_verb
+    test_evidence_close_retry_matches_the_asked_question
   else
     echo "skip: this tasks-axi has no evidence-close; the evidence-close cases need the fleet-tasks-v7 build"
   fi
