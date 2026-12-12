@@ -2452,9 +2452,12 @@ spawn_abort_cleanup() {
     local hc_keep_return=1
     if [ "$HC_KEEP_LEASED" = 1 ]; then
       HC_KEEP_LEASED=0
-      if [ "$status" -ne 0 ] && [ -n "${T:-}" ] && [ "$SPAWN_LAUNCH_SENT" = 0 ] &&
-        fm_backend_hc_kill "$T" "" "$W"; then
+      # Close the kept terminal whether or not the launch was sent, as
+      # upstream's block does; keep the slot when a launch was sent, since the
+      # worker may have left unpublished work there.
+      if [ "$status" -ne 0 ] && [ -n "${T:-}" ] && fm_backend_hc_kill "$T" "" "$W"; then
         SPAWN_ENDPOINT_CLOSED=1
+        [ "$SPAWN_LAUNCH_SENT" = 0 ] || hc_keep_return=0
       else
         hc_keep_return=0
       fi
