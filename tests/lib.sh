@@ -723,6 +723,30 @@ fm_fakebin() {
   printf '%s\n' "$fakebin"
 }
 
+# fm_fake_risk_tier <fakebin>
+# Drops a stand-in for the fleet's review classifier (`risk-tier --review`,
+# which bin/fm-code-review.sh runs as $FM_RISK_TIER), so a suite never reads
+# the host's ~/nix. In its case directory, $FM_TEST_DIR when set, else
+# <fakebin>/.., it logs its arguments to risk-tier.log, keeps the --files list
+# it was given as risk-tier-files, prints the line in tier (by default a
+# standard tier), and exits with the status in tier-rc (by default 0).
+fm_fake_risk_tier() {
+  mkdir -p "$1"
+  cat > "$1/risk-tier" <<'SH'
+#!/usr/bin/env bash
+dir=${FM_TEST_DIR:-$(cd "$(dirname "$0")/.." && pwd)}
+printf '%s\n' "$*" >> "$dir/risk-tier.log"
+prev=
+for arg in "$@"; do
+  [ "$prev" != --files ] || cp "$arg" "$dir/risk-tier-files"
+  prev=$arg
+done
+cat "$dir/tier" 2>/dev/null || printf 'standard: the test table names it standard\n'
+exit "$(cat "$dir/tier-rc" 2>/dev/null || echo 0)"
+SH
+  chmod +x "$1/risk-tier"
+}
+
 # fm_fake_gnu_stat <fakebin>
 # Drops a `stat` that answers GNU `-c FORMAT` on a BSD host. A fixture that fakes
 # a non-Darwin uname steers product mtime readers to GNU `stat -c`, which BSD

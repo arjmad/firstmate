@@ -353,6 +353,12 @@ With no such file it reads `values.codex_sol` from the fleet-mode table, `$FLEET
 The run uses the caller's Codex login (`$CODEX_HOME/auth.json`, by default `~/.codex/auth.json`) through a Codex home of its own, and the fleet core's render at `~/.config/fleet/agent-guidance/review-core.md` (`$FM_REVIEW_CORE` overrides it); a host without that render reviews with the repository's `AGENTS.md` alone, with a warning.
 `bin/fm-code-review.sh` (`code_review_codex_model`, `code_review_core`) owns both reads.
 
+## Review tier classifier ($FM_RISK_TIER)
+
+A pull request's review tier, low, standard or high, comes from the fleet's one table for every repository through its classifier (fork patch, `docs/fork-decisions/2026-12-11-review-tiers.md`): `$FM_RISK_TIER`, by default `${FLEET_NIX:-$HOME/nix}/bin/risk-tier`, run as `risk-tier --review <owner/name> --files <list>` with a Python 3.11+ that can import `tomllib`.
+A host without the classifier, or one whose classifier gives no tier, reads every pull request as high, with a warning, so a review is never skipped; the fleet's `docs/risk-tiers.md` owns the rules.
+`bin/fm-code-review.sh` (`code_review_tier`) owns the read.
+
 ## Gate self-edit mode (config/gate-self-edit)
 
 A pull request that edits its own repository's gate, such as `check.sh`, a workflow, a verify skill, or `REVIEW.md`, merges only once its code review record states what that gate change loosens or tightens (fork patch, `docs/fork-decisions/2026-11-17-gate-self-edit.md`).
