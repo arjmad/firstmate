@@ -593,7 +593,10 @@ test_claude_stop_hook_delivers_a_close_that_turns_main_only_at_its_turn() {
   # (issue 8516). That close is the proof the successor was left watching.
   arm=$(cut -f1 "$home/state/.supervision-host-left" 2>/dev/null) || arm=
   [ -n "$arm" ] || fail "hook turns-main-only: the pass-through left no successor watcher"
-  wait_until 150 grep -q "^arm_pid=$arm	.*	reason=actionable-signal	" "$home/state/.watch-cycle-exits.log" \
+  # On this fork the hand-back owner (#401) may take over the recorded arm and
+  # re-arm it before the decision lands, so the cycle that closes on the
+  # decision is a host-started arm, not always the one first recorded.
+  wait_until 150 grep -Eq "^arm_pid=[0-9]+	.*	origin=started	.*	reason=actionable-signal(	|$)" "$home/state/.watch-cycle-exits.log" \
     || fail "hook turns-main-only: the pass-through left no successor watcher: $(cat "$home/state/.watch-cycle-exits.log" 2>/dev/null)"
   pass "host+hook: a close that turns main-only at its turn rewakes main and leaves a successor watcher that catches the next event"
 }

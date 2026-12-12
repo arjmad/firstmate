@@ -2445,7 +2445,23 @@ spawn_abort_cleanup() {
     [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ] &&
     fm_treehouse_pool_slot "$PROJ_ABS" "$WT"; then
     SPAWN_SLOT_LEASED=0
-    if [ "$SPAWN_TREEHOUSE_PROJECT_LOCK_HELD" = 1 ] &&
+    # A kept hc terminal (upstream's FM_HC_KEEP_TASKS) can restart in the slot
+    # after its processes exit, so this lease returns the slot only once that
+    # exact terminal is closed and no launch was sent; the kept-terminal block
+    # below then has nothing left to return (HC_KEEP_LEASED=0).
+    local hc_keep_return=1
+    if [ "$HC_KEEP_LEASED" = 1 ]; then
+      HC_KEEP_LEASED=0
+      if [ "$status" -ne 0 ] && [ -n "${T:-}" ] && [ "$SPAWN_LAUNCH_SENT" = 0 ] &&
+        fm_backend_hc_kill "$T" "" "$W"; then
+        SPAWN_ENDPOINT_CLOSED=1
+      else
+        hc_keep_return=0
+      fi
+    fi
+    if [ "$hc_keep_return" = 0 ]; then
+      echo "warning: $WT stays leased to $ID after the failed spawn; inspect the copy and close any kept terminal for $W before returning the slot" >&2
+    elif [ "$SPAWN_TREEHOUSE_PROJECT_LOCK_HELD" = 1 ] &&
       { [ "$SPAWN_LAUNCH_SENT" = 0 ] || [ "$SPAWN_ENDPOINT_CLOSED" = 1 ]; }; then
       fm_treehouse_slot_lease_return "$WT" "$ID" "$PROJ_ABS" ||
         echo "warning: Treehouse pool slot $WT stays leased to aborted task $ID because treehouse return refused it (it may hold uncommitted changes); check it, then run treehouse return --if-lease-holder $ID $WT" >&2

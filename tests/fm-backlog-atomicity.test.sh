@@ -1455,8 +1455,9 @@ test_kept_hc_lease_after_failed_dispatch() {
     esac
 
     rc=0
+    # The fork takes a worktree only from a registered clone under projects/.
     out=$(FM_HC_BIN="$case_dir/fakebin/hc" HC_SESSION=fm-test FM_HC_KEEP_TASKS=1 \
-      run_spawn "$case_dir" "$id" "$case_dir/project" "$launch" --backend hc --mode no-mistakes --yolo off) || rc=$?
+      run_spawn "$case_dir" "$id" "$case_dir/home/projects/project" "$launch" --backend hc --mode no-mistakes --yolo off) || rc=$?
     [ "$rc" -ne 0 ] || fail "$timing: the kept spawn succeeded"
     assert_absent "$(home_of "$case_dir")/state/$id.meta" "$timing: failed dispatch left a task record"
     assert_equals queued "$(row_state "$case_dir" "$id")" "$timing: failed dispatch moved the backlog item"

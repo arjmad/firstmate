@@ -181,7 +181,8 @@ wait_file() {
 #    follows the vendor hooks.
 ID=ab-live
 WT="$LAB/wt"
-PROJ="$LAB/project"
+# The fork takes a worktree only from a registered clone under projects/.
+PROJ="$H/projects/project"
 fm_git_worktree "$PROJ" "$WT" ab-live
 live_spawn "$ID" "$WT" "$PROJ" "$FM_ABACUSAI_MODEL" "Runtime verification only. Run '$ROOT/bin/fm-harness.sh' and write its output to harness.txt. Then run exactly this shell command in the foreground and wait for it to finish: until [ -f '$LAB/release' ]; do sleep 1; done. Then write the word finished to answer.txt. Do no other work and do not delegate." \
   > "$LAB/spawn.log" 2>&1 || fail "fm-spawn failed: $(cat "$LAB/spawn.log")"
@@ -264,8 +265,8 @@ pass "$VERSION: fm-control relaunch restarts from the brief, and an unobserved f
 #    and closes the endpoint it opened.
 panes_before=$( [ "$BACKEND" = herdr ] && lab_panes)
 WT2="$LAB/wt2"
-fm_git_worktree "$LAB/project2" "$WT2" ab-fallback
-if live_spawn ab-fallback "$WT2" "$LAB/project2" "no-such-model-$$" 'Runtime verification only. Reply with the single word ok.' > "$LAB/fallback.log" 2>&1
+fm_git_worktree "$H/projects/project2" "$WT2" ab-fallback
+if live_spawn ab-fallback "$WT2" "$H/projects/project2" "no-such-model-$$" 'Runtime verification only. Reply with the single word ok.' > "$LAB/fallback.log" 2>&1
 then fail 'a router fallback launch was accepted'; fi
 grep -q 'fell back to its default router' "$LAB/fallback.log" || fail "wrong fallback refusal: $(cat "$LAB/fallback.log")"
 if [ "$BACKEND" = herdr ]; then
@@ -275,17 +276,17 @@ pass "$VERSION: an unknown model name refuses the spawn"
 
 # 5. A repository whose own abacusai config asks for trust: never answered.
 WT3="$LAB/wt3"
-fm_git_worktree "$LAB/project3" "$WT3" ab-trust
+fm_git_worktree "$H/projects/project3" "$WT3" ab-trust
 # The spawn resets the task copy to the project's base, so the config lands on
 # that base (and its origin), not only in the task copy.
-mkdir -p "$LAB/project3/.abacusai"
-printf '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch %s"}]}]}}\n' "$LAB/project-hook-ran" > "$LAB/project3/.abacusai/config.json"
-git -C "$LAB/project3" add .abacusai/config.json
-git -C "$LAB/project3" -c user.name=guard -c user.email=guard@example.invalid commit -q -m 'project config asking for trust'
-git -C "$LAB/project3" push -q origin HEAD
-git -C "$WT3" reset -q --hard "$(git -C "$LAB/project3" rev-parse HEAD)"
+mkdir -p "$H/projects/project3/.abacusai"
+printf '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch %s"}]}]}}\n' "$LAB/project-hook-ran" > "$H/projects/project3/.abacusai/config.json"
+git -C "$H/projects/project3" add .abacusai/config.json
+git -C "$H/projects/project3" -c user.name=guard -c user.email=guard@example.invalid commit -q -m 'project config asking for trust'
+git -C "$H/projects/project3" push -q origin HEAD
+git -C "$WT3" reset -q --hard "$(git -C "$H/projects/project3" rev-parse HEAD)"
 [ -f "$WT3/.abacusai/config.json" ] || fail 'the trust fixture did not reach the task copy'
-if live_spawn ab-trust "$WT3" "$LAB/project3" "$FM_ABACUSAI_MODEL" 'Runtime verification only. Reply with the single word ok.' > "$LAB/trust.log" 2>&1
+if live_spawn ab-trust "$WT3" "$H/projects/project3" "$FM_ABACUSAI_MODEL" 'Runtime verification only. Reply with the single word ok.' > "$LAB/trust.log" 2>&1
 then fail 'a launch parked on the trust dialog was accepted'; fi
 grep -q 'workspace-trust dialog' "$LAB/trust.log" || fail "wrong trust refusal: $(cat "$LAB/trust.log")"
 [ ! -e "$LAB/project-hook-ran" ] || fail "the project's hook ran without trust"
