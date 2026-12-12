@@ -1174,15 +1174,10 @@ With the file absent, nothing is armed and an already armed check prints nothing
 Creating the flag takes effect at the next session start, or immediately after `bin/fm-pr-health.sh arm`.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
-## Fleet Tasks orphan filing (config/fleet-tasks-orphans)
+## Fleet Tasks orphan filing (config/fleet-tasks-orphans, retired)
 
-The optional local, gitignored `config/fleet-tasks-orphans` file opts this home into filing rows that agents filed only in Fleet Tasks (apps/tasks).
-With it present, the deferred half of session start runs `bin/fm-ft-orphans.sh --file`, bounded to 60 seconds.
-That script's header owns which rows it files and how it routes captain calls and noticed items; it only reads Fleet Tasks, because a transfer is not delivery.
-Its first non-comment line, when present, is the Fleet Tasks base URL; an empty file uses `http://127.0.0.1:3109`.
-A filing, a failure, or an unreachable Fleet Tasks prints an `FT_ORPHANS:` line; a run that had nothing to file prints only `BOOTSTRAP_INFO` lines, and nothing blocks session start.
-Create it only in the home that owns the fleet backlog: it is not inherited by secondmate homes, which would otherwise file their own copy of each row.
-A home whose backlog backend is fleet-tasks keeps its rows in Fleet Tasks itself, so session start skips the check there while the file stays in place.
+Nothing reads `config/fleet-tasks-orphans` any more, and a home that still has the file may delete it.
+Session start no longer files rows that agents filed only in Fleet Tasks, and `bin/fm-ft-orphans.sh` only reports them; its header says why filing was retired.
 
 ## Answer words (config/hold-answer-words)
 
