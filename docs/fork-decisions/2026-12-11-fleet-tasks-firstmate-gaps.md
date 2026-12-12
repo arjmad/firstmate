@@ -2,6 +2,7 @@
 Decision: `carried` and a handed-off call's answer work on Fleet Tasks with their markdown guards; the orphan check stands aside on a fleet-tasks home; the record export reads the live store through the read seam.
 Why: the store turns a released call's kind captain into task and keeps his answer in `proof_json.captain_decision`, and its only answer that leaves a row open is a release; every row on a fleet-tasks home already lives in the store, so none is an orphan; and `data/backlog.md` is frozen since the switch.
 Evidence closes of a captain call still refuse there, because they need a store route that does not take evidence as his words.
+That route came on 2026-12-12 ([evidence-closes record](2026-12-12-fleet-tasks-evidence-closes.md)).
 A deferred call comes back before its date through an undated `hold`, since the fleet-tasks-v5 tasks-axi release moves it from `scheduled` to `captain`, which the store allows without his words.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |

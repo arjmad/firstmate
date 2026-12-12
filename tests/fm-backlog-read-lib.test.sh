@@ -378,27 +378,41 @@ test_captain_call_closes_on_recorded_evidence() {
   pass "a Fleet Tasks captain call closes on recorded evidence (reconcile, a settled secondmate call, a merged PR) and on nothing less"
 }
 
-test_evidence_close_needs_the_verb() {
-  local home real before
-  real=$(command -v tasks-axi)
-  start_stub "{\"tasks\": [$(row ft-0045 ready task)]}"
-  home=$(make_home ft-noverb fleet-tasks)
-  hold_run "$home" hold ft-0045 --reason "Call ft-0045" --kind arjun-only --ask "Go?" || fail "hold failed: $HOLD_OUT"
-  # An older build: the same tasks-axi with evidence-close left off its help.
-  cat > "$home/fakebin/tasks-axi" <<SH
+# old_build <home> <real tasks-axi>: the same tasks-axi with evidence-close
+# left off its help, as a fleet-tasks-v6 build lists it.
+old_build() {
+  cat > "$1/fakebin/tasks-axi" <<SH
 #!/usr/bin/env bash
 if [ "\$#" -eq 1 ] && [ "\$1" = --help ]; then
-  "$real" --help | sed 's/, evidence-close//'
+  "$2" --help | sed 's/, evidence-close//'
   exit 0
 fi
-exec "$real" "\$@"
+exec "$2" "\$@"
 SH
-  chmod +x "$home/fakebin/tasks-axi"
+  chmod +x "$1/fakebin/tasks-axi"
+}
+
+test_evidence_close_needs_the_verb() {
+  local home real before id
+  real=$(command -v tasks-axi)
+  start_stub "{\"tasks\": [$(row ft-0045 ready task), $(row ft-0046 ready idea), $(row ft-0047 ready task)]}"
+  home=$(make_home ft-noverb fleet-tasks)
+  for id in ft-0045 ft-0046 ft-0047; do
+    hold_run "$home" hold "$id" --reason "Call $id" --kind arjun-only --ask "Go?" || fail "hold $id failed: $HOLD_OUT"
+  done
   hold_run "$home" bind board-1 || fail "the board source was not bound: $HOLD_OUT"
-  printf 'ft-0045\n' | hold_run "$home" reconcile-requests --source-id board-1 --source test-board \
-    || fail "the reconcile request was not filed: $HOLD_OUT"
+  printf 'ft-0045\nft-0046\nft-0047\n' | hold_run "$home" reconcile-requests --source-id board-1 --source test-board \
+    || fail "the reconcile requests were not filed: $HOLD_OUT"
   printf 'Moot.\n' > "$home/evidence.txt"
+  printf ' \n' > "$home/blank.txt"
   before=$(wc -l < "$STUB_DIR/requests.log")
+  # An idea stays his build or skip, and blank evidence is no evidence.
+  hold_run "$home" reconcile close ft-0046 --evidence-file "$home/evidence.txt" && fail "evidence closed an idea: $HOLD_OUT"
+  printf '%s\n' "$HOLD_OUT" | grep -q 'it is an idea' || fail "the idea refusal said: $HOLD_OUT"
+  hold_run "$home" reconcile close ft-0047 --evidence-file "$home/blank.txt" && fail "blank evidence closed a call: $HOLD_OUT"
+  printf '%s\n' "$HOLD_OUT" | grep -q 'its evidence is blank' || fail "the blank-evidence refusal said: $HOLD_OUT"
+  [ -z "$(posts_since "$before" '')" ] || fail "a refused evidence close wrote to the store: $(posts_since "$before" '')"
+  old_build "$home" "$real"
   hold_run "$home" reconcile close ft-0045 --evidence-file "$home/evidence.txt" && fail "a build without evidence-close closed the call: $HOLD_OUT"
   printf '%s\n' "$HOLD_OUT" | grep -q 'cannot close one on evidence' || fail "the old-build refusal said: $HOLD_OUT"
   [ "$(stub_row ft-0045 .lane)" = '"captain"' ] && [ -z "$(posts_since "$before" '')" ] \
@@ -417,12 +431,19 @@ SH
   hold_run "$home" reconcile close ft-0045 --evidence-file "$home/evidence.txt" && fail "a cut-short close reported success: $HOLD_OUT"
   [ "$(stub_row ft-0045 .lane)" = '"captain"' ] || fail "the cut-short close moved the call: $(stub_row ft-0045 .)"
   stub_row ft-0045 .body | grep -q 'Resolution mode: reconciled' || fail "the cut-short close left no record: $(stub_row ft-0045 .body)"
+  # A retry that reuses the record on an older build refuses before it changes the row.
+  old_build "$home" "$real"
+  before=$(wc -l < "$STUB_DIR/requests.log")
+  hold_run "$home" reconcile close ft-0045 --evidence-file "$home/evidence.txt" && fail "an older build finished the close: $HOLD_OUT"
+  printf '%s\n' "$HOLD_OUT" | grep -q 'cannot close one on evidence' || fail "the old-build retry refusal said: $HOLD_OUT"
+  [ -z "$(posts_since "$before" '')" ] || fail "the old-build retry wrote to the store: $(posts_since "$before" '')"
+  rm -f "$home/fakebin/tasks-axi"
   hold_run "$home" reconcile close ft-0045 --evidence-file "$home/evidence.txt" || fail "the retry did not finish the close: $HOLD_OUT"
   [ "$HOLD_OUT" = "reconciled: ft-0045" ] && [ "$(stub_row ft-0045 '[.lane, .proof_json.evidence.kind]')" = '["done","recorded-answer"]' ] \
     || fail "the retry did not close on the evidence: $HOLD_OUT $(stub_row ft-0045 .)"
   [ "$(stub_row ft-0045 .body | grep -o 'Resolution mode: reconciled' | wc -l)" -eq 1 ] \
     || fail "the retry wrote a second record: $(stub_row ft-0045 .body)"
-  pass "an evidence close refuses before any write on a tasks-axi without evidence-close, and a cut-short one finishes on retry"
+  pass "an evidence close refuses an idea, blank evidence and a tasks-axi without evidence-close before any write, and a cut-short one finishes on retry"
 }
 
 test_mirror_handoff_answer_relays_his_words_and_reparks() {

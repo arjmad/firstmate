@@ -1996,12 +1996,10 @@ command_hold() {
 # An open Fleet Tasks captain call takes a resolution only with his own words
 # (fleet_tasks_answer) or on typed evidence (fleet_tasks_evidence_close), so a
 # record with neither (a forge policy's release or unmerged close, a blank
-# resolution) is refused before anything is written. An evidence close is
-# also refused there when the installed tasks-axi lacks `evidence-close`, or
-# the row is a handoff's forwarding mirror, whose answer must leave it open on
-# its handoff hold, which a close cannot do.
+# resolution) is refused before anything is written, as is an evidence close
+# that fleet_evidence_close_blocker names a reason against.
 refuse_wordless_fleet_resolution() {  # <task-id> <mode>
-  local body
+  local reason
   captain_words_loaded && return 0
   fleet_tasks_home || return 0
   fleet_tasks_row "$1" || fail "task $1 could not be read from this home's Fleet Tasks store"
@@ -2009,12 +2007,31 @@ refuse_wordless_fleet_resolution() {  # <task-id> <mode>
   [ "$(printf '%s' "$FLEET_ROW_JSON" | jq -r '.task.state')" != "done" ] || return 0
   [ -n "$EVIDENCE_KIND" ] \
     || fail "task $1 is a Fleet Tasks captain call; only his own words or recorded evidence resolve it, and this $2 resolution carries neither"
-  fm_tasks_axi_has_command evidence-close \
-    || fail "task $1 is a Fleet Tasks captain call, and this tasks-axi cannot close one on evidence; install $FM_TASKS_AXI_PACKAGE"
-  body=$(printf '%s' "$FLEET_ROW_JSON" | jq -r '.task.body // ""') \
-    || fail "task $1 could not be read from this home's Fleet Tasks store"
-  ! forwarding_mirror_mate_of_body "$body" >/dev/null \
-    || fail "task $1 is a handed-off Fleet Tasks captain call; evidence cannot put it back on its handoff hold, so only his own words resolve it"
+  if reason=$(fleet_evidence_close_blocker); then
+    fail "task $1 is a Fleet Tasks captain call, and this evidence cannot close it: $reason"
+  fi
+}
+
+# Why an evidence close cannot close the open Fleet Tasks captain call in
+# FLEET_ROW_JSON (status 0, the reason on stdout), or nothing (status 1): the
+# evidence is blank; the installed tasks-axi lacks `evidence-close`; the row
+# is an idea, which stays his build or skip; or it is a handoff's forwarding
+# mirror, whose answer must leave it open on its handoff hold, which a close
+# cannot do. A first close checks it before its record, and a retry that
+# reuses the record checks it again before it changes the row.
+fleet_evidence_close_blocker() {
+  local body
+  if is_blank "$DECISION_TEXT"; then
+    printf 'its evidence is blank'
+  elif ! fm_tasks_axi_has_command evidence-close; then
+    printf 'this tasks-axi cannot close one on evidence; install %s' "$FM_TASKS_AXI_PACKAGE"
+  elif [ "$(printf '%s' "$FLEET_ROW_JSON" | jq -r '.task.kind // ""')" = idea ]; then
+    printf 'it is an idea, which stays his build or skip'
+  else
+    body=$(printf '%s' "$FLEET_ROW_JSON" | jq -r '.task.body // ""') || { printf 'its row could not be read'; return 0; }
+    forwarding_mirror_mate_of_body "$body" >/dev/null || return 1
+    printf 'it is a handed-off call, and evidence cannot put it back on its handoff hold, so only his own words resolve it'
+  fi
 }
 
 # Record a resolution block beneath any leading active hold-set stamp,
@@ -2179,7 +2196,7 @@ forwarding_repark_unfinished() {  # <hold-kind> <shown-body>
 }
 
 close_answered() {  # <task-id> <release-0-or-1>
-  local mate body
+  local mate body reason
   # A Fleet Tasks captain call closes or releases only through his answer,
   # relayed with his words (fleet_tasks_answer), or closes on the typed
   # evidence a reconcile, a secondmate's settled call or a merged PR's policy
@@ -2202,6 +2219,10 @@ close_answered() {  # <task-id> <release-0-or-1>
         fleet_tasks_answer "$1" release >/dev/null || return 1
         rehold_forwarding_row "$1" "$mate"
         return
+      fi
+      if [ -n "$EVIDENCE_KIND" ] && ! captain_words_loaded && reason=$(fleet_evidence_close_blocker); then
+        printf 'fm-captain-hold: task %s is a Fleet Tasks captain call, and this evidence cannot close it: %s\n' "$1" "$reason" >&2
+        return 1
       fi
       apply_pending_retained_artifact "$1" || return 1
       # Fleet Tasks closes through the answer, which takes no note, so a
