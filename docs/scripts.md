@@ -19,7 +19,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-home-summary-refresh.sh` | Atomically publish this home's structured summary ledger                         |
 | `fm-fleet-ledger.sh`     | Append the opt-in fleet activity ledger's records ([contract](fleet-ledger.md))      |
 | `fm-ft-lease-renew.sh` | Renew this home's Fleet Tasks claim leases at each watcher heartbeat, and retire a claim the store reports gone |
-| `fm-ft-orphans.sh` | Report rows filed only in Fleet Tasks that this backlog lacks; `--file` files each here and marks its Fleet Tasks row |
+| `fm-ft-orphans.sh` | Report rows filed only in Fleet Tasks that this markdown backlog lacks; read-only, and its retired `--file` refuses |
 | `fm-fleet-view.sh`       | Render the fleet snapshot as a human Markdown view; `--compact` prints one line per worker, secondmate child and live captain call |
 | `fm-bearings-snapshot.sh` | Project the bounded remote-ledger fleet snapshot to compact TOON; `--include-prs` adds live GitHub enrichment |
 | `fm-bearings-board.sh`   | Build and arm the stable interactive `/bearings lavish` fleet board                  |

@@ -2062,32 +2062,6 @@ if [ "${FM_BOOTSTRAP_DETECT_ONLY:-0}" != 1 ]; then
           || echo "MISSING: explicitly followed PRs could not be armed"
       fi
     fi
-    # Rows agents filed only in Fleet Tasks are carried into this backlog
-    # (bin/fm-ft-orphans.sh's header owns what it files and its one Fleet Tasks
-    # write). Opt-in through config/fleet-tasks-orphans, so only the home that
-    # owns the fleet backlog runs it. An unreachable Fleet Tasks prints a
-    # warning and blocks nothing; the next session start retries. A home whose
-    # backlog is the Fleet Tasks store has no orphans, so it skips the check.
-    if [ -e "$CONFIG/fleet-tasks-orphans" ] && ! backlog_is_fleet_tasks \
-      && network_sweep_authorized 'Fleet Tasks orphan filing'; then
-      __fm_timing_stamp=$(fm_timing_now_ms)
-      {
-        ft_rc=0
-        (FM_EXEC_TIMED_OWNER_PID=$$ fm_exec_timed 60 1 "$SCRIPT_DIR/fm-ft-orphans.sh" --file) 2>&1 </dev/null \
-          || ft_rc=$?
-        ! fm_timed_out "$ft_rc" \
-          || echo "FT_ORPHANS: the Fleet Tasks orphan check did not finish within its 60s bound; the next session start retries"
-      } | awk '
-        # A new filing, a failure, a warning and a row only the helm can
-        # place (an id collision, a dependency link) need the helm; the run
-        # summary and rows that need nothing from it are no-action facts.
-        /^FT_ORPHANS: (filed|[0-9]+ native) / { print "BOOTSTRAP_INFO: " $0; next }
-        /^FT_ORPHANS: / { print; next }
-        /^(filed|error): / { print "FT_ORPHANS: " $0; next }
-        /^skipped: .*(check it by hand|dependency links)/ { print "FT_ORPHANS: " $0; next }
-        NF { print "BOOTSTRAP_INFO: ft-orphans: " $0 }'
-      fm_timing_record phase ft-orphans "$__fm_timing_stamp"
-    fi
     # Old handled captain notes and settled process-event rounds move to
     # data/archive/state/ (bin/fm-state-archive.sh's header owns what moves and
     # the one marker it removes; always exits 0). It scans

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Behavior tests for bin/fm-ft-orphans.sh against a stand-in Fleet Tasks API
-# (the Python stub written below) and an isolated fixture home: a native
-# row is filed once and marked, an imported or already-filed row is skipped, a
-# captain row with options is filed as a captain hold keeping its choices, a
-# read-only run writes nothing, a live claim and a Sapna row are not filed,
-# an unreachable API warns (exit 3) and files nothing, and a home whose backlog
-# is the Fleet Tasks store skips the check. Every case pins FM_HOME
+# (the Python stub written below) and an isolated fixture home: the report
+# names each native row and writes nothing, an imported or already-filed row is
+# not an orphan, another home's rows are not this home's, the retired --file
+# files nothing and never closes a Fleet Tasks row, session start never runs
+# the check, an unreachable API warns (exit 3), and a home whose backlog is the
+# Fleet Tasks store skips the check. Every case pins FM_HOME
 # and FM_FT_URL to its own fixture, so no case can reach a real backlog or the
 # live Fleet Tasks service.
 set -u
@@ -31,9 +31,9 @@ unset FLEET_TASKS_TOKEN FM_FT_URL FM_FT_AUTH_CMD TASKS_AXI_FILE TASKS_AXI_BACKEN
 # ?home= it names, where `main` is the rows with no home), GET /api/tasks/<id> as
 # {task, claim, deps} (a row's _claim_on_show field is a claim taken after the
 # list was read, and its _home_on_show a handoff made then), and answers
-# POST /api/tasks/<id>/done the way the real store answers an operator: a
-# row in a home other than the x-fleet-expected-home it names is refused 409
-# home_mismatch (a row's _home_on_done is a handoff made after the re-read),
+# POST /api/tasks/<id>/done the way the real store answers an operator, so a
+# close the script must never send would show in the rows: a row in a home
+# other than the x-fleet-expected-home it names is refused 409 home_mismatch,
 # a captain row 403 captain_only, a lane other than expected_lane 409
 # lane_mismatch, and an accepted close moves the row to lane done. Every
 # request is logged as "<METHOD> <path> <body>"; it listens on an ephemeral
@@ -119,9 +119,6 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, {"error": "not_found", "message": f"task not found: {parts[3]}"})
             return
         opts = json.loads(raw or "{}")
-        if "_home_on_done" in row:
-            row["home"] = row.pop("_home_on_done")
-            save(data)
         expected = self.headers.get("x-fleet-expected-home")
         if expected is not None and (None if expected == "main" else expected) != row.get("home"):
             self.reply(409, {"error": "home_mismatch", "message": "task is not in the caller's home"})
@@ -203,54 +200,29 @@ row() {  # <id> <lane> <kind> [extra-json]
       wake_at: null, due_at: null, asked_person: null, claim: null} + $extra'
 }
 
-test_new_orphan_filed_once_and_marked() {
-  local home out
-  home=$(make_home orphan-once)
-  start_stub "$home" "{\"tasks\": [$(row ft-aaaa0001 inbox task)]}"
-
-  out=$(run_orphans "$home" --file) || fail "first --file run failed: $out"
-  printf '%s\n' "$out" | grep -qx 'filed: ft-aaaa0001 as task ft-aaaa0001' || fail "row not filed: $out"
-  printf '%s\n' "$out" | grep -q '^marked: ft-aaaa0001 done in Fleet Tasks' || fail "row not marked: $out"
-  show_task "$home" ft-aaaa0001 | grep -q 'Fleet Tasks row: ft-aaaa0001' || fail "filed body lacks the Fleet Tasks line"
-  show_task "$home" ft-aaaa0001 | grep -q 'Filed natively' || fail "filed body lost the row's own body"
-  jq -e '.tasks[0].lane == "done" and (.tasks[0].proof_json.reason | test("ft-aaaa0001"))' "$home/ft-tasks.json" >/dev/null \
-    || fail "the Fleet Tasks row was not closed with a reason naming the firstmate row"
-
-  assert_equals 1 "$(posts "$home")" "exactly one Fleet Tasks write"
-  assert_equals 1 "$(grep -c '^- \[.\] ft-aaaa0001 ' "$home/data/backlog.md")" "the row appears once in the backlog"
-  pass "a new native row is filed once, named, and marked done in Fleet Tasks"
+backlog_untouched() {  # <home>
+  assert_equals "$(printf '## In flight\n\n## Queued\n\n## Done')" "$(cat "$1/data/backlog.md")" "the backlog is untouched"
 }
 
-# Each firstmate home on the one store files only its own rows (fork patch,
-# docs/fork-decisions/2026-12-11-fleet-tasks-homes.md): another home's native
-# row is that home's, never an orphan here. The scan still reads every home,
-# so a row of this home that another home's open work depends on keeps its
-# dependency link in Fleet Tasks. A markdown secondmate home files the rows
-# its .fm-secondmate-home marker names, and a marker with no usable id checks
-# nothing.
-test_another_homes_rows_are_not_orphans() {
+test_report_lists_native_rows_read_only() {
   local home out
-  home=$(make_home orphan-homes)
-  start_stub "$home" "{\"tasks\": [$(row ft-main0001 inbox task), $(row ft-mate0001 inbox task '{"home": "ios"}'),
-    $(row ft-main0002 inbox task), $(row ft-dsgn0001 inbox task '{"home": "design", "blocked_by": ["ft-main0002"]}')]}"
-  out=$(run_orphans "$home") || fail "the main home's run failed: $out"
-  printf '%s\n' "$out" | grep -q '^would-file: ft-main0001' || fail "the main home's own row was not found: $out"
-  printf '%s\n' "$out" | grep -q 'ft-mate0001' && fail "the main home took a secondmate's row for an orphan: $out"
-  printf '%s\n' "$out" | grep -q 'ft-dsgn0001' && fail "the main home took another home's dependent row for an orphan: $out"
-  printf '%s\n' "$out" | grep -q '^skipped: ft-main0002 (it has Fleet Tasks dependency links' \
-    || fail "a row another home's work depends on was not left in Fleet Tasks: $out"
-  grep -q '^GET /api/tasks?limit=2000 ' "$home/ft-requests.log" \
-    || fail "the scan did not read every home's rows: $(cat "$home/ft-requests.log")"
-  printf 'ios\n' > "$home/.fm-secondmate-home"
-  out=$(run_orphans "$home") || fail "the secondmate home's run failed: $out"
-  printf '%s\n' "$out" | grep -q '^would-file: ft-mate0001' || fail "the secondmate home's own row was not found: $out"
-  printf '%s\n' "$out" | grep -q 'ft-main0001' && fail "the secondmate home took the main home's row for an orphan: $out"
-  printf 'main\n' > "$home/.fm-secondmate-home"
-  : > "$home/ft-requests.log"
-  out=$(run_orphans "$home") && fail "a marker with no usable id checked rows: $out"
-  assert_contains "$out" 'holds no secondmate id' "the unusable marker was not named: $out"
-  [ ! -s "$home/ft-requests.log" ] || fail "a marker with no usable id reached the store: $(cat "$home/ft-requests.log")"
-  pass "each home files only its own rows, a row another home depends on stays in Fleet Tasks, and an unusable marker checks nothing"
+  home=$(make_home report)
+  start_stub "$home" "{\"tasks\": [$(row ft-aaaa0001 inbox task), $(row ft-eeee0005 inbox noticed),
+    $(row ft-dddd0004 captain captain '{"owner": "arjun"}'), $(row noticed-Launchpad_cutover inbox noticed),
+    $(row ft-0000a007 inbox task '{"domain": "sapna"}')]}"
+
+  out=$(run_orphans "$home") || fail "the report failed: $out"
+  printf '%s\n' "$out" | grep -qx 'orphan: ft-aaaa0001 as task ft-aaaa0001 - Native row ft-aaaa0001' || fail "task row not reported: $out"
+  printf '%s\n' "$out" | grep -qx 'orphan: ft-eeee0005 as noticed noticed-ft-eeee0005 - Native row ft-eeee0005' || fail "noticed row not routed: $out"
+  printf '%s\n' "$out" | grep -qx 'orphan: ft-dddd0004 as captain ft-dddd0004 - Native row ft-dddd0004' || fail "captain row not routed: $out"
+  printf '%s\n' "$out" | grep -q '^orphan: noticed-Launchpad_cutover as noticed noticed-launchpad-cutover ' \
+    || fail "an id the backlog refuses was not mapped to a slug: $out"
+  printf '%s\n' "$out" | grep -q "^skipped: ft-0000a007 (Sapna's domain" || fail "Sapna row not skipped: $out"
+  printf '%s\n' "$out" | grep -qx 'FT_ORPHANS: 4 native Fleet Tasks row(s) this backlog lacks, 0 already filed, 1 skipped (read-only; filing is retired)' \
+    || fail "wrong summary: $out"
+  assert_equals 0 "$(posts "$home")" "the report writes nothing to Fleet Tasks"
+  backlog_untouched "$home"
+  pass "the report routes and names each native row, skips Sapna's, and writes nothing"
 }
 
 test_present_rows_skipped() {
@@ -263,177 +235,82 @@ test_present_rows_skipped() {
   imported=$(row legacy-row inbox task '{"legacy_id": "legacy-row", "created_by": "legacy-import"}')
   start_stub "$home" "{\"tasks\": [$imported, $(row ft-bbbb0002 inbox task), $(row ft-cccc0003 inbox task)]}"
 
-  out=$(run_orphans "$home") || fail "read-only run failed: $out"
+  out=$(run_orphans "$home") || fail "the report failed: $out"
   printf '%s\n' "$out" | grep -q 'legacy-row' && fail "an imported row was reported: $out"
   printf '%s\n' "$out" | grep -qx 'already-filed: ft-bbbb0002 (firstmate ft-bbbb0002)' || fail "filed row not recognised: $out"
   printf '%s\n' "$out" | grep -q '^skipped: ft-cccc0003 (firstmate already has a row' || fail "id collision not skipped: $out"
-  printf '%s\n' "$out" | grep -q '^would-file:' && fail "a present row would be filed: $out"
-  assert_equals 0 "$(posts "$home")" "a read-only run writes nothing to Fleet Tasks"
-
-  out=$(run_orphans "$home" --file) || fail "--file run failed: $out"
-  printf '%s\n' "$out" | grep -q '^marked: ft-bbbb0002' || fail "an already-filed row was not marked: $out"
-  printf '%s\n' "$out" | grep -q 'marked: ft-cccc0003' && fail "a colliding row was marked: $out"
-  assert_equals 1 "$(grep -c '^- \[.\] ft-bbbb0002 ' "$home/data/backlog.md")" "an already-filed row is not added twice"
-  pass "imported and already-filed rows are skipped; only a row carrying the marker is marked"
+  printf '%s\n' "$out" | grep -q '^orphan:' && fail "a present row was reported as an orphan: $out"
+  assert_equals 0 "$(posts "$home")" "the report writes nothing to Fleet Tasks"
+  pass "imported and already-filed rows are not orphans, and an id collision is left for the helm"
 }
 
-test_captain_row_filed_as_hold_with_options() {
-  local home out shown extra
-  home=$(make_home captain)
-  extra='{"owner": "arjun", "options_json": {"tier": "reversible", "options": ["Ship it", "Hold it"], "recommended": "Hold it", "ask": "Ship the widget now?", "note": "Widget launch call"}}'
-  start_stub "$home" "{\"tasks\": [$(row ft-dddd0004 captain captain "$extra")]}"
-
-  out=$(run_orphans "$home" --file) || fail "--file run failed: $out"
-  printf '%s\n' "$out" | grep -qx 'filed: ft-dddd0004 as captain ft-dddd0004' || fail "captain row not filed: $out"
-  printf '%s\n' "$out" | grep -q '^left-open: ft-dddd0004 (captain call' || fail "captain row not reported left open: $out"
-  shown=$(show_task "$home" ft-dddd0004)
-  printf '%s\n' "$shown" | grep -q 'hold_kind: captain' || fail "not held for the captain: $shown"
-  printf '%s\n' "$shown" | grep -q 'reversible; options: Ship it|Hold it; recommended: Hold it; ask: Ship the widget now?' \
-    || fail "hold lost its choices: $shown"
-  printf '%s\n' "$shown" | grep -q 'Fleet Tasks row: ft-dddd0004' || fail "hold body lacks the Fleet Tasks line: $shown"
-  jq -e '.tasks[0].lane == "captain"' "$home/ft-tasks.json" >/dev/null || fail "the captain row changed in Fleet Tasks"
-
-  out=$(run_orphans "$home" --file) || fail "second --file run failed: $out"
-  printf '%s\n' "$out" | grep -qx 'already-filed: ft-dddd0004 (firstmate ft-dddd0004)' || fail "second run did not see the hold: $out"
-  printf '%s\n' "$out" | grep -q '^filed:' && fail "second run filed the captain call again: $out"
-  pass "a captain row with options is filed once as a captain hold keeping its choices"
-}
-
-test_noticed_and_untouchable_rows() {
-  local home out claimed sapna
-  home=$(make_home noticed)
-  claimed=$(row ft-ffff0006 active task '{"claim": {"claimed_by": "operator", "lease_expires_at": "2099-01-01T00:00:00.000Z"}}')
-  sapna=$(row ft-0000a007 inbox task '{"domain": "sapna"}')
-  start_stub "$home" "{\"tasks\": [$(row ft-eeee0005 inbox noticed), $claimed, $sapna]}"
-
-  out=$(run_orphans "$home") || fail "read-only run failed: $out"
-  printf '%s\n' "$out" | grep -qx 'would-file: ft-eeee0005 as noticed noticed-ft-eeee0005 - Native row ft-eeee0005' \
-    || fail "noticed row not routed: $out"
-  show_task "$home" noticed-ft-eeee0005 | grep -q 'Fleet Tasks row' && fail "a read-only run filed a row"
-
-  out=$(run_orphans "$home" --file) || fail "--file run failed: $out"
-  printf '%s\n' "$out" | grep -qx 'filed: ft-eeee0005 as noticed noticed-ft-eeee0005' || fail "noticed row not filed: $out"
-  printf '%s\n' "$out" | grep -q '^skipped: ft-ffff0006 (claimed by operator' || fail "claimed row not skipped: $out"
-  printf '%s\n' "$out" | grep -q "^skipped: ft-0000a007 (Sapna's domain" || fail "Sapna row not skipped: $out"
-  show_task "$home" ft-ffff0006 | grep -q 'Fleet Tasks row' && fail "a claimed row was filed"
-  show_task "$home" ft-0000a007 | grep -q 'Fleet Tasks row' && fail "a Sapna row was filed"
-  pass "a noticed row files through the noticed queue; claimed and Sapna rows are only reported"
-}
-
-test_deferred_rows_stay_out_of_dispatch() {
-  local home out shown blocker dependent
-  home=$(make_home deferred)
-  blocker=$(row ft-1111a009 inbox task)
-  dependent=$(row ft-2222a010 inbox task '{"blocked_by": ["ft-1111a009"]}')
-  start_stub "$home" "{\"tasks\": [$(row ft-3333a011 scheduled task '{"wake_at": "2099-03-04T09:00:00.000Z"}'),
-    $(row ft-4444a012 captain captain '{"owner": "arjun", "options_json": {"options": ["Yes", "No"]}}'),
-    $(row ft-6666a014 captain captain '{"owner": "arjun", "options_json": {"options": ["Later", "Now"], "recommended": "Now"}}'),
-    $(row ft-7777a015 captain captain '{"owner": "arjun", "options_json": {"options": ["Approve | wait", "Reject"], "recommended": "Reject"}}'),
-    $blocker, $dependent]}"
-
-  out=$(run_orphans "$home" --file) || fail "--file run failed: $out"
-  shown=$(show_task "$home" ft-3333a011)
-  printf '%s\n' "$shown" | grep -q 'hold_until: 2099-03-05' || fail "a scheduled row was not held until the day after its wake date: $shown"
-  shown=$(show_task "$home" ft-4444a012)
-  printf '%s\n' "$shown" | grep -q 'hold_kind: captain' || fail "captain row without a recommendation not held: $shown"
-  printf '%s\n' "$shown" | grep -q 'options: Yes|No' && fail "a recommendation was invented for the choices: $shown"
-  printf '%s\n' "$shown" | grep -q 'Fleet Tasks options:' || fail "the options were not kept in the body: $shown"
-  printf '%s\n' "$out" | grep -q '^note: ft-6666a014 choices did not fit a captain hold' || fail "refused choices not reported: $out"
-  show_task "$home" ft-6666a014 | grep -q 'hold_kind: captain' || fail "a call with refused choices was not held"
-  show_task "$home" ft-7777a015 | grep -q '^  hold_reason: .*options: ' && fail "a label holding | was split into extra choices"
-  printf '%s\n' "$out" | grep -q '^skipped: ft-1111a009 (it has Fleet Tasks dependency links' || fail "blocker not left in Fleet Tasks: $out"
-  printf '%s\n' "$out" | grep -q '^skipped: ft-2222a010 (it has Fleet Tasks dependency links' || fail "dependent not left in Fleet Tasks: $out"
-  pass "scheduled rows and captain calls stay out of dispatch, and dependency links stay in Fleet Tasks"
-}
-
-test_interrupted_deferred_filing_is_held_next_run() {
-  local home out shown
-  home=$(make_home interrupted)
-  # What a run cut off between its add and its deferral hold leaves behind.
-  FM_HOME="$home" "$ROOT/bin/fm-tasks-axi.sh" add ft-5555a013 "Native row ft-5555a013" --kind task \
-    --body "Fleet Tasks row: ft-5555a013 (lane parked)" >/dev/null || fail "seed add failed"
-  start_stub "$home" "{\"tasks\": [$(row ft-5555a013 parked task)]}"
-
-  out=$(run_orphans "$home" --file) || fail "--file run failed: $out"
-  printf '%s\n' "$out" | grep -q '^held: ft-5555a013' || fail "the unheld filing was not held: $out"
-  shown=$(show_task "$home" ft-5555a013)
-  printf '%s\n' "$shown" | grep -q 'hold_kind: parked' || fail "not parked: $shown"
-  printf '%s\n' "$out" | grep -q '^marked: ft-5555a013' || fail "not marked once held: $out"
-  pass "a parked filing cut off before its hold is held, then marked, on the next run"
-}
-
-test_interrupted_captain_filing_is_finished_next_run() {
-  local home out shown
-  home=$(make_home interrupted-captain)
-  # A run cut off after the add (which places the generic filing hold) and
-  # before the call's own hold.
-  FM_HOME="$home" "$ROOT/bin/fm-tasks-axi.sh" add ft-8888a016 "Native row ft-8888a016" --kind captain \
-    --body "$(printf 'Fleet Tasks row: ft-8888a016 (lane captain)\n\nOwner: arjun')" >/dev/null || fail "seed add failed"
-  start_stub "$home" "{\"tasks\": [$(row ft-8888a016 captain captain '{"owner": "arjun", "options_json": {"tier": "reversible", "note": "Pick the vendor"}}')]}"
-
-  out=$(run_orphans "$home" --file) || fail "--file run failed: $out"
-  printf '%s\n' "$out" | grep -q '^held: ft-8888a016' || fail "the unfinished hold was not retried: $out"
-  shown=$(show_task "$home" ft-8888a016)
-  printf '%s\n' "$shown" | grep -q 'reversible\] Pick the vendor' || fail "the call's own hold was not recorded: $shown"
-  out=$(run_orphans "$home" --file) || fail "second --file run failed: $out"
-  printf '%s\n' "$out" | grep -q '^held:' && fail "a finished hold was retried again: $out"
-  pass "a captain filing cut off before its own hold is finished on the next run, once"
-}
-
-test_awkward_rows_still_file() {
-  local home out shown raced
-  home=$(make_home awkward)
-  raced=$(row ft-9999a017 inbox task '{"_claim_on_show": {"claimed_by": "operator", "lease_expires_at": "2099-01-01T00:00:00.000Z"}}')
-  start_stub "$home" "{\"tasks\": [$(row ft-aaaa0018 inbox task '{"title": "[2026-12-15] renew the cert", "due_at": "2026-12-15"}'),
-    $(row noticed-Launchpad_cutover inbox noticed), $raced]}"
-
-  out=$(run_orphans "$home" --file) || fail "--file run failed: $out"
-  shown=$(show_task "$home" ft-aaaa0018)
-  printf '%s\n' "$shown" | grep -q '^  title: renew the cert$' || fail "a dated title was not cleaned: $shown"
-  printf '%s\n' "$shown" | grep -q 'Fleet Tasks title: \[2026-12-15\] renew the cert' || fail "the original title was lost: $shown"
-  [ "$(FM_HOME="$home" "$ROOT/bin/fm-tasks-axi.sh" due ft-aaaa0018)" = 2026-12-15 ] || fail "the due date was not recorded: $shown"
-  printf '%s\n' "$out" | grep -qx 'filed: noticed-Launchpad_cutover as noticed noticed-launchpad-cutover' \
-    || fail "an id the noticed queue refuses was not mapped to a slug: $out"
-  printf '%s\n' "$out" | grep -q '^skipped: ft-9999a017 (claimed by operator since the list was read)' \
-    || fail "a row claimed after the list was read was filed: $out"
-  show_task "$home" ft-9999a017 | grep -q 'Fleet Tasks row' && fail "the raced row was filed"
-  pass "dated titles, due dates and odd ids file cleanly, and a row claimed mid-run is left alone"
-}
-
-# A row a handoff gives another home after the list was read is left alone
-# when the re-read sees it, and when the handoff lands after the re-read the
-# store refuses the close, since every request names this home, so the mate's
-# row is never closed as filed here.
-test_a_row_handed_off_mid_run_is_not_closed_here() {
+# Each firstmate home on the one store reports only its own rows (fork patch,
+# docs/fork-decisions/2026-12-11-fleet-tasks-homes.md): another home's native
+# row is that home's, never an orphan here. A markdown secondmate home reports
+# the rows its .fm-secondmate-home marker names, and a marker with no usable id
+# checks nothing.
+test_another_homes_rows_are_not_orphans() {
   local home out
-  home=$(make_home handed-mid-run)
-  start_stub "$home" "{\"tasks\": [$(row ft-bbbb0019 inbox task '{"_home_on_show": "mate"}'),
-    $(row ft-bbbb0020 inbox task '{"_home_on_done": "mate"}')]}"
-  out=$(run_orphans "$home" --file) && fail "a run whose close was refused reported success: $out"
-  printf '%s\n' "$out" | grep -q '^skipped: ft-bbbb0019 (it moved to home mate since the list was read)' \
-    || fail "a row handed off before the re-read was filed: $out"
-  show_task "$home" ft-bbbb0019 | grep -q 'Fleet Tasks row' && fail "the row handed off before the re-read was filed"
-  printf '%s\n' "$out" | grep -q 'ft-bbbb0020 mark refused by Fleet Tasks (HTTP 409' \
-    || fail "the close of a row handed off after the re-read was not refused: $out"
-  [ "$(jq -r '.tasks[] | select(.id == "ft-bbbb0020") | [.lane, .home] | join(" ")' "$home/ft-tasks.json")" = 'inbox mate' ] \
-    || fail "the mate's row was closed as filed here: $(jq -c '.tasks' "$home/ft-tasks.json")"
-  pass "a row handed off mid-run is not closed as filed here"
+  home=$(make_home orphan-homes)
+  start_stub "$home" "{\"tasks\": [$(row ft-main0001 inbox task), $(row ft-mate0001 inbox task '{"home": "ios"}')]}"
+  out=$(run_orphans "$home") || fail "the main home's run failed: $out"
+  printf '%s\n' "$out" | grep -q '^orphan: ft-main0001' || fail "the main home's own row was not found: $out"
+  printf '%s\n' "$out" | grep -q 'ft-mate0001' && fail "the main home took a secondmate's row for an orphan: $out"
+  grep -q '^GET /api/tasks?limit=2000 ' "$home/ft-requests.log" \
+    || fail "the scan did not read every home's rows: $(cat "$home/ft-requests.log")"
+  printf 'ios\n' > "$home/.fm-secondmate-home"
+  out=$(run_orphans "$home") || fail "the secondmate home's run failed: $out"
+  printf '%s\n' "$out" | grep -q '^orphan: ft-mate0001' || fail "the secondmate home's own row was not found: $out"
+  printf '%s\n' "$out" | grep -q 'ft-main0001' && fail "the secondmate home took the main home's row for an orphan: $out"
+  printf 'main\n' > "$home/.fm-secondmate-home"
+  : > "$home/ft-requests.log"
+  out=$(run_orphans "$home") && fail "a marker with no usable id checked rows: $out"
+  assert_contains "$out" 'holds no secondmate id' "the unusable marker was not named: $out"
+  [ ! -s "$home/ft-requests.log" ] || fail "a marker with no usable id reached the store: $(cat "$home/ft-requests.log")"
+  pass "each home reports only its own rows, and an unusable marker checks nothing"
 }
 
-test_api_down_warns_and_files_nothing() {
+# A transfer is not delivery. The backlog.md re-import never reopens a closed
+# row (apps/tasks policy.js normalizeImportUpdate holds it `closed_in_store`),
+# so a ship the bridge closed on transfer stayed closed as if delivered; and a
+# copy left open beside its store row would be a second dispatchable copy. So
+# --file is retired: it files nothing and writes nothing, neither for a fresh
+# native ship nor for one an earlier filing carried here, on any run.
+test_a_transfer_never_closes_the_fleet_tasks_row() {
+  local home out rc
+  home=$(make_home transfer-open)
+  FM_HOME="$home" "$ROOT/bin/fm-tasks-axi.sh" add ft-5a1p0022 "Native row ft-5a1p0022" --kind ship \
+    --body "Fleet Tasks row: ft-5a1p0022 (lane ready)" >/dev/null || fail "seed add failed"
+  cp "$home/data/backlog.md" "$home/backlog.before"
+  start_stub "$home" "{\"tasks\": [$(row ft-5a1p0021 ready ship), $(row ft-5a1p0022 ready ship)]}"
+
+  for _ in 1 2; do
+    rc=0
+    out=$(run_orphans "$home" --file) || rc=$?
+    assert_equals 2 "$rc" "--file is refused"
+    assert_contains "$out" 'FT_ORPHANS: --file is retired' "the refusal does not say filing is retired: $out"
+  done
+  [ "$(jq -r '[.tasks[] | .lane] | join(" ")' "$home/ft-tasks.json")" = 'ready ready' ] \
+    || fail "a transferred ship was closed in Fleet Tasks: $(jq -c '[.tasks[] | {id, lane, proof_json}]' "$home/ft-tasks.json")"
+  assert_equals 0 "$(grep -c . "$home/ft-requests.log")" "--file sends no request to Fleet Tasks"
+  assert_equals "$(cat "$home/backlog.before")" "$(cat "$home/data/backlog.md")" "--file files nothing"
+  pass "--file is retired: a native ship stays open in Fleet Tasks and nothing is filed or closed"
+}
+
+test_api_down_warns() {
   local home out rc=0
   home=$(make_home down)
   STUB_URL="http://127.0.0.1:9"
-  out=$(run_orphans "$home" --file) || rc=$?
+  out=$(run_orphans "$home") || rc=$?
   assert_equals 3 "$rc" "an unreachable Fleet Tasks exits 3"
   printf '%s\n' "$out" | grep -q '^FT_ORPHANS: Fleet Tasks at http://127.0.0.1:9 is unreachable' || fail "no outage warning: $out"
-  assert_equals "$(printf '## In flight\n\n## Queued\n\n## Done')" "$(cat "$home/data/backlog.md")" "the backlog is untouched"
-  pass "an unreachable Fleet Tasks warns and files nothing"
+  backlog_untouched "$home"
+  pass "an unreachable Fleet Tasks warns"
 }
 
 # The deferred half of session start (bin/fm-bootstrap.sh run as
-# bin/fm-startup-network.sh runs it) files orphans only when the home opted in,
-# and an outage there is a warning line, never a failed bootstrap.
+# bin/fm-startup-network.sh runs it) never runs the check, even on a markdown
+# home that still has the old config/fleet-tasks-orphans opt-in.
 run_bootstrap_deferred() {  # <home>
   local home=$1
   PATH="$home/fakebin:$PATH" TMUX='' HERDR_ENV='' FM_HOME="$home" FM_BOOTSTRAP_NETWORK=only \
@@ -442,62 +319,41 @@ run_bootstrap_deferred() {  # <home>
     "$ROOT/bin/fm-bootstrap.sh" 2>&1
 }
 
-test_session_start_hook() {
-  local home out rc=0
+test_session_start_never_files_or_closes() {
+  local home out
   home=$(make_home hook)
-  start_stub "$home" "{\"tasks\": [$(row ft-9999a008 inbox task)]}"
-
-  out=$(run_bootstrap_deferred "$home") || fail "bootstrap failed without opt-in: $out"
-  printf '%s\n' "$out" | grep -q 'ft-9999a008' && fail "bootstrap ran the check without config/fleet-tasks-orphans: $out"
-  assert_equals 0 "$(grep -c . "$home/ft-requests.log")" "no opt-in, no Fleet Tasks request"
-
   : > "$home/config/fleet-tasks-orphans"
-  out=$(run_bootstrap_deferred "$home") || fail "bootstrap failed with opt-in: $out"
-  printf '%s\n' "$out" | grep -qx 'FT_ORPHANS: filed: ft-9999a008 as task ft-9999a008' || fail "hook did not file: $out"
-  printf '%s\n' "$out" | grep -q '^BOOTSTRAP_INFO: ft-orphans: marked: ft-9999a008' || fail "mark not reported as info: $out"
-  show_task "$home" ft-9999a008 | grep -q 'Fleet Tasks row: ft-9999a008' || fail "hook did not file the row"
-
-  out=$(run_bootstrap_deferred "$home") || fail "second bootstrap failed: $out"
-  printf '%s\n' "$out" | grep '^FT_ORPHANS:' && fail "a clean second run printed an actionable line: $out"
-
-  STUB_URL="http://127.0.0.1:9"
-  out=$(run_bootstrap_deferred "$home") || rc=$?
-  assert_equals 0 "$rc" "an unreachable Fleet Tasks does not fail session start"
-  printf '%s\n' "$out" | grep -q '^FT_ORPHANS: Fleet Tasks at http://127.0.0.1:9 is unreachable' || fail "no outage warning: $out"
-  pass "session start's deferred half files orphans only when opted in and only warns on an outage"
+  start_stub "$home" "{\"tasks\": [$(row ft-9999a008 ready ship)]}"
+  out=$(run_bootstrap_deferred "$home") || fail "bootstrap failed: $out"
+  printf '%s\n' "$out" | grep -q 'FT_ORPHANS\|ft-orphans\|ft-9999a008' && fail "session start ran the orphan check: $out"
+  assert_equals 0 "$(grep -c . "$home/ft-requests.log")" "session start sends no request to Fleet Tasks"
+  jq -e '.tasks[0].lane == "ready"' "$home/ft-tasks.json" >/dev/null || fail "session start closed the Fleet Tasks row"
+  backlog_untouched "$home"
+  pass "session start never files a Fleet Tasks row here or closes it there"
 }
 
 # A home whose backlog is the Fleet Tasks store has no orphans: the script
-# stands aside without a request, and session start does not run it.
+# stands aside without a request.
 test_fleet_tasks_home_needs_no_orphan_check() {
   local home out
   home=$(make_home fleet-home)
   printf 'fleet-tasks\n' > "$home/config/tasks-axi-backend"
-  : > "$home/config/fleet-tasks-orphans"
   start_stub "$home" "{\"tasks\": [$(row ft-9999a009 inbox task)]}"
-  out=$(run_orphans "$home" --file) || fail "the orphan check failed on a fleet-tasks home: $out"
+  out=$(run_orphans "$home") || fail "the orphan check failed on a fleet-tasks home: $out"
   assert_equals "FT_ORPHANS: not needed: this home's backlog is the Fleet Tasks store, so no row there is an orphan" \
     "$out" "a fleet-tasks home is told the check is not needed"
-  out=$(run_bootstrap_deferred "$home") || fail "bootstrap failed on a fleet-tasks home: $out"
-  printf '%s\n' "$out" | grep -q 'FT_ORPHANS\|ft-orphans' && fail "session start ran the orphan check on a fleet-tasks home: $out"
   assert_equals 0 "$(grep -c . "$home/ft-requests.log")" "no Fleet Tasks request from the orphan check"
   printf 'nonsense\n' > "$home/config/tasks-axi-backend"
-  out=$(run_orphans "$home" --file) && fail "an unresolvable backend ran the check: $out"
+  out=$(run_orphans "$home") && fail "an unresolvable backend ran the check: $out"
   printf '%s\n' "$out" | grep -q '^FT_ORPHANS: this home.s backlog backend cannot be resolved' || fail "no backend warning: $out"
   pass "a fleet-tasks home skips the orphan check, and an unresolvable backend checks nothing"
 }
 
 fm_test_run \
-  test_new_orphan_filed_once_and_marked \
+  test_report_lists_native_rows_read_only \
   test_present_rows_skipped \
   test_another_homes_rows_are_not_orphans \
-  test_a_row_handed_off_mid_run_is_not_closed_here \
-  test_captain_row_filed_as_hold_with_options \
-  test_noticed_and_untouchable_rows \
-  test_deferred_rows_stay_out_of_dispatch \
-  test_interrupted_deferred_filing_is_held_next_run \
-  test_interrupted_captain_filing_is_finished_next_run \
-  test_awkward_rows_still_file \
-  test_api_down_warns_and_files_nothing \
-  test_session_start_hook \
+  test_a_transfer_never_closes_the_fleet_tasks_row \
+  test_api_down_warns \
+  test_session_start_never_files_or_closes \
   test_fleet_tasks_home_needs_no_orphan_check
