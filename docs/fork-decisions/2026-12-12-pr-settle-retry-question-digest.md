@@ -1,0 +1,9 @@
+2026-12-12: main firstmate routed the PR settlement retry gap, the same class as the reconcile retry gap settled in [its record](2026-12-12-reconcile-retry-question-digest.md), as a fix to land the same way.
+Decision: a PR settlement policy carries the `question` it was declared against (`hold_question_digest`), its forge record carries that `Question digest:`, and a settle-pr retry reuses the record only when it answers that question and, while the call is still held, the call still asks it.
+Why: the retry matched by decision digest, mode and record count alone, on every backend, and the record's own count skips the fingerprint check, so after the title, reason, hold-set stamp or mirrored secondmate call changed, the merged PR closed the new question.
+A changed question drops the policy with the existing "question changed" refusal before anything is written; a settlement cut short after its close or release resumes on its record alone, since the row no longer holds the question.
+A policy written before the field existed, and a record written without its digest (as an older writer does after a rollback), still match on the evidence alone, and the policy `fingerprint` is unchanged so no policy in flight goes stale.
+
+| What | Files or functions | Upstream code touched | Status | Last checked sync |
+| --- | --- | --- | --- | --- |
+| A PR settlement policy records the asked question's digest and its retry refuses a changed question instead of closing it, on both backends | `bin/fm-captain-hold.sh` (`hold_question_digest`, `resolution_block`, `command_pr_policy`, `pr_settle_record_is_retry`, `command_settle_pr`, header), `tests/fm-contributions.test.sh` (`test_forge_hold_settlement_retry_matches_the_asked_question`), `tests/fm-backlog-read-lib.test.sh` (`test_pr_settlement_retry_matches_the_asked_question`) | `bin/fm-captain-hold.sh`, `tests/fm-contributions.test.sh` | carried | 5091e530 |
