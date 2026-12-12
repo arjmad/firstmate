@@ -328,8 +328,8 @@ test_captain_call_closes_on_recorded_evidence() {
 
   # reconcile close: his recorded answer was `reconcile`, and the evidence made the call moot.
   hold_run "$home" bind board-1 || fail "the board source was not bound: $HOLD_OUT"
-  printf 'ft-0040\n' | hold_run "$home" reconcile-requests --source-id board-1 --source test-board \
-    || fail "the reconcile request was not filed: $HOLD_OUT"
+  printf 'ft-0040\nft-0041\n' | hold_run "$home" reconcile-requests --source-id board-1 --source test-board \
+    || fail "the reconcile requests were not filed: $HOLD_OUT"
   printf 'The PR merged, so the call is moot.\nSee its checks.\n' > "$home/evidence.txt"
   before=$(wc -l < "$STUB_DIR/requests.log")
   hold_run "$home" reconcile close ft-0040 --evidence-file "$home/evidence.txt" || fail "the reconcile close failed: $HOLD_OUT"
@@ -350,6 +350,9 @@ test_captain_call_closes_on_recorded_evidence() {
   [ "$(stub_row ft-0041 '[.lane, .proof_json.evidence.kind, .proof_json.evidence.source]')" \
     = '["done","mate-answer","secondmate five-mate call captain-hold-ft-0041-1"]' ] \
     || fail "mate-resolved did not close on mate-answer evidence: $(stub_row ft-0041 .)"
+  # The settled call leaves no board reconcile request behind on its mirror.
+  hold_run "$home" reconcile list || fail "reconcile list failed: $HOLD_OUT"
+  ! printf '%s\n' "$HOLD_OUT" | grep -q ft-0041 || fail "mate-resolved left the reconcile request: $HOLD_OUT"
 
   # A handoff's forwarding mirror must go back on its handoff hold, which a close cannot do.
   before=$(wc -l < "$STUB_DIR/requests.log")
@@ -365,10 +368,18 @@ test_captain_call_closes_on_recorded_evidence() {
     hold_run "$home" pr-policy "$id" "$pr" terminal close || fail "pr-policy $id failed: $HOLD_OUT"
   done
   forge_record "$home" ft-0043 "$pr" merged
+  cp "$home/data/ft-0043/hold-pr-policy.json" "$home/policy-0043.json"
   hold_run "$home" settle-pr ft-0043 "$pr" || fail "the merged settlement failed: $HOLD_OUT"
   [ "$HOLD_OUT" = "pr-settled: ft-0043 $pr merged close" ] || fail "the merged settlement printed: $HOLD_OUT"
   [ "$(stub_row ft-0043 '[.lane, .proof_json.evidence.kind, .proof_json.evidence.source]')" = "[\"done\",\"pr-merged\",\"$pr\"]" ] \
     || fail "the merged settlement did not close on pr-merged evidence: $(stub_row ft-0043 .)"
+  # Cut short after the store closed it, before the policy went: the next poll finishes, writing nothing new.
+  cp "$home/policy-0043.json" "$home/data/ft-0043/hold-pr-policy.json"
+  before=$(wc -l < "$STUB_DIR/requests.log")
+  hold_run "$home" settle-pr ft-0043 "$pr" || fail "the resumed settlement failed: $HOLD_OUT"
+  [ "$HOLD_OUT" = "pr-settled: ft-0043 $pr merged close" ] && [ ! -e "$home/data/ft-0043/hold-pr-policy.json" ] \
+    || fail "the resumed settlement did not finish: $HOLD_OUT"
+  [ -z "$(posts_since "$before" /evidence-close)" ] || fail "the resumed settlement closed the row again: $(posts_since "$before" /evidence-close)"
   forge_record "$home" ft-0044 "$pr" closed
   before=$(wc -l < "$STUB_DIR/requests.log")
   hold_run "$home" settle-pr ft-0044 "$pr" && fail "an unmerged PR closed a captain call: $HOLD_OUT"
