@@ -457,8 +457,6 @@ SH
   pass "an evidence close refuses an idea, blank evidence and a tasks-axi without evidence-close before any write, and a cut-short one finishes on retry"
 }
 
-# A cut-short reconcile close's record is the retry's own only while the held
-# question and the evidence are both the ones it recorded.
 test_evidence_close_retry_matches_the_asked_question() {
   local home real before id
   real=$(command -v tasks-axi)

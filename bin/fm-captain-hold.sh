@@ -433,6 +433,11 @@
 # docs/fork-decisions/2026-11-26-captain-answer-resolved-at.md), then a blank
 # line and the labelled payload. An exact retry keeps the first record and its
 # stamp; a record written before the stamp existed simply lacks the line.
+# A `reconcile close` record also carries a `Question digest:` of the call it
+# settles (SHA-256 of the shown reason, the title without its structured links
+# and the hold-set timestamp), so a retry reuses the record only while both
+# that question and its evidence are unchanged; a record without one matches
+# on its evidence alone, as before (reconcile_close).
 # Records written by the retired fm-decision-hold.sh (routed, declined,
 # answered, repaired) and the `defaulted` records of the retired default
 # release are recognized everywhere a record is read, so nothing already
@@ -1018,6 +1023,17 @@ recorded_resolution_mode() {  # <task-body>
   printf '%s' "$rest"
 }
 
+# The newest record's `Question digest:` value; empty for a record without one,
+# never a line from an older record or from quoted evidence.
+recorded_question_digest() {  # <task-body>
+  local body
+  body=$(decode_shown_value "$1" 2>/dev/null) || body=$1
+  printf '%s\n' "$body" | awk '
+    /^Resolution recorded by fm-(captain|decision)-hold\.$/ { if (seen) exit; seen = 1; next }
+    seen && /^$/ { exit }
+    seen && /^Question digest: / { sub(/^Question digest: /, ""); print; exit }'
+}
+
 closed_answer_replay_mode_compatible() {  # <mode> <task-body>
   case "$1" in
     answered|repaired|routed) return 0 ;;
@@ -1037,6 +1053,8 @@ resolution_block() {  # <mode>
   resolved_at=${FM_CAPTAIN_HOLD_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
   printf 'Resolution recorded by fm-captain-hold.\nDecision digest: %s\nResolution mode: %s\nResolved at: %s\n' \
     "$DECISION_DIGEST" "$1" "$resolved_at"
+  # On a reconcile close, the question the evidence answers.
+  [ -z "${RESOLUTION_QUESTION_DIGEST:-}" ] || printf 'Question digest: %s\n' "$RESOLUTION_QUESTION_DIGEST"
   # On a mirror of a secondmate's call, the call this record settles.
   [ -z "${RESOLUTION_MATE_KEY:-}" ] || printf 'Secondmate call answered: %s\n' "$RESOLUTION_MATE_KEY"
   printf '\n%s\n%s\n' "$label" "$DECISION_TEXT"
@@ -3383,19 +3401,32 @@ command_reconcile_requests() {
   [ "$skipped" -eq 0 ]
 }
 
-pr_hold_fingerprint() { # <show-output>
+# The title a hold asks under. The markdown backend shows structured links
+# inside the title, and linking a follow-up PR or a retained report does not
+# change the question.
+hold_question_title() { # <show-output>
   local links=, word title=''
   local -a words=()
-  # The markdown backend shows structured links inside the title, and linking a
-  # follow-up PR or a retained report does not change the question.
   IFS=, read -r -a words <<< "$(show_field_value "$1" links)"
   for word in ${words[@]+"${words[@]}"}; do links="$links${word#*:},"; done
   read -r -a words <<< "$(show_field_value "$1" title)"
   for word in ${words[@]+"${words[@]}"}; do
     case "$links" in *",$word,"*) ;; *) title="$title $word" ;; esac
   done
+  printf '%s' "$title"
+}
+
+# The question an open hold asks: its shown reason, its title and its hold-set
+# timestamp, so editing the reason or title or re-holding asks a new one.
+hold_question_digest() { # <show-output>
   sha256_text "$(show_field "$1" hold_reason)
-$title
+$(hold_question_title "$1")
+$(body_hold_set_timestamp "$(show_field_value "$1" body)")"
+}
+
+pr_hold_fingerprint() { # <show-output>
+  sha256_text "$(show_field "$1" hold_reason)
+$(hold_question_title "$1")
 $(body_hold_set_timestamp "$(show_field_value "$1" body)")
 $(resolution_record_count "$(show_field "$1" body)")"
 }
@@ -3535,10 +3566,36 @@ reconcile_list() {
   printf 'reconcile-requests: %s\n' "$count"
 }
 
+# Whether the newest record on an open call is this close's own, cut short
+# before the row closed: it holds this evidence for the question asked now.
+# A record without a question digest predates it and matches on its evidence
+# alone. A changed question with this evidence, or other evidence for this
+# question, is refused before anything is written.
+reconcile_record_is_retry() {  # <task-id> <shown-body> <question-digest>
+  local id=$1 body=$2 question=$3 recorded_digest recorded_question
+  body_has_resolution_record "$body" || return 1
+  recorded_digest=$(recorded_decision_digest "$body" || true)
+  recorded_question=$(recorded_question_digest "$body")
+  if [ -z "$recorded_question" ]; then
+    [ "$recorded_digest" = "$DECISION_DIGEST" ]
+    return
+  fi
+  if [ "$recorded_question" = "$question" ]; then
+    [ "$recorded_digest" = "$DECISION_DIGEST" ] \
+      || fail "task $id already records different reconciliation evidence for this question; retry with the original evidence, which its resolution record carries"
+    return 0
+  fi
+  if [ "$recorded_digest" = "$DECISION_DIGEST" ] && ! held_again_since_record "$body"; then
+    fail "task $id's held question changed after this evidence was recorded for it; re-verify the question it asks now"
+  fi
+  return 1
+}
+
 # The moot outcome. The evidence is what closes the call, and the `reconciled`
 # resolution mode is what keeps the record from claiming the captain answered.
 reconcile_close() {
   local id=${1:-} evidence_file='' show state hold_kind body occurrence recorded_mode
+  local RESOLUTION_QUESTION_DIGEST=''
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -3583,8 +3640,8 @@ reconcile_close() {
   fi
   [ "$hold_kind" = captain ] \
     || fail "task $id is not held for the captain; there is no captain call to reconcile"
-  if body_has_resolution_record "$body" \
-    && [ "$(recorded_decision_digest "$body" || true)" = "$DECISION_DIGEST" ]; then
+  RESOLUTION_QUESTION_DIGEST=$(hold_question_digest "$show")
+  if reconcile_record_is_retry "$id" "$body" "$RESOLUTION_QUESTION_DIGEST"; then
     recorded_mode=$(recorded_resolution_mode "$body" || true)
     [ "$recorded_mode" = reconciled ] \
       || fail "task $id records this resolution with mode ${recorded_mode:-unknown}; it is not a reconciliation retry"

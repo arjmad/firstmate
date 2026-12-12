@@ -2134,9 +2134,6 @@ SH
   pass "reconcile outcomes apply durable mutations once across partial failures"
 }
 
-# A reconcile close cut short after its record was written leaves the call
-# open with that record on top; the record is the retry's own only while the
-# held question and the evidence are both the ones it recorded.
 test_reconcile_close_retry_matches_the_asked_question() {
   local home id out rc show
   home=$(make_home reconcile-retry-question)
@@ -2203,9 +2200,10 @@ SH
 
   # A record written before the question digest existed still matches on its
   # evidence alone, as it did then, even after its question was re-worded.
+  grep -q 'Question digest: ' "$home/data/backlog.md" || fail "the reconcile record carries no question digest"
   sed '/Question digest: /d' "$home/data/backlog.md" > "$home/backlog.legacy" \
-    && cat "$home/backlog.legacy" > "$home/data/backlog.md" \
     || fail "could not age the legacy row's record"
+  cat "$home/backlog.legacy" > "$home/data/backlog.md" || fail "could not write the aged legacy record"
   run_captain "$home" hold sample-retry-legacy --reason "ship it for sample-retry-legacy, re-worded?" >/dev/null \
     || fail "could not change the legacy row's question"
   run_captain "$home" reconcile close sample-retry-legacy --evidence-file "$home/evidence.txt" >/dev/null \
