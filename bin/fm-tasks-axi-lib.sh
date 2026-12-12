@@ -43,16 +43,19 @@
 # the `answer` command that relays a captain's words on it, the
 # `done`/`unhold --words-file` that relays his words on an idea's skip, drop or
 # build (bin/fm-noticed.sh answer), the `renew` command that keeps a claim's
-# lease from lapsing (bin/fm-ft-lease-renew.sh), and the home scope that keeps
+# lease from lapsing (bin/fm-ft-lease-renew.sh), the home scope that keeps
 # each firstmate home to its own rows in the shared store
-# (bin/fm-backlog-transition-lib.sh fm_backlog_fleet_tasks_client), only for a
+# (bin/fm-backlog-transition-lib.sh fm_backlog_fleet_tasks_client), and the
+# `evidence-close` command that closes a captain call on recorded evidence
+# (bin/fm-captain-hold.sh fleet_tasks_evidence_close), only for a
 # home that resolves fleet-tasks, so it never changes the compatibility
-# verdict above. The fleet-tasks-v1 to -v6 releases all say 0.2.6, so
+# verdict above. The fleet-tasks-v1 to -v7 releases all say 0.2.6, so
 # FM_TASKS_AXI_MIN cannot tell them apart; only v2 and later have `answer`,
 # only v3 and later have --words-file on `done`, only v4 and later have
 # `renew`, and only v6 and later scope a home (their `show --help` lists
 # --any-home, the one read past it; an older build ignores
-# TASKS_AXI_FLEET_TASKS_HOME and reads and writes every home's rows), which is
+# TASKS_AXI_FLEET_TASKS_HOME and reads and writes every home's rows), and only
+# v7 and later have `evidence-close`, which is
 # why the commands and the flags, not the version, are probed. Only v5 and later
 # bring a deferred captain call back before its date (an undated `hold --kind
 # captain`); it shows no help-text marker, so nothing probes it: an older build
@@ -88,7 +91,7 @@
 
 FM_TASKS_AXI_MIN=0.2.6
 # shellcheck disable=SC2034  # read by bin/fm-bootstrap.sh, which sources this file
-FM_TASKS_AXI_PACKAGE=https://github.com/arjmad/tasks-axi/releases/download/fleet-tasks-v6/tasks-axi-0.2.6.tgz
+FM_TASKS_AXI_PACKAGE=https://github.com/arjmad/tasks-axi/releases/download/fleet-tasks-v7/tasks-axi-0.2.6.tgz
 
 FM_TASKS_AXI_COMPATIBLE_MEMO=${FM_TASKS_AXI_COMPATIBLE:-}
 unset FM_TASKS_AXI_COMPATIBLE

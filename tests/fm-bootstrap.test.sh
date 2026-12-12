@@ -30,7 +30,7 @@ set -u
 
 BASE_PATH=${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
 # The tasks-axi install source FM_TASKS_AXI_PACKAGE pins; rows write it as @TASKS_AXI_INSTALL@.
-TASKS_AXI_INSTALL='npm install -g https://github.com/arjmad/tasks-axi/releases/download/fleet-tasks-v6/tasks-axi-0.2.6.tgz'
+TASKS_AXI_INSTALL='npm install -g https://github.com/arjmad/tasks-axi/releases/download/fleet-tasks-v7/tasks-axi-0.2.6.tgz'
 TMP_ROOT=$(fm_test_tmproot fm-bootstrap-tests)
 # A fixture HOME keeps the operator's user-level config, such as a
 # ~/.tasks-axi/config.toml that selects a backend, out of exact-output cases.
@@ -633,9 +633,10 @@ test_tasks_axi_selected_backend_capability() {
 a markdown home ignores the backend list^-^plain^  --backend <name>^
 an explicit markdown home ignores the backend list^markdown^plain^  --backend <name>^
 another adapter's home is not told to install a build that lacks it^beads^plain^  --backend <markdown|fleet-tasks>^
-a fleet-tasks home with a build that has it is silent^fleet-tasks^plain^  (none)=dashboard, add, start, renew, answer, setup\n  --backend <markdown|fleet-tasks> (after command)^
+a fleet-tasks home with a build that has it is silent^fleet-tasks^plain^  (none)=dashboard, add, start, renew, answer, evidence-close, setup\n  --backend <markdown|fleet-tasks> (after command)^
 a fleet-tasks build without the answer command reports an upgrade^fleet-tasks^plain^  (none)=dashboard, add, unhold, ready, setup\n  --backend <markdown|fleet-tasks> (after command)^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks answer command; upgrade: @TASKS_AXI_INSTALL@)
 a similar command name is not the answer command^fleet-tasks^plain^  (none)=dashboard, answers, setup\n  --backend <markdown|fleet-tasks> (after command)^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks answer command; upgrade: @TASKS_AXI_INSTALL@)
+a fleet-tasks build without the evidence-close command reports an upgrade^fleet-tasks^plain^  (none)=dashboard, add, start, renew, answer, setup\n  --backend <markdown|fleet-tasks> (after command)^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks evidence-close command; upgrade: @TASKS_AXI_INSTALL@)
 a fleet-tasks build without the renew command reports an upgrade^fleet-tasks^plain^  (none)=dashboard, add, start, answer, setup\n  --backend <markdown|fleet-tasks> (after command)^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks renew command; upgrade: @TASKS_AXI_INSTALL@)
 a markdown home ignores the answer command^markdown^plain^  (none)=dashboard, add, setup\n  --backend <markdown|fleet-tasks>^
 a fleet-tasks home with a build that lacks it reports an upgrade^fleet-tasks^plain^  --backend <name>^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
@@ -644,8 +645,8 @@ prose naming the backend is not a backend choice^fleet-tasks^plain^  --backend <
 a trailing-slash data directory resolves the same root^fleet-tasks^slash^  --backend <name>^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
 a relative data directory resolves the same root^fleet-tasks^relative^  --backend <name>^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
 the data directory's own parent selects the backend^fleet-tasks^separate^  --backend <name>^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
-two declarations on one line are both read^fleet-tasks^plain^  (none)=answer, renew\n  --backend <markdown|fleet-tasks> | tasks-axi --backend <name>^
-a later backend declaration lists it after a usage line^fleet-tasks^plain^usage: tasks-axi [--backend <name>]\n  (none)=dashboard, answer, renew\n  --backend <markdown|fleet-tasks> (after command)^
+two declarations on one line are both read^fleet-tasks^plain^  (none)=answer, renew, evidence-close\n  --backend <markdown|fleet-tasks> | tasks-axi --backend <name>^
+a later backend declaration lists it after a usage line^fleet-tasks^plain^usage: tasks-axi [--backend <name>]\n  (none)=dashboard, answer, renew, evidence-close\n  --backend <markdown|fleet-tasks> (after command)^
 ROWS
 
   # Verbose facts do not call a build that lacks the backend available.
@@ -703,7 +704,7 @@ ROWS
       assert_equals "" "$out" "a markdown home asked for the home scope"
     fi
   done
-  pass "bootstrap requires fleet-tasks, its answer and renew commands, done --words-file and the home scope in the tasks-axi build only for a home that selects it"
+  pass "bootstrap requires fleet-tasks, its answer, renew and evidence-close commands, done --words-file and the home scope in the tasks-axi build only for a home that selects it"
 }
 
 # Fork patch (docs/fork-decisions/2026-11-15-no-mistakes-not-a-required-tool.md):

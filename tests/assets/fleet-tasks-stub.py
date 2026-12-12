@@ -10,7 +10,11 @@
 # conflict on a taken id, its `home` stored as below); POST /api/tasks/<id>/edit merges the editable fields (a `home` of
 # `main` or none is stored as null, as apps/tasks stores it); /lane moves a
 # row (409 lane_mismatch off its expected_lane; the captain lane sets owner
-# arjun); /answer closes, releases or defers a captain call; /done closes an
+# arjun); /answer closes, releases or defers a captain call; /evidence-close
+# closes an open captain call that is not an idea on typed evidence (kind
+# recorded-answer, mate-answer or pr-merged, else 400 invalid_evidence_kind;
+# a blank source is 400 evidence_source_required; 409 already_closed or
+# not_captain_call), recorded as proof_json.evidence; /done closes an
 # open row as the store's assertCanClose allows (409 already_closed or
 # lane_mismatch; a captain call or an idea needs captain_words; a ship row
 # needs a PR, commit or reason, and a scout row a report or reason). A
@@ -149,7 +153,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         parts = urlparse(self.path).path.split("/")
         if len(parts) != 5 or parts[1:3] != ["api", "tasks"] or parts[4] not in (
-                "edit", "lane", "answer", "claim", "heartbeat", "done", "release"):
+                "edit", "lane", "answer", "evidence-close", "claim", "heartbeat", "done", "release"):
             self.reply(404, {"error": "not_found", "message": "no route"})
             return
         data = load()
@@ -200,6 +204,25 @@ class Handler(BaseHTTPRequestHandler):
                 proof["reason"] = body["reason"]
             row.update(lane="done", closed_at="2026-12-10T12:00:00.000Z",
                        proof_json={**(row.get("proof_json") or {}), **proof})
+        elif parts[4] == "evidence-close":
+            if row["lane"] in ("done", "dropped"):
+                self.reply(409, {"error": "already_closed", "message": "already closed"})
+                return
+            if not captain_call(row) or row["kind"] == "idea":
+                self.reply(409, {"error": "not_captain_call", "message": "not an open captain call"})
+                return
+            evidence = body.get("evidence") if isinstance(body.get("evidence"), dict) else {}
+            if evidence.get("kind") not in ("recorded-answer", "mate-answer", "pr-merged"):
+                self.reply(400, {"error": "invalid_evidence_kind", "message": "unknown evidence kind"})
+                return
+            source = evidence.get("source").strip() if isinstance(evidence.get("source"), str) else ""
+            if not source:
+                self.reply(400, {"error": "evidence_source_required", "message": "evidence.source required"})
+                return
+            row.update(lane="done", closed_at="2026-12-10T12:00:00.000Z",
+                       proof_json={**(row.get("proof_json") or {}),
+                                   "evidence": {"kind": evidence["kind"], "source": source,
+                                                "recorded_by": self.headers.get("x-fleet-actor")}})
         elif parts[4] == "lane":
             if body.get("expected_lane") and body["expected_lane"] != row["lane"]:
                 self.reply(409, {"error": "lane_mismatch", "message": "lane moved"})
