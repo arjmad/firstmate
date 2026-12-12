@@ -12,7 +12,7 @@ PR: #76
 | Correct stale references from the prompt audit | `.agents/skills/harness-adapters/references/harness/grok.md` | same file | carried | 5091e530 |
 | Correct stale references from the prompt audit | `.agents/skills/harness-adapters/references/harness/kimi.md` | same file | carried | 5091e530 |
 | Correct stale references from the prompt audit | `.agents/skills/harness-adapters/references/harness/omp.md` | same file | carried | 5091e530 |
-| Correct stale references from the prompt audit | `.agents/skills/fmx-respond/SKILL.md` | same file | carried | 5091e530 |
+| Correct stale references from the prompt audit | `.agents/skills/fmx-respond/SKILL.md` | same file | conflicted | 5091e530 |
 | Correct stale references from the prompt audit | `.agents/skills/quiet/SKILL.md` | same file | carried | 5091e530 |
 | Correct stale references from the prompt audit | `.agents/skills/secondmate-provisioning/SKILL.md` | same file | carried | 5091e530 |
 | Correct stale references from the prompt audit | `.agents/skills/captain-hold-lifecycle/SKILL.md` | same file | carried | 5091e530 |
