@@ -431,7 +431,12 @@ fm_backlog_fleet_tasks_scoped() {  # <root>
     printf 'fm-backlog: tasks-axi is not on PATH (install FM_TASKS_AXI_PACKAGE)\n' >&2
     return 1
   }
-  stamp=$(stat -L -f '%z:%c' "$bin" 2>/dev/null || stat -L -c '%s:%Z' "$bin" 2>/dev/null) || stamp=
+  # GNU stat -f is file-system status, so pick the form by platform (as bin/fm-busy-event.sh does).
+  if [ "$(uname)" = Darwin ]; then
+    stamp=$(/usr/bin/stat -L -f '%z:%c' "$bin" 2>/dev/null) || stamp=
+  else
+    stamp=$(stat -L -c '%s:%Z' "$bin" 2>/dev/null) || stamp=
+  fi
   key="$bin:$stamp"
   dir=${1%/}/state
   cache="$dir/.tasks-axi-home-scope"
