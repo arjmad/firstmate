@@ -6,5 +6,5 @@ The mode keeps the name `poteto-mode` and its five-seat panel; the ten typed `ps
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| `/poteto` spawns on the model and effort `config/crew-dispatch.json` picks instead of Fable 5.1 xhigh, and its standing opt-in names four ship classes | `.agents/skills/poteto/SKILL.md`, `README.md` | `README.md` | carried | ac3e1a56 |
-| A ship scaffolded without `--method` whose task id reads as a standing poteto-mode class gets a stderr warning, and intake names the check | `bin/fm-brief.sh` (method validation, ship scaffold report, header), `docs/task-lifecycle.md`, `tests/fm-brief.test.sh` | `bin/fm-brief.sh`, `docs/task-lifecycle.md`, `tests/fm-brief.test.sh` | conflicted | ac3e1a56 |
+| `/poteto` spawns on the model and effort `config/crew-dispatch.json` picks instead of Fable 5.1 xhigh, and its standing opt-in names four ship classes | `.agents/skills/poteto/SKILL.md`, `README.md` | `README.md` | carried | 5091e530 |
+| A ship scaffolded without `--method` whose task id reads as a standing poteto-mode class gets a stderr warning, and intake names the check | `bin/fm-brief.sh` (method validation, ship scaffold report, header), `docs/task-lifecycle.md`, `tests/fm-brief.test.sh` | `bin/fm-brief.sh`, `docs/task-lifecycle.md`, `tests/fm-brief.test.sh` | conflicted | 5091e530 |

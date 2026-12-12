@@ -2,4 +2,4 @@ PR: #48
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| `/poteto` helm dispatch with a poteto-mode brief method | `.agents/skills/poteto`, `bin/fm-brief.sh`, `bin/fm-dod-lib.sh` | `bin/fm-brief.sh`, `bin/fm-dod-lib.sh`, `README.md`, `docs/task-lifecycle.md` | carried | ac3e1a56 |
+| `/poteto` helm dispatch with a poteto-mode brief method | `.agents/skills/poteto`, `bin/fm-brief.sh`, `bin/fm-dod-lib.sh` | `bin/fm-brief.sh`, `bin/fm-dod-lib.sh`, `README.md`, `docs/task-lifecycle.md` | carried | 5091e530 |

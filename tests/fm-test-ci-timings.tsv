@@ -13,6 +13,8 @@
 # The four fm-pr-merge split files are fork CI samples from the two-wide parallel lanes of
 # run 47108465594 (2026-12-03).
 path	duration_ms
+tests/fm-abacusai-harness.test.sh	15000
+tests/fm-abacusai-signals-live-e2e.test.sh	345
 tests/fm-afk-contract.test.sh	15688
 tests/fm-afk-inject-e2e.test.sh	42068
 tests/fm-afk-inject-herdr-e2e.test.sh	59547

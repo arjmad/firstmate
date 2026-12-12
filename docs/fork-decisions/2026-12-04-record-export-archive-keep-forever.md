@@ -7,4 +7,4 @@ No keep switch was added, for the same reason as the status-log patch: no upstre
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| Keep committed record export archive generations at every age; drop the 30-day archive prune | `bin/fm-record-export.py` (`archive_task`, `prune_archives` (removed)), `tests/fm-record-export.test.sh` (`test_archive_retention_keeps_committed_generations_at_every_age`), `docs/configuration.md` (Record export) | `bin/fm-record-export.py`, `tests/fm-record-export.test.sh`, `docs/configuration.md` | carried | ac3e1a56 |
+| Keep committed record export archive generations at every age; drop the 30-day archive prune | `bin/fm-record-export.py` (`archive_task`, `prune_archives` (removed)), `tests/fm-record-export.test.sh` (`test_archive_retention_keeps_committed_generations_at_every_age`), `docs/configuration.md` (Record export) | `bin/fm-record-export.py`, `tests/fm-record-export.test.sh`, `docs/configuration.md` | carried | 5091e530 |

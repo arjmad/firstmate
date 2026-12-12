@@ -10,5 +10,5 @@ No upstream proposal yet: the review is fork machinery, and the waiver log exten
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| `review` reads a diff GitHub refuses for its size whole from its clone, bound to the head its record is keyed by | `bin/fm-code-review.sh` (header, `code_review_served_diff`, `code_review_local_target`, `code_review_run`, `code_review_post_findings`), `tests/fm-code-review.test.sh` | none (fork-only script) | carried | ac3e1a56 |
-| Each red check waived with `--allow-red` is logged once the forge accepts the merge | `bin/fm-pr-merge.sh` (header, `github_verify_mergeable`, `log_allow_red_waivers`), `docs/configuration.md` (operational state list), `tests/fm-pr-merge-gates.test.sh` | upstream's `--allow-red` red-check waiver | carried | ac3e1a56 |
+| `review` reads a diff GitHub refuses for its size whole from its clone, bound to the head its record is keyed by | `bin/fm-code-review.sh` (header, `code_review_served_diff`, `code_review_local_target`, `code_review_run`, `code_review_post_findings`), `tests/fm-code-review.test.sh` | none (fork-only script) | carried | 5091e530 |
+| Each red check waived with `--allow-red` is logged once the forge accepts the merge | `bin/fm-pr-merge.sh` (header, `github_verify_mergeable`, `log_allow_red_waivers`), `docs/configuration.md` (operational state list), `tests/fm-pr-merge-gates.test.sh` | upstream's `--allow-red` red-check waiver | carried | 5091e530 |
