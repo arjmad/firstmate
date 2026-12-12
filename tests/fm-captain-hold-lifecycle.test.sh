@@ -2134,10 +2134,15 @@ SH
   pass "reconcile outcomes apply durable mutations once across partial failures"
 }
 
+rewrite_row_body() {  # <home> <id> <sed-expression>
+  tasks_in "$1" show "$2" --full | sed -n 's/^  body: //p' | jq -r . | sed "$3" > "$1/rewritten-body.txt" \
+    && tasks_in "$1" update "$2" --body-file "$1/rewritten-body.txt" >/dev/null
+}
+
 test_reconcile_close_retry_matches_the_asked_question() {
   local home id out rc show
   home=$(make_home reconcile-retry-question)
-  local ids='sample-retry-same sample-retry-asked sample-retry-refreshed sample-retry-rebound sample-retry-renoted sample-retry-legacy'
+  local ids='sample-retry-same sample-retry-asked sample-retry-refreshed sample-retry-rebound sample-retry-restamped sample-retry-renoted sample-retry-legacy'
   for id in $ids; do
     tasks_in "$home" add "$id" "Captain call: $id" --repo sample >/dev/null
   done
@@ -2197,9 +2202,9 @@ SH
     || fail "the refreshed evidence wrote a second record: $show"
 
   # A mirror rebound to the secondmate's next call asks a new question, even in the same words.
-  sed 's/captain-hold-sample-retry-rebound-1$/captain-hold-sample-retry-rebound-2/' "$home/data/backlog.md" > "$home/backlog.rebound" \
+  rewrite_row_body "$home" sample-retry-rebound \
+    's/^Secondmate call: five-mate captain-hold-sample-retry-rebound-1$/Secondmate call: five-mate captain-hold-sample-retry-rebound-2/' \
     || fail "could not rebind the mirror fixture"
-  cat "$home/backlog.rebound" > "$home/data/backlog.md" || fail "could not write the rebound mirror fixture"
   set +e
   out=$(run_captain "$home" reconcile close sample-retry-rebound --evidence-file "$home/evidence.txt" 2>&1)
   rc=$?
@@ -2208,6 +2213,24 @@ SH
   assert_contains "$out" "question changed" "the rebound-call refusal said: $out"
   assert_contains "$(tasks_in "$home" show sample-retry-rebound --full)" "held: yes" \
     "the refused retry released the rebound call"
+
+  # A refresh that restamps the hold under the same request still meets this request's record.
+  rewrite_row_body "$home" sample-retry-restamped '1s/^Captain hold set: .*$/Captain hold set: 2099-01-01T00:00:00Z/' \
+    || fail "could not restamp the hold fixture"
+  run_captain "$home" hold sample-retry-restamped --reason "ship the restamped choice instead?" >/dev/null \
+    || fail "could not change the restamped question"
+  assert_contains "$(tasks_in "$home" show sample-retry-restamped --full)" "Captain hold set: 2099-01-01T00:00:00Z" \
+    "the restamped fixture lost its later hold-set stamp"
+  set +e
+  out=$(run_captain "$home" reconcile close sample-retry-restamped --evidence-file "$home/evidence.txt" 2>&1)
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "a restamped hold closed its changed question on the old evidence"
+  assert_contains "$out" "question changed" "the restamped refusal said: $out"
+  show=$(tasks_in "$home" show sample-retry-restamped --full)
+  assert_contains "$show" "held: yes" "the refused retry released the restamped call"
+  [ "$(printf '%s\n' "$show" | grep -c 'Resolution recorded by fm-captain-hold')" -eq 1 ] \
+    || fail "the restamped retry wrote a second record: $show"
 
   # A note retires the request the cut-short close answered; a later request writes its own record.
   printf 'Rolled back: the call is live again.\n' > "$home/note.txt"

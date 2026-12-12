@@ -1,4 +1,4 @@
-2026-12-12: firstmate routed Arjun's fix order for the reconcile retry gap that the review of https://github.com/arjmad/firstmate/pull/442 raised.
+2026-12-12: main firstmate settled the reconcile retry gap that the review of https://github.com/arjmad/firstmate/pull/442 raised as a fix to land.
 Decision: a `reconcile close` record carries a `Question digest:` of the call it settles, and a retry reuses that record only while both its question and its evidence are unchanged.
 Why: the retry matched by evidence digest alone, on every backend, so after the held question changed the old evidence closed the new question, and refreshed evidence for the same question wrote a second record.
 The question is the call's reason (on a fleet-tasks home its options_json, read fail-closed), its title without structured links, its hold-set timestamp and the secondmate call it mirrors.
