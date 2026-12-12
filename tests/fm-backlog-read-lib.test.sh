@@ -517,6 +517,51 @@ SH
   pass "a reconcile close retry on a Fleet Tasks call reuses its record only for the same question and evidence"
 }
 
+test_pr_settlement_retry_matches_the_asked_question() {
+  local home real before id pr=https://github.com/o/r/pull/8
+  real=$(command -v tasks-axi)
+  start_stub "{\"tasks\": [$(row ft-0060 ready task), $(row ft-0061 ready task)]}"
+  home=$(make_home ft-pr-retry-question fleet-tasks)
+  touch "$home/config/hold-pr-settle"
+  for id in ft-0060 ft-0061; do
+    hold_run "$home" hold "$id" --reason "Call $id" --kind arjun-only --ask "Go?" || fail "hold $id failed: $HOLD_OUT"
+    hold_run "$home" pr-policy "$id" "$pr" merged close || fail "pr-policy $id failed: $HOLD_OUT"
+    forge_record "$home" "$id" "$pr" merged
+  done
+  cat > "$home/fakebin/tasks-axi" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = evidence-close ] && [ ! -e "$home/cut-\$2" ]; then
+  : > "$home/cut-\$2"
+  echo "error: connection reset" >&2
+  exit 1
+fi
+exec "$real" "\$@"
+SH
+  chmod +x "$home/fakebin/tasks-axi"
+  for id in ft-0060 ft-0061; do
+    hold_run "$home" settle-pr "$id" "$pr" && fail "the cut-short settlement of $id reported success: $HOLD_OUT"
+    stub_row "$id" .body | grep -q 'Resolution mode: forge-closed' || fail "the cut-short settlement of $id left no record: $(stub_row "$id" .body)"
+  done
+
+  # The question changed after the record: the merged PR must not close the new question.
+  (cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token \
+    TASKS_AXI_FLEET_TASKS_URL="$STUB_URL" "$ROOT/bin/fm-tasks-axi.sh" update ft-0060 --title 'A different question' >/dev/null) \
+    || fail "could not change the held question"
+  before=$(wc -l < "$STUB_DIR/requests.log")
+  hold_run "$home" settle-pr ft-0060 "$pr" && fail "a retry settled the changed question: $HOLD_OUT"
+  printf '%s\n' "$HOLD_OUT" | grep -q 'question changed' || fail "the changed-question refusal said: $HOLD_OUT"
+  [ "$(stub_row ft-0060 .lane)" = '"captain"' ] && [ -z "$(posts_since "$before" '')" ] \
+    || fail "the changed-question retry wrote to the store: $(posts_since "$before" '') $(stub_row ft-0060 .)"
+
+  # The same question finishes the settlement, once.
+  hold_run "$home" settle-pr ft-0061 "$pr" || fail "the plain retry failed: $HOLD_OUT"
+  [ "$HOLD_OUT" = "pr-settled: ft-0061 $pr merged close" ] && [ "$(stub_row ft-0061 '[.lane, .proof_json.evidence.kind]')" = '["done","pr-merged"]' ] \
+    || fail "the plain retry did not close on the merged PR: $HOLD_OUT $(stub_row ft-0061 .)"
+  [ "$(stub_row ft-0061 .body | grep -o 'Resolution recorded by fm-captain-hold' | wc -l)" -eq 1 ] \
+    || fail "the plain retry wrote a second record: $(stub_row ft-0061 .body)"
+  pass "a PR settlement retry on a Fleet Tasks call reuses its record only for the question its policy was declared against"
+}
+
 test_mirror_handoff_answer_relays_his_words_and_reparks() {
   local home out
   start_stub "{\"tasks\": [$(row ft-0050 ready task)]}"
@@ -1093,6 +1138,7 @@ if [ "$HOME_CAPABLE" = 1 ]; then
     test_captain_call_closes_on_recorded_evidence
     test_evidence_close_needs_the_verb
     test_evidence_close_retry_matches_the_asked_question
+    test_pr_settlement_retry_matches_the_asked_question
   else
     echo "skip: this tasks-axi has no evidence-close; the evidence-close cases need the fleet-tasks-v7 build"
   fi

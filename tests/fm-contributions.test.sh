@@ -2677,6 +2677,76 @@ SH
   pass 'retained delivery keeps its PR policy and interrupted settlement replays once'
 }
 
+# cut_short_settlement <home>: hold delivery under a merged-close policy and let
+# the first settlement record its evidence but fail to close the row.
+cut_short_settlement() {
+  local home=$1
+  forge_home "$home"
+  touch "$home/config/hold-pr-settle"
+  with_home "$home" "$ROOT/bin/fm-captain-hold.sh" hold delivery --reason 'Merge this PR?' >/dev/null || fail 'hold failed'
+  with_home "$home" "$ROOT/bin/fm-captain-hold.sh" pr-policy delivery https://github.com/o/r/pull/8 merged close >/dev/null || fail 'policy failed'
+  cat > "$home/fakebin/tasks-axi" <<'SH'
+#!/usr/bin/env bash
+if [ "$1:$2" = done:delivery ] && [ ! -e "$FORGE/close-failed" ]; then
+  touch "$FORGE/close-failed"
+  exit 1
+fi
+exec "$REAL_TASKS_AXI" "$@"
+SH
+  chmod +x "$home/fakebin/tasks-axi"
+  printf 'merged\n' > "$home/forge/state"
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" poll >/dev/null || fail 'interrupted poll failed'
+  with_home "$home" "$ROOT/bin/fm-captain-hold.sh" open delivery || fail 'the failed close lost the hold'
+  with_home "$home" "$ROOT/bin/fm-tasks-axi.sh" show delivery --full | grep -F 'Resolution mode: forge-closed' >/dev/null \
+    || fail 'the cut-short settlement left no record'
+}
+
+resolution_records() { # home
+  with_home "$1" "$ROOT/bin/fm-tasks-axi.sh" show delivery --full | grep -o 'Resolution recorded by fm-captain-hold.' | wc -l | tr -d ' '
+}
+
+test_forge_hold_settlement_retry_matches_the_asked_question() {
+  local home out
+  REAL_TASKS_AXI=$(command -v tasks-axi)
+  export REAL_TASKS_AXI
+
+  # The question changed after the record: the merged PR must not close the new question.
+  home=$(new_home hold-retry-asked)
+  cut_short_settlement "$home"
+  with_home "$home" "$ROOT/bin/fm-tasks-axi.sh" update delivery --title 'A different question' >/dev/null || fail 'title update failed'
+  if out=$(with_home "$home" "$ROOT/bin/fm-captain-hold.sh" settle-pr delivery https://github.com/o/r/pull/8 2>&1); then
+    fail "a retry settled the changed question: $out"
+  fi
+  printf '%s\n' "$out" | grep -F 'question changed' >/dev/null || fail "the changed-question refusal said: $out"
+  with_home "$home" "$ROOT/bin/fm-captain-hold.sh" open delivery || fail 'a retry closed the changed question'
+  [ "$(resolution_records "$home")" = 1 ] || fail 'the refused retry wrote a second record'
+  [ ! -e "$home/data/delivery/hold-pr-policy.json" ] || fail 'the stale policy outlived its refusal'
+
+  # The same question finishes the settlement, once.
+  home=$(new_home hold-retry-same)
+  cut_short_settlement "$home"
+  with_home "$home" "$ROOT/bin/fm-captain-hold.sh" settle-pr delivery https://github.com/o/r/pull/8 >/dev/null \
+    || fail 'the plain retry did not finish the settlement'
+  if with_home "$home" "$ROOT/bin/fm-captain-hold.sh" open delivery; then fail 'the plain retry left the hold'; fi
+  [ "$(resolution_records "$home")" = 1 ] || fail 'the plain retry wrote a second record'
+
+  # A policy and a record written before the question digest existed still
+  # resume on their evidence alone, as they did then.
+  home=$(new_home hold-retry-legacy)
+  cut_short_settlement "$home"
+  grep -q 'Question digest: ' "$home/data/backlog.md" || fail 'the settlement record carries no question digest'
+  jq 'del(.question)' "$home/data/delivery/hold-pr-policy.json" > "$home/policy.legacy" \
+    && mv "$home/policy.legacy" "$home/data/delivery/hold-pr-policy.json" || fail 'could not age the policy'
+  sed '/Question digest: /d' "$home/data/backlog.md" > "$home/backlog.legacy" \
+    && cat "$home/backlog.legacy" > "$home/data/backlog.md" || fail 'could not age the record'
+  with_home "$home" "$ROOT/bin/fm-tasks-axi.sh" update delivery --title 'A different question' >/dev/null || fail 'legacy title update failed'
+  with_home "$home" "$ROOT/bin/fm-captain-hold.sh" settle-pr delivery https://github.com/o/r/pull/8 >/dev/null \
+    || fail 'a retry over a record without a question digest no longer matched on its evidence'
+  if with_home "$home" "$ROOT/bin/fm-captain-hold.sh" open delivery; then fail 'the legacy retry left the hold'; fi
+  [ "$(resolution_records "$home")" = 1 ] || fail 'the legacy retry wrote a second record'
+  pass 'a PR settlement retry reuses its record only for the question its policy was declared against'
+}
+
 test_forge_hold_settlement_rejects_uncertain_evidence() {
   local home
   home=$(new_home hold-uncertain)
@@ -2865,7 +2935,7 @@ failures=0
 for test_name in test_oldest_observations_use_the_whole_rotation test_scheduler_attempts_preserve_owner_observations test_rejected_sole_owner_never_uses_a_read_slot test_scheduler_accepts_owner_created_mid_poll test_scheduler_state_refuses_symlinks; do
   ( "$test_name" ) || failures=$((failures + 1))
 done
-for test_name in test_issue_reply_opt_in_baseline test_enrolled_issue_replies test_linked_issue_keeps_maintainer_filter test_forge_settlement_defers_while_the_task_is_busy test_settled_task_gets_no_closed_event_for_its_other_pr test_forge_release_waits_for_an_attended_session test_forge_release_waits_for_the_away_record_lock test_forge_policy_survives_a_follow_up_pr_link test_closed_pr_is_reported_only_to_open_captain_holds test_late_linked_hold_gets_its_own_closed_event_once test_forge_hold_settlement_retry test_forge_hold_settlement_rejects_uncertain_evidence test_forge_settles_only_declared_holds test_forge_hold_policy_guards test_actor_coverage test_stale_verdict test_unchecked_is_not_silence test_newest_check_has_no_verdict test_comment_wake test_signal_key_without_shasum test_review_wake test_inline_wake test_review_bot_inline_wake test_review_bot_watching_is_opt_in test_review_bot_allowlist_is_configurable test_ready_issue_wake test_fresh_issue_requires_maintainer test_missing_lane_remains_missing test_partial_freshness_keeps_measured_rows test_malformed_record_cannot_prove_silence test_issue_timeline_and_exact_ack test_verdict_retains_judged_head test_verdict_actor_values_are_discoverable test_observed_replacement_refreshes_verdict test_unobserved_head_leaves_verdict_unknown test_away_yolo_is_fleet_work test_away_yolo_cross_home_is_fleet_work test_retired_and_unsupported_coverage test_unsupported_forge_is_not_fleet_work test_held_unsupported_forge_is_not_captain_work test_unsupported_poll_is_silent_and_clears_legacy_errors test_legacy_cleanup_preserves_supported_failure test_shared_contribution_signal_wakes_once test_watcher_keeps_diagnostics_separate_from_contribution_wakes test_expired_child_unsupported_forge_stays_unmeasured test_watcher_surfaces_new_contribution_once test_home_summary_coverage test_unreadable_pending_is_not_empty test_record_task_identity_matches_dirname_basename test_read_only_views_create_no_state test_budget_refusal_between_calls test_budget_bounded_call_timeout test_genuine_failure_near_deadline_is_unavailable test_http_500_once_retries_without_waking test_http_500_twice_records_the_failed_read test_http_404_is_not_retried test_signed_out_gh_records_nothing test_unanswered_probe_is_not_signed_out test_real_gh_errors_drive_retry_and_summary test_next_url_does_not_inherit_a_forge_diagnostic test_shared_url_observed_once test_terminal_contribution_settles test_late_owner_inherits_terminal_observation test_interrupted_multi_owner_poll_settles_every_owner test_done_task_open_pr_still_observed test_many_settled_records_keep_the_poll_inside_the_check_bound test_many_settled_records_beside_a_malformed_one_keep_the_poll_inside_the_check_bound test_stalled_local_preparation_ends_inside_the_check_bound test_record_without_trailing_newline_does_not_join_its_neighbour test_records_beyond_one_read_batch_are_all_read test_reservation_defers_later_url_when_fifteen_seconds_do_not_remain test_three_second_pr_reads_complete_fresh_in_one_cycle test_slow_read_deadline_kill_is_budget_refusal test_unmeasured_url_does_not_starve_the_tail test_budget_is_cut_down_to_the_watcher_check_bound test_local_preparation_spends_the_check_bound test_held_observation_lock_ends_the_poll_inside_the_check_bound test_held_wake_queue_lock_keeps_the_signal_for_the_next_poll test_signal_saved_before_a_crash_is_announced_without_a_forge_read test_record_over_the_cap_is_unreadable test_arm_plumbs_a_configured_budget_into_the_check_shim test_unavailable_forge_records_error_and_wakes_once_per_episode test_late_owner_keeps_failure_episode_suppressed test_retire_ends_observation_of_a_gone_contribution test_late_owner_of_a_retired_final_contribution_is_not_retired test_retire_is_idempotent_and_refuses_unknown_pairs test_unanswered_thread_is_raised_again_under_hold test_resolved_thread_is_answered test_reply_rules test_reply_age_is_configurable_and_validated test_closed_pull_request_drops_its_threads test_unanswered_reraise_is_off_unless_configured test_arm_plumbs_the_reply_age_into_the_check_shim test_many_reviews_stay_readable; do
+for test_name in test_issue_reply_opt_in_baseline test_enrolled_issue_replies test_linked_issue_keeps_maintainer_filter test_forge_settlement_defers_while_the_task_is_busy test_settled_task_gets_no_closed_event_for_its_other_pr test_forge_release_waits_for_an_attended_session test_forge_release_waits_for_the_away_record_lock test_forge_policy_survives_a_follow_up_pr_link test_closed_pr_is_reported_only_to_open_captain_holds test_late_linked_hold_gets_its_own_closed_event_once test_forge_hold_settlement_retry test_forge_hold_settlement_retry_matches_the_asked_question test_forge_hold_settlement_rejects_uncertain_evidence test_forge_settles_only_declared_holds test_forge_hold_policy_guards test_actor_coverage test_stale_verdict test_unchecked_is_not_silence test_newest_check_has_no_verdict test_comment_wake test_signal_key_without_shasum test_review_wake test_inline_wake test_review_bot_inline_wake test_review_bot_watching_is_opt_in test_review_bot_allowlist_is_configurable test_ready_issue_wake test_fresh_issue_requires_maintainer test_missing_lane_remains_missing test_partial_freshness_keeps_measured_rows test_malformed_record_cannot_prove_silence test_issue_timeline_and_exact_ack test_verdict_retains_judged_head test_verdict_actor_values_are_discoverable test_observed_replacement_refreshes_verdict test_unobserved_head_leaves_verdict_unknown test_away_yolo_is_fleet_work test_away_yolo_cross_home_is_fleet_work test_retired_and_unsupported_coverage test_unsupported_forge_is_not_fleet_work test_held_unsupported_forge_is_not_captain_work test_unsupported_poll_is_silent_and_clears_legacy_errors test_legacy_cleanup_preserves_supported_failure test_shared_contribution_signal_wakes_once test_watcher_keeps_diagnostics_separate_from_contribution_wakes test_expired_child_unsupported_forge_stays_unmeasured test_watcher_surfaces_new_contribution_once test_home_summary_coverage test_unreadable_pending_is_not_empty test_record_task_identity_matches_dirname_basename test_read_only_views_create_no_state test_budget_refusal_between_calls test_budget_bounded_call_timeout test_genuine_failure_near_deadline_is_unavailable test_http_500_once_retries_without_waking test_http_500_twice_records_the_failed_read test_http_404_is_not_retried test_signed_out_gh_records_nothing test_unanswered_probe_is_not_signed_out test_real_gh_errors_drive_retry_and_summary test_next_url_does_not_inherit_a_forge_diagnostic test_shared_url_observed_once test_terminal_contribution_settles test_late_owner_inherits_terminal_observation test_interrupted_multi_owner_poll_settles_every_owner test_done_task_open_pr_still_observed test_many_settled_records_keep_the_poll_inside_the_check_bound test_many_settled_records_beside_a_malformed_one_keep_the_poll_inside_the_check_bound test_stalled_local_preparation_ends_inside_the_check_bound test_record_without_trailing_newline_does_not_join_its_neighbour test_records_beyond_one_read_batch_are_all_read test_reservation_defers_later_url_when_fifteen_seconds_do_not_remain test_three_second_pr_reads_complete_fresh_in_one_cycle test_slow_read_deadline_kill_is_budget_refusal test_unmeasured_url_does_not_starve_the_tail test_budget_is_cut_down_to_the_watcher_check_bound test_local_preparation_spends_the_check_bound test_held_observation_lock_ends_the_poll_inside_the_check_bound test_held_wake_queue_lock_keeps_the_signal_for_the_next_poll test_signal_saved_before_a_crash_is_announced_without_a_forge_read test_record_over_the_cap_is_unreadable test_arm_plumbs_a_configured_budget_into_the_check_shim test_unavailable_forge_records_error_and_wakes_once_per_episode test_late_owner_keeps_failure_episode_suppressed test_retire_ends_observation_of_a_gone_contribution test_late_owner_of_a_retired_final_contribution_is_not_retired test_retire_is_idempotent_and_refuses_unknown_pairs test_unanswered_thread_is_raised_again_under_hold test_resolved_thread_is_answered test_reply_rules test_reply_age_is_configurable_and_validated test_closed_pull_request_drops_its_threads test_unanswered_reraise_is_off_unless_configured test_arm_plumbs_the_reply_age_into_the_check_shim test_many_reviews_stay_readable; do
   ( "$test_name" ) || failures=$((failures + 1))
 done
 [ "$failures" -eq 0 ] || fail "$failures contribution regressions"
