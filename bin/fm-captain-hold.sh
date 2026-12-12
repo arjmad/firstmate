@@ -4466,9 +4466,10 @@ command_mate_resolved() {  # <task-id> --secondmate <id> --key <key> --evidence-
     printf 'handed-back: %s\n' "$id"
     return 0
   fi
-  # The secondmate's answer settled the call, so a board reconcile request
-  # still pending on its mirror has nothing left to re-check.
-  reconcile_request_retire "$id"
+  # On Fleet Tasks the secondmate's answer settled the call on evidence, so a
+  # board reconcile request still pending on its mirror has nothing left to
+  # re-check.
+  ! fleet_tasks_home || reconcile_request_retire "$id"
   printf 'retired: %s\n' "$id"
 }
 
