@@ -30,7 +30,7 @@ set -u
 
 BASE_PATH=${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
 # The tasks-axi install source FM_TASKS_AXI_PACKAGE pins; rows write it as @TASKS_AXI_INSTALL@.
-TASKS_AXI_INSTALL='npm install -g https://github.com/arjmad/tasks-axi/releases/download/fleet-tasks-v4/tasks-axi-0.2.6.tgz'
+TASKS_AXI_INSTALL='npm install -g https://github.com/arjmad/tasks-axi/releases/download/fleet-tasks-v5/tasks-axi-0.2.6.tgz'
 TMP_ROOT=$(fm_test_tmproot fm-bootstrap-tests)
 # A fixture HOME keeps the operator's user-level config, such as a
 # ~/.tasks-axi/config.toml that selects a backend, out of exact-output cases.

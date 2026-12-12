@@ -2340,6 +2340,20 @@ test_deferral_replaces_instead_of_appending() {
     --decision-file "$home/first.txt" >/dev/null || fail "a replayed replaced deferral was refused"
   assert_contains "$(tasks_in "$home" show sample-office --full)" "hold_until: 2026-07-24" \
     "a replayed replaced deferral rolled the date back"
+  # An undated hold brings the call back before its date and retires that
+  # deferral, so replaying it does not defer the call again.
+  FM_CAPTAIN_HOLD_NOW=2026-07-16T12:00:00Z run_captain "$home" hold sample-office \
+    --reason "moved to Friday at the office" --kind reversible >/dev/null || fail "the early bring-back failed"
+  assert_contains "$(tasks_in "$home" show sample-office --full)" 'hold_until: "-"' "the early bring-back kept the date"
+  assert_contains "$(tasks_in "$home" show sample-office --full)" "until 2026-07-20 #" \
+    "the early bring-back lost the older replaced entry"
+  assert_contains "$(tasks_in "$home" show sample-office --full)" "until 2026-07-24 #" \
+    "the early bring-back did not retire its deferral"
+  FM_CAPTAIN_HOLD_NOW=2026-07-16T12:00:00Z run_captain "$home" defer sample-office --until 2026-07-24 \
+    --decision-file "$home/second.txt" --reason "moved to Friday at the office" >/dev/null \
+    || fail "a replay of the undone deferral was refused"
+  assert_contains "$(tasks_in "$home" show sample-office --full)" 'hold_until: "-"' \
+    "a replay of the undone deferral deferred the call again"
 
   # A row whose newest deferral block was recorded the old appending way but
   # whose date never applied: replaying that deferral applies it, and the next

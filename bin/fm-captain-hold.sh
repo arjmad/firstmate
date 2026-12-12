@@ -219,6 +219,8 @@
 # overrides now) is refused. A deferral already recorded is a no-op whatever
 # its date - when it is applied, or when a newer deferral has replaced it (its
 # entry on that line), so a replayed older answer never rolls the date back.
+# An undated `hold` that brings a deferred call back before its date replaces
+# its current deferral the same way, so a replay never defers it again.
 # It never closes or releases anything.
 #
 # `defer-batch` defers every open captain call whose body carries `Batch:
@@ -816,15 +818,12 @@ fleet_tasks_captain_hold() {  # <root>
       printf 'fm-captain-hold: %s is a closed Fleet Tasks captain call; reopening it is his answer\n' \
         "$FLEET_HOLD_ID" >&2
       return 1
-    elif [ "$lane" != scheduled ]; then
-      # Only a deferred call waits in scheduled; a captain row in any other
-      # open lane is placed in front of him like any row, and the store
-      # refuses a lane it cannot leave.
-      fleet_tasks_axi "$root" hold "$FLEET_HOLD_ID" --reason "captain call" --kind captain >/dev/null || return 1
     else
-      printf 'fm-captain-hold: %s is a deferred Fleet Tasks captain call; bringing it back before its date is his answer\n' \
-        "$FLEET_HOLD_ID" >&2
-      return 1
+      # A captain row in any other open lane is placed in front of him like
+      # any row; a deferred call (scheduled) comes back before its date, which
+      # the store allows without his words. The store refuses a lane it cannot
+      # leave.
+      fleet_tasks_axi "$root" hold "$FLEET_HOLD_ID" --reason "captain call" --kind captain >/dev/null || return 1
     fi
   elif [ -n "$FLEET_HOLD_UNTIL" ]; then
     fleet_tasks_axi "$root" hold "$FLEET_HOLD_ID" --reason "captain call" --kind captain --until "$FLEET_HOLD_UNTIL" >/dev/null || return 1
@@ -1674,7 +1673,7 @@ command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local fleet_wake
   local -a create_meta=()
-  local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
+  local existing_hold_kind='' existing_held='' existing_until='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
   local decision_kind='' existing_reason='' due='' recorded_due batch='' recorded_batch
   local options='' options_given=0 recommend='' recommend_given=0 ask='' ask_given=0 keep_choices=0 claim
   local mate='' mate_key='' bound
@@ -1787,6 +1786,11 @@ command_hold() {
     fi
     existing_hold_kind=$(show_field_value "$show" hold_kind)
     existing_held=$(show_field_value "$show" held)
+    # A captain hold's back-on date, passed or not.
+    if [ "$existing_hold_kind" = captain ]; then
+      existing_until=$(show_field_value "$show" hold_until)
+      [ "$existing_until" != - ] || existing_until=''
+    fi
     if [ "$existing_hold_kind" = captain ] && [ "$existing_held" = yes ]; then
       preserve_hold_set=1
       existing_reason=$(fm_hold_reason_decode "$(show_field_value "$show" hold_reason)")
@@ -1795,6 +1799,13 @@ command_hold() {
     fi
     [ -z "${FM_CAPTAIN_HOLD_EXPECT_REASON+set}" ] || [ "$existing_reason" = "$FM_CAPTAIN_HOLD_EXPECT_REASON" ] \
       || fail "task $id was re-held since it was read; read it again"
+    # `choices` also names the back-on date it read, since a deferral keeps
+    # the reason and an undated re-hold would bring the call back early.
+    [ -z "${FM_CAPTAIN_HOLD_EXPECT_UNTIL+set}" ] || [ "$existing_until" = "$FM_CAPTAIN_HOLD_EXPECT_UNTIL" ] \
+      || fail "task $id was re-held since it was read; read it again"
+    # A call brought back from its date starts a new hold-set stamp, so the
+    # snapshot does not age it out of the Captain's Call by its first hold.
+    [ -n "$until" ] || [ -z "$existing_until" ] || preserve_hold_set=0
     # --keep-choices: a re-hold of a call keeps the kind, choices and question
     # it records wherever the caller passes none (see the header), including
     # a call whose back-on date has passed, which reads unheld.
@@ -1934,6 +1945,13 @@ command_hold() {
   fi
   [ -n "$(body_hold_set_timestamp "$(show_field_value "$show" body)")" ] \
     || fail "task $id lost its hold-set stamp while being held"
+  # An undated hold over a dated call brought it back, early or after it
+  # woke, so its deferral is done (see `defer`).
+  if [ -z "$until" ] && [ -n "$existing_until" ]; then
+    retire_current_deferral "$id" "$existing_until" \
+      || fail "task $id is back in front of the captain, but its deferral record could not be retired; repeat the hold"
+    task_show_or_fail "$id" "task $id disappeared while retiring its deferral record"
+  fi
   occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
   publish_parent_hold "$id" "$occurrence" needs-decision "$reason" "$until"
   if [ -n "$origin" ]; then
@@ -2393,9 +2411,10 @@ command_answer() {
 }
 
 # Set or replace the choices on a call already held for the captain. The
-# re-hold goes through `hold` with FM_CAPTAIN_HOLD_EXPECT_REASON set to the
-# reason read here, so it keeps every guard there and refuses, under that
-# path's own lock, a row answered, released, closed or re-held since this read.
+# re-hold goes through `hold` with FM_CAPTAIN_HOLD_EXPECT_REASON and
+# FM_CAPTAIN_HOLD_EXPECT_UNTIL set to the reason and back-on date read here, so
+# it keeps every guard there and refuses, under that path's own lock, a row
+# answered, released, closed, re-held or deferred since this read.
 command_choices() {
   local id=${1:-} show reason hold_until options_given=0 ask_given=0 recommend_given=0 options='' label
   local -a pass=() keep=() labels=()
@@ -2444,7 +2463,8 @@ command_choices() {
   elif [ "$options_given" = 0 ]; then
     carry_retired_default
   fi
-  FM_CAPTAIN_HOLD_EXPECT_REASON=$reason "$0" hold "$id" --reason "$HOLD_REASON_REST" "${keep[@]}" "${pass[@]}"
+  FM_CAPTAIN_HOLD_EXPECT_REASON=$reason FM_CAPTAIN_HOLD_EXPECT_UNTIL=$hold_until \
+    "$0" hold "$id" --reason "$HOLD_REASON_REST" "${keep[@]}" "${pass[@]}"
 }
 
 # The deferral record in a decoded body (see `defer` in the header). With
@@ -2539,6 +2559,25 @@ deferral_body() {  # <content> <block-or-empty> <replaced-entries> <owner-or-emp
   # rather than rewritten, so an owner-looking line in the words stays put.
   [ -z "$owner" ] || body="${body:+$body$'\n\n'}$FM_BACKLOG_OWNER_PREFIX$owner"
   printf '%s\n' "$body"
+}
+
+# Move a call's current deferral record, when it is the one for <until>, to
+# its `Captain deferrals replaced:` line, as a newer deferral would, so a
+# replay of it is a no-op (`defer` in the header). Sets show.
+retire_current_deferral() {  # <task-id> <until>
+  local id=$1 decoded latest tmp
+  task_show_or_fail "$id" "task $id disappeared while retiring its deferral record"
+  decoded=$(decode_shown_value "$(show_field "$show" body)") || return 1
+  latest=$(printf '%s\n' "$decoded" | grep '^Captain deferral: until ' | tail -1)
+  case "$latest" in "Captain deferral: until $2 | "*) ;; *) return 0 ;; esac
+  tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-retire.XXXXXX") || return 1
+  if ! deferral_body "$(deferral_record "$decoded")" '' "$(DEFERRAL_PART=replaced deferral_record "$decoded")" \
+    "$(fm_backlog_owner_of_body "$decoded")" > "$tmp" \
+    || ! tasks_axi update "$id" --body-file "$tmp" --archive-body >/dev/null; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+  rm -f -- "$tmp"
 }
 
 command_defer() {

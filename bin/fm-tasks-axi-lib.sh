@@ -44,10 +44,13 @@
 # build (bin/fm-noticed.sh answer), and the `renew` command that keeps a claim's
 # lease from lapsing (bin/fm-ft-lease-renew.sh), only for a home that resolves
 # fleet-tasks, so it never changes the compatibility verdict above. The
-# fleet-tasks-v1 to -v4 releases all say 0.2.6, so FM_TASKS_AXI_MIN cannot tell
+# fleet-tasks-v1 to -v5 releases all say 0.2.6, so FM_TASKS_AXI_MIN cannot tell
 # them apart; only v2 and later have `answer`, only v3 and later have
-# --words-file on `done`, and only v4 has `renew`, which is why the commands
-# and the flag, not the version, are probed.
+# --words-file on `done`, and only v4 and later have `renew`, which is why the
+# commands and the flag, not the version, are probed. Only v5 brings a deferred
+# captain call back before its date (an undated `hold --kind captain`); it
+# shows no help-text marker, so nothing probes it: an older build refuses that
+# hold, and bin/fm-captain-hold.sh fails without changing the call.
 #
 # COMPATIBILITY VERDICT REUSE. fm_tasks_axi_compatible costs three tasks-axi
 # subprocesses, and one session start needs the same verdict twice: once in
@@ -79,7 +82,7 @@
 
 FM_TASKS_AXI_MIN=0.2.6
 # shellcheck disable=SC2034  # read by bin/fm-bootstrap.sh, which sources this file
-FM_TASKS_AXI_PACKAGE=https://github.com/arjmad/tasks-axi/releases/download/fleet-tasks-v4/tasks-axi-0.2.6.tgz
+FM_TASKS_AXI_PACKAGE=https://github.com/arjmad/tasks-axi/releases/download/fleet-tasks-v5/tasks-axi-0.2.6.tgz
 
 FM_TASKS_AXI_COMPATIBLE_MEMO=${FM_TASKS_AXI_COMPATIBLE:-}
 unset FM_TASKS_AXI_COMPATIBLE

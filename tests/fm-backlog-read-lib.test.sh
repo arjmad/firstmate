@@ -385,6 +385,63 @@ test_carried_closes_a_released_store_call() {
   pass "carried closes a released Fleet Tasks call by the store's answer record, and leaves a row never answered"
 }
 
+# early_capable: whether the installed tasks-axi brings a deferred captain call
+# back before its date (fleet-tasks-v5), probed on a throwaway stub row since
+# no help text names it.
+early_capable() {
+  local probe
+  start_stub "{\"tasks\": [$(row ft-probe scheduled captain '{"owner": "arjun", "wake_at": "2099-01-01T12:00:00.000Z"}')]}"
+  probe=$(make_home ft-early-probe fleet-tasks)
+  (cd "$probe" && TASKS_AXI_BACKEND=fleet-tasks FLEET_TASKS_TOKEN=test-operator-token \
+    TASKS_AXI_FLEET_TASKS_URL="$STUB_URL" tasks-axi hold ft-probe --reason probe --kind captain >/dev/null 2>&1) \
+    && [ "$(stub_row ft-probe .lane)" = '"captain"' ]
+}
+
+test_deferred_call_comes_back_early() {
+  local home before lanes
+  start_stub "{\"tasks\": [$(row ft-0070 ready task)]}"
+  home=$(make_home ft-early fleet-tasks)
+  FM_CAPTAIN_HOLD_NOW=2026-11-01T12:00:00Z hold_run "$home" hold ft-0070 --reason "Call ft-0070" --kind arjun-only \
+    --ask "Go ahead?" || fail "hold failed: $HOLD_OUT"
+  printf 'Ask me after the holidays.\n' > "$home/defer.txt"
+  hold_run "$home" defer ft-0070 --until 2026-12-28 --decision-file "$home/defer.txt" || fail "defer failed: $HOLD_OUT"
+  [ "$(stub_row ft-0070 '[.lane, .owner]')" = '["scheduled","arjun"]' ] || fail "the defer did not schedule the call: $(stub_row ft-0070 .)"
+  before=$(wc -l < "$STUB_DIR/requests.log")
+  hold_run "$home" hold ft-0070 --reason "Call ft-0070" --kind arjun-only --ask "Go ahead?" \
+    || fail "an undated hold did not bring the deferred call back: $HOLD_OUT"
+  [ "$(stub_row ft-0070 '[.lane, .owner, .options_json.ask]')" = '["captain","arjun","Go ahead?"]' ] \
+    || fail "the deferred call is not live again: $(stub_row ft-0070 .)"
+  # One wordless move from scheduled into captain, and no answer in his name.
+  lanes=$(tail -n +"$((before + 1))" "$STUB_DIR/requests.log" \
+    | jq -c -s 'map(select(.method == "POST" and (.path | test("/(lane|answer)$"))) | [.path, (.body | fromjson | [.lane, .expected_lane, has("captain_words")])])')
+  [ "$lanes" = '[["/api/tasks/ft-0070/lane",["captain","scheduled",false]]]' ] \
+    || fail "the bring-back was not one wordless lane move: $lanes"
+  # The bring-back retires the deferral it undid, so a late replay of it does
+  # not defer the call again.
+  stub_row ft-0070 .body | grep -q 'Captain deferrals replaced: until 2026-12-28 #' \
+    || fail "the bring-back did not retire its deferral: $(stub_row ft-0070 .body)"
+  ! stub_row ft-0070 .body | grep -q 'Captain deferred:' || fail "the undone deferral is still current: $(stub_row ft-0070 .body)"
+  # It is held afresh, so Bearings does not age it out by its first hold.
+  ! stub_row ft-0070 .body | grep -q 'Captain hold set: 2026-11-01T12:00:00Z' \
+    || fail "the bring-back kept the first hold-set stamp: $(stub_row ft-0070 .body)"
+  hold_run "$home" defer ft-0070 --until 2026-12-28 --decision-file "$home/defer.txt" || fail "the defer replay failed: $HOLD_OUT"
+  [ "$(stub_row ft-0070 .lane)" = '"captain"' ] || fail "a defer replay deferred the call again: $(stub_row ft-0070 .)"
+  # A `choices` edit read before a deferral never brings the call back early.
+  hold_run "$home" defer ft-0070 --until 2026-12-30 --decision-file "$home/defer.txt" || fail "the second defer failed: $HOLD_OUT"
+  FM_CAPTAIN_HOLD_EXPECT_REASON="[arjun-only; ask: Go ahead?] Call ft-0070" FM_CAPTAIN_HOLD_EXPECT_UNTIL='' \
+    hold_run "$home" hold ft-0070 --reason "Call ft-0070" --kind arjun-only --ask "Go now?" \
+    && fail "a choices re-hold read before the deferral was not refused: $HOLD_OUT"
+  case "$HOLD_OUT" in *"re-held since it was read"*) ;; *) fail "the stale choices re-hold failed for another reason: $HOLD_OUT" ;; esac
+  [ "$(stub_row ft-0070 .lane)" = '"scheduled"' ] || fail "a stale choices re-hold moved the deferred call: $(stub_row ft-0070 .)"
+  # The same read naming the date it saw goes through, so the refusal above was the date's.
+  FM_CAPTAIN_HOLD_EXPECT_REASON="[arjun-only; ask: Go ahead?] Call ft-0070" FM_CAPTAIN_HOLD_EXPECT_UNTIL=2026-12-30 \
+    hold_run "$home" hold ft-0070 --reason "Call ft-0070" --kind arjun-only --ask "Go now?" --until 2026-12-30 \
+    || fail "a current choices re-hold was refused: $HOLD_OUT"
+  [ "$(stub_row ft-0070 '[.lane, .options_json.ask]')" = '["scheduled","Go now?"]' ] \
+    || fail "a current choices re-hold did not keep the deferral: $(stub_row ft-0070 .)"
+  pass "an undated hold brings a deferred Fleet Tasks captain call back before its date without his words, and neither a defer replay nor a stale choices edit undoes either"
+}
+
 resolve_backend() {  # <home> -> the resolved backend, or its diagnostic
   bash -c '. "$1/bin/fm-tasks-axi-lib.sh" && fm_tasks_axi_backend_resolve "$2"' _ "$ROOT" "$1" 2>&1
 }
@@ -695,6 +752,11 @@ if [ "$FLEET_CAPABLE" = 1 ]; then
   test_captain_call_closes_only_with_his_words
   test_mirror_handoff_answer_relays_his_words_and_reparks
   test_carried_closes_a_released_store_call
+  if early_capable; then
+    test_deferred_call_comes_back_early
+  else
+    echo "skip: this tasks-axi cannot bring a deferred call back early; that case needs the fleet-tasks-v5 build"
+  fi
   if [ "$RENEW_CAPABLE" = 1 ]; then
     test_fleet_tasks_claim_lifecycle
     test_fleet_tasks_lease_renewal
