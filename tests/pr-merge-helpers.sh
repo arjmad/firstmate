@@ -356,7 +356,7 @@ case "${1:-} ${2:-}" in
         fi
         exit 0
         ;;
-      *" state,mergeStateStatus,headRefOid "*)
+      *" state,mergeStateStatus,headRefOid,baseRefName "*)
         cat "$FM_TEST_GH_VIEW_JSON"
         exit 0
         ;;
@@ -429,6 +429,9 @@ case "${1:-} ${2:-}" in
     if [ -f "$fixtures/github-merge-fails-once" ]; then
       cat "$fixtures/github-merge-fails-once"
       rm -f "$fixtures/github-merge-fails-once"
+      if [ -s "$fixtures/github-retry-view" ]; then
+        cp "$fixtures/github-retry-view" "$FM_TEST_GH_VIEW_JSON"
+      fi
       exit 1
     fi
     if [ -f "$fixtures/github-outcome-after-merge" ]; then

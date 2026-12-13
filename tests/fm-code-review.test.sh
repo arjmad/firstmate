@@ -117,6 +117,9 @@ case "$1 $2" in
       exit 1
     fi
     cat "$FM_TEST_DIR/diff"
+    if [ -f "$FM_TEST_DIR/move-patch" ]; then
+      mv "$FM_TEST_DIR/move-patch" "$FM_TEST_DIR/diff"
+    fi
     ;;
   "api repos/example/repo/commits/"*"/status")
     # The head's combined status: the review status this case last posted.
@@ -125,6 +128,16 @@ case "$1 $2" in
     jq -nc --arg s "$state" '{statuses: (if $s == "" then [] else [{context: "review", state: $s}] end)}' \
       > "$FM_TEST_DIR/commit-status.json"
     gh_jq "$FM_TEST_DIR/commit-status.json" "$@"
+    ;;
+  "api repos/example/repo/compare/"*"?per_page=1")
+    if [ -f "$FM_TEST_DIR/move-target" ]; then
+      mv "$FM_TEST_DIR/move-target" "$FM_TEST_DIR/base-ref"
+    fi
+    if [ -f "$FM_TEST_DIR/live-merge" ]; then
+      cat "$FM_TEST_DIR/live-merge"
+    else
+      git --git-dir="$FM_TEST_DIR/remote.git" merge-base main refs/pull/12/head
+    fi
     ;;
   "api repos/example/repo/compare/"*)
     [ -f "$FM_TEST_DIR/compare.json" ] || exit 1
@@ -2173,10 +2186,26 @@ test_review_loop_publication() {
   CODEX_HOME="$dir/codex-login" run_review "$dir" "$URL" --author capture
   expect_code 0 "$RC" "loop: capture reviewer failure $ERR"
   [ "$(jq length "$dir/comments.json")" = 2 ] || fail "loop: capture lacks both reports"
+  # No model login is available on retry: consume the clean pair once.
+  rm "$dir/fakebin/claude" "$dir/fakebin/codex"
+  FM_REVIEW_LOOP=off run_review "$dir" "$URL" --author capture
+  expect_code 0 "$RC" "loop: clean interrupted capture did not resume $ERR"
+  assert_contains "$OUT" 'resuming a clean capture' "loop: capture retry reran review"
+  [ "$(jq length "$dir/comments.json")" = 2 ] || fail "loop: duplicate capture reports"
   touch "$dir/retarget"
   run_case "$dir" record "$URL"
   expect_code 1 "$RC" "loop: switched base during readback"
   [ ! -s "$dir/statuses.log" ] || fail "loop: published on another branch"
+  rm "$dir/base-ref" "$dir/retarget"
+  printf 'release\n' > "$dir/move-target"
+  run_case "$dir" record "$URL"
+  expect_code 2 "$RC" "loop: record retry accepted a retarget during publication"
+  [[ $OUT != *reviewed:* ]] || fail "loop: stale retry announced success"
+  rm "$dir/base-ref"
+  echo different > "$dir/move-patch"
+  run_case "$dir" publish "$URL"
+  expect_code 2 "$RC" "loop: published after patch changed at the same head"
+  [ ! -s "$dir/statuses.log" ] || fail "loop: stale status was written"
   pass "bounded publication, exemptions, captures, legacy statements and base changes"
 }
 
@@ -2189,8 +2218,9 @@ test_review_pair_cancel() {
   for name in claude codex; do
     cat > "$dir/fakebin/$name" <<'RUNNER'
 #!/usr/bin/env bash
+trap 'sleep 0.3; [ ! -d "$PWD/.git" ] || touch "$FM_TEST_DIR/${0##*/}.stopped"; exit 0' TERM
 echo $$ > "$FM_TEST_DIR/${0##*/}.pid"
-exec sleep 40
+while :; do sleep 0.1; done
 RUNNER
   done
   (cd "$dir/work" && FM_TEST_DIR="$dir" PATH="$dir/fakebin:$PATH" TMPDIR="$dir/tmp" \
@@ -2199,7 +2229,7 @@ RUNNER
     GIT_CONFIG_VALUE_0=https://github.com/example/repo.git \
     exec "$CODE_REVIEW" review "$URL" --author codex) > "$dir/out" 2> "$dir/err" &
   pid=$!
-  for count in $(seq 1 100); do
+  for ((count=0; count<100; count++)); do
     [ ! -s "$dir/codex.pid" ] || [ ! -s "$dir/claude.pid" ] || break
     sleep 0.1
   done
@@ -2208,6 +2238,7 @@ RUNNER
   expect_code 143 "$rc" "loop: parent did not exit on TERM"
   for name in claude codex; do
     [ -s "$dir/$name.pid" ] || fail "loop: missing $name pid $(cat "$dir/err")"
+    [ -e "$dir/$name.stopped" ] || fail "loop: checkout removed before $name stopped"
     if kill -0 "$(cat "$dir/$name.pid")" 2>/dev/null; then fail "loop: $name survived launcher shutdown"; fi
   done
   [ "$(jq length "$dir/comments.json")" = 0 ] || fail "loop: cancelled pair posted"

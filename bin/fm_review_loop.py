@@ -122,8 +122,18 @@ def history(comments):
         elif len(lines) > 1 and lines[1].startswith("<!-- fm-loop"):
             raise ValueError("malformed review proof")
         key = row["run"]
-        if key in runs and (key != next(reversed(runs)) or runs[key][0].get("recorded")):
-            raise ValueError("overlapping runs, reconcile with the owner")
+        if key in runs:
+            # Separate hosts may publish A1 B1 A2 B2. Only coalesce the
+            # budget for the same target, never the evidence or the answers.
+            for other in reversed(runs):
+                first = runs[other][0]
+                if (first.get("recorded") or revision(first) != revision(row)
+                        or (other != key and "diff" not in row)):
+                    raise ValueError("overlapping runs, reconcile with the owner")
+                if other == key:
+                    break
+            if key != next(reversed(runs)) and complete(runs[key]):
+                raise ValueError("duplicate completed run")
         runs.setdefault(key, []).append(row)
     for key in publishing:
         if key not in runs:
@@ -165,11 +175,15 @@ def plan(runs, author, tier, base, head, diff, merge=None):
         return dict(result, action="full")
     same = (first["author"] == author and first["tier"] == tier
             and first["base"] == base)
-    if same and first["diff"] == diff and first["head"] == head:
+    if same and first["merge"] == merge and first["diff"] == diff and first["head"] == head:
+        # An interrupted capture may resume only when every report for
+        # this revision is clean, including nonblocking findings.
+        clean = all(int(r["count"]) == 0 for rows in reversed(runs)
+                    if revision(rows[0]) == revision(first) for r in rows)
         return dict(result, action="covered", run=first["run"],
                     recorded=bool(first.get("recorded")),
                     by=" ".join(r["family"] + ":" + r["model"] for r in runs[-1]),
-                    reviewed_head=first["head"])
+                    reviewed_head=first["head"], clean=clean and not pending)
     if rounds == CAP:
         return dict(result, action="escalate", reason="three review rounds used")
     if same and merge and first["merge"] == merge and first["head"] != head:

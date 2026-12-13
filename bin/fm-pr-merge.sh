@@ -1940,9 +1940,10 @@ EOF
 # merge is retried only on this read and never re-verified onto a moved head.
 github_clean_at_verified_head() {
   local json
-  json=$(gh pr view "$URL" --json state,mergeStateStatus,headRefOid 2>/dev/null) || return 1
-  printf '%s' "$json" | jq -e --arg head "$FM_PR_MERGE_HEAD" \
-    '.state == "OPEN" and .mergeStateStatus == "CLEAN" and .headRefOid == $head' >/dev/null 2>&1
+  json=$(gh pr view "$URL" --json state,mergeStateStatus,headRefOid,baseRefName 2>/dev/null) || return 1
+  printf '%s' "$json" | jq -e --arg head "$FM_PR_MERGE_HEAD" --arg base "$FM_PR_GITHUB_BASE" \
+    '.state == "OPEN" and .mergeStateStatus == "CLEAN" and .headRefOid == $head
+     and .baseRefName == $base' >/dev/null 2>&1
 }
 
 # Behind base (see the header). True when the verified pull request is BEHIND
@@ -3816,6 +3817,8 @@ case "$PROVIDER" in
       [ "$merge_status" -ne 0 ] && [ "$merge_attempt" -lt 3 ] || break
       sleep $((mergeable_retry_delay * merge_attempt))
       github_clean_at_verified_head || break
+      # A base advance may change the patch even at the same head.
+      require_code_review || exit 1
       printf 'note: GitHub refused the merge of %s but it still reads open and CLEAN at head %s; retrying (attempt %s): %s\n' \
         "$URL" "$FM_PR_MERGE_HEAD" "$((merge_attempt + 1))" "$merge_output" >&2
       merge_attempt=$((merge_attempt + 1))

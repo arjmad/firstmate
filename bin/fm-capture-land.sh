@@ -153,6 +153,7 @@ review_why() {  # <exit>
 }
 review_capture() {
   local line rc=0 n
+  local recovery="answer each finding in its thread; after a push run fm-code-review.sh review $URL --author capture; refresh fm-code-review.sh plan $URL --author capture, escalate if required, and only when covered run fm-code-review.sh record $URL --author capture --expected-head <reviewed-head> with --answer ID 'reason and verification' for each open blocker"
   REVIEW_ERR=$(mktemp "${TMPDIR:-/tmp}/fm-capture-land-review.XXXXXX") || not_landed "could not make a scratch file"
   review_cli status "$URL" || rc=$?
   case "$rc" in
@@ -163,15 +164,15 @@ review_capture() {
   rc=0
   # Captures can contain edits by several agents. Require both families.
   review_cli review "$URL" --author capture || rc=$?
-  [ "$rc" = 0 ] || not_landed "code review failed: $(review_why "$rc")"
+  [ "$rc" = 0 ] || not_landed "code review failed: $(review_why "$rc"); $recovery"
   line=$(printf '%s\n' "$REVIEW_OUT" | grep '^posted: ' | tail -n 1)
   [[ $line =~ \ for\ ([0-9]+)\ findings\ on\  ]] || not_landed "code review printed no finding count"
   n=${BASH_REMATCH[1]}
-  [ "$n" = 0 ] || not_landed "code review posted $n finding(s) on $URL; fix or answer each, then run fm-code-review.sh record $URL"
+  [ "$n" = 0 ] || not_landed "code review posted $n finding(s) on $URL; $recovery"
   rc=0
   review_cli record "$URL" --expected-head "$PR_HEAD" \
     --note "capture land: the unattended gate review posted no finding" || rc=$?
-  [ "$rc" = 0 ] || not_landed "code review record failed: $(review_why "$rc")"
+  [ "$rc" = 0 ] || not_landed "code review record failed: $(review_why "$rc"); $recovery"
 }
 
 FIELDS=$(pr_fields) || refuse "could not read $URL"

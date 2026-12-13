@@ -627,6 +627,7 @@ case ${1:-} in
 esac
 CODE_REVIEW_LOOP_DIFF=
 CODE_REVIEW_LOOP_SCOPE=
+CODE_REVIEW_RESUMED=0
 CODE_REVIEW_LOOP_PLAN=
 CODE_REVIEW_LOOP_PROOF=
 CODE_REVIEW_ANSWERS=
@@ -657,16 +658,30 @@ except BlockingIOError:
     sys.exit("error: another review or record is active for this PR on this host")'
 }
 
+# A branch can move without changing its name or the head. In particular
+# the head fallback for oversized patches cannot detect a new merge base.
+code_review_remote_merge() {  # <head>
+  local base merge
+  base=$(jq -nr --arg name "$CODE_REVIEW_BASE" '$name | @uri') || return 1
+  merge=$(gh api "repos/$FM_PR_OWNER/$FM_PR_REPO/compare/$base...$1?per_page=1" --jq .merge_base_commit.sha) || return 1
+  fm_pr_head_valid "$merge" || return 1
+  printf '%s\n' "$merge"
+}
+
 code_review_loop_plan() {  # <head> <diff> [<merge-base>]
   local python author=${CODE_REVIEW_AUTHOR:-recorded}
   case "$CODE_REVIEW_AUTHOR_SOURCE" in
     default:*) echo "error: unknown author family, specify --author" >&2; return 1 ;;
   esac
   code_review_base || return 1
+  CODE_REVIEW_MERGE_BASE=${3:-}
+  if [ -n "$1" ] && [ -z "$CODE_REVIEW_MERGE_BASE" ]; then
+    CODE_REVIEW_MERGE_BASE=$(code_review_remote_merge "$1") || return 1
+  fi
   python=$(code_review_tomllib_python) || return 1
   CODE_REVIEW_LOOP_PLAN=$(set -o pipefail
     gh api --paginate "repos/$FM_PR_OWNER/$FM_PR_REPO/issues/$FM_PR_NUMBER/comments" --jq '.[] | {author_association,body} | @json' |
-      "$python" "$SCRIPT_DIR/fm_review_loop.py" "$author" "$CODE_REVIEW_TIER" "$CODE_REVIEW_BASE" "$1" "$2" "${3:-}"
+      "$python" "$SCRIPT_DIR/fm_review_loop.py" "$author" "$CODE_REVIEW_TIER" "$CODE_REVIEW_BASE" "$1" "$2" "$CODE_REVIEW_MERGE_BASE"
   ) || { echo "error: could not establish review history" >&2; return 1; }
 }
 
@@ -692,7 +707,13 @@ code_review_loop_target() {  # <head> <merge-base> <tier-head>
   echo "review plan: $(jq -c --arg action "$action" '.action=$action | if $action=="delta" then . else del(.previous) end' <<< "$CODE_REVIEW_LOOP_PLAN")"
   [ "$cmd" != plan ] || return 0
   case $action in
-    covered) echo "error: already reviewed, resolve outstanding findings and use record" >&2; return 1 ;;
+    covered)
+      if [ "$CODE_REVIEW_AUTHOR" = capture ] && jq -e '.clean' <<< "$CODE_REVIEW_LOOP_PLAN" >/dev/null; then
+        CODE_REVIEW_RESUMED=1
+        return 0
+      fi
+      echo "error: already reviewed, resolve outstanding findings and use record" >&2
+      return 1 ;;
     escalate) echo "error: $(jq -r '.reason // "incomplete coverage"' <<< "$CODE_REVIEW_LOOP_PLAN"), owner decision required" >&2; return 1 ;;
     full|delta) ;;
     *) return 1 ;;
@@ -782,6 +803,7 @@ code_review_local_target() {  # <oversized 0|1>
   CODE_REVIEW_MERGE_BASE=$merge_base
   if [ "$CODE_REVIEW_LOOP" = pilot ]; then
     code_review_loop_target "$head" "$merge_base" "$tier_head" || return 1
+    [ "$CODE_REVIEW_RESUMED" = 0 ] || return 0
     [ "$cmd" != plan ] || return 0
     merge_base=${CODE_REVIEW_LOOP_SCOPE:-$merge_base}
   fi
@@ -978,6 +1000,17 @@ code_review_stop_pair() {
     [ -z "$pid" ] || kill -TERM -- "-$pid" 2>/dev/null || :
   done
   wait || :
+  # The pipeline shells can exit before the CLIs finish their TERM
+  # handlers. Keep the checkout and lock through the grace period.
+  local attempt
+  for pid in "$codex_pid" "$claude_pid"; do
+    [ -n "$pid" ] || continue
+    for ((attempt=0; attempt<50; attempt++)); do
+      kill -0 -- "-$pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    if [ "$attempt" = 50 ]; then kill -KILL -- "-$pid" 2>/dev/null || :; fi
+  done
   exit "$1"
 }
 
@@ -1420,6 +1453,10 @@ code_review_run() {
   code_review_checkout || return 1
   [ "$rc" = 3 ] || rc=0
   code_review_local_target "$((rc == 3 ? 1 : 0))" || return 1
+  if [ "$CODE_REVIEW_RESUMED" = 1 ]; then
+    echo "posted: 0 inline, 0 file and 0 general comments for 0 findings on $FM_PR_URL, resuming a clean capture"
+    return 0
+  fi
   [ "$cmd" != plan ] || return 0
   if [ "$CODE_REVIEW_LOCAL_HEAD" != "$tier_head" ]; then
     echo "error: the head of $FM_PR_URL moved from $tier_head to $CODE_REVIEW_LOCAL_HEAD after its review tier was read, so no review ran; run the review again" >&2
@@ -1463,6 +1500,10 @@ $CODE_REVIEW_TARGET"
   # A second host can have completed a round while these models ran.
   if [ "$CODE_REVIEW_LOOP" = pilot ]; then
     initial_plan=$CODE_REVIEW_LOOP_PLAN
+    [ "$(code_review_remote_merge "$tier_head")" = "$CODE_REVIEW_MERGE_BASE" ] || {
+      echo "error: merge base changed during review" >&2
+      return 1
+    }
     code_review_loop_plan "$tier_head" "$CODE_REVIEW_LOOP_DIFF" "$CODE_REVIEW_MERGE_BASE" || return 1
     if [ "$initial_plan" != "$CODE_REVIEW_LOOP_PLAN" ] ||
       [ "$(code_review_head)" != "$tier_head" ] ||
@@ -1518,7 +1559,7 @@ $CODE_REVIEW_TARGET"
   # Only a review whose head and base held posts its run comments, so a record
   # never names the reviewer of a run that does not count. A run comment that
   # does not post leaves the review itself standing.
-  if [ "$CODE_REVIEW_LOOP" = pilot ] && { [ "$(code_review_diff_id)" != "$CODE_REVIEW_LOOP_DIFF" ] || [ "$(code_review_head)" != "$tier_head" ]; }; then
+  if [ "$CODE_REVIEW_LOOP" = pilot ] && { [ "$(code_review_remote_merge "$tier_head")" != "$CODE_REVIEW_MERGE_BASE" ] || [ "$(code_review_diff_id)" != "$CODE_REVIEW_LOOP_DIFF" ] || [ "$(code_review_head)" != "$tier_head" ]; }; then
     echo "error: diff changed during review" >&2
     return 1
   fi
@@ -1990,9 +2031,8 @@ code_review_record() {  # <note> <carry 0|1> <gate statement> [<expected head>]
         if [ -n "$CODE_REVIEW_GATE_FILES" ] && [ "$CODE_REVIEW_GATE_STATED" = 0 ] && [ "${CODE_REVIEW_LINE%%:*}" = reviewed ]; then
           echo "warning: $FM_PR_URL edits its own gate files ($CODE_REVIEW_GATE_FILES); run record again with --gate <what the gate change loosens or tightens, or nothing loosened>" >&2
         fi
-        code_review_print_status
-        code_review_post_status "$head0" 0 || code_review_post_warning
-        return 0
+        code_review_finish_record "$head0"
+        return $?
       fi
       ;;
     1)
@@ -2076,7 +2116,7 @@ $line$CODE_REVIEW_ANSWERS"
 $note"
   [ -z "$gate" ] || body="$body
 Gate change: $gate"
-  if [ "$CODE_REVIEW_LOOP" = pilot ] && { ! code_review_base_matches || [ "$(code_review_diff_id)" != "$CODE_REVIEW_DIFF_ID" ] || [ "$(code_review_head)" != "$head0" ]; }; then
+  if [ "$CODE_REVIEW_LOOP" = pilot ] && { ! code_review_revision_matches "$head0" || [ "$(code_review_head)" != "$head0" ]; }; then
     echo "error: revision changed while recording" >&2
     return 1
   fi
@@ -2094,8 +2134,18 @@ Gate change: $gate"
     echo "error: the gate statement posted on $FM_PR_URL does not read back for its current diff" >&2
     return 1
   fi
+  code_review_finish_record "$head"
+}
+
+code_review_finish_record() {
+  local rc=0
+  code_review_post_status "$1" 0 || rc=$?
+  if [ "$rc" != 0 ]; then
+    # Only a failed status write leaves a valid verdict intact.
+    [ "$rc" = 3 ] || return "$rc"
+    code_review_post_warning
+  fi
   code_review_print_status
-  code_review_post_status "$head" 0 || code_review_post_warning
 }
 
 # A record stands even when its status does not post, such as on a base
@@ -2105,16 +2155,21 @@ code_review_post_warning() {
   echo "warning: the record stands, but the review status was not posted; fm-pr-merge.sh publishes it again before it merges" >&2
 }
 
-# Posts the `review` commit status (see the header's publish usage) for the
-# verdict code_review_status just set and returned as <rc>, at <head>, the head
-# read before that status; a head that moved since posts nothing. Returns 0
-# once posted and 2 otherwise.
 code_review_base_matches() {
   local actual
   actual=$(gh pr view "$FM_PR_NUMBER" --repo "$FM_PR_OWNER/$FM_PR_REPO" --json baseRefName --jq .baseRefName) || return 1
   [ -n "$actual" ] && [ "$actual" = "$CODE_REVIEW_BASE" ]
 }
 
+code_review_revision_matches() {  # <head>
+  code_review_base_matches || return 1
+  [ -n "$CODE_REVIEW_DIFF_ID" ] || return 0
+  [ "$(code_review_remote_merge "$1")" = "$CODE_REVIEW_MERGE_BASE" ] &&
+    [ "$(code_review_diff_id)" = "$CODE_REVIEW_DIFF_ID" ]
+}
+
+# Post the verdict at the head read before status. Return 3 for a failed
+# write and 2 for invalid evidence, so record cannot mask a stale verdict.
 code_review_post_status() {  # <head> <rc>
   local head=$1 rc=$2 now state desc existing
   case $rc in
@@ -2136,8 +2191,8 @@ code_review_post_status() {  # <head> <rc>
       ;;
     *) return 2 ;;
   esac
-  if [ "$CODE_REVIEW_LOOP" = pilot ] && [ "$rc" = 0 ] && [ -n "$CODE_REVIEW_BASE" ] && ! code_review_base_matches; then
-    echo "error: base changed before publication, refusing success" >&2
+  if [ "$CODE_REVIEW_LOOP" = pilot ] && [ "$rc" = 0 ] && [ -n "$CODE_REVIEW_BASE" ] && ! code_review_revision_matches "$head"; then
+    echo "error: revision changed before publication, refusing success" >&2
     return 2
   fi
   if ! now=$(code_review_head) || [ "$now" != "$head" ]; then
@@ -2153,7 +2208,7 @@ code_review_post_status() {  # <head> <rc>
   if ! gh api -X POST "repos/$FM_PR_OWNER/$FM_PR_REPO/statuses/$head" \
     -f "state=$state" -f context=review -f "description=$desc" > /dev/null; then
     echo "error: could not post the review status at $head of $FM_PR_URL; run fm-code-review.sh publish $FM_PR_URL again" >&2
-    return 2
+    return 3
   fi
   printf 'published: review %s at %s\n' "$state" "$head" >&2
 }
@@ -2181,7 +2236,7 @@ case "$cmd" in
           shift 2
           ;;
         --author)
-          case ${2:-} in claude|codex) ;; gemini|capture) [ "$CODE_REVIEW_LOOP" = pilot ] || exit 2 ;; *) echo "error: --author takes claude or codex" >&2; exit 2 ;; esac
+          case ${2:-} in claude|codex) ;; capture) CODE_REVIEW_LOOP=pilot ;; gemini) [ "$CODE_REVIEW_LOOP" = pilot ] || exit 2 ;; *) echo "error: --author takes claude or codex" >&2; exit 2 ;; esac
           CODE_REVIEW_AUTHOR_ARG=$2
           shift 2
           ;;
@@ -2219,9 +2274,9 @@ case "$cmd" in
     fi
     rc=0
     code_review_status || rc=$?
-    code_review_print_status
     [ "$rc" -le 1 ] || exit "$rc"
     code_review_post_status "$head" "$rc" || exit 2
+    code_review_print_status
     exit "$rc"
     ;;
   record)

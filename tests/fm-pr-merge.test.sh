@@ -1129,6 +1129,18 @@ test_github_transient_refusal_of_a_clean_pr_is_retried() {
   assert_no_grep 'GitHub merge outcome was not successful' "$case_dir/stderr" \
     "github-transient-refusal-clean: a landed merge was reported unmerged"
 
+  case_dir=$(make_case github-refusal-retargeted)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  write_github_outcome "$case_dir" OPEN false false main
+  echo "base moved" > "$case_dir/github-merge-fails-once"
+  jq '.baseRefName = "release"' "$case_dir/github-view.json" > "$case_dir/github-retry-view"
+  rc=0
+  FM_PR_GITHUB_MERGEABLE_RETRY_DELAY=0 \
+    run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "github-refusal-retargeted: cannot reuse verification on another target"
+  [ "$(grep -c '^pr merge ' "$case_dir/gh.log")" -eq 1 ] || fail "retried after target changed"
+
   case_dir=$(make_case github-refusal-not-clean)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" "$head"

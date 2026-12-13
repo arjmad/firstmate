@@ -116,6 +116,25 @@ class ReviewLoop(unittest.TestCase):
         partial = comment("3-3", family="codex", tier="high")
         self.assertEqual(decide(partial, a)["action"], "escalate")
 
+    def test_interleaved_complete_pairs_keep_their_own_evidence(self):
+        a, b, c, d = [comment(run, family=f, tier="high")
+                      for f in ("codex", "claude") for run in ("1-1", "2-2")]
+        for rows in ((a, b, c, d), (a, b, d, c)):
+            result = decide(*rows, tier="high")
+            self.assertEqual((result["action"], result["rounds"], result["blockers"]),
+                             ("covered", 1, 4))
+            self.assertFalse(result["clean"])
+        self.assertEqual(decide(a, b, d, tier="high")["action"], "escalate")
+        with self.assertRaises(ValueError):
+            decide(a, dict(b, body=b["body"].replace(HEAD, NEXT)), c, d, tier="high")
+
+    def test_oversized_patch_needs_the_same_merge_base(self):
+        row = comment()
+        row["body"] = row["body"].replace(DIFF, HEAD)
+        self.assertEqual(decide(row, diff=HEAD)["action"], "covered")
+        for merge in (NEXT, None):
+            self.assertEqual(decide(row, diff=HEAD, merge=merge)["action"], "escalate")
+
     def test_interrupt_and_low_risk_do_not_erase_missing_evidence(self):
         marker = comment(body="<!-- fm-code-review-publishing v1 run=1-1 -->")
         for tier in ("low", "standard"):
