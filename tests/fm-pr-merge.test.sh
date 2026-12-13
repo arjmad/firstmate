@@ -145,6 +145,21 @@ test_direct_session_merges_through_every_gate() {
 
 test_direct_session_keeps_the_head_check_and_review_guards() {
   local case_dir head=d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2
+  local id
+  case_dir=$(make_direct_case direct-tier-upgrade "$head")
+  id=$(github_pr_diff_id "$case_dir")
+  {
+    github_pr_comment OWNER "<!-- fm-code-review-run v1 run=1-1 reviewer=claude model=test head=$head findings=0 author=codex tier=standard -->
+<!-- fm-loop v1 base=main merge=$head diff=$id blockers=0 -->"
+    github_pr_comment OWNER "<!-- fm-code-review v1 diff=$id head=$head -->
+<!-- fm-loop-record run=1-1 -->"
+  } | jq -s . > "$case_dir/github-pr-comments.json"
+  printf 'high: changed policy\n' > "$case_dir/tier"
+  run_direct_merge "$case_dir" https://github.com/example/repo/pull/44
+  expect_code 1 "$RC" "direct-tier-upgrade: stale review must block merge: $(cat "$case_dir/stderr")"
+  assert_grep 'high tier' "$case_dir/stderr" "direct-tier-upgrade: missing reason: $(cat "$case_dir/stderr")"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "direct-tier-upgrade: merge ran with one reviewer"
+
   case_dir=$(make_direct_case direct-red "$head")
   record_direct_review "$case_dir" "$head"
   write_github_red_json "$case_dir" "$head" ci

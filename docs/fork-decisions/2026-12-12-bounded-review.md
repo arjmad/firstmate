@@ -1,0 +1,54 @@
+2026-12-12: bound the cross-family review to three rounds per pull request.
+The owner chose this limit in the December 10 review redesign to keep checking fixes without restarting the same review.
+This updates [the cross-family gate](2026-12-11-cross-family-gate.md) and the record checks in [review tiers](2026-12-11-review-tiers.md).
+A clean review can finish after one round.
+Both high-tier reviewers count as one round.
+A model failure before publication consumes no round.
+
+## Direct use
+
+Run `bin/fm-code-review.sh plan "$url" --author codex` for a read-only preview in a temporary clone.
+Use the actual author family, one of `codex`, `claude` or `gemini`.
+If the branch and task metadata cannot establish the author, supply it explicitly.
+The preview does not call models or post to the pull request.
+
+- `checks` — Follow the existing exemption and checks procedure.
+- `full` — Run `bin/fm-code-review.sh review "$url" --author codex` on the first revision.
+- `delta` — Use the same command to check fixes, affected callers and new failures since the last reviewed head.
+- `covered` — Answer open findings and record the reviewed patch once.
+- `escalate` — Stop for an owner decision. A limit or an unsafe comparison cannot approve a change.
+
+Standard review requires one other family.
+High review runs Claude and Codex concurrently, validating both replies before it posts findings.
+A reviewer from the author's own family is supplemental.
+Gemini is supported as an author only.
+
+Each blocker carries an ID made from the run, reviewer and ordinal.
+The next prompt includes the open IDs with up to 1,000 characters of evidence per finding.
+Fix or answer each one in its thread, then run `bin/fm-code-review.sh record "$url" --expected-head "$reviewed_head"` with one `--answer ID 'reason and verification'` per open blocker.
+Add the existing `--gate` statement for a gate edit.
+A clean follow-up or blanket note cannot discharge prior blockers.
+A trusted operator attests to the answers and still judges their substance.
+
+## Compatibility
+
+The record must reference the latest complete run for the current tier, author, target branch and patch fingerprint.
+An unchanged patch can retain its review across a rebase.
+Oversized patches fall back to the head commit.
+A changed patch requires a descendant of the reviewed head at the same merge base for incremental review.
+Unproven ancestry, changed coverage requirements, incomplete published runs and exhausted rounds require owner attention.
+Status, publish and merge recognize bounded evidence without the original environment.
+Legacy records remain readable.
+The compatibility setting `FM_REVIEW_LOOP=off` cannot carry or replace bounded evidence.
+Only legacy workflows accept `--family` overrides or `--carry`.
+
+Review and record share a per-PR lock for callers using the same local cache.
+The launcher rechecks history and revision before posting findings.
+Two hosts can still race, so keep one writer per PR.
+As before, the gate trusts comments from owners, members and collaborators.
+It cannot authenticate a provider call or verify thread closure independently.
+
+| What | Files or functions | Upstream code touched | Status | Last checked sync |
+| --- | --- | --- | --- | --- |
+| Bound review, carry open blockers and verify the recorded run on the merge path | `bin/fm-code-review.sh`, `bin/fm_review_loop.py`, `tests/fm-code-review.test.sh`, `tests/test_review_loop.py`, `tests/fm-pr-merge.test.sh` | `tests/fm-pr-merge.test.sh` | carried | 5091e530 |
+| Explain planning, individual answers and escalation | `docs/scripts.md`, `docs/task-lifecycle.md`, `.agents/skills/crewmate-delivery-protocol/SKILL.md` | same files | carried | 5091e530 |
