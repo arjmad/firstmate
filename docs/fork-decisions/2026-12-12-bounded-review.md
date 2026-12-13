@@ -25,12 +25,16 @@ Gemini is supported as an author only.
 
 Automated skill captures use `--author capture` because several models may have edited a checkout.
 They require both reviewers even at standard risk, including when the caller selects legacy mode.
+Capture landing requires capture authorship in status, record and the merge wrapper.
+A generic review, including a legacy one, cannot stand in for the capture pair.
 If recording was interrupted, a retry can reuse a complete capture review with no findings and no open blockers.
 Before posting findings the launcher posts a publication marker.
 A missing run report after that marker requires an owner decision.
 
 Each blocker carries an ID made from the run, reviewer and ordinal.
 The next prompt includes the open IDs with up to 1,000 characters of evidence per finding.
+To fit a single comment the launcher shortens all excerpts together, falling back to IDs and the original threads if needed.
+Both complete report bodies must fit before the first finding posts.
 Fix or answer each one in its thread, then run `bin/fm-code-review.sh record "$url" --expected-head "$current_head"` with one `--answer ID 'reason and verification'` per open blocker.
 Add the existing `--gate` statement for a gate edit.
 A clean follow-up or blanket note cannot discharge prior blockers.
@@ -45,9 +49,14 @@ Oversized patches fall back to the head commit. All bounded coverage still requi
 Before posting success, recheck the target branch, merge base, diff and head.
 A refused merge can retry only on the same branch and head after checking review coverage again.
 A changed patch requires a descendant of the reviewed head at the same merge base for incremental review.
+A merge-style base update also needs a new review, even if the patch ID stays unchanged.
+A delta is safe when the only parents are the previous head and the new merge base, their unique common base is the previous merge base, and the patch ID is unchanged.
+The reviewer examines everything added since the previous head. This consumes a round.
 Unproven ancestry, changed coverage requirements, incomplete published runs and exhausted rounds require owner attention.
 Status, publish and merge recognize bounded evidence without the original environment.
-Legacy records remain readable.
+For ordinary PRs a plain record retry can republish an existing legacy review.
+If the only missing item is the gate statement, add it before planning.
+The final read verifies the head and target together. GitHub pins only the head on merge, so a retarget after that read remains possible.
 The compatibility setting `FM_REVIEW_LOOP=off` cannot carry or replace bounded evidence.
 Only legacy workflows accept `--family` overrides or `--carry`.
 

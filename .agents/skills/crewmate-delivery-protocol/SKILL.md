@@ -23,7 +23,9 @@ This step applies to a code-changing GitHub PR, before the done report; a PR on 
    `reviewed` needs nothing more, except the gate statement in step 4 when `status` says the PR edits its own gate files.
    `exempt` runs no review: a low review tier PR (docs, one machine's config, business records, as the fleet's table names them) or an Infinitary `inf/` PR, the two exempt kinds.
    On a low-tier `exempt`, run `<review script> publish <pr-url>`, which posts the exempt `review` status at the head, so a branch that requires that status does not wait for the merge to post it.
-2. On `unreviewed`, once the required local checks pass on your pushed branch, run `<review script> plan <pr-url> --author <family>`.
+   If status says `add the statement with fm-code-review.sh record`, an existing review only needs its gate statement.
+   Use step 4 with `--expected-head <current-head>` and rerun status before planning, including for legacy records.
+2. On any other `unreviewed` verdict, once the required local checks pass on your pushed branch, run `<review script> plan <pr-url> --author <family>`.
    Name the actual author family (`claude`, `codex` or `gemini`). Ask the owner if authorship is uncertain.
    For `full` or `delta`, run `<review script> review <pr-url> --model <model> --author <family>`.
    For `covered`, go to step 3. For `checks`, follow step 1. For `escalate`, follow step 5.

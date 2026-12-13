@@ -28,6 +28,7 @@ new_case() {
   cp -R "$ROOT/bin" "$c/code/bin"
   cat > "$c/code/bin/fm-pr-merge.sh" <<STUB
 #!/usr/bin/env bash
+[ "\${FM_REVIEW_REQUIRE_CAPTURE:-}" = 1 ] || exit 2
 echo "\$*" >> '$c/merge.log'
 echo merge >> '$c/order.log'
 cp "\$FM_HOME/state/\$1.meta" '$c/meta-at-merge' 2>/dev/null || true
@@ -40,6 +41,7 @@ STUB
   # PR's head is not its --expected-head, and otherwise marks the PR reviewed.
   cat > "$c/code/bin/fm-code-review.sh" <<STUB
 #!/usr/bin/env bash
+[ "\${FM_REVIEW_REQUIRE_CAPTURE:-}" = 1 ] || exit 2
 echo "\$*" >> '$c/review.log'
 echo "\$1" >> '$c/order.log'
 state=\$(cat '$c/review-state' 2>/dev/null || echo unreviewed)

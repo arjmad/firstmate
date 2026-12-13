@@ -50,6 +50,23 @@ ANSWER = re.compile(r"Answered ([0-9]+-[0-9]+-(?:claude|codex|gemini)-[0-9]+): (
 DETAILS = re.compile(r"<!-- fm-issues v1 ([A-Za-z0-9+/]+=*) -->")
 
 
+def proof(findings, base, merge, diff):
+    """Keep all IDs, shortening the excerpts together to fit one report."""
+    items = [f"{r.get('file')}:{r.get('line')} {r.get('summary')} — {r.get('failure_scenario')}"[:1000]
+             for r in findings if r.get("severity") != "nit"]
+    if len(items) > 10000:
+        raise ValueError("too many blockers to publish")
+    marker = f"<!-- fm-loop v1 base={base} merge={merge} diff={diff} blockers={len(items)} -->"
+    width = 1000
+    while width:
+        data = json.dumps([s[:width] for s in items], ensure_ascii=False, separators=(",", ":"))
+        encoded = base64.b64encode(data.encode()).decode()
+        if len(encoded) <= 56000:
+            return f"{marker}\n<!-- fm-issues v1 {encoded} -->"
+        width //= 2
+    return marker  # Count-only evidence still requires every answer.
+
+
 def issues(row, lines):
     count = int(row["blockers"])
     if count > int(row["count"]) or count > 10000:
@@ -145,7 +162,7 @@ def history(comments):
     return list(runs.values())
 
 
-def plan(runs, author, tier, base, head, diff, merge=None):
+def plan(runs, author, tier, base, head, diff, merge=None, update_from=""):
     first = runs[-1][0] if runs else {}
     # Status and publish have no author flag. Read the same explicit author
     # attested by the run instead of guessing from a generic T3 branch.
@@ -186,13 +203,20 @@ def plan(runs, author, tier, base, head, diff, merge=None):
                     reviewed_head=first["head"], clean=clean and not pending)
     if rounds == CAP:
         return dict(result, action="escalate", reason="three review rounds used")
-    if same and merge and first["merge"] == merge and first["head"] != head:
+    # An update-branch merge may receive a new delta review, never a
+    # carried record. Require the original patch and both historical refs.
+    base_update = (first["diff"] == diff and diff != head
+                   and update_from == first["head"] + ":" + first["merge"])
+    if same and merge and (first["merge"] == merge or base_update) and first["head"] != head:
         return dict(result, action="delta", previous=first["head"])
     return dict(result, action="escalate", reason="cannot safely limit follow-up to the new diff")
 
 
 if __name__ == "__main__":
     try:
+        if sys.argv[1] == "--proof":
+            print(proof(json.load(sys.stdin), *sys.argv[2:]))
+            sys.exit(0)
         records = history(json.loads(line) for line in sys.stdin)
         print(json.dumps(plan(records, *sys.argv[1:]), separators=(",", ":")))
     except (ValueError, KeyError, TypeError, AttributeError) as error:

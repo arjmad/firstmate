@@ -130,7 +130,9 @@ case "$1 $2" in
     gh_jq "$FM_TEST_DIR/commit-status.json" "$@"
     ;;
   "api repos/example/repo/compare/"*"?per_page=1")
-    if [ -f "$FM_TEST_DIR/move-target" ]; then
+    if [ -f "$FM_TEST_DIR/move-late" ]; then
+      mv "$FM_TEST_DIR/move-late" "$FM_TEST_DIR/move-target"
+    elif [ -f "$FM_TEST_DIR/move-target" ]; then
       mv "$FM_TEST_DIR/move-target" "$FM_TEST_DIR/base-ref"
     fi
     if [ -f "$FM_TEST_DIR/live-merge" ]; then
@@ -145,6 +147,10 @@ case "$1 $2" in
     ;;
   "pr view")
     case " $* " in
+      *" headRefOid,baseRefName "*)
+        printf '%s\t%s\n' "$(cat "$FM_TEST_DIR/head")" "$(cat "$FM_TEST_DIR/base-ref" 2>/dev/null || echo main)"
+        exit 0
+        ;;
       *" baseRefName "*)
         cat "$FM_TEST_DIR/base-ref" 2>/dev/null || echo main
         exit 0
@@ -2147,6 +2153,39 @@ test_review_loop_pilot() {
   pass "fm-code-review pilot plans without posting, gates the current diff, pairs reviewers and escalates round four"
 }
 
+test_review_base_update() {
+  local dir work previous current
+  dir=$(make_case loop-update bin/tool.sh)
+  make_claude "$dir"
+  work=$dir/remote-work
+  git -C "$work" diff HEAD~1 HEAD > "$dir/diff"
+  printf '\140\140\140json\n[]\n\140\140\140\n' > "$dir/claude-out"
+  run_review "$dir" "$URL"
+  expect_code 0 "$RC" "base update: initial review failed $ERR"
+  run_case "$dir" record "$URL"
+  expect_code 0 "$RC" "base update: initial record failed $ERR"
+  previous=$(cat "$dir/head")
+  git -C "$work" checkout -qb upstream HEAD~1
+  echo upstream > "$work/other"
+  git -C "$work" add other
+  git -C "$work" -c user.name=t -c user.email=t@example.com commit -qm upstream
+  git -C "$work" checkout -q main
+  git -C "$work" -c user.name=t -c user.email=t@example.com merge -q --no-edit upstream
+  git -C "$work" push -q "$dir/remote.git" upstream:refs/heads/main HEAD:refs/pull/12/head
+  current=$(git -C "$work" rev-parse HEAD)
+  echo "$current" > "$dir/head"
+  git -C "$work" diff upstream HEAD > "$dir/diff"
+  run_case "$dir" status "$URL"
+  expect_code 1 "$RC" "base update: inherited old record"
+  run_review "$dir" "$URL"
+  expect_code 0 "$RC" "base update: could not review new head $ERR"
+  assert_contains "$(cat "$dir/claude.prompt")" "git diff $previous $current" "base update: wrong scope"
+  assert_contains "$(cat "$dir/claude.prompt")" "+upstream" "base update: missing incoming change"
+  run_case "$dir" record "$URL" --expected-head "$current"
+  expect_code 0 "$RC" "base update: fresh record failed $ERR"
+  pass "a verified base merge needs a delta review on the updated head"
+}
+
 test_review_loop_publication() {
   local dir id
   dir=$(make_case loop-publish bin/tool.sh)
@@ -2154,6 +2193,9 @@ test_review_loop_publication() {
   printf 'low: document\n' > "$dir/tier"
   run_case "$dir" plan "$URL"
   assert_contains "$OUT" '"action":"checks"' "loop: low plan"
+  run_review "$dir" "$URL"
+  expect_code 0 "$RC" "loop: low review should skip comparison"
+  assert_no_grep '/compare/' "$dir/gh.log" "loop: exemption required a live comparison"
   printf 'standard: code\n' > "$dir/tier"
   printf 'false\tinf/test\n' > "$dir/head-ref"
   run_case "$dir" plan "$URL"
@@ -2178,6 +2220,10 @@ test_review_loop_publication() {
   run_case "$dir" record "$URL" --gate "nothing loosened"
   expect_code 0 "$RC" "loop: legacy statement refused $ERR"
   assert_contains "$(cat "$dir/comments.json")" 'fm-code-review-gate' "loop: no statement-only update"
+  run_case "$dir" record "$URL"
+  expect_code 0 "$RC" "loop: default retry lost legacy review $ERR"
+  assert_contains "$ERR" "published: review success" "loop: legacy approval not republished"
+  [ "$(jq length "$dir/comments.json")" = 2 ] || fail "loop: duplicate legacy record"
   dir=$(make_case loop-base bin/tool.sh)
   make_claude "$dir"
   make_codex "$dir"
@@ -2201,6 +2247,10 @@ test_review_loop_publication() {
   run_case "$dir" record "$URL"
   expect_code 2 "$RC" "loop: record retry accepted a retarget during publication"
   [[ $OUT != *reviewed:* ]] || fail "loop: stale retry announced success"
+  rm "$dir/base-ref"
+  printf 'release\n' > "$dir/move-late"
+  run_case "$dir" publish "$URL"
+  expect_code 2 "$RC" "loop: target moved during final patch verification"
   rm "$dir/base-ref"
   echo different > "$dir/move-patch"
   run_case "$dir" publish "$URL"
@@ -2245,6 +2295,31 @@ RUNNER
   pass "bounded review stops both reviewer groups before deleting scratch"
 }
 
+test_review_pair_timeout() {
+  local dir
+  dir=$(make_case loop-timeout bin/tool.sh)
+  make_claude "$dir"
+  make_codex "$dir"
+  printf 'high: protected\n' > "$dir/tier"
+  printf '\140\140\140json\n[]\n\140\140\140\n' > "$dir/claude-out"
+  # A timed-out CLI leaves a child in the runner's process group.
+  cat > "$dir/fakebin/codex" <<'RUNNER'
+#!/usr/bin/env bash
+(
+  trap '[ ! -d "$PWD/.git" ] || touch "$FM_TEST_DIR/stopped"; exit 0' TERM
+  touch "$FM_TEST_DIR/launched"
+  sleep 20
+) </dev/null >/dev/null 2>&1 &
+while [ ! -f "$FM_TEST_DIR/launched" ]; do sleep 0.05; done
+exit 124
+RUNNER
+  CODEX_HOME="$dir/codex-login" run_review "$dir" "$URL" --author codex
+  expect_code 1 "$RC" "loop: timed out review succeeded"
+  [ -e "$dir/stopped" ] || fail "loop: tool outlived paired timeout $ERR"
+  [ "$(jq length "$dir/comments.json")" = 0 ] || fail "loop: timeout posted"
+  pass "bounded pair drains surviving tools even after the reviewer exits"
+}
+
 test_review_loop_safety() {
   local dir work id
   dir=$(make_case loop-safety bin/tool.sh)
@@ -2272,6 +2347,10 @@ test_review_loop_safety() {
   expect_code 0 "$RC" "loop: answer refused $ERR"
   run_case "$dir" status "$URL"
   expect_code 0 "$RC" "loop: matching recorded review failed $ERR"
+  FM_REVIEW_REQUIRE_CAPTURE=1 run_case "$dir" status "$URL"
+  expect_code 1 "$RC" "loop: capture accepted a one-family record"
+  FM_REVIEW_REQUIRE_CAPTURE=1 run_case "$dir" record "$URL"
+  expect_code 1 "$RC" "loop: capture reused a generic author"
   printf 'high: changed policy\n' > "$dir/tier"
   FM_REVIEW_LOOP=off run_case "$dir" status "$URL"
   expect_code 1 "$RC" "loop: legacy merge status accepted stale standard review"
@@ -2298,7 +2377,9 @@ python3 -B "$ROOT/tests/test_review_loop.py" || fail "review evidence tests fail
 test_review_loop_pilot
 test_review_loop_safety
 test_review_loop_publication
+test_review_base_update
 test_review_pair_cancel
+test_review_pair_timeout
 # Compatibility suite for the pre-rollout commands and old forge records.
 export FM_REVIEW_LOOP=off
 test_status_reviews_every_path

@@ -1129,6 +1129,24 @@ test_github_transient_refusal_of_a_clean_pr_is_retried() {
   assert_no_grep 'GitHub merge outcome was not successful' "$case_dir/stderr" \
     "github-transient-refusal-clean: a landed merge was reported unmerged"
 
+  case_dir=$(make_case github-refusal-waiver)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  write_github_outcome "$case_dir" OPEN false false main
+  printf '%s\n' state=MERGED merged=true queued=false base=main > "$case_dir/github-outcome-after-merge"
+  echo "first attempt refused" > "$case_dir/github-merge-fails-once"
+  write_github_pr_files "$case_dir" bin/tool.sh
+  record_direct_review "$case_dir" "$head"
+  mv "$case_dir/github-pr-comments.json" "$case_dir/github-retry-comments"
+  clear_github_pr_review "$case_dir"
+  rc=0
+  FM_PR_GITHUB_MERGEABLE_RETRY_DELAY=0 \
+    run_pr_merge "$case_dir" task-x1 "$url" --waive-review "test only" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "review arrived during retry: $(cat "$case_dir/stderr")"
+  assert_grep 'waived:' "$case_dir/stderr" "first attempt did not need the waiver"
+  assert_grep 'was not needed' "$case_dir/stderr" "retry ignored new record"
+  [ ! -e "$case_dir/state/code-review-waivers.log" ] || fail "logged unused waiver from refused attempt"
+
   case_dir=$(make_case github-refusal-retargeted)
   mkdir -p "$case_dir/wt"
   add_gh_mocks "$case_dir" "$head"
@@ -1140,6 +1158,9 @@ test_github_transient_refusal_of_a_clean_pr_is_retried() {
     run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
   expect_code 1 "$rc" "github-refusal-retargeted: cannot reuse verification on another target"
   [ "$(grep -c '^pr merge ' "$case_dir/gh.log")" -eq 1 ] || fail "retried after target changed"
+
+  awk '/issues\/.*comments/ { review=NR } /state,mergeStateStatus,headRefOid,baseRefName/ { final=NR }
+       END { exit !(review && final > review) }' "$case_dir/gh.log" || fail "retry did not recheck refs after review"
 
   case_dir=$(make_case github-refusal-not-clean)
   mkdir -p "$case_dir/wt"

@@ -228,6 +228,7 @@ if [ "$PR_STATE" = OPEN ]; then
     echo "record: task $ID"
   fi
 
+  export FM_REVIEW_REQUIRE_CAPTURE=1
   review_capture
   MERGE_RC=0
   "$SCRIPT_DIR/fm-pr-merge.sh" "$ID" "$URL" || MERGE_RC=$?

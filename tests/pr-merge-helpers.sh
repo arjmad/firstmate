@@ -360,6 +360,10 @@ case "${1:-} ${2:-}" in
         cat "$FM_TEST_GH_VIEW_JSON"
         exit 0
         ;;
+      *" --json headRefOid,baseRefName "*)
+        jq -r '[.headRefOid,.baseRefName] | @tsv' "$FM_TEST_GH_VIEW_JSON"
+        exit 0
+        ;;
       *" --json baseRefName "*)
         jq -r .baseRefName "$FM_TEST_GH_VIEW_JSON"
         exit 0
@@ -429,6 +433,9 @@ case "${1:-} ${2:-}" in
     if [ -f "$fixtures/github-merge-fails-once" ]; then
       cat "$fixtures/github-merge-fails-once"
       rm -f "$fixtures/github-merge-fails-once"
+      if [ -s "$fixtures/github-retry-comments" ]; then
+        cp "$fixtures/github-retry-comments" "$fixtures/github-pr-comments.json"
+      fi
       if [ -s "$fixtures/github-retry-view" ]; then
         cp "$fixtures/github-retry-view" "$FM_TEST_GH_VIEW_JSON"
       fi

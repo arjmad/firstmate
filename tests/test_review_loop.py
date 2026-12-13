@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bin'))
-from fm_review_loop import FAMILIES, history, plan, route
+from fm_review_loop import FAMILIES, history, plan, proof, route
 
 HEAD, DIFF, BASE, NEXT = [c * 40 for c in "abcd"]
 
@@ -28,6 +28,17 @@ def decide(*comments, tier="standard", head=HEAD, diff=DIFF, merge=BASE, base="m
 
 
 class ReviewLoop(unittest.TestCase):
+    def test_report_bounds_encoded_evidence_without_dropping_ids(self):
+        row = comment()
+        marker = row["body"].splitlines()[0].replace("findings=1", "findings=60")
+        evidence = proof([{"summary": "☁" * 1000, "severity": "blocking"}] * 60, "main", BASE, DIFF)
+        self.assertLess(len(evidence.encode()), 60000)
+        result = decide(comment(body=marker + "\n" + evidence))
+        self.assertEqual(result["blockers"], 60)
+        self.assertIn("☁", result["open"]["1-1-claude-60"])
+        with self.assertRaises(ValueError):
+            proof([{}] * 10001, "main", BASE, DIFF)
+
     def test_routing(self):
         for author in FAMILIES:
             self.assertEqual(route(author, "low"), [])
