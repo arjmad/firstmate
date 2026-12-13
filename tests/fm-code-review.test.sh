@@ -190,6 +190,10 @@ case "$1 $2" in
   "pr comment")
     [ ! -f "$FM_TEST_DIR/comment-fail" ] || exit 1
     body=$(cat)
+    case "$body" in
+      '<!-- fm-code-review-run '*) [ ! -f "$FM_TEST_DIR/run-fails" ] || exit 1 ;;
+      '<!-- fm-code-review v1 '*) [ ! -f "$FM_TEST_DIR/retarget" ] || echo release > "$FM_TEST_DIR/base-ref" ;;
+    esac
     jq -c --arg b "$body" '. + [{author_association: "OWNER", body: $b}]' "$FM_TEST_DIR/comments.json" \
       > "$FM_TEST_DIR/comments.next" && mv "$FM_TEST_DIR/comments.next" "$FM_TEST_DIR/comments.json"
     ;;
@@ -2116,7 +2120,7 @@ test_review_loop_pilot() {
   printf '\140\140\140json\n[]\n\140\140\140\n' > "$dir/claude-out"
   CODEX_HOME="$dir/codex-login" run_review "$dir" "$URL" --author gemini
   expect_code 0 "$RC" "loop: paired review failed $ERR"
-  [ "$(jq length "$dir/comments.json")" = 2 ] || fail "loop: both reviewers must report"
+  [ "$(jq length "$dir/comments.json")" = 3 ] || fail "loop: publication marker and both reviewers must report"
   run_case "$dir" plan "$URL" --author gemini
   assert_contains "$OUT" '"rounds":1' "loop: paired review must be one round"
   FM_REVIEW_LOOP=pilot run_case "$dir" record "$URL" --author gemini
@@ -2128,6 +2132,86 @@ test_review_loop_pilot() {
   run_case "$dir" record "$URL" --author gemini --answer "$id" "new is the required output per the acceptance test"
   expect_code 0 "$RC" "loop: answered finding not accepted $ERR"
   pass "fm-code-review pilot plans without posting, gates the current diff, pairs reviewers and escalates round four"
+}
+
+test_review_loop_publication() {
+  local dir id
+  dir=$(make_case loop-publish bin/tool.sh)
+  make_claude "$dir"
+  printf 'low: document\n' > "$dir/tier"
+  run_case "$dir" plan "$URL"
+  assert_contains "$OUT" '"action":"checks"' "loop: low plan"
+  printf 'standard: code\n' > "$dir/tier"
+  printf 'false\tinf/test\n' > "$dir/head-ref"
+  run_case "$dir" plan "$URL"
+  assert_contains "$OUT" '"action":"checks"' "loop: inf plan"
+  rm "$dir/head-ref"
+  printf '\140\140\140json\n[{"file":"bin/tool.sh","line":1,"severity":"blocking","summary":"lost","failure_scenario":"caller"}]\n\140\140\140\n' > "$dir/claude-out"
+  touch "$dir/run-fails"
+  run_review "$dir" "$URL"
+  expect_code 1 "$RC" "loop: accepted partial publication"
+  [ -s "$dir/inline.json" ] || fail "loop: no partial finding for test"
+  run_case "$dir" plan "$URL" --author codex
+  assert_contains "$OUT" '"action":"escalate"' "loop: missing run after inline finding"
+  printf 'low: document\n' > "$dir/tier"
+  run_case "$dir" plan "$URL"
+  assert_contains "$OUT" '"action":"escalate"' "loop: low tier masked partial publication"
+  run_case "$dir" status "$URL"
+  expect_code 1 "$RC" "loop: status ignored interruption"
+  dir=$(make_case loop-legacy-gate check.sh)
+  id=$(diff_id "$dir")
+  jq -nc --arg b "<!-- fm-code-review v1 diff=$id head=$HEAD_SHA -->" \
+    '[{author_association:"OWNER",body:$b}]' > "$dir/comments.json"
+  run_case "$dir" record "$URL" --gate "nothing loosened"
+  expect_code 0 "$RC" "loop: legacy statement refused $ERR"
+  assert_contains "$(cat "$dir/comments.json")" 'fm-code-review-gate' "loop: no statement-only update"
+  dir=$(make_case loop-base bin/tool.sh)
+  make_claude "$dir"
+  make_codex "$dir"
+  printf '\140\140\140json\n[]\n\140\140\140\n' > "$dir/claude-out"
+  cp "$dir/claude-out" "$dir/codex-out"
+  CODEX_HOME="$dir/codex-login" run_review "$dir" "$URL" --author capture
+  expect_code 0 "$RC" "loop: capture reviewer failure $ERR"
+  [ "$(jq length "$dir/comments.json")" = 2 ] || fail "loop: capture lacks both reports"
+  touch "$dir/retarget"
+  run_case "$dir" record "$URL"
+  expect_code 1 "$RC" "loop: switched base during readback"
+  [ ! -s "$dir/statuses.log" ] || fail "loop: published on another branch"
+  pass "bounded publication, exemptions, captures, legacy statements and base changes"
+}
+
+test_review_pair_cancel() {
+  local dir name pid rc=0 count
+  dir=$(make_case loop-stop bin/tool.sh)
+  make_claude "$dir"
+  make_codex "$dir"
+  printf 'high: protected\n' > "$dir/tier"
+  for name in claude codex; do
+    cat > "$dir/fakebin/$name" <<'RUNNER'
+#!/usr/bin/env bash
+echo $$ > "$FM_TEST_DIR/${0##*/}.pid"
+exec sleep 40
+RUNNER
+  done
+  (cd "$dir/work" && FM_TEST_DIR="$dir" PATH="$dir/fakebin:$PATH" TMPDIR="$dir/tmp" \
+    CODEX_HOME="$dir/codex-login" FM_STATE_OVERRIDE="$dir/state" FM_REVIEW_CORE="$dir/core.md" \
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$dir/remote.git.insteadOf" \
+    GIT_CONFIG_VALUE_0=https://github.com/example/repo.git \
+    exec "$CODE_REVIEW" review "$URL" --author codex) > "$dir/out" 2> "$dir/err" &
+  pid=$!
+  for count in $(seq 1 100); do
+    [ ! -s "$dir/codex.pid" ] || [ ! -s "$dir/claude.pid" ] || break
+    sleep 0.1
+  done
+  kill -TERM "$pid" || fail "loop: launch failed $(cat "$dir/err")"
+  wait "$pid" || rc=$?
+  expect_code 143 "$rc" "loop: parent did not exit on TERM"
+  for name in claude codex; do
+    [ -s "$dir/$name.pid" ] || fail "loop: missing $name pid $(cat "$dir/err")"
+    if kill -0 "$(cat "$dir/$name.pid")" 2>/dev/null; then fail "loop: $name survived launcher shutdown"; fi
+  done
+  [ "$(jq length "$dir/comments.json")" = 0 ] || fail "loop: cancelled pair posted"
+  pass "bounded review stops both reviewer groups before deleting scratch"
 }
 
 test_review_loop_safety() {
@@ -2170,7 +2254,7 @@ test_review_loop_safety() {
   (
     exec 8>>"$XDG_CACHE_HOME/fm-review-locks/example-repo-12"
     python3 -c 'import fcntl; fcntl.flock(8, fcntl.LOCK_EX)'
-    run_review "$dir" "$URL"
+    FM_REVIEW_LOOP=off run_review "$dir" "$URL"
     expect_code 1 "$RC" "loop: concurrent review was allowed"
     assert_contains "$ERR" 'another review or record' "loop: lock failed $ERR"
   )
@@ -2182,6 +2266,8 @@ unset FM_REVIEW_LOOP
 python3 -B "$ROOT/tests/test_review_loop.py" || fail "review evidence tests failed"
 test_review_loop_pilot
 test_review_loop_safety
+test_review_loop_publication
+test_review_pair_cancel
 # Compatibility suite for the pre-rollout commands and old forge records.
 export FM_REVIEW_LOOP=off
 test_status_reviews_every_path

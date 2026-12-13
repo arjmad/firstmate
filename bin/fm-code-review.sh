@@ -65,7 +65,8 @@
 # where <diff-id> is `git patch-id --verbatim` of the PR's diff as GitHub
 # serves it (a hash of the diff text when patch-id yields nothing, as for a
 # diff of binary files only). The patch id ignores line numbers but not
-# whitespace, so a rebase that leaves the change alone keeps the record valid,
+# whitespace. Legacy records may survive an unchanged rebase. Bounded
+# records additionally require the same head and target branch,
 # while any change to the diff, indentation included, needs a new review and a
 # new record. GitHub refuses to serve the diff of a very large pull request
 # (about 20,000 lines or 300 files); its <diff-id> is then the head commit
@@ -637,7 +638,7 @@ code_review_loop_detect() {
   local found
   [ "$CODE_REVIEW_LOOP" = off ] || return 0
   found=$(gh api --paginate "repos/$FM_PR_OWNER/$FM_PR_REPO/issues/$FM_PR_NUMBER/comments" \
-    --jq '.[] | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR") | select(.body | startswith("<!-- fm-code-review")) | select(.body | contains("<!-- fm-loop")) | "bounded"') || return 1
+    --jq '.[] | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR") | select(.body | startswith("<!-- fm-code-review")) | select(.body | contains("<!-- fm-loop") or startswith("<!-- fm-code-review-publishing ")) | "bounded"') || return 1
   [ -z "$found" ] || CODE_REVIEW_LOOP=pilot
 }
 
@@ -719,13 +720,23 @@ code_review_loop_record() {  # <head>
 # Neither reviewer sees its peer's findings. Wait for both, including on a
 # failed runner, before posting anything or cleaning the shared read-only tree.
 code_review_loop_pair() {
-  local codex_pid claude_pid rc=0
-  (code_review_run_codex "$1" "$2" "$CODE_REVIEW_RUN/codex.out" "$3") > "$CODE_REVIEW_RUN/codex.stdout" &
+  local codex_pid='' claude_pid='' rc=0
+  # Separate process groups let a signal to just the launcher stop both
+  # pipelines. Keep the checkout and parent lock until both have exited.
+  trap 'code_review_stop_pair 129'"$FM_TRAP_SUBST_CLOSE" HUP
+  trap 'code_review_stop_pair 130'"$FM_TRAP_SUBST_CLOSE" INT
+  trap 'code_review_stop_pair 143'"$FM_TRAP_SUBST_CLOSE" TERM
+  set -m
+  (set +m; code_review_run_codex "$1" "$2" "$CODE_REVIEW_RUN/codex.out" "$3") 9>&- > "$CODE_REVIEW_RUN/codex.stdout" &
   codex_pid=$!
-  (code_review_run_claude "$CODE_REVIEW_CLAUDE_MODEL" "$2" "$CODE_REVIEW_RUN/claude.out" "$3") > "$CODE_REVIEW_RUN/claude.stdout" &
+  (set +m; code_review_run_claude "$CODE_REVIEW_CLAUDE_MODEL" "$2" "$CODE_REVIEW_RUN/claude.out" "$3") 9>&- > "$CODE_REVIEW_RUN/claude.stdout" &
   claude_pid=$!
+  set +m
   wait "$codex_pid" || rc=1
+  codex_pid=
   wait "$claude_pid" || rc=1
+  claude_pid=
+  code_review_signal_traps
   cat "$CODE_REVIEW_RUN/codex.stdout" "$CODE_REVIEW_RUN/claude.stdout"
   return "$rc"
 }
@@ -955,11 +966,25 @@ code_review_run_dir() {
   dir=$(mktemp -d "${TMPDIR:-/tmp}/fm-code-review-run.XXXXXX") || return 1
   CODE_REVIEW_RUN=$dir
   trap 'rm -rf "$CODE_REVIEW_RUN"' EXIT
+  code_review_signal_traps
+  mkdir "$dir/tmp" || return 1
+  export TMPDIR=$dir
+}
+
+code_review_stop_pair() {
+  local pid
+  trap '' HUP INT TERM
+  for pid in "$codex_pid" "$claude_pid"; do
+    [ -z "$pid" ] || kill -TERM -- "-$pid" 2>/dev/null || :
+  done
+  wait || :
+  exit "$1"
+}
+
+code_review_signal_traps() {
   trap 'exit 129'"$FM_TRAP_SUBST_CLOSE" HUP
   trap 'exit 130'"$FM_TRAP_SUBST_CLOSE" INT
   trap 'exit 143'"$FM_TRAP_SUBST_CLOSE" TERM
-  mkdir "$dir/tmp" || return 1
-  export TMPDIR=$dir
 }
 
 # The first python3, or python3.14 down to python3.11, in PATH order that can
@@ -1180,6 +1205,7 @@ EOF
 code_review_family_label() {  # <family>
   case $1 in
     codex) printf 'Codex\n' ;;
+    capture) printf 'automated capture (model unknown)\n' ;;
     gemini) printf 'Gemini\n' ;;
     *) printf 'Claude\n' ;;
   esac
@@ -1256,7 +1282,12 @@ code_review_run_codex() {  # <model> <prompt> <out> <core or empty>
       printf '%s = "read"\n' "$(jq -rn --arg p "$root" '$p | @json')"
     done
   } > "$home/config.toml" || return 1
-  ! command -v timeout >/dev/null 2>&1 || limit=(timeout -k 10 "$CODE_REVIEW_CODEX_TIMEOUT")
+  if command -v timeout >/dev/null 2>&1; then
+    limit=(timeout -k 10 "$CODE_REVIEW_CODEX_TIMEOUT")
+    if [ "$CODE_REVIEW_LOOP" = pilot ] && [ -n "${paired_model:-}" ]; then
+      limit=(timeout --foreground -k 10 "$CODE_REVIEW_CODEX_TIMEOUT")
+    fi
+  fi
   # A key in the environment would take precedence over the linked login.
   (cd "$CODE_REVIEW_CHECKOUT" && code_review_drop_repo_env && unset OPENAI_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN \
     && CODEX_HOME=$home GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
@@ -1326,18 +1357,30 @@ code_review_run() {
     echo "error: could not read the head commit of $FM_PR_URL, so no review ran" >&2
     return 1
   fi
+  if [ "$cmd" = review ]; then code_review_loop_lock || return 1; fi
+  code_review_loop_detect || return 1
+  if [ "$CODE_REVIEW_LOOP" = pilot ]; then
+    local inf=0
+    code_review_infinitary || inf=$?
+    case $inf in
+      0)
+        echo 'review plan: {"action":"checks","reason":"same-repository inf/ branch"}'
+        [ "$cmd" = plan ] || echo "posted: 0 inline, 0 file and 0 general comments for 0 findings on $FM_PR_URL, since no review ran"
+        return 0 ;;
+      1) ;;
+      *) return 1 ;;
+    esac
+  fi
   code_review_gate_check || return 1
   code_review_tier
-  code_review_loop_detect || return 1
-  if [ "$CODE_REVIEW_LOOP" = pilot ] && [ "$cmd" = review ]; then
-    code_review_loop_lock || return 1
-  fi
   tier=$CODE_REVIEW_TIER
   if [ "$tier" = low ] && [ -z "$CODE_REVIEW_FAMILY_ARG" ]; then
     if [ "$CODE_REVIEW_LOOP" = pilot ]; then
       code_review_loop_plan "$tier_head" "" || return 1
+      echo "review plan: $CODE_REVIEW_LOOP_PLAN"
+      [ "$cmd" != plan ] || return 0
       if [ "$(jq -r .action <<< "$CODE_REVIEW_LOOP_PLAN")" != checks ]; then
-        echo "error: earlier blocking findings remain open, owner decision required" >&2
+        echo "error: unresolved review evidence, owner decision required" >&2
         return 1
       fi
     fi
@@ -1369,6 +1412,7 @@ code_review_run() {
       [ "$CODE_REVIEW_AUTHOR" != codex ] || reviewers=claude
       ;;
   esac
+  if [ "$CODE_REVIEW_AUTHOR" = capture ]; then reviewers="codex claude"; fi
   echo "review: $FM_PR_URL is $tier tier ($CODE_REVIEW_TIER_WHY); its author is $CODE_REVIEW_AUTHOR (from $CODE_REVIEW_AUTHOR_SOURCE); reviewer: $reviewers${CODE_REVIEW_FAMILY_ARG:+ (--family $CODE_REVIEW_FAMILY_ARG)}"
   # The review reads Git LFS pointers as text, so a checkout never needs the
   # LFS service.
@@ -1396,7 +1440,7 @@ $CODE_REVIEW_TARGET"
   if [ "$CODE_REVIEW_LOOP" = pilot ]; then
     reviewers=$(jq -r '.reviewers | join(" ")' <<< "$CODE_REVIEW_LOOP_PLAN") || return 1
   fi
-  if [ "$CODE_REVIEW_LOOP" = pilot ] && [ "$tier" = high ]; then
+  if [ "$CODE_REVIEW_LOOP" = pilot ] && [[ "$reviewers" = *" "* ]]; then
     paired_model=$(code_review_codex_model) || return 1
     code_review_loop_pair "$paired_model" "$prompt" "$core" || return 1
   fi
@@ -1427,6 +1471,15 @@ $CODE_REVIEW_TARGET"
       echo "error: revision or review history changed, no findings posted" >&2
       return 1
     fi
+  fi
+  # A failed inline or final publication must leave evidence before a retry.
+  # Do not create a marker on model failures or when no findings will post.
+  local has_findings
+  has_findings=$(jq -s 'any(.[]; length > 0)' "$CODE_REVIEW_RUN"/*.findings) || return 1
+  if [ "$CODE_REVIEW_LOOP" = pilot ] && [ "$has_findings" = true ]; then
+    printf '<!-- fm-code-review-publishing v1 run=%s -->\nPosting findings for %s. Missing run reports require owner reconciliation.\n' \
+      "$CODE_REVIEW_RUN_ID" "$CODE_REVIEW_LOCAL_HEAD" |
+      gh pr comment "$FM_PR_NUMBER" --repo "$FM_PR_OWNER/$FM_PR_REPO" --body-file - >/dev/null || return 1
   fi
   for run in $prepared; do
     IFS='|' read -r family model <<< "$run"
@@ -1798,7 +1851,10 @@ CODE_REVIEW_HAS_TABLE=
 # Sets CODE_REVIEW_LINE to the status line and returns 0 exempt or reviewed, 1
 # unreviewed, 2 unreadable; sets CODE_REVIEW_DIFF_ID for a code-changing PR.
 code_review_status() {
-  local ids changes gate=0 gate_why inf
+  local ids changes gate=0 gate_why inf current
+  CODE_REVIEW_BASE=
+  CODE_REVIEW_TIER=
+  CODE_REVIEW_TIER_WHY=
   CODE_REVIEW_DIFF_ID=
   CODE_REVIEW_LINE=
   CODE_REVIEW_FILES_READ=0
@@ -1849,7 +1905,8 @@ code_review_status() {
   if [ "$CODE_REVIEW_LOOP" = pilot ]; then
     CODE_REVIEW_AUTHOR=${CODE_REVIEW_AUTHOR_ARG:-recorded}
     CODE_REVIEW_AUTHOR_SOURCE="review evidence"
-    code_review_loop_plan "" "$CODE_REVIEW_DIFF_ID" || return 2
+    current=$(code_review_head) && fm_pr_head_valid "$current" || return 2
+    code_review_loop_plan "$current" "$CODE_REVIEW_DIFF_ID" || return 2
     ids=
     if jq -e '.recorded and .action == "covered"' <<< "$CODE_REVIEW_LOOP_PLAN" >/dev/null; then
       ids=$CODE_REVIEW_DIFF_ID
@@ -1894,9 +1951,26 @@ code_review_record() {  # <note> <carry 0|1> <gate statement> [<expected head>]
     return 1
   fi
   code_review_expected_head "$head0" "$expected" || return 1
+  code_review_loop_lock || return 1
+  # A statement-only update can accompany a pre-rollout record. It must
+  # never turn an unreviewed patch into a legacy full record.
+  local legacy_statement=0
+  if [ -n "$gate" ] && [ "$carry" = 0 ] && [ "$CODE_REVIEW_LOOP" = pilot ]; then
+    CODE_REVIEW_LOOP=off
+    code_review_loop_detect || return 2
+    if [ "$CODE_REVIEW_LOOP" = off ]; then
+      ids=$(code_review_recorded_ids) || return 2
+      local old_diff
+      old_diff=$(code_review_diff_id) || return 2
+      if grep -qxF "$old_diff" <<< "$ids"; then
+        legacy_statement=1
+      else
+        CODE_REVIEW_LOOP=pilot
+      fi
+    fi
+  fi
   code_review_loop_detect || return 2
   if [ "$CODE_REVIEW_LOOP" = pilot ]; then
-    code_review_loop_lock || return 1
     if [ "$carry" = 1 ]; then
       echo "error: a bounded review requires coverage for this diff, cannot carry" >&2
       return 1
@@ -1954,6 +2028,10 @@ code_review_record() {  # <note> <carry 0|1> <gate statement> [<expected head>]
   marker="<!-- fm-code-review v1 diff=$CODE_REVIEW_DIFF_ID head=$head -->"
   # A full record names the reviewers of the newest run comment `review`
   # posted, and the author family it read.
+  if [ "$stmt" = 0 ] && [ "$legacy_statement" = 1 ]; then
+    echo "error: legacy gate statement lost its matching review" >&2
+    return 1
+  fi
   if [ "$stmt" = 0 ] && [ "$carry" = 0 ]; then
     if [ "$CODE_REVIEW_LOOP" = pilot ]; then
       [ "$head0" = "$head" ] || return 1
@@ -1998,7 +2076,7 @@ $line$CODE_REVIEW_ANSWERS"
 $note"
   [ -z "$gate" ] || body="$body
 Gate change: $gate"
-  if [ "$CODE_REVIEW_LOOP" = pilot ] && { [ "$(code_review_diff_id)" != "$CODE_REVIEW_DIFF_ID" ] || [ "$(code_review_head)" != "$head0" ]; }; then
+  if [ "$CODE_REVIEW_LOOP" = pilot ] && { ! code_review_base_matches || [ "$(code_review_diff_id)" != "$CODE_REVIEW_DIFF_ID" ] || [ "$(code_review_head)" != "$head0" ]; }; then
     echo "error: revision changed while recording" >&2
     return 1
   fi
@@ -2031,6 +2109,12 @@ code_review_post_warning() {
 # verdict code_review_status just set and returned as <rc>, at <head>, the head
 # read before that status; a head that moved since posts nothing. Returns 0
 # once posted and 2 otherwise.
+code_review_base_matches() {
+  local actual
+  actual=$(gh pr view "$FM_PR_NUMBER" --repo "$FM_PR_OWNER/$FM_PR_REPO" --json baseRefName --jq .baseRefName) || return 1
+  [ -n "$actual" ] && [ "$actual" = "$CODE_REVIEW_BASE" ]
+}
+
 code_review_post_status() {  # <head> <rc>
   local head=$1 rc=$2 now state desc existing
   case $rc in
@@ -2052,6 +2136,10 @@ code_review_post_status() {  # <head> <rc>
       ;;
     *) return 2 ;;
   esac
+  if [ "$CODE_REVIEW_LOOP" = pilot ] && [ "$rc" = 0 ] && [ -n "$CODE_REVIEW_BASE" ] && ! code_review_base_matches; then
+    echo "error: base changed before publication, refusing success" >&2
+    return 2
+  fi
   if ! now=$(code_review_head) || [ "$now" != "$head" ]; then
     echo "error: the head of $FM_PR_URL moved from $head while its review state was read, so no review status was posted; run fm-code-review.sh publish $FM_PR_URL again" >&2
     return 2
@@ -2093,7 +2181,7 @@ case "$cmd" in
           shift 2
           ;;
         --author)
-          case ${2:-} in claude|codex) ;; gemini) [ "$CODE_REVIEW_LOOP" = pilot ] || exit 2 ;; *) echo "error: --author takes claude or codex" >&2; exit 2 ;; esac
+          case ${2:-} in claude|codex) ;; gemini|capture) [ "$CODE_REVIEW_LOOP" = pilot ] || exit 2 ;; *) echo "error: --author takes claude or codex" >&2; exit 2 ;; esac
           CODE_REVIEW_AUTHOR_ARG=$2
           shift 2
           ;;
@@ -2148,7 +2236,7 @@ case "$cmd" in
       case "$1" in
         --author)
           CODE_REVIEW_LOOP=pilot
-          case ${2:-} in claude|codex|gemini) CODE_REVIEW_AUTHOR_ARG=$2 ;; *) exit 2 ;; esac
+          case ${2:-} in claude|codex|gemini|capture) CODE_REVIEW_AUTHOR_ARG=$2 ;; *) exit 2 ;; esac
           shift 2
           ;;
         --answer)

@@ -2980,8 +2980,8 @@ print_code_review_commands() {  # [<fm-code-review status line>]
   model=$(FM_CONFIG_OVERRIDE="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
     bash -c '. "$1/fm-dod-lib.sh" && fm_dod_code_review_model' _ "$SCRIPT_DIR" 2>/dev/null) \
     || model=claude-opus-5-5
-  printf 'error: give it its code review: run %s review %s --model %s --author <family>, where <family> is the model family that wrote the PR (claude or codex), which runs the cross-family gate review headless (the other model family than the PR'"'"'s author; --model is the Claude reviewer'"'"'s) and posts its findings to the PR in many minutes; fix or answer each finding and push; then run %s record %s%s, which records the review and publishes the review status; then merge again\n' \
-    "$SCRIPT_DIR/fm-code-review.sh" "$URL" "${model:-claude-opus-5-5}" "$SCRIPT_DIR/fm-code-review.sh" "$URL" "$gate" >&2
+  printf 'error: give it its code review: run %s plan %s --author <family> first. Stop for the owner on escalate. For full or delta run %s review %s --model %s --author <family>, using the actual author family. Fix or answer each finding and rerun plan after a push. For covered, then run %s record %s%s, adding --expected-head <current-sha> and one --answer ID "reason and verification" per open blocker. Confirm publication before merging.\n' \
+    "$SCRIPT_DIR/fm-code-review.sh" "$URL" "$SCRIPT_DIR/fm-code-review.sh" "$URL" "${model:-claude-opus-5-5}" "$SCRIPT_DIR/fm-code-review.sh" "$URL" "$gate" >&2
 }
 
 # The `review` commit status (bin/fm-code-review.sh publish) at the live head,

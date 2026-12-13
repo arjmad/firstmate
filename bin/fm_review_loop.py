@@ -3,6 +3,7 @@ import base64
 import json
 import re
 import sys
+from itertools import groupby
 
 CAP = 3
 FAMILIES = ("codex", "claude", "gemini")
@@ -11,7 +12,7 @@ RUN = re.compile(
     r"<!-- fm-code-review-run v1 run=(?P<run>[0-9]+-[0-9]+) "
     r"reviewer=(?P<family>codex|claude|gemini) model=(?P<model>[A-Za-z0-9._/:@-]+) "
     rf"head=(?P<head>{SHA}) findings=(?P<count>[0-9]+) "
-    r"author=(?P<author>claude|codex|gemini) tier=(?P<tier>standard|high|low) -->"
+    r"author=(?P<author>claude|codex|gemini|capture) tier=(?P<tier>standard|high|low) -->"
 )
 PROOF = re.compile(
     rf"<!-- fm-loop v1 base=(?P<base>[A-Za-z0-9._/-]+) merge=(?P<merge>{SHA}) "
@@ -23,6 +24,11 @@ def route(author, tier, available=("codex", "claude"), strict=False):
     """Availability means qualified for this repo, including data access."""
     if tier == "low":
         return []
+    # A capture combines edits from an unattended checkout with no model provenance.
+    if author == "capture" and tier in ("standard", "high"):
+        if not {"codex", "claude"}.issubset(available):
+            raise ValueError("capture requires both reviewer families")
+        return ["codex", "claude"]
     if tier not in ("standard", "high") or author not in FAMILIES:
         raise ValueError("confirm the author family and risk tier")
     others = [f for f in FAMILIES if f in available and f != author]
@@ -37,7 +43,8 @@ def route(author, tier, available=("codex", "claude"), strict=False):
     return others + [author]  # Transitional high-tier supplemental reviewer.
 
 
-RECORD = re.compile(rf"<!-- fm-code-review v1 diff=({SHA}) head={SHA} -->")
+RECORD = re.compile(rf"<!-- fm-code-review v1 diff=({SHA}) head=({SHA}) -->")
+PUBLISHING = re.compile(r"<!-- fm-code-review-publishing v1 run=([0-9]+-[0-9]+) -->")
 LINK = re.compile(r"<!-- fm-loop-record run=([0-9]+-[0-9]+) -->")
 ANSWER = re.compile(r"Answered ([0-9]+-[0-9]+-(?:claude|codex|gemini)-[0-9]+): (\S.*)")
 DETAILS = re.compile(r"<!-- fm-issues v1 ([A-Za-z0-9+/]+=*) -->")
@@ -59,10 +66,18 @@ def issues(row, lines):
     return {f"{row['run']}-{row['family']}-{i}": item for i, item in enumerate(items, 1)}
 
 
+def revision(row):
+    # Legacy runs lack a patch identity, so never combine their budgets.
+    if row.get("publishing"):
+        return ("publishing", row["run"])
+    if "diff" not in row:
+        return (row["run"], row["head"], row["author"], row["tier"])
+    return tuple(row[k] for k in ("head", "author", "tier", "base", "merge", "diff"))
+
+
 def complete(rows):
     first = rows[0]
-    keys = ("head", "author", "tier", "base", "merge", "diff")
-    if any(any(row.get(k) != first.get(k) for k in keys) for row in rows):
+    if any(revision(row) != revision(first) for row in rows):
         raise ValueError("reviewers disagree on the reviewed revision or policy")
     return ("diff" in first and sorted(r["family"] for r in rows)
             == sorted(route(first["author"], first["tier"])))
@@ -71,18 +86,25 @@ def complete(rows):
 def history(comments):
     runs = {}
     pending = {}
+    publishing = set()
     for comment in comments:
         if comment.get("author_association") not in ("OWNER", "MEMBER", "COLLABORATOR"):
             continue
         lines = (comment.get("body") or "").splitlines()
         if not lines:
             continue
+        if lines[0].startswith("<!-- fm-code-review-publishing "):
+            marker = PUBLISHING.fullmatch(lines[0])
+            if not marker or marker[1] in publishing or marker[1] in runs:
+                raise ValueError("invalid publication marker")
+            publishing.add(marker[1])
+            continue
         record = RECORD.fullmatch(lines[0])
         link = LINK.fullmatch(lines[1]) if len(lines) > 1 else None
         if record and link and runs and link[1] == next(reversed(runs)):
             rows = runs[link[1]]
             answers = [m[1] for line in lines[2:] if (m := ANSWER.fullmatch(line))]
-            if (complete(rows) and rows[0]["diff"] == record[1]
+            if (complete(rows) and rows[0]["diff"] == record[1] and rows[0]["head"] == record[2]
                     and sorted(answers) == sorted(pending)):
                 rows[0]["recorded"] = True
                 pending.clear()
@@ -103,6 +125,11 @@ def history(comments):
         if key in runs and (key != next(reversed(runs)) or runs[key][0].get("recorded")):
             raise ValueError("overlapping runs, reconcile with the owner")
         runs.setdefault(key, []).append(row)
+    for key in publishing:
+        if key not in runs:
+            # A write may have failed after posting inline findings. Never
+            # infer a clean result from the absence of a completed run.
+            runs[key] = [{"run": key, "publishing": True}]
     if runs:
         runs[next(reversed(runs))][0]["open"] = pending
     return list(runs.values())
@@ -117,25 +144,33 @@ def plan(runs, author, tier, base, head, diff, merge=None):
     reviewers = route(author, tier)
     pending = first.get("open", {})
     unknown = any("diff" not in row for rows in runs for row in rows)
-    result = dict(rounds=len(runs), author=author, reviewers=reviewers, recorded=False,
+    # Two hosts can finish on the same revision before seeing each other.
+    # Charge one round for consecutive identical targets. Keep every report
+    # for blocker accounting and never splice partial pairs into one run.
+    rounds = sum(1 for _ in groupby(runs, key=lambda rows: revision(rows[0])))
+    result = dict(rounds=rounds, author=author, reviewers=reviewers, recorded=False,
                   open=pending, blockers=None if unknown else len(pending),
                   supplemental=author if author in reviewers else None)
-    if len(runs) > CAP:
+    if first.get("publishing"):
+        return dict(result, action="escalate", reason="interrupted publication, inspect the PR threads")
+    if rounds > CAP:
         return dict(result, action="escalate", reason="round limit exceeded")
     if unknown:
         return dict(result, action="escalate", reason="legacy runs lack revision and blocker evidence")
+    if any(not complete(rows) for rows in runs):
+        return dict(result, action="escalate", reason="incomplete or duplicate reviewer evidence")
     if not reviewers:
         return dict(result, action="escalate" if pending else "checks")
     if not runs:
         return dict(result, action="full")
-    same = (complete(runs[-1]) and first["author"] == author and first["tier"] == tier
+    same = (first["author"] == author and first["tier"] == tier
             and first["base"] == base)
-    if same and first["diff"] == diff:
+    if same and first["diff"] == diff and first["head"] == head:
         return dict(result, action="covered", run=first["run"],
                     recorded=bool(first.get("recorded")),
                     by=" ".join(r["family"] + ":" + r["model"] for r in runs[-1]),
                     reviewed_head=first["head"])
-    if len(runs) == CAP:
+    if rounds == CAP:
         return dict(result, action="escalate", reason="three review rounds used")
     if same and merge and first["merge"] == merge and first["head"] != head:
         return dict(result, action="delta", previous=first["head"])
@@ -145,6 +180,6 @@ def plan(runs, author, tier, base, head, diff, merge=None):
 if __name__ == "__main__":
     try:
         records = history(json.loads(line) for line in sys.stdin)
-        print(json.dumps(plan(records, *sys.argv[1:])))
+        print(json.dumps(plan(records, *sys.argv[1:]), separators=(",", ":")))
     except (ValueError, KeyError, TypeError, AttributeError) as error:
         sys.exit(f"error: cannot plan review: {error}")

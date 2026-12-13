@@ -161,7 +161,8 @@ review_capture() {
     *) not_landed "code review state unreadable: $(review_why "$rc")" ;;
   esac
   rc=0
-  review_cli review "$URL" || rc=$?
+  # Captures can contain edits by several agents. Require both families.
+  review_cli review "$URL" --author capture || rc=$?
   [ "$rc" = 0 ] || not_landed "code review failed: $(review_why "$rc")"
   line=$(printf '%s\n' "$REVIEW_OUT" | grep '^posted: ' | tail -n 1)
   [[ $line =~ \ for\ ([0-9]+)\ findings\ on\  ]] || not_landed "code review printed no finding count"

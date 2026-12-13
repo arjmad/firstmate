@@ -146,7 +146,7 @@ test_unreviewed_capture_is_reviewed_and_recorded_before_merge() {
   assert_equals 0 "$RC" "an unreviewed capture PR with a clean review lands: $OUT"
   assert_equals "status review record merge" "$(tr '\n' ' ' < "$c/order.log" | sed 's/ $//')" \
     "the review runs and is recorded before the merge"
-  assert_equals "review $URL" "$(sed -n 2p "$c/review.log")" \
+  assert_equals "review $URL --author capture" "$(sed -n 2p "$c/review.log")" \
     "the review runs on the review script's own pinned model"
   assert_contains "$(sed -n 3p "$c/review.log")" "record $URL --expected-head $HEAD_SHA --note " \
     "the record is bound to the checked head and names the unattended review"

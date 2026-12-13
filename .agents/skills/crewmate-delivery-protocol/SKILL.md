@@ -32,10 +32,13 @@ This step applies to a code-changing GitHub PR, before the done report; a PR on 
    Name your family yourself: without `--author` the script infers it from your task record and says so in its first line, but a wrong guess posts a review by your own family before you can stop it.
    There is no separate author-side Sol loop: do not run `tstack-sol-loop` for this PR.
    A review takes longer than a shell tool's default time limit, so run that command in the background or with your harness's longest command timeout, and wait for it to exit before you go on.
-   If the command cannot run here, or `review` exits non-zero, append `blocked:` naming its error instead of done; that includes Codex not signed in or out of quota, because the gate never falls back to your own family.
+   When the launcher's fresh plan reports `escalate`, follow step 5 even if `review` exits nonzero.
+   If the current head is already covered, go to step 3.
+   For other errors, including a command that cannot run here, append `blocked:` naming its error instead of done; that includes Codex not signed in or out of quota, because the gate never falls back to your own family.
 3. Fix real defects, verify your changes and answer each finding in its PR thread with evidence.
    After a push, return to step 1. Follow-up reviews check only the new diff and its effects.
-   Once the plan reports `covered`, run `<review script> record <pr-url> --author <family> --expected-head <reviewed-head>` with one `--answer ID 'reason and verification'` for every open blocker in the plan.
+   Confirm the current head still matches the plan’s `reviewed_head`. If it changed, return to step 1.
+   Once the plan reports `covered`, run `<review script> record <pr-url> --author <family> --expected-head <current-head>` with one `--answer ID 'reason and verification'` for every open blocker in the plan.
    Confirm it prints `reviewed`. A blanket note, a clean follow-up or `--carry` cannot clear prior blockers.
 4. When `status` or `record` says the PR edits its own gate files, also pass `--gate '<what the change loosens or tightens against the base branch gate, or nothing loosened>'` to that `record`, with no apostrophe in it.
    Run it even on `reviewed` until `status` no longer says the PR edits its own gate files; an `exempt` PR needs no statement.

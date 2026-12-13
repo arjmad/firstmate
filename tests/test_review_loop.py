@@ -77,7 +77,7 @@ class ReviewLoop(unittest.TestCase):
         self.assertFalse(decide(a, b, ok, tier="high", base="release")["recorded"])
 
     def test_rebase_retarget_and_risk_increase(self):
-        self.assertEqual(decide(comment(), head=NEXT)["action"], "covered")
+        self.assertEqual(decide(comment(), head=NEXT)["action"], "delta")
         self.assertEqual(decide(comment(), diff=NEXT)["action"], "escalate")
         self.assertEqual(decide(comment(), base="release")["action"], "escalate")
         self.assertEqual(decide(comment(), tier="high")["action"], "escalate")
@@ -107,8 +107,36 @@ class ReviewLoop(unittest.TestCase):
         self.assertEqual(list(result["open"]), ["1-1-claude-1"])
         self.assertEqual(decide(first, tier="low")["action"], "escalate")
 
+    def test_concurrent_reports_share_the_round_but_keep_all_blockers(self):
+        a, b = comment(), comment("2-2")
+        result = decide(a, b)
+        self.assertEqual(result["rounds"], 1)
+        self.assertEqual(set(result["open"]), {"1-1-claude-1", "2-2-claude-1"})
+        self.assertFalse(decide(a, b, record("2-2", "Answered 2-2-claude-1: tested"))["recorded"])
+        partial = comment("3-3", family="codex", tier="high")
+        self.assertEqual(decide(partial, a)["action"], "escalate")
+
+    def test_interrupt_and_low_risk_do_not_erase_missing_evidence(self):
+        marker = comment(body="<!-- fm-code-review-publishing v1 run=1-1 -->")
+        for tier in ("low", "standard"):
+            self.assertEqual(decide(marker, tier=tier)["action"], "escalate")
+            self.assertEqual(decide(marker, comment("2-2"), tier=tier)["action"], "escalate")
+            self.assertEqual(decide(comment(tier="high"), tier=tier)["action"], "escalate")
+        self.assertEqual(decide(marker, comment())["action"], "covered")
+
+    def test_capture_requires_both_even_at_standard(self):
+        self.assertEqual(route("capture", "standard"), ["codex", "claude"])
+        with self.assertRaises(ValueError):
+            route("capture", "standard", ["codex"])
+
+    def test_matching_patch_on_another_head_is_not_recorded(self):
+        ok = record(answers="Answered 1-1-claude-1: tested")
+        self.assertFalse(decide(comment(), ok, head=NEXT)["recorded"])
+
     def test_cap_requires_resolution(self):
         rounds = [comment(f"{i}-2") for i in range(1, 5)]
+        for row, rev, patch in zip(rounds, "efa1", "23b4"):
+            row["body"] = row["body"].replace(HEAD, rev * 40).replace(DIFF, patch * 40)
         self.assertEqual(decide(*rounds[:3])["action"], "covered")
         self.assertEqual(decide(*rounds[:3], diff=NEXT)["action"], "escalate")
         self.assertEqual(decide(*rounds)["action"], "escalate")
