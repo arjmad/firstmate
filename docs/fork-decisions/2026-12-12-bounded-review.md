@@ -73,6 +73,6 @@ It cannot authenticate a provider call or verify thread closure independently.
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
 | Bound review, carry open blockers and verify the recorded run on the merge path | `bin/fm-code-review.sh`, `bin/fm_review_loop.py`, `tests/fm-code-review.test.sh`, `tests/test_review_loop.py`, `tests/fm-pr-merge.test.sh`, `tests/pr-merge-helpers.sh` | `tests/fm-pr-merge.test.sh`, `tests/pr-merge-helpers.sh` | carried | 5091e530 |
-| Apply the real comment filters to the legacy GitHub Enterprise fixture | `tests/fm-pr-check-security.test.sh` | `tests/fm-pr-check-security.test.sh` | carried | 5091e530 |
+| Apply the real comment filters to legacy records in the GitHub Enterprise and captain hold fixtures | `tests/fm-pr-check-security.test.sh`, `tests/captain-hold-helpers.sh`, `tests/fm-captain-hold-teardown.test.sh` | same files | carried | 5091e530 |
 | Align merge refusal and capture routing | `bin/fm-pr-merge.sh`, `bin/fm-capture-land.sh`, `tests/fm-capture-land.test.sh` | `bin/fm-pr-merge.sh` | carried | 5091e530 |
-| Explain planning, individual answers and escalation | `docs/scripts.md`, `docs/task-lifecycle.md`, `.agents/skills/crewmate-delivery-protocol/SKILL.md` | same files | carried | 5091e530 |
+| Explain and test planning, individual answers and escalation | `docs/scripts.md`, `docs/task-lifecycle.md`, `.agents/skills/crewmate-delivery-protocol/SKILL.md`, `tests/fm-dod-lib.test.sh` | same files | carried | 5091e530 |

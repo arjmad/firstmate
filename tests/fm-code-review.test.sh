@@ -2274,6 +2274,7 @@ while :; do sleep 0.1; done
 RUNNER
   done
   (cd "$dir/work" && FM_TEST_DIR="$dir" PATH="$dir/fakebin:$PATH" TMPDIR="$dir/tmp" \
+    FM_CONFIG_OVERRIDE="$dir/config" FLEET_MODE_TABLE="$dir/fleet-mode.json" \
     CODEX_HOME="$dir/codex-login" FM_STATE_OVERRIDE="$dir/state" FM_REVIEW_CORE="$dir/core.md" \
     GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$dir/remote.git.insteadOf" \
     GIT_CONFIG_VALUE_0=https://github.com/example/repo.git \

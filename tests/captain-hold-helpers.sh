@@ -157,13 +157,13 @@ case "${1:-} ${2:-}" in
   "api --paginate")
     case " $* " in
       *merge_queue*) ;;
-      # The changed files and review records bin/fm-code-review.sh reads,
-      # already through their --jq filters: an owner's record for the head,
-      # which keys the empty fixture diff, so the code review gate passes.
       *"/pulls/"*"/files "*) printf '%s\n' 'F bin/sample.sh' ;;
-      *"/issues/"*"/comments "*)
-        printf '<!-- fm-code-review v1 diff=%s head=%s -->\n' \
-          1111111111111111111111111111111111111111 1111111111111111111111111111111111111111
+      *"/issues/"*"/comments --jq "*)
+        # A legacy record matches the owner query but not the bounded
+        # review probe. Use the caller's filter for both reads.
+        head=1111111111111111111111111111111111111111
+        printf '[{"author_association":"OWNER","body":"<!-- fm-code-review v1 diff=%s head=%s -->"}]\n' "$head" "$head" \
+          | jq -r "${@: -1}"
         ;;
       *) printf '%s\n' '[]' ;;
     esac

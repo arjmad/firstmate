@@ -1015,7 +1015,9 @@ test_pr_based_dod_carries_the_code_review_step() {
     assert_grep 'Do not invoke a review in your own session instead' "$proto" "$mode: the protocol lets the worker run the review on its own session's model"
     assert_grep 'then posts each finding to the PR itself' "$proto" "$mode: the protocol does not say the script posts the findings"
     # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
-    assert_grep 'or `review` exits non-zero, append `blocked:`' "$proto" "$mode: the protocol does not block on a failed review run"
+    assert_grep 'append `blocked:` naming its error instead of done' "$proto" "$mode: a failed review must block delivery"
+    # shellcheck disable=SC2016
+    assert_grep 'plan reports `escalate`, follow step 5 even if `review` exits nonzero' "$proto" "$mode: escalation must survive a nonzero review exit"
     # The DoD keeps the pointer and the lines a worker must see first (audit a1-65).
     assert_no_grep 'tstack-sol-loop' "$out" "$mode: DoD still restates the protocol's review steps"
     # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
@@ -1027,11 +1029,12 @@ test_pr_based_dod_carries_the_code_review_step() {
     [ "$rc" -eq 2 ] || fail "$mode: the DoD's review script does not refuse a non-GitHub URL before it runs"
     assert_grep "$cli record <pr-url>" "$out" "$mode: DoD does not name the record step"
     # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
-    assert_grep 'Pushes that fix or answer this review'"'"'s findings are covered by the one `record` you run after your last push' "$proto" \
-      "$mode: the protocol does not say one record after the last push covers the fix round"
-    assert_grep "<review script> record <pr-url> --carry" "$proto" "$mode: the protocol does not offer the carry for a small follow-up"
-    # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
-    assert_grep 'its message says whether to run the carry again or the review again' "$proto" "$mode: the protocol does not say the carry's refusal names the next step"
+    assert_grep '`<review script> plan <pr-url> --author <family>`' "$proto" "$mode: missing review plan"
+    assert_grep 'After a push, return to step 1. Follow-up reviews check only the new diff' "$proto" "$mode: missing incremental review after a fix"
+    # shellcheck disable=SC2016
+    assert_grep 'Once the plan reports `covered`, run `<review script> record <pr-url> --author <family> --expected-head <current-head>`' "$proto" "$mode: missing current-head coverage before record"
+    assert_grep 'one `--answer ID' "$proto" "$mode: missing individual answers for open blockers"
+    assert_no_grep '<review script> record <pr-url> --carry' "$proto" "$mode: bounded reviews cannot carry prior approval"
     # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
     assert_grep "also pass \`--gate '<what the change loosens or tightens" "$proto" "$mode: the protocol does not carry the gate statement"
     # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
@@ -1044,10 +1047,10 @@ test_pr_based_dod_carries_the_code_review_step() {
     assert_grep 'the gate never falls back to your own family' "$proto" "$mode: the protocol lets a failed Codex review fall back to the author's family"
     # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
     assert_grep '`<review script> review <pr-url> --model <model> --author <family>`' "$proto" "$mode: the protocol does not have the worker name its own family"
-    # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
-    assert_grep 'With three already posted, a change that would need another review does not get one' "$proto" "$mode: the protocol does not stop a fourth review pass"
-    # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
-    assert_grep 'comments you posted without a `fm-code-review-carry` or `fm-code-review-gate` line, rather than relying on memory' "$proto" "$mode: the protocol does not say how to count review passes"
+    assert_grep 'counts both reviewers together and permits at most three rounds per PR, including fixes' "$proto" "$mode: missing per-PR review cap"
+    # shellcheck disable=SC2016
+    assert_grep 'Stop on `escalate`. Append `needs-decision' "$proto" "$mode: missing owner decision on escalation"
+    assert_grep 'Do not override the reviewer selection, restart the budget or record an uncovered change' "$proto" "$mode: missing coverage safeguard"
     assert_no_grep "A later push that changes the PR's diff needs the review again" "$out" "$mode: DoD still says every fix push needs a new review"
     review_line=$(grep -n '^Before that done report, give a code-changing GitHub PR its code review' "$out" | cut -d: -f1)
     done_line=$(grep -n '^Then append `done' "$out" | cut -d: -f1)
