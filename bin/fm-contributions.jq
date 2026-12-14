@@ -78,88 +78,104 @@ def known($input; $saved):
   | map(select(. as $pair | any($retired[]; . == $pair) | not));
 def latest_checks:
   group_by(.name) | map(sort_by([(.started_at // ""),(.id // 0)]) | last);
+# Poll reads the forge once per URL, then saves that same observation for each
+# owner. Compute check counts and the reason to stop from one observation.
+def check_status:
+  .observation as $o
+  | (($o.checks // []) | latest_checks) as $checks
+  | [$checks[] | select(.status == "completed" and (.conclusion == null or .conclusion == ""))] as $no_verdict
+  | [$checks[] | select(.status != "completed")] as $pending
+  | [$checks[] | select(.status == "completed" and .conclusion != null
+      and .conclusion != "" and (.conclusion | IN("success","skipped","neutral") | not))] as $failed
+  | . + {counts:{distinct_checks:($checks | length),missing_verdicts:(($no_verdict | length) + (($o.absent_checks // []) | length)),
+                 pending_checks:($pending | length),failed_checks:($failed | length)}}
+  | .blocker = (if $o.draft then "draft delivery"
+       elif $o.mergeable != "mergeable" then "mergeability " + ($o.mergeable // "unknown")
+       elif .counts.failed_checks > 0 then "checks failed"
+       elif .counts.missing_verdicts > 0 then "check lane has no verdict"
+       elif .counts.distinct_checks == 0 then "no reported checks; readiness unconfirmed"
+       elif .counts.pending_checks > 0 then "checks still running"
+       elif $o.review_decision == "CHANGES_REQUESTED" then "forge requests changes"
+       else null end);
+def latest_observation:
+  # Terminal observations settle the URL as in poll. An interrupted write can
+  # otherwise leave different heads: only the newest poll measures readiness.
+  map(select(.error == null and (.observation.state | IN("merged","closed")))) as $final
+  | (if $final == [] then . else $final end)
+  | group_by(.checked_at) | last
+  # In a tie, keep any failure or required review. Never guess between heads.
+  | if (map(.observation.head) | unique | length) > 1 then
+      (.[0] + {error:"conflicting contribution heads; refresh the observation",observation:null}) | check_status
+    else map(check_status)
+      | sort_by(.error == null, .blocker == null, .observation.review_decision != "REVIEW_REQUIRED",
+                .observation.can_merge == true) | first end;
 def projected($input; $saved; $now; $max_age):
-  known($input; $saved) as $known
-  | [$known[] as $k
-    | ([$saved[] | select(.task == $k.task) | .records[] | select(.url == $k.url)] | first) as $record
-    | ([$input.backlog.records[]? | select(.structured and
-         (.id == $k.task or ((.links // []) | index($k.url)) != null))
-         | select(.hold_bucket == "live")] | first) as $hold
-    | ([$input.tasks[]? | select(.id == $k.task and .pr.url == $k.url)] | first) as $task
-    | (if $task.pr.head == "" then null else $task.pr.head end) as $recorded_head
+  INDEX($saved[]; .task) as $index
+  | [known($input; $saved) | group_by(.url)[]
+    | .[0].url as $url | map(.task) as $owners
+    | [$owners[] as $id | $index[$id].records[]? | select(.url == $url) | . + {task:$id}] as $records
+    | ((if $records == [] then [$url | unobserved_record] else $records end) | latest_observation) as $record
     | ($record.observation // {}) as $o
-    | (if $record.error == null and $record.observation != null and ($o.head | sha) then $o.head else null end) as $observed_head
+    | (if $record.error == null and ($o.head | sha) then $o.head else null end) as $observed_head
     | (($record.checked_at // "") | try fromdateiso8601 catch null) as $checked
-    # On supported URLs, a merged or closed observation never needs another read.
     | ($record.error == null and ($o.state | IN("merged","closed"))) as $final
     | (($final or ($checked != null and ($now - $checked) >= 0 and ($now - $checked) <= $max_age))
        and (if $record.kind == "pr" then $observed_head != null
             else $record.error == null and $record.observation != null end)
-       and ($k.url | supported_url)) as $fresh
-    | (($o.checks // []) | latest_checks) as $checks
-    | [$checks[] | select(.status == "completed" and (.conclusion == null or .conclusion == ""))] as $no_verdict
-    | [$checks[] | select(.status != "completed")] as $pending
-    | [$checks[] | select(.status == "completed" and .conclusion != null
-        and .conclusion != "" and (.conclusion | IN("success","skipped","neutral") | not))] as $failed
-    | (($record.verdict != null) and $observed_head != null and ($record.verdict.head != $observed_head)) as $stale
-    | (if $record.verdict == null then null
-       else $record.verdict + {freshness:(if $stale then "STALE" elif $fresh then "current" else "unverified" end)} end) as $verdict
+       and ($url | supported_url)) as $fresh
+    # Holds, verdicts and unacknowledged signals survive their owner's endpoint.
+    # Judge them all against the same observed head, never the owner's old copy.
+    | ([$input.backlog.records[]? | select(.structured and .hold_bucket == "live")
+         | select((.id | IN($owners[])) or ((.links // []) | index($url)) != null)] | first) as $hold
+    | [$records[] | select(.verdict != null) | {task,verdict:(.verdict +
+        {freshness:(if $observed_head != null and .verdict.head != $observed_head then "STALE"
+                    elif $fresh then "current" else "unverified" end)})}] as $judgments
+    | ([$judgments[] | select(.verdict.freshness == "STALE")] | unique_by([.verdict.head,.verdict.source])) as $stale
+    | ($stale[0] // ([$judgments[] | select(.verdict.actor | IN("fleet","captain"))] | first)
+       // $judgments[0]) as $judged
+    | ([$records[] | select((.pending | length) > 0)]) as $incoming
+    | ([$incoming[].pending[]] | unique_by(.token)) as $signals
     | ([$o.reviews[]? | select(.state != "COMMENTED")] | group_by(.user.login)
        | map(sort_by([.submitted_at,.id]) | last)
        | map(. + {freshness:(if $observed_head != null and .commit_id != $observed_head then "STALE" elif $fresh then "current" else "unverified" end)})) as $reviews
-    | (if ($k.url | supported_url | not) then
+    # Authority belongs only to active owners of this head. A missing head
+    # cannot establish a grant, and one owner cannot lend another its grant.
+    | ([$input.tasks[]? | select(.kind != "secondmate" and .pr.url == $url and (.id | IN($owners[])))]
+       | sort_by(.id != $record.task, .id)) as $active
+    | [$active[] | select(.pr.head == $observed_head or (.pr.head | sha | not))] as $current
+    | (([$current[] | select(.pr.head != $observed_head or .merge_authority != "attended" or .yolo != "on")] | first)
+       // $current[0] // $active[0]) as $task
+    | (if ($url | supported_url | not) then
          {actor:"unmeasured",reason:"unsupported forge; coverage is unmeasured"}
        elif $o.state == "merged" or $o.state == "closed" then
          if $fresh then {actor:"nobody",reason:("forge reports " + $o.state)}
          else {actor:"fleet",reason:"terminal observation needs refresh"} end
-       elif $hold != null then {actor:"captain",reason:$hold.hold_reason,hold:$hold.id}
+       elif $hold != null then {actor:"captain",reason:$hold.hold_reason,hold:$hold.id,task:$hold.id}
        elif $fresh | not then {actor:"fleet",reason:($record.error // "contribution not recently checked")}
-       elif $stale then {actor:"fleet",reason:"STALE maintainer verdict; reassess the current head"}
-       elif ($record.pending | length) > 0 then {actor:"fleet",reason:(if all($record.pending[]; .review_bot == true)
+       elif $stale != [] then {actor:"fleet",task:$judged.task,reason:"STALE maintainer verdict; reassess the current head"}
+       elif $signals != [] then {actor:"fleet",task:$incoming[0].task,reason:(if all($signals[]; .review_bot == true)
          then "incoming review-bot finding needs triage"
-         elif any($record.pending[]; .outside_reply == true) then "incoming issue reply needs triage"
+         elif any($signals[]; .outside_reply == true) then "incoming issue reply needs triage"
          else "incoming maintainer signal needs triage" end)}
        elif $record.kind == "issue" then
          if $o.ready then {actor:"fleet",reason:"filed issue is ready-for-pr"}
          else {actor:"maintainer",reason:"awaiting issue triage"} end
-       elif $o.draft then {actor:"fleet",reason:"draft delivery"}
-       elif $o.mergeable != "mergeable" then {actor:"fleet",reason:("mergeability " + ($o.mergeable // "unknown"))}
-       elif ($failed | length) > 0 then {actor:"fleet",reason:"checks failed"}
-       elif ($no_verdict | length) > 0 or (($o.absent_checks // []) | length) > 0 then
-         {actor:"fleet",reason:"check lane has no verdict"}
-       elif ($checks | length) == 0 then {actor:"fleet",reason:"no reported checks; readiness unconfirmed"}
-       elif ($pending | length) > 0 then {actor:"fleet",reason:"checks still running"}
-       elif $o.review_decision == "CHANGES_REQUESTED" then {actor:"fleet",reason:"forge requests changes"}
-       elif $verdict != null and $verdict.actor == "fleet" then {actor:"fleet",reason:$verdict.summary}
-       elif $verdict != null and $verdict.actor == "captain" then
-         {actor:"fleet",reason:"record the unresolved arbitration as a captain hold"}
+       elif $record.blocker != null then {actor:"fleet",reason:$record.blocker}
+       elif $judged.verdict.actor == "fleet" then {actor:"fleet",task:$judged.task,reason:$judged.verdict.summary}
+       elif $judged.verdict.actor == "captain" then
+         {actor:"fleet",task:$judged.task,reason:"record the unresolved arbitration as a captain hold"}
        elif $o.review_decision == "REVIEW_REQUIRED" then {actor:"maintainer",reason:"review required"}
        # Route the next check only. The merge gate owns all approval decisions.
        elif $o.can_merge == true and $task.merge_authority == "attended"
-         and $task.yolo == "on" and $recorded_head == $observed_head then
-         {actor:"fleet",reason:"checks green; verify standing merge requirements",_standing:true}
+         and $task.yolo == "on" and $task.pr.head == $observed_head then
+         {actor:"fleet",reason:"checks green; verify standing merge requirements"}
        elif $o.can_merge == true then {actor:"captain",reason:"checks green; merge approval needed"}
        else {actor:"maintainer",reason:"delivery awaits the maintainer"} end) as $action
-    | $k + {_current:($task != null),kind:($record.kind // ($k.url | contribution_kind)),
-         checked_at:$record.checked_at,checked:$fresh,final:$final,head:($observed_head // $recorded_head // $o.head),verdict:$verdict,reviews:$reviews,
-         distinct_checks:($checks | length),missing_verdicts:(($no_verdict | length) + (($o.absent_checks // []) | length)),
-         pending_checks:($pending | length),failed_checks:($failed | length),
-         stale_verdicts:((if $stale then 1 else 0 end) + ([$reviews[] | select(.freshness == "STALE")] | length)),
-         signals:($record.pending // [])} + $action]
-  # Count the URL once. Live holds, current approvals and unresolved work
-  # precede a standing check. A former owner's generic approval does not.
-  | group_by(.url)
-  | map(. as $owners
-      | sort_by(if .hold != null then 0
-                elif ._current and .actor == "captain" then 1
-                elif ._current and .actor == "fleet" and ._standing != true then 2
-                elif ._current and .actor == "maintainer" then 3
-                elif ._standing then 4
-                elif .actor == "captain" then 5
-                elif .actor == "fleet" then 6 else 7 end,
-                .verdict.freshness != "current")
-      | first | del(._current, ._standing)
-      | . + {tasks:($owners | map(.task) | unique)});
+    | {url:$url,task:($task.id // $record.task // $owners[0]),tasks:$owners,kind:$record.kind,
+       checked_at:$record.checked_at,checked:$fresh,final:$final,head:($observed_head // ($task.pr.head | select(. != "")) // $o.head),
+       verdict:$judged.verdict,reviews:$reviews,signals:$signals,
+       stale_verdicts:(($stale | length) + ([$reviews[] | select(.freshness == "STALE")] | length))}
+      + $record.counts + $action];
 def summary($rows; $errors):
   {known:($rows | length),checked:([$rows[] | select(.checked)] | length),
    counts:{captain:([$rows[] | select(.actor == "captain")] | length),

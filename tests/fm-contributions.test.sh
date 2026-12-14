@@ -580,6 +580,71 @@ test_unobserved_head_leaves_verdict_unknown() {
   pass 'an unavailable current head leaves verdict freshness unknown'
 }
 
+check_shared_poll_evidence() {
+  local home=$1 earlier=$2 current=$3 url=https://github.com/o/r/pull/8
+  local contrib="$ROOT/bin/fm-contributions.sh" input="$home/poll.json" result owner
+  jq --arg earlier "$earlier" --arg current "$current" --arg head "$HEAD_B" \
+    '.tasks=[(.tasks[0] | .id=$earlier), (.tasks[0] | .id=$current | .pr.head=$head)]' \
+    "$home/input.json" > "$input" || fail 'could not stage two delivery heads'
+  # A poll writes one URL observation to each owner in turn. Interrupt it
+  # after one write, leaving the earlier owner on its failed, superseded head.
+  mutate_record "$home" "$earlier" ".records[0] |= (.checked_at=\"2026-09-16T07:59:00Z\" | .verdict=null |
+    .pending=[] | .observation |= (.head=\"$HEAD_A\" | .checks[0].status=\"completed\" |
+      .checks[0].conclusion=\"failure\" | .review_decision=\"APPROVED\"))"
+  mutate_record "$home" "$current" ".records[0] |= (.checked_at=\"$NOW\" | .verdict=null | .pending=[] |
+    .observation |= (.head=\"$HEAD_B\" | .checks[0].status=\"completed\" |
+      .checks[0].conclusion=\"success\" | .review_decision=\"APPROVED\"))"
+  result=$(with_home "$home" "$contrib" snapshot "$input" --all) || fail 'interrupted poll snapshot failed'
+  printf '%s' "$result" | jq -e --arg current "$current" --arg head "$HEAD_B" '.known == 1 and
+    (.rows[0] | .task == $current and .head == $head and .failed_checks == 0
+      and .reason == "checks green; verify standing merge requirements")' >/dev/null \
+    || fail 'a superseded failure displaced the new green head'
+  mutate_record "$home" "$earlier" '.records[0].pending=[{token:"comment:7"}]'
+  with_home "$home" "$contrib" snapshot "$input" --all \
+    | jq -e --arg owner "$earlier" --arg head "$HEAD_B" '.rows[0] | .task == $owner and .head == $head
+        and .signals[0].token == "comment:7" and .reason == "incoming maintainer signal needs triage"' >/dev/null \
+    || fail 'the newer poll erased a pending signal on the other owner'
+  mutate_record "$home" "$earlier" ".records[0] |= (.pending=[] | .checked_at=\"$NOW\")"
+  with_home "$home" "$contrib" snapshot "$input" --all \
+    | jq -e '.checked == 0 and (.proven_clear | not) and .rows[0].actor == "fleet"
+        and (.rows[0].reason | contains("conflicting contribution heads"))' >/dev/null \
+    || fail 'conflicting heads at the same time were treated as a verified result'
+  jq --arg owner "$earlier" '.backlog.records += [{id:$owner,structured:true,hold_bucket:"live",
+      hold_reason:"scope"}]' "$input" > "$home/held.json" || fail 'could not stage a competing hold'
+  with_home "$home" "$contrib" snapshot "$home/held.json" --all \
+    | jq -e --arg owner "$earlier" '.checked == 0 and .captain[0].hold == $owner
+        and .captain[0].reason == "scope"' >/dev/null \
+    || fail 'an uncertain observation hid a live hold'
+  # Both owners saw B, but the old endpoint is gone. Its acknowledged
+  # correction still belongs to the PR, even while the forge requires review.
+  for owner in "$earlier" "$current"; do
+    mutate_record "$home" "$owner" ".records[0] |= (.checked_at=\"$NOW\" | .observation |=
+      (.head=\"$HEAD_B\" | .checks[0].conclusion=\"success\" | .review_decision=\"REVIEW_REQUIRED\"))"
+  done
+  jq '.tasks |= .[1:]' "$input" > "$home/one.json" || fail 'could not detach former owner'
+  mutate_record "$home" "$earlier" '.records[0].pending=[{token:"comment:8"}]'
+  with_home "$home" "$contrib" verdict "$earlier" "$url" "$HEAD_B" "$url#issuecomment-8" fleet 'fix the count' \
+    || fail 'could not record a durable correction'
+  with_home "$home" "$contrib" ack "$earlier" "$url" comment:8 || fail 'could not acknowledge correction'
+  with_home "$home" "$contrib" snapshot "$home/one.json" --all \
+    | jq -e --arg owner "$earlier" '.rows[0] | .task == $owner and .actor == "fleet"
+        and .verdict.freshness == "current" and .reason == "fix the count" and .signals == []' >/dev/null \
+    || fail 'a detached owner lost its current correction'
+  # A separate thanks on B does not resolve the prior correction on A.
+  with_home "$home" "$contrib" verdict "$earlier" "$url" "$HEAD_A" "$url#issuecomment-8" fleet 'fix the count' \
+    || fail 'could not record a prior-head verdict'
+  with_home "$home" "$contrib" verdict "$current" "$url" "$HEAD_B" "$url#issuecomment-9" nobody 'thanks only' \
+    || fail 'could not record thanks on the new head'
+  for owner in "$earlier" "$current"; do
+    mutate_record "$home" "$owner" '.records[0].observation.checks[0] |= (.status="in_progress" | .conclusion=null)'
+  done
+  jq --arg head "$HEAD_B" '.tasks[].pr.head=$head' "$input" > "$home/two.json" || fail 'could not stage current owners'
+  with_home "$home" "$contrib" snapshot "$home/two.json" --all \
+    | jq -e --arg owner "$earlier" '.stale_verdicts == 1 and (.rows[0] | .task == $owner
+        and .pending_checks == 1 and .verdict.freshness == "STALE" and (.reason | contains("reassess")))' >/dev/null \
+    || fail 'thanks on the new head hid a stale correction'
+}
+
 check_shared_standing_routes() {
   local home=$1 owner url=https://github.com/o/r/pull/8
   jq '.tasks += [(.tasks[0] | .id="archive")]' "$home/input.json" > "$home/both.json" \
@@ -661,6 +726,8 @@ test_quiet_yolo_is_fleet_work() {
       || fail "one current owner borrowed standing merge authority from another: $change"
   done
   check_shared_standing_routes "$home"
+  check_shared_poll_evidence "$home" archive delivery
+  check_shared_poll_evidence "$home" delivery archive
   pass 'ordinary and quiet sessions route only current yolo deliveries to the fleet'
 }
 
