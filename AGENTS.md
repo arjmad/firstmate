@@ -201,9 +201,10 @@ Harness-aware turn-end guards are structural backstops, not permission to omit t
 
 ### Away-mode and quiet-mode stub
 
-Invoke the `/afk` skill when the captain says `/afk`, says they are going afk, `state/.afk-contract` or `state/.afk` exists, an incoming message starts with `FM_INJECT_MARK`, or any `state/.subsuper-*` marker is involved.
-Invoke the `/quiet` skill instead when the captain says `/quiet` or asks for quiet mode, or `state/.afk` already exists in quiet mode (`fm_afk_mode` in `bin/fm-wake-lib.sh`).
-Load `away-quiet-supervision` whenever either mode is invoked, either record exists, or a marked away-supervisor message arrives.
+Use `/afk` for an explicit away request and `/quiet` for an explicit quiet request. For an existing session, follow the mode in `bin/fm-afk-contract.sh mode` or, for a legacy `state/.afk` file, `fm_afk_mode` in `bin/fm-wake-lib.sh`.
+Use `bin/fm-operational-input.sh classify` on marked input. Both modes send `away-supervisor` escalations. For those and plain notices pointing to a saved escalation, use the recorded mode to select the guide. A startup notice or shared marker alone selects neither guide.
+Load `away-quiet-supervision` for either mode or an away escalation.
+
 
 ## 9. Escalation and captain etiquette
 

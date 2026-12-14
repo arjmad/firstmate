@@ -21,7 +21,7 @@ This step applies to a code-changing GitHub PR, before the done report; a PR on 
 
 1. Run `<review script> status <pr-url>`.
    `reviewed` needs nothing more, except the gate statement in step 4 when `status` says the PR edits its own gate files.
-   `exempt` runs no review: a low review tier PR (docs, one machine's config, business records, as the fleet's table names them) or an Infinitary `inf/` PR, the two exempt kinds.
+   Only a low review tier from the fleet’s table is `exempt`.
    On a low-tier `exempt`, run `<review script> publish <pr-url>`, which posts the exempt `review` status at the head, so a branch that requires that status does not wait for the merge to post it.
    If status says `add the statement with fm-code-review.sh record`, an existing review only needs its gate statement.
    Use step 4 with `--expected-head <current-head>` and rerun status before planning, including for legacy records.
