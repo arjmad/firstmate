@@ -23,7 +23,7 @@
 #      flight and its reason as the last line, and a re-run on a PR whose
 #      record is posted goes straight to the merge;
 #      then merges only through bin/fm-pr-merge.sh, whose every guard (green at the
-#      live head, required checks, code review, one-way door, captain hold, away
+#      live head, required checks, code review, one-way door, captain hold, merge
 #      authority) still decides; its refusal is reported and leaves the record In
 #      flight with the PR's merge poll armed, so a re-run lands it once it is fixed;
 #   5. runs bin/fm-fleet-sync.sh --settle-capture <project>, which waits out a

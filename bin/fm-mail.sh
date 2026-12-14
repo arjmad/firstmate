@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
 # fm-mail.sh - general-purpose mail plane for reading and sending mail.
 #
-# Reads inbound mail over IMAP and sends mail over SMTP on demand. This is an
-# ordinary mail client surface, not an escalation of authority: every surfaced
-# message is a notification firstmate reads before deciding, and firstmate still
-# applies its own judgment exactly as it would for a TUI message (including
-# return/away and other rules).
+# Reads inbound mail over IMAP and sends mail over SMTP on demand. Firstmate
+# treats incoming mail as a notification. Normal approval rules apply to sends.
 #
 # Subcommands:
 #   read                 List unseen INBOX mail as a compact digest (From /

@@ -76,8 +76,8 @@
 #            wrappers, whose argv carries the pattern on platforms whose pgrep
 #            does not hide ancestors) matches `pgrep -f <pattern>`, 1 while
 #            one still does, and 2 when pgrep itself fails.
-# wait       The one in-turn wait for a worker, the helm, or the away
-#            supervisor: poll the condition argv in the FOREGROUND (no shell,
+# wait       Wait within a turn for a worker or supervisor. Poll the
+#            condition argv in the foreground (no shell,
 #            no registration, no state) until it holds for --stable (default 1)
 #            consecutive polls, every --interval seconds (default 30), for at
 #            most --timeout seconds (default 540, under Claude Code's 600000 ms

@@ -3,7 +3,7 @@
 #
 # The quiet daemon (bin/fm-supervise-daemon.sh) must know which pane (or,
 # on t3code, which T3 thread) runs firstmate itself, both to inject escalations
-# into it and, for the daemon, to validate that target at startup. The script-owned away launcher
+# into it and to validate that target at startup. The quiet launcher
 # (bin/fm-afk-launch.sh) must resolve the SAME captain pane BEFORE it creates a
 # separate, non-visible terminal for the daemon, so it can pass that pane in as
 # FM_SUPERVISOR_TARGET (otherwise the daemon, running in its own terminal, would
@@ -47,7 +47,7 @@ fm_supervisor_in_rex() {
 #      Herdr app's terminals; compose the "<session>:<terminal-address>"
 #      target bin/backends/hc.sh records in meta's window= (session from
 #      $HC_SESSION, defaulting to "default"). Checked after tmux, herdr, and
-#      Rex, whose nested surfaces carry their own innermost markers. The away
+#      Rex, whose nested surfaces carry their own innermost markers. The quiet
 #      daemon does not support hc endpoints yet - resolving one here lets the
 #      supported-backend check fail loudly instead of silently mis-targeting
 #      the tmux fallback.
@@ -113,7 +113,7 @@ discover_supervisor_t3code_thread() {
 #   2. $TMUX_PANE set - tmux.
 #   3. $HERDR_ENV=1 (with $HERDR_PANE_ID present) - herdr.
 #   4. TERM_PROGRAM=rex (with $REX_BLOCK present) - rex.
-#   4c. $HC_TERMINAL_ID (with $HC_TERMINAL_SOCKET present) - hc. The away
+#   4c. $HC_TERMINAL_ID (with $HC_TERMINAL_SOCKET present) - hc. The quiet
 #      daemon refuses hc today; resolving it here fails closed at the
 #      supported-backend check instead of steering tmux's firstmate:0.
 #   4d. A live T3 thread in this home - t3code (stderr quiet here; the target

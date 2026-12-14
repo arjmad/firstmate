@@ -5,10 +5,9 @@
 # durable wake after an actionable close, acknowledges only after routing, and
 # either SELF-HANDLES the routine majority in bash (no firstmate turn) or
 # ESCALATES a batched, distilled digest to the supervisor endpoint on
-# captain-relevant events plus bounded declared-wait rechecks. This is the
-# token-efficient replacement for the prior always-inject daemon: routine
-# signal/stale/heartbeat wakes cost zero firstmate context; routing is owned by
-# Escalated events reach the LLM as one pre-read digest per
+# captain-relevant events plus bounded declared-wait rechecks. Routine
+# signals, stale notices and heartbeats need no firstmate turn.
+# Escalated events reach the supervisor as one digest per
 # batch window. That digest is byte-bounded (see escalate_flush); when it cuts
 # or omits anything it names a state/.subsuper-digests/ file holding every
 # buffered event verbatim.

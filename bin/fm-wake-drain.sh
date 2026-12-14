@@ -967,7 +967,7 @@ if [ -n "$ACK_THROUGH" ]; then
     # because it was not present during the earlier drain. A row above the
     # cutoff arrived after presentation and was never shown to main, so it
     # stays unowned for whichever actor presents it next; claiming it here
-    # would hand every later away-session wake back to main. A live branch
+    # would hand every later wake back to main. A live branch
     # grant remains excluded by claim_main_rows_locked.
     claim_main_rows_locked "$ACK_THROUGH" || exit 1
   fi

@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # fm-host-mirror.sh - the supervision host's dialog mirror: what the captain and
 # MAIN said in the captain's conversation, carried to the host's headless
-# engine session at the head of each attended wake, while an away wake carries
-# none and never moves the cursor (docs/supervision-host.md "The dialog
-# mirror"). The Pi branch mirrors the same dialog in process
+# engine session at the head of each attended wake (docs/supervision-host.md
+# "The dialog mirror"). The Pi branch mirrors the same dialog in process
 # (docs/pi-supervision-branch.md "How the branch knows what the captain
 # said"); this is its twin for a host that is not Pi, and the one owner of the
 # mirror file, its cursor, its lock, the feed, and the verified-writer list.

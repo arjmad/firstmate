@@ -256,8 +256,8 @@ fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
 # that stale-owner case; it resolves a tagged identity too, so a dead Windows
 # session is still recoverable rather than being read as a malformed lock nobody
 # may ever clear.
-# Defer the mutating claim until after the unchanged AFK and need gates, so an
-# idle or away home remains byte-for-byte inert. Missing or malformed locks are
+# Defer the claim until after the daemon and need checks, so an idle home or
+# one running the quiet daemon stays untouched. Missing or malformed locks are
 # uncertainty rather than stale-owner evidence and remain inert.
 RECOVER_SESSION_LOCK=0
 if ! fm_session_lock_owned_by_self "$STATE"; then

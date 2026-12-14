@@ -61,10 +61,9 @@ FM_MERGE_OUTCOME_ALREADY_RECORDED=false
 #          another home merged it, and the teardown ran before the poll. A
 #          secondmate home reports upward as for self. A main home records
 #          nothing, because its own teardown is already closing the task.
-# Optional <authority> is away, attended, branch, or external (the retired yolo and
-# away-grant values are still accepted for a persisted authority written before
-# the words model landed). Away, branch, external, and the retired tags are appended to
-# the ledger line; attended remains untagged. The merge entrypoint supplies its
+# Optional <authority> is attended, branch, or external. Old records can also
+# carry away, yolo, or away-grant. The ledger preserves all tags except
+# attended, which stays untagged. The merge entrypoint supplies its
 # authority after forge acceptance, while the poll supplies the persisted
 # identity-bound value or external when no matching record proves that this
 # home authorized the merge.
