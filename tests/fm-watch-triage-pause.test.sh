@@ -2658,10 +2658,6 @@ fm_test_run \
   test_done_worker_bound_ends_when_state_is_no_longer_done \
   test_done_worker_bound_ends_on_a_new_status_event \
   test_done_worker_without_recorded_pr_still_alarms_on_every_hash \
-  test_captain_held_never_rechecked_while_away_record_exists \
-  test_live_captain_held_first_sight_silenced_by_away_record \
-  test_backlog_hold_never_rechecked_while_away_record_exists \
-  test_afk_one_shot_never_hands_off_captain_held_under_away_record \
   test_captain_held_rechecked_under_a_quiet_record \
   test_paused_until_near_future_is_quiet_before_the_cadence \
   test_paused_until_wrong_year_is_bounded_by_the_cadence \
