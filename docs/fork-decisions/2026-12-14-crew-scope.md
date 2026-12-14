@@ -2,6 +2,7 @@
 This keeps one owner for a request while allowing another operator to give a second opinion.
 The crew reporting, secondmate channel, review and approval rules stay in force.
 Firstmate still handles fleet-wide notices, the open-items sweep, Jade intake and checkout sync.
+Main and branch heartbeats still review the full fleet view and act on unclaimed Waiting Unheld rows.
 Recording a peer's decision leaves that peer responsible for acting on it.
 This change leaves existing worker limits and host placement rules in place.
 
