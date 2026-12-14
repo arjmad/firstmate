@@ -3471,9 +3471,55 @@ EOF
   pass "next step delegates watcher ownership to the daemon in quiet mode, distinctly from away mode"
 }
 
-# A restart under daemon-backed quiet mode must not read the quiet record as
-# hold-for-return: the captain is present and requested actions proceed, while
-# an away record keeps its hold-for-return line.
+test_supervision_record_upgrade() {
+  local rec root home fakebin out record
+  rec=$(new_world supervision-upgrade)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  record="$home/state/.afk-contract"
+  cat > "$record" <<'EOF'
+version: 2
+entered: 2026-09-20T01:00:00Z
+entered_epoch: 1789600000
+expected_return: -
+reach_channels: none
+reach_announced: Previous policy
+spend_max_concurrent_workers: 4
+confirmed: 2026-09-20T01:00:00Z
+confirmed_epoch: 1789600000
+words: |-
+  PRIVATE_LEGACY_WORDS
+EOF
+  cp "$record" "$home/original"
+  printf 'needs-decision [key=approval]: pending decision\n' > "$home/state/job.status"
+  cp "$home/state/job.status" "$home/decision"
+
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ PATH="$fakebin:$BASE_PATH" \
+    env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+    "$SESSION_START" --reemit)
+  cmp "$record" "$home/original" || fail "re-emit archived the old record"
+  assert_contains "$out" "retire-legacy" "re-emit did not show how to recover"
+  assert_not_contains "$out" "PRIVATE_LEGACY_WORDS" "re-emit leaked old instructions"
+
+  out=$(FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_contains "$out" "Archived retired supervision record unchanged" "no migration notice"
+  assert_not_contains "$out" "PRIVATE_LEGACY_WORDS" "startup leaked old instructions"
+  assert_not_contains "$out" "load /quiet" "migration started a quiet session"
+  [ ! -e "$record" ] || fail "startup retained the old record"
+  cmp "$home/original" "$home/state/afk-contracts/1789600000.afk-contract" \
+    || fail "full locked startup failed to archive the prior record"
+  cmp "$home/decision" "$home/state/job.status" || fail "migration modified a pending decision"
+  printf 'version: 2\nwords: -\n' > "$record"
+  out=$(FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_contains "$out" "Supervision upgrade blocked" "startup silently ignored a malformed record"
+  assert_contains "$out" "retire-legacy" "no retry path after a failed archive"
+  [ -e "$record" ] || fail "startup removed the damaged record"
+  pass "only a locked startup retires a complete old record, keeping decisions and reporting damage"
+}
+
 test_quiet_record_digest_holds_nothing_for_a_return() {
   local rec root home fakebin out
   rec=$(new_world quiet-record-digest)
@@ -3805,6 +3851,7 @@ test_backlog_compact_tasks_axi_unavailable_uses_manual_fallback
 test_fleet_digest_empty_fleet
 test_next_step_sources_x_mode_cadence
 test_next_step_quiet_mode_delegates_to_daemon
+test_supervision_record_upgrade
 test_quiet_record_digest_holds_nothing_for_a_return
 test_supervision_block_exactly_one_and_pi_diagnostic
 test_pi_signed_primary_uses_pi_extensions_without_identity_normalization

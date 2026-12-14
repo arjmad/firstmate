@@ -1147,6 +1147,29 @@ subsection "HOME ROLE"
 FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-role.sh" report 2>/dev/null \
   || printf 'fm-role: unknown (bin/fm-role.sh report failed)\n'
 
+# Retire old supervision instructions before launching any startup work.
+# Only a full session with the fleet lock may archive a record. A re-emit or
+# read-only digest still reports records that prevent normal operations.
+RECORD_BLOCKED=0
+if [ -e "$STATE/.afk-contract" ] || [ -L "$STATE/.afk-contract" ]; then
+  if [ "$READ_ONLY" -eq 0 ] && [ "$REEMIT" -eq 0 ]; then
+    if RETIRED=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+      "$SCRIPT_DIR/fm-afk-contract.sh" retire-legacy 2>&1); then
+      if [ -n "$RETIRED" ]; then
+        printf 'Archived retired supervision record unchanged at %s. Pending holds and ordinary approvals still apply.\n' "$RETIRED"
+      fi
+    else
+      RECORD_BLOCKED=1
+      printf 'Supervision upgrade blocked. %s\n' "$RETIRED"
+    fi
+  elif ! FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" validate >/dev/null 2>&1; then
+    RECORD_BLOCKED=1
+  fi
+  if [ "$RECORD_BLOCKED" -eq 1 ]; then
+    printf 'Check state/.afk-contract before merges, hold releases or helm changes. Preserve invalid data. The lock owner can retry bin/fm-afk-contract.sh retire-legacy.\n'
+  fi
+fi
+
 if [ "$READ_ONLY" -eq 0 ]; then
   if [ "$REEMIT" -eq 0 ]; then
     rm -f "$COMPLETION_FILE" 2>/dev/null || true
@@ -1254,7 +1277,7 @@ fi
 # --- 4. supervision operating instructions ----------------------------------
 stage supervision-instructions
 AFK_PRESENT=0
-[ -e "$STATE/.afk" ] && AFK_PRESENT=1
+[ "$RECORD_BLOCKED" -eq 0 ] && [ -e "$STATE/.afk" ] && AFK_PRESENT=1
 X_MODE_PRESENT=0
 [ -f "$CONFIG/x-mode.env" ] && X_MODE_PRESENT=1
 
@@ -1534,7 +1557,10 @@ else
   [ "$INBOX_RC" -eq 0 ] || printf '(the inbox could not be read; run bin/fm-inbox.sh list)\n'
 fi
 
-if [ "$AFK_PRESENT" -eq 1 ]; then
+if [ "$RECORD_BLOCKED" -eq 1 ]; then
+  subsection "SUPERVISION RECORD"
+  printf 'Resolve the startup warning before changing supervision. No authority comes from stored instructions.\n'
+elif [ "$AFK_PRESENT" -eq 1 ]; then
   subsection "QUIET"
   printf 'quiet-mode supervision is active. The quiet daemon owns the watcher, only an explicit /quiet off exits it.\n'
 elif [ -f "$STATE/.afk-contract" ] && [ "$("$SCRIPT_DIR/fm-afk-contract.sh" mode 2>/dev/null)" = quiet ]; then
@@ -1638,6 +1664,8 @@ drain, spawn, steer, merge, or repair fleet state from here. Only a session
 with verified fleet-lock ownership may perform mutable follow-up.
 
 EOF
+elif [ "$RECORD_BLOCKED" -eq 1 ] && [ -e "$STATE/.afk" ]; then
+  printf 'Resolve the supervision record warning before starting a replacement watcher or daemon.\n\n'
 elif [ "$AFK_PRESENT" -eq 1 ]; then
   cat <<EOF
 Quiet mode is active. Follow $SUP_REF:

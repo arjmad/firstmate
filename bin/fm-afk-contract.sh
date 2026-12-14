@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One quiet record per home. The daemon flag and launch lock belong to
 # fm-afk-launch.sh. Old or corrupt records cannot start a new session, hide
-# decisions, or grant authority. Preserve them for manual inspection.
+# decisions, or grant authority. Only complete retired records may be archived.
 set -u
 
 FM_AFK_CONTRACT_DIR="$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)"
@@ -18,7 +18,9 @@ fm_afk_contract_archive_dir() {  # [state-dir]
 }
 
 fm_afk_contract_present() {  # [state-dir]
-  [ -f "$(fm_afk_contract_path "${1:-$FM_AFK_CONTRACT_STATE}")" ]
+  local record
+  record=$(fm_afk_contract_path "${1:-$FM_AFK_CONTRACT_STATE}")
+  [ -e "$record" ] || [ -L "$record" ]
 }
 
 fm_afk_contract_live_ordinary_workers() {  # [state-dir]
@@ -81,7 +83,7 @@ fm_afk_contract_lock_release() {
 
 fm_afk_contract_log() { printf 'fm-afk-contract: %s\n' "$*" >&2; }
 fm_afk_contract_usage() {
-  echo 'Usage: FM_AFK_MODE=quiet fm-afk-contract.sh enter | mode | validate | field <name> | archive | live-workers'
+  echo 'Usage: FM_AFK_MODE=quiet fm-afk-contract.sh enter | mode | validate | field <name> | archive | retire-legacy | live-workers'
 }
 
 fm_afk_contract_write_atomic() {  # <path> (content on stdin)
@@ -99,14 +101,67 @@ fm_afk_contract_read_field() {  # <path> <name>
   [ -f "$path" ] || return 1
   sed -n "s/^${name}: //p" "$path" | head -1
 }
-fm_afk_contract_validate() {
-  local record=$1
+# Read just the format, never the stored instructions or grants. Versions 1
+# and 2 used the same required scalars. Only v1 has opaque list sections.
+fm_afk_contract_kind() {  # <record> -> quiet | legacy
+  local record=$1 kind expected
   [ -f "$record" ] && [ ! -L "$record" ] || return 1
-  [ "$(fm_afk_contract_read_field "$record" mode)" = quiet ] || return 1
-  case "$(fm_afk_contract_read_field "$record" entered_epoch)" in
-    ''|*[!0-9]*) return 1 ;;
-  esac
-  [ -n "$(fm_afk_contract_read_field "$record" entered)" ]
+  kind=$(LC_ALL=C awk '
+    function reject() { bad = 1; exit 1 }
+    NR == 1 {
+      if (!/^version: [123]$/) reject()
+      v = $2; next
+    }
+    /^  / {
+      if (!section) reject()
+      if (section == "words") lines++
+      next
+    }
+    {
+      section = ""
+      if (seen[$1]++) reject()
+    }
+    v == 1 && /^(clauses|refused):$/ && words { section = "list"; next }
+    words { reject() }
+    v == 1 && /^merge_grants: -$/ { next }
+    v == 1 && /^merge_grants:$/ { section = "list"; next }
+    /^entered: [0-9TZ:-]+$/ { entered = 1; next }
+    /^entered_epoch: [0-9]+$/ { epoch = 1; next }
+    /^mode: quiet$/ { quiet = 1; next }
+    v == 3 { reject() }
+    /^expected_return: [0-9TZ:-]+$/ { expected = 1; next }
+    /^reach_channels: none$/ { reach = 1; next }
+    /^reach_announced: .+$/ { announced = 1; next }
+    /^spend_max_concurrent_workers: [0-9]+$/ && $2 > 0 { spend = 1; next }
+    /^confirmed: [0-9TZ:-]+$/ { confirmed = 1; next }
+    /^confirmed_epoch: [0-9]+$/ { stamp = 1; next }
+    /^words: -$/ { words = 1; next }
+    /^words: [|]-?$/ { words = block = 1; section = "words"; next }
+    { reject() }
+    END {
+      if (bad || !entered || !epoch) exit 1
+      if (v == 3 && !quiet) exit 1
+      if (v != 3 && !(expected && reach && announced && spend && confirmed && stamp && words)) exit 1
+      if (block && !lines) exit 1
+      print quiet ? "quiet" : "legacy"
+    }
+  ' "$record") || return 1
+  # Reuse the original writer's UTC date validation.
+  if ! command -v fm_utc_iso_to_epoch >/dev/null; then
+    # shellcheck source=bin/fm-classify-lib.sh
+    . "$FM_AFK_CONTRACT_DIR/fm-classify-lib.sh" || return 1
+  fi
+  fm_utc_iso_to_epoch "$(fm_afk_contract_read_field "$record" entered)" >/dev/null || return 1
+  if [ "$(fm_afk_contract_read_field "$record" version)" != 3 ]; then
+    fm_utc_iso_to_epoch "$(fm_afk_contract_read_field "$record" confirmed)" >/dev/null || return 1
+    expected=$(fm_afk_contract_read_field "$record" expected_return)
+    [ "$expected" = - ] || fm_utc_iso_to_epoch "$expected" >/dev/null || return 1
+  fi
+  printf '%s\n' "$kind"
+}
+
+fm_afk_contract_validate() {
+  [ "$(fm_afk_contract_kind "$1")" = quiet ]
 }
 
 fm_afk_contract_mode() {
@@ -126,17 +181,53 @@ fm_afk_contract_cmd_enter() {
   printf 'Quiet mode recorded at %s. Ordinary authority and decisions are unchanged.\n' "$(fm_afk_contract_read_field "$record" entered)"
 }
 
-fm_afk_contract_cmd_archive() {
-  local record target dir
-  record=$(fm_afk_contract_path)
-  [ -e "$record" ] || return 0
-  fm_afk_contract_validate "$record" || return 1
+fm_afk_contract_archive_record() {  # <validated record>, under the contract lock
+  local record=$1 target dir epoch n=0
   dir=$(fm_afk_contract_archive_dir)
+  [ ! -L "$dir" ] || return 1
   mkdir -p "$dir" || return 1
-  target="$dir/$(fm_afk_contract_read_field "$record" entered_epoch).afk-contract"
-  [ ! -e "$target" ] || target="$target.$$"
+  epoch=$(fm_afk_contract_read_field "$record" entered_epoch) || return 1
+  target="$dir/$epoch.afk-contract"
+  while [ -e "$target" ] || [ -L "$target" ]; do
+    n=$((n + 1))
+    target="$dir/$epoch-$n.afk-contract"
+  done
   mv "$record" "$target" || return 1
   printf '%s\n' "$target"
+}
+
+fm_afk_contract_retire_inactive() (
+  local record=$1 STATE=$FM_AFK_CONTRACT_STATE lock pid
+  lock="$STATE/.supervise-daemon.lock"
+  # Never orphan a daemon, race its startup, or lose work it acknowledged.
+  # Only the launcher can stop it and recover the escalation buffer.
+  if ! fm_lock_try_acquire "$lock"; then
+    fm_afk_contract_log "daemon ownership unresolved; run bin/fm-afk-launch.sh stop before retrying"
+    return 1
+  fi
+  trap 'fm_lock_release "$lock"' EXIT
+  pid=$(cat "$STATE/.supervise-daemon.pid" 2>/dev/null || true)
+  if [ -e "$STATE/.afk" ] || [ -e "$STATE/.afk-daemon-terminal" ] ||
+    [ -s "$STATE/.subsuper-escalations" ] || fm_pid_alive "$pid"; then
+    fm_afk_contract_log "daemon state remains; run bin/fm-afk-launch.sh stop before retrying"
+    return 1
+  fi
+  fm_afk_contract_archive_record "$record"
+)
+
+fm_afk_contract_cmd_archive() {
+  local record kind
+  record=$(fm_afk_contract_path)
+  fm_afk_contract_present || return 0
+  kind=$(fm_afk_contract_kind "$record") || {
+    fm_afk_contract_log "invalid record at $record; preserve it for inspection"
+    return 1
+  }
+  if [ "$kind" = legacy ]; then
+    fm_afk_contract_retire_inactive "$record"
+  elif [ "$#" -eq 0 ]; then
+    fm_afk_contract_archive_record "$record"
+  fi
 }
 
 fm_afk_contract_locked_cmd() {  # <command> [args...]
@@ -160,6 +251,10 @@ fm_afk_contract_main() {
     validate) fm_afk_contract_validate "$(fm_afk_contract_path)" ;;
     live-workers) fm_afk_contract_live_ordinary_workers ;;
     archive) fm_afk_contract_locked_cmd fm_afk_contract_cmd_archive ;;
+    retire-legacy)
+      fm_afk_contract_present || return 0
+      fm_afk_contract_validate "$(fm_afk_contract_path)" && return 0
+      _FM_AFK_CONTRACT_LOCK_TIMEOUT=1 fm_afk_contract_locked_cmd fm_afk_contract_cmd_archive legacy-only ;;
     -h|--help|help) fm_afk_contract_usage ;;
     *) fm_afk_contract_usage >&2; return 2 ;;
   esac
