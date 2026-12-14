@@ -27,7 +27,7 @@
 //     (docs/configuration.md "Supervision host" owns the gate, which
 //     bin/fm-supervision-engine-lib.sh enabled answers; config/supervision-host-off opts out) spawns
 //     bin/fm-supervision-host.sh park --restart in the arm's place, which
-//     takes away-posture wakes itself and closes only when main is needed; its
+//     takes eligible routine wakes itself and closes only when main is needed; its
 //     header owns the output read here. A "supervision-host:" line is
 //     actionable like a wake line, and the message delivered at the host's
 //     close carries every such line in order while wake lines keep an
@@ -267,7 +267,7 @@ function hostModeEnabled(): boolean {
 }
 
 // The host-mode wake message: every "supervision-host:" line in order, wake
-// lines capped at eight, and the away note while an away record exists.
+// lines capped at eight.
 function hostWakeMessage(output: string): string {
   let shown = 0;
   const lines = output.split(/\r?\n/).filter((line) => {

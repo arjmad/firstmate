@@ -138,11 +138,11 @@ test_refusals() {
 
   prepare_case afk
   : > "$CASE_STATE/.afk"
-  assert_refused "away mode" "away mode is on"
+  assert_refused "quiet mode" "quiet mode is on"
 
   prepare_case afk-contract
   : > "$CASE_STATE/.afk-contract"
-  assert_refused "away mode starting" "away mode is on"
+  assert_refused "quiet mode starting" "quiet mode is on"
 
   prepare_case cooldown
   printf '%s\tcleared\ttoken=x\n' "$(( $(date +%s) - 60 ))" > "$CASE_STATE/.helm-refresh.log"
@@ -165,7 +165,7 @@ test_refusals() {
   [ "$rc" -eq 1 ] || fail "foreign lock: expected refusal, got $rc"
   grep -qF "not in the session that holds the firstmate session lock" "$ERR" \
     || fail "foreign lock: wrong refusal: $(cat "$ERR")"
-  pass "request refuses without the opt-in, a matching fresh offer, a pane, the lock, outside away mode, and inside the cooldown"
+  pass "request refuses without the opt-in, a matching fresh offer, a pane, the lock, in quiet mode, and inside the cooldown"
 }
 
 test_granted_request_gives_up_without_typing() {
@@ -442,13 +442,13 @@ test_daily_refusals() {
 
   prepare_daily_case daily-afk
   : > "$CASE_STATE/.afk"
-  assert_daily_refused "away mode" "away mode is on"
+  assert_daily_refused "quiet mode" "quiet mode is on"
 
   # The daily record never stands in for a typed offer.
   prepare_daily_case daily-not-typed
   printf 'tokens=1000\nrestart=1\ndaily=1\n' > "$CASE_CONFIG/stow-guard"
   assert_refused "a daily ask to request" "no /stow the captain typed made a restart offer to this session"
-  pass "daily refuses without daily=1, its own fresh ask, outside away mode, and while a question, a captain prompt or today's clear stands"
+  pass "daily refuses without daily=1, its own fresh ask, in quiet mode, and while a question, a captain prompt or today's clear stands"
 }
 
 # A send for FM_HELM_REFRESH_SEND that plays the session: /clear re-keys

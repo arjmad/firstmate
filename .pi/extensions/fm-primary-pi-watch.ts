@@ -27,16 +27,7 @@
 // text. A no-prompt custom trigger cannot consume it, even with equal content.
 // Either user boundary finishes the pending record, and a still-unconsumed
 // record rides the replacement handoff.
-//
-// Postures (stated once here; docs/pi-supervision-branch.md "Postures"):
-// the away-posture record state/.afk-contract is read as a file at every
-// routing decision, never inferred from chat. While it exists every
-// actionable row is offered to the branch as eligible and main is offered
-// nothing the branch can take; a wake the branch declines or cannot take
-// (a broken branch, an unresolvable or corrupt queue) and every
-// watcher-failure alarm still reach main exactly as attended, because only
-// main can repair supervision itself. Nothing else about delivery or
-// consumption changes.
+// A failed offer or a watcher alarm always reaches main.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";

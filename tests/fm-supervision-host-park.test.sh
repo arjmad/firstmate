@@ -19,9 +19,7 @@ set -u
 
 
 
-# The latch lives only in the opted-in host's away path: an attended close in a
-# latched session and a home that dropped config/supervision-host both reach
-# main exactly as they do without it.
+# When opted out, the home must pass the close straight to main.
 
 test_latch_keeps_attended_closes_on_main_and_skips_unopted_homes() {
   local home health
@@ -39,7 +37,7 @@ test_latch_keeps_attended_closes_on_main_and_skips_unopted_homes() {
 
   : > "$home/config/supervision-host-off"
   park_again "$home"
-  append_status "$home" 'away after opting out'
+  append_status "$home" 'after opting out'
   wait_until_deadline 60 host_exited "$home" || fail "latch scope: the close after the opt-out did not reach main"
   assert_re '^supervision-host: the home no longer runs the supervision host$' "$home/host.out" \
     "a home opted out by config/supervision-host-off must hand the close back as the opt-out, not the latch"
@@ -113,7 +111,7 @@ test_attended_latch_keeps_closes_on_main_and_records_recovery_off_main() {
 
 test_engine_turn_is_bounded_and_its_descendants_reaped() {
   local home orphan
-  home=$(make_home away-hang attended)
+  home=$(make_home hang attended)
   echo hang > "$home/stub-mode"
   FM_SUPERVISION_HOST_TURN_TIMEOUT=3 FM_SUPERVISION_ENGINE_GRACE=1 start_host "$home"
   wait_until 150 watcher_live "$home" || fail "hang: the host never started a watcher cycle"
@@ -128,7 +126,7 @@ test_engine_turn_is_bounded_and_its_descendants_reaped() {
 
 test_restarted_host_stops_what_a_killed_predecessor_left() {
   local home first_host arm watcher
-  home=$(make_home away-crash attended)
+  home=$(make_home crash attended)
   start_host "$home"
   wait_until 150 watcher_live "$home" || fail "crash: the host never started a watcher cycle"
   first_host=$(awk -F '\t' '$1 == "host" { print $2 }' "$home/state/.supervision-host")
@@ -462,9 +460,8 @@ test_first_cycle_status_streams_and_owner_options_reach_it() {
 }
 
 test_unchanged_held_outcome_reaches_the_captain_once_until_a_new_event() {
-  local home cycle old pid watcher
-  home=$(make_home away-held-once attended)
-  echo captain > "$home/stub-mode"
+  local home cycle old
+  home=$(make_home held-once attended)
   mkdir -p "$home/projects/held"
   git -C "$home/projects/held" init -q
   git -C "$home/projects/held" -c user.name=fmtest -c user.email=fmtest@example.invalid \
@@ -482,12 +479,13 @@ test_unchanged_held_outcome_reaches_the_captain_once_until_a_new_event() {
 
   export FM_FAKE_CREW_STATE_held='state: done · source: fake'
   export FM_INACTIVE_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh" FM_INACTIVE_RECONCILE_SECS=60
-  start_host "$home"
-  wait_until 250 captain_rows_at_least "$home" 1 \
-    || fail "held: the first cadence never escalated the held outcome: $(cat "$home/state/.supervision-host.log" 2>/dev/null)"
-  assert_grep 'child=held' "$home/state/branch-outcomes.jsonl" "held: the escalation did not name the held task's outcome: $(cat "$home"/engine-drain.* "$home/state/.supervision-host.log")"
-  wait_until 150 handled_at_least "$home" 1 || fail "held: the escalating turn never finished"
-  assert_no_grep '	inactive-outcome:' "$home/state/.wake-queue" "held: the branch acknowledgement left the presentation row queued"
+  start_session "$home"
+  park_again "$home"
+  wait_until_deadline 60 host_exited "$home" || fail "held: the first check did not reach main"
+  assert_grep 'inactive-outcome' "$home/state/.wake-queue" "held: missing presentation row"
+  main_drain_and_ack "$home"
+  assert_no_grep '	inactive-outcome:' "$home/state/.wake-queue" "held: main left the presentation row queued"
+  park_again "$home"
 
   for cycle in 1 2 3 4; do
     old=$(( $(date +%s) - 120 ))
@@ -495,26 +493,14 @@ test_unchanged_held_outcome_reaches_the_captain_once_until_a_new_event() {
       || fail "held: could not age the scan marker before cadence $cycle"
     wait_until 150 scan_ran "$home" || fail "held: cadence $cycle never rescanned"
     wait_until 150 scan_idle "$home" || fail "held: cadence $cycle never finished its scan"
-    ! wait_until 10 flood_signal "$home" \
-      || fail "held: cadence $cycle re-escalated the unchanged held outcome: $(cat "$home/state/branch-outcomes.jsonl")"
+    assert_no_grep '	inactive-outcome:' "$home/state/.wake-queue" "held: cadence $cycle re-escalated an unchanged outcome"
+    [ ! -s "$home/host.rc" ] || fail "held: unchanged outcome reached main again"
   done
-  [ "$(captain_rows "$home")" -eq 1 ] || fail "held: the unchanged situation reached the captain $(captain_rows "$home") times"
-  [ -s "$home/host.rc" ] && fail "held: the host handed a wake to main: $(cat "$home/host.out")"
-
-  printf 'needs-decision [key=merge-153]: merge PR 153 now or hold it for the return?\n' >> "$home/state/held.status"
-  wait_until 250 captain_rows_at_least "$home" 2 \
-    || fail "held: the new decision never reached the captain path: $(cat "$home/state/branch-outcomes.jsonl")"
-  [ "$(captain_rows "$home")" -eq 2 ] || fail "held: the decision escalated $(captain_rows "$home") rows, not one"
-  [ "$(FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" list --recent 1 | sed -n 's/.*"task":"\([^"]*\)".*"verdict":"\([a-z]*\)".*/\1 \2/p')" = 'held captain' ] \
-    || fail "held: the decision was not recorded as a captain outcome for the held task: $(cat "$home/state/branch-outcomes.jsonl")"
+  printf 'needs-decision [key=merge-153]: merge PR 153 now or hold it?\n' >> "$home/state/held.status"
+  wait_until_deadline 60 host_exited "$home" || fail "held: the new decision did not reach main"
+  assert_re '^signal: .*held.status' "$home/host.out" "held: a new decision must reach main"
+  [ "$(engine_calls "$home")" -eq 0 ] || fail "held: the branch took a main-only event"
   unset FM_FAKE_CREW_STATE_held FM_INACTIVE_CREW_STATE_BIN FM_INACTIVE_RECONCILE_SECS
-  # Stop the host and its watcher here, so no cadence scan is still writing
-  # into this home while the suite's cleanup removes it.
-  pid=$(awk -F '\t' '$1 == "host" { print $2 }' "$home/state/.supervision-host")
-  watcher=$(cat "$home/state/.watch.lock/pid")
-  kill -TERM "$pid"
-  wait_until_deadline 60 host_exited "$home" || fail "held: the host did not stop on TERM"
-  wait_until 100 sh -c '! kill -0 "$1" 2>/dev/null' _ "$watcher" || fail "held: a stopped host left its watcher running"
   pass "host: an unchanged held outcome reaches the captain once across cadences, and a later decision on the task still does"
 }
 

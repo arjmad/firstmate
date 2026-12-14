@@ -6,13 +6,8 @@
 # (docs/configuration.md "Supervision host" owns the gate;
 # config/supervision-host-off opts out, and a Codex home without the file does not run the host) runs
 # bin/fm-supervision-host.sh in the watcher's place for the checkpoint's bound,
-# as the host's park boundary; the host takes away-posture wakes itself and
-# returns only when main is needed (its header owns the output read here).
-# While an away record state/.afk-contract exists (never quiet mode's, whose
-# captain is present: bin/fm-afk-contract.sh mode), the bound is
-# raised to FM_CODEX_WATCH_CHECKPOINT_AWAY (default 3600) when that is longer,
-# so a parked main is not woken every few minutes; an engine turn that starts
-# before the bound may finish after it. A close that carries a wake or a
+# as the host's park boundary. A turn that starts before the bound may
+# finish after it. A close that carries a wake or a
 # "supervision-host:" line other than the park boundary passes through as a
 # wake; the boundary alone is the ordinary quiet checkpoint. On a home that
 # does not run the host nothing below changes.
@@ -21,7 +16,6 @@ set -u
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
-STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 SECONDS_ARG=${FM_CODEX_WATCH_CHECKPOINT:-180}
 

@@ -643,7 +643,7 @@ if (count("event-one") !== 1 || count("event-two") !== 1 || count("event-three")
   console.error(JSON.stringify(texts)); process.exit(1);
 }
 ' "$T3_FAKE_WORLD" || fail "each event must reach the supervisor thread exactly once"
-  pass "away daemon on T3: an unconfirmed digest is frozen and retried verbatim; a later event goes in the next digest, each event once"
+  pass "quiet daemon on T3: an unconfirmed digest is frozen and retried verbatim; a later event goes in the next digest, each event once"
 }
 
 # Items buffered behind a frozen digest keep their own undelivered age once
@@ -682,7 +682,7 @@ event-three" ] || fail "only the next generation stays buffered, got '$(cat "$st
   [ "$age" -ge 1740 ] && [ "$age" -lt 1800 ] \
     || fail "items left behind a delivered frozen digest must keep the first one's arrival, not the outage's or a fresh window: $got"
   assert_absent "$state/.subsuper-escalations.next-since" "the next generation's arrival moves into its since-stamp"
-  pass "away daemon on T3: a delivered frozen digest leaves the items behind it with the first one's undelivered age"
+  pass "quiet daemon on T3: a delivered frozen digest leaves the items behind it with the first one's undelivered age"
 }
 
 # A supervisor thread waiting on a pending request is not free to take a
@@ -711,7 +711,7 @@ test_daemon_defers_digest_while_supervisor_waits_on_request() {
   ' "$state")
   [ "$got" = 0 ] || fail "once the request is answered the digest is delivered, got $got"
   [ "$(t3_dispatch_types)" = t3_thread_send ] || fail "the answered supervisor receives the digest once, got '$(t3_dispatch_types)'"
-  pass "away daemon on T3: a supervisor thread waiting on a pending request defers digests until it is answered"
+  pass "quiet daemon on T3: a supervisor thread waiting on a pending request defers digests until it is answered"
 }
 
 # The helper's own entry check resolves symlinks, so a Firstmate root reached
@@ -768,7 +768,7 @@ test_reported_unknown_stall_is_not_escalated_again_when_idle() {
   [ ! -s "$state/.subsuper-escalations" ] \
     || fail "a stall already reported while unknown must not be reported again once T3 reads idle, got '$(cat "$state/.subsuper-escalations")'"
   assert_absent "$marker" "the idle read settles the already-reported stall"
-  pass "away daemon on T3: a stall reported while unknown is not reported again once T3 reads idle"
+  pass "quiet daemon on T3: a stall reported while unknown is not reported again once T3 reads idle"
 }
 
 test_kill_interrupts_then_archives_and_tolerates_gone() {
@@ -898,7 +898,7 @@ test_native_restart_rearms_undelivered_stale_warning() {
       export FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$CONFIG"
       export FM_TEST_HARNESS=grok
       export FM_ESCALATE_BATCH_SECS=999999 FM_STALE_ESCALATE_SECS=5 FM_MAX_DEFER_SECS=0
-      "$ROOT/bin/fm-afk-launch.sh" enter --words 'supervise pending work' >/dev/null \
+      FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-launch.sh" enter >/dev/null \
         && "$ROOT/bin/fm-afk-launch.sh" start-native || exit 1
       t3_run '
         . "$0/bin/fm-supervise-daemon.sh"
@@ -910,7 +910,7 @@ test_native_restart_rearms_undelivered_stale_warning() {
       ' "$state" || exit 1
       [ -s "$state/.subsuper-escalations" ] || exit 1
       # The native daemon has stopped without delivering its buffer. Stop keeps
-      # the delivery buffer for the return/catch-up path but ends the session's
+      # the delivery buffer for the catch-up path but ends the session's
       # per-task episode state: the stale clock and its report marker are gone.
       "$ROOT/bin/fm-afk-launch.sh" stop || exit 1
       [ -s "$state/.subsuper-escalations" ] || exit 1
@@ -919,16 +919,18 @@ test_native_restart_rearms_undelivered_stale_warning() {
       # A warning already delivered for another condition is the same
       # session-scoped episode state; the next entry clears it too.
       printf 900 > "$state/.subsuper-reported-stale-delivered"
-      "$ROOT/bin/fm-afk-launch.sh" enter --words 'supervise pending work' >/dev/null || exit 1
+      FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-launch.sh" enter >/dev/null || exit 1
       first=$(cat "$state/.subsuper-escalations")
-      # Failed startup must restore both the queue and the markers it captured.
+      # A failed quiet startup preserves pending delivery but retires the failed session.
       bash -c '
         . "$0/bin/fm-afk-launch.sh"
         fm_afk_launch_record_write() { return 1; }
         ! fm_afk_launch_main start-native
       ' "$ROOT" || exit 1
       [ "$(cat "$state/.subsuper-escalations")" = "$first" ] || exit 1
-      [ -f "$state/.subsuper-reported-stale-delivered" ] || exit 1
+      [ ! -e "$state/.subsuper-reported-stale-delivered" ] || exit 1
+      [ ! -e "$state/.afk-contract" ] || exit 1
+      FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-launch.sh" enter >/dev/null || exit 1
       "$ROOT/bin/fm-afk-launch.sh" start-native || exit 1
       assert_absent "$state/.subsuper-escalations" "fresh startup must discard the old queue"
       assert_absent "$state/.subsuper-reported-stale-worker" "discarding an undelivered warning must re-arm reporting"
@@ -1104,7 +1106,7 @@ test_housekeeping_preserves_unknown_stale_recheck() {
     assert_contains "$(cat "$state/.subsuper-escalations")" 'possible wedge' \
       "$session uncertainty after a dead thread must re-arm reporting"
   done
-  pass "away housekeeping preserves unknown stale rechecks and reports possible wedges until work resumes"
+  pass "quiet housekeeping preserves unknown stale rechecks and reports possible wedges until work resumes"
 }
 
 # Drive the real watcher with an unchanged transcript and an expired wedge
@@ -2752,7 +2754,7 @@ test_housekeeping_removes_the_iterated_stale_marker() {
     housekeeping "$1"
   ' "$state" || fail "housekeeping failed"
   assert_absent "$state/.subsuper-stale-worker" "a busy endpoint must clear the very marker being rechecked"
-  pass "away housekeeping clears the stale marker it rechecked when two records share an endpoint"
+  pass "quiet housekeeping clears the stale marker it rechecked when two records share an endpoint"
 }
 
 if [ -n "${FM_TEST_ONLY:-}" ]; then

@@ -17,16 +17,6 @@ import { runCommandAsync } from "./fm-async-exec.ts";
 // means no branch took it and the watcher delivers to main exactly as it did
 // before the branch existed. Watcher-failure alarms are never offered - only
 // main can repair the watcher cycle (fm_watch_arm_pi lives on main).
-//
-// Postures (docs/pi-supervision-branch.md "Postures"). The away-posture record
-// state/.afk-contract (owner: bin/fm-afk-contract.sh) is the posture; it is
-// read as a file at every routing decision, never inferred from chat. While
-// it exists the branch takes EVERY actionable row - check rows, decision-owned
-// rows, and heartbeat rows included - and main is offered nothing the branch
-// can take. The two vetoes that describe a broken queue stay vetoes in both
-// postures, and such a wake, like every watcher-failure alarm, still falls
-// back to main exactly as attended, because only main can repair supervision
-// itself; parking main is a cost measure, continuity is the safety property.
 
 export const FM_BRANCH_DISPATCH_EVENT = "fm-branch-supervision:dispatch";
 
@@ -101,18 +91,6 @@ export interface UnreadWakeScope {
    * shown-decision rule; a stale trigger does not.
    */
   shownDecisionKeys: string[];
-  /**
-   * The check-kind rows included in eligibleSeqs. Non-empty only in the away
-   * posture, where the branch takes main's rows too; a check row names no
-   * task, so a prompt that claims one is not scoped by task.
-   */
-  checkSeqs: string[];
-  /**
-   * The heartbeat rows included in eligibleSeqs. A heartbeat names no task,
-   * so a prompt that claims one is not scoped by task, including when a
-   * non-heartbeat wake claims it in the away posture.
-   */
-  heartbeatSeqs: string[];
   taskByWakeKey: Record<string, string>;
 }
 
@@ -125,8 +103,6 @@ const EMPTY_SCOPE: UnreadWakeScope = {
   corrupted: false,
   needsDecisionKeys: [],
   shownDecisionKeys: [],
-  checkSeqs: [],
-  heartbeatSeqs: [],
   taskByWakeKey: {},
 };
 const UNSAFE_SCOPE: UnreadWakeScope = {
@@ -138,8 +114,6 @@ const UNSAFE_SCOPE: UnreadWakeScope = {
   corrupted: true,
   needsDecisionKeys: [],
   shownDecisionKeys: [],
-  checkSeqs: [],
-  heartbeatSeqs: [],
   taskByWakeKey: {},
 };
 
@@ -189,13 +163,6 @@ const UNSAFE_SCOPE: UnreadWakeScope = {
 // produced (an unknown kind, or a line that fails the structural tab-field
 // check) also still vetoes the whole scan - that is queue corruption, not an
 // everyday mixed queue.
-//
-// In the away posture (`afk`, the dispatcher's read of the away-posture
-// record) the partition above collapses: main is parked, so check rows,
-// decision-owned signal and stale rows, and heartbeat rows are all claimed by
-// the branch on whatever wake finds them unread. The two vetoes that describe
-// a broken queue rather than a routing choice - an unresolvable task-local row
-// and a structurally invalid or unknown row - stay vetoes in both postures.
 function statusLineVerb(line: string): string {
   const beforeColon = line.split(":", 1)[0].split("[", 1)[0].trim();
   const words = beforeColon.split(/\s+/);
@@ -440,8 +407,6 @@ export function scopeForUnreadWake(state: string, heartbeat: boolean, attendedHo
   const eligibleSeqs: string[] = [];
   const eligibleTasks = new Set<string>();
   const needsDecisionKeys: string[] = [];
-  const checkSeqs: string[] = [];
-  const heartbeatSeqs: string[] = [];
   const staleDecisionOwnership = new Map<string, DecisionOwnership>();
   const shownDecisionKeys: string[] = [];
   // Stale rows claimed under the shown-decision rule, re-checked after the
@@ -464,7 +429,6 @@ export function scopeForUnreadWake(state: string, heartbeat: boolean, attendedHo
     if (kind === "heartbeat") {
       if (heartbeat) {
         eligibleSeqs.push(seq);
-        heartbeatSeqs.push(seq);
       }
       continue;
     }
@@ -623,14 +587,12 @@ export function scopeForUnreadWake(state: string, heartbeat: boolean, attendedHo
     corrupted: false,
     needsDecisionKeys,
     shownDecisionKeys,
-    checkSeqs,
-    heartbeatSeqs,
     taskByWakeKey: Object.fromEntries(taskByKey),
   };
 }
 
 export interface BranchOfferVerdict {
-  /** The unread-queue scan in the posture the offer was judged under. */
+  /** The unread-queue scan used to judge the offer. */
   scope: UnreadWakeScope;
   /** True when the close is a fleet-wide heartbeat scan. */
   heartbeat: boolean;
@@ -638,14 +600,14 @@ export interface BranchOfferVerdict {
   eligible: boolean;
 }
 
-// The offer rule for one actionable close: whether a branch may take it, in
-// either posture. The Pi watcher (fm-primary-pi-watch.ts) and the supervision
+// The offer rule for one actionable close. The Pi watcher
+// (fm-primary-pi-watch.ts) and the supervision
 // host off Pi (bin/fm-branch-dispatch.mjs offer) both route through this one
 // owner, so a close reaches main off Pi exactly when it would on Pi.
 //
 // A check-kind close (merge-confirmation polls, Relay mentions,
 // credential/auth failures, and every other legitimately main-only class -
-// docs/pi-supervision-branch.md) is never routed to the branch while attended,
+// docs/pi-supervision-branch.md) is never routed to the branch,
 // even when other currently-unread rows are individually eligible: this
 // watcher cycle's own triggering event stays on main, exactly as before
 // scopeForUnreadWake stopped letting a co-present check row veto the whole

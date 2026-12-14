@@ -35,8 +35,8 @@
 # check (state/account-drain.check.sh, armed once with `arm`; the watcher runs
 # it on its check cadence) prints one line, "account-moved: ...", the first
 # time it sees that the launch line names a different account than this
-# session runs on. It stays silent while an away or quiet record exists
-# (state/.afk-contract or state/.afk: neither mode's contract allows a helm to
+# session runs on. It stays silent while a quiet record exists
+# (state/.afk-contract or state/.afk: quiet mode does not allow a helm to
 # end itself, so the wake waits for the mode to end), while a fresh drain file
 # names a different launch_line_account (the switch is still moving), and
 # after it has announced that move for this session (state/.account-drain-
@@ -45,12 +45,12 @@
 # handover runs inside the helm, after /stow, at an idle moment. It refuses,
 # leaving the helm running and saying why, when: the home is not configured;
 # this process is not inside the session-lock holder's harness; no move is
-# pending; an away or quiet record exists; a spawn, teardown or merge holds a
+# pending; a quiet record exists; a spawn, teardown or merge holds a
 # task lock (state/.task-set.lock, state/.spawn-*.lock, state/.control-*.lock);
 # this move's handover is in progress or done (state/.account-drain-handover;
 # one called off or failed may be retried); or no
 # handover_command is configured (it then prints what to run by hand). An
-# away, quiet or busy-lock refusal, or a waiter that stands down for one,
+# quiet-mode or busy-lock refusal, or a waiter that stands down for one,
 # clears the announcement, so the check raises the move again once it
 # clears. Then it
 # starts one detached waiter, which takes the task-set lock (role
@@ -59,7 +59,7 @@
 # the Claude app. A failed notify aborts the waiter and the helm keeps
 # running. The waiter waits a grace period (FM_ACCOUNT_DRAIN_GRACE, default
 # 30 seconds) so the helm can end its turn, rechecks the lock holder, the
-# away or quiet record and the task locks, sends SIGTERM to the lock
+# quiet record and the task locks, sends SIGTERM to the lock
 # holder's anchor pid (a POSIX pid only), waits for it to exit (FM_ACCOUNT_DRAIN_EXIT_WAIT, default 60 seconds; it never escalates to
 # SIGKILL), releases the task-set lock and runs handover_command, which owns
 # the fresh start and its own failure report (the fleet's helm-autostart pages
@@ -306,7 +306,7 @@ drain_disagrees() {
   [ -n "$named" ] && [ "$named" != "$TO_NAME" ]
 }
 
-away_or_quiet() {
+quiet_record_present() {
   [ -e "$STATE/.afk-contract" ] || [ -L "$STATE/.afk-contract" ] \
     || [ -e "$STATE/.afk" ] || [ -L "$STATE/.afk" ]
 }
@@ -396,7 +396,7 @@ cmd_check() {
   configured || return 0
   write_marker refresh || true
   read_session || return 0
-  away_or_quiet && return 0
+  quiet_record_present && return 0
   move_pending || return 0
   drain_disagrees && return 0
   key="$SESSION_PID $LINE_STORE"
@@ -436,9 +436,9 @@ cmd_handover() {
     '' | *[!0-9]*) refuse "the session lock names a non-POSIX pid ($SESSION_PID), which this handover cannot end; nothing changed" ;;
   esac
   move_pending || refuse "no account move is pending: this helm and the launch line name the same account"
-  # An away/quiet or busy refusal clears the announcement, so the check raises
+  # A quiet-mode or busy refusal clears the announcement, so the check raises
   # the move again once that condition clears.
-  away_or_quiet && { rm -f -- "$ANNOUNCED_RECORD"; refuse "an away or quiet record exists (state/.afk-contract or state/.afk); the handover waits until that mode ends, and this helm keeps running"; }
+  quiet_record_present && { rm -f -- "$ANNOUNCED_RECORD"; refuse "a quiet record exists (state/.afk-contract or state/.afk); the handover waits until that mode ends, and this helm keeps running"; }
   busy=$(busy_task_locks)
   if [ -n "$busy" ]; then
     rm -f -- "$ANNOUNCED_RECORD"
@@ -560,11 +560,11 @@ cmd_waiter() {
     notify "Firstmate helm: the move to $(account_label "$to") stopped because the helm changed before it could end; no helm was ended." || true
     exit 1
   fi
-  if away_or_quiet; then
-    printf '%s waiter: an away or quiet record appeared; nothing ended\n' "$(date -u +%FT%TZ)"
+  if quiet_record_present; then
+    printf '%s waiter: a quiet record appeared; nothing ended\n' "$(date -u +%FT%TZ)"
     waiter_status "$key" aborted
     rm -f -- "$ANNOUNCED_RECORD"
-    notify "Firstmate helm: the move to $(account_label "$to") waits because away or quiet mode started; the helm keeps running on $(account_label "$from")." || true
+    notify "Firstmate helm: the move to $(account_label "$to") waits because quiet mode started; the helm keeps running on $(account_label "$from")." || true
     exit 0
   fi
   busy=$(busy_task_locks "$lock")

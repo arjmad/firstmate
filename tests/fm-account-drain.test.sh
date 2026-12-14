@@ -173,7 +173,7 @@ test_check_announces_each_move_once() {
   pass "fm-account-drain: check announces a launch-line move once"
 }
 
-test_check_holds_for_away_mode_and_a_disagreeing_drain_file() {
+test_check_holds_for_quiet_mode_and_a_disagreeing_drain_file() {
   local home dir out
   home=$(make_home move-hold)
   dir="$TMP_ROOT/move-hold-helm"
@@ -181,7 +181,7 @@ test_check_holds_for_away_mode_and_a_disagreeing_drain_file() {
   printf 'claude\n' > "$home/config/primary-harness"
   : > "$home/state/.afk-contract"
   out=$(run_drain "$home" check)
-  assert_equals "" "$out" "an away or quiet record must hold the wake"
+  assert_equals "" "$out" "a quiet record must hold the wake"
   rm -f "$home/state/.afk-contract"
   drain "$home" 60 false ecomills
   out=$(run_drain "$home" check)
@@ -190,7 +190,7 @@ test_check_holds_for_away_mode_and_a_disagreeing_drain_file() {
   out=$(run_drain "$home" check)
   assert_contains "$out" "account-moved:" "a stale drain file must change nothing, so the move is announced"
   cleanup_helms
-  pass "fm-account-drain: check holds while away or quiet and while a fresh drain file disagrees"
+  pass "fm-account-drain: check holds while quiet and while a fresh drain file disagrees"
 }
 
 test_check_ignores_an_older_sessions_record() {
@@ -323,7 +323,7 @@ test_handover_refusals_leave_the_helm_running() {
   rm -rf "$home/state/.control-busy-task.lock"
   : > "$home/state/.afk"
   helm_handover "$dir"
-  assert_grep "away or quiet record exists" "$dir/handover.out" "away mode must refuse the handover"
+  assert_grep "quiet record exists" "$dir/handover.out" "quiet mode must refuse the handover"
   rm -f "$home/state/.afk"
   printf '#!/bin/sh\nexit 2\n' > "$TMP_ROOT/refuse-notify-2"
   chmod +x "$TMP_ROOT/refuse-notify-2"
@@ -414,25 +414,25 @@ SH
   pass "fm-account-drain: handover ends the old helm, the start command brings a fresh one, and workers survive"
 }
 
-test_waiter_stands_down_when_away_mode_starts_in_the_grace() {
+test_waiter_stands_down_when_quiet_mode_starts_in_the_grace() {
   local home dir pid
-  home=$(make_home grace-away)
-  dir="$TMP_ROOT/grace-away-helm"
-  printf '#!/bin/sh\nexit 0\n' > "$TMP_ROOT/grace-away-start"
-  chmod +x "$TMP_ROOT/grace-away-start"
-  printf 'handover_command=%s\n' "$TMP_ROOT/grace-away-start" >> "$home/config/account-drain"
+  home=$(make_home grace-quiet)
+  dir="$TMP_ROOT/grace-quiet-helm"
+  printf '#!/bin/sh\nexit 0\n' > "$TMP_ROOT/grace-quiet-start"
+  chmod +x "$TMP_ROOT/grace-quiet-start"
+  printf 'handover_command=%s\n' "$TMP_ROOT/grace-quiet-start" >> "$home/config/account-drain"
   pid=$(HELM_GRACE=4 start_helm "$home" "$STORE_ECO" "$dir")
   printf 'claude\n' > "$home/config/primary-harness"
   helm_handover "$dir"
   assert_grep "handover armed" "$dir/handover.out" "handover must arm: $(cat "$dir/handover.out")"
   : > "$home/state/.afk-contract"
   wait_for_file_line "$home/state/.account-drain-handover" "status=aborted" 100 \
-    || fail "the waiter must stand down when away mode starts during its grace: $(cat "$home/state/account-drain-handover.log")"
-  kill -0 "$pid" 2>/dev/null || fail "away mode starting in the grace must leave the helm running"
+    || fail "the waiter must stand down when quiet mode starts during its grace: $(cat "$home/state/account-drain-handover.log")"
+  kill -0 "$pid" 2>/dev/null || fail "quiet mode starting in the grace must leave the helm running"
   rm -f "$home/state/.afk-contract"
-  assert_contains "$(run_drain "$home" check)" "account-moved:" "once away mode ends, the check must raise the move again"
+  assert_contains "$(run_drain "$home" check)" "account-moved:" "once quiet mode ends, the check must raise the move again"
   cleanup_helms
-  pass "fm-account-drain: the waiter stands down when away mode starts during its grace"
+  pass "fm-account-drain: the waiter stands down when quiet mode starts during its grace"
 }
 
 test_handover_is_once_per_move() {
@@ -459,12 +459,12 @@ test_handover_is_once_per_move() {
 fm_test_run \
   test_unconfigured_home_is_inert \
   test_check_announces_each_move_once \
-  test_check_holds_for_away_mode_and_a_disagreeing_drain_file \
+  test_check_holds_for_quiet_mode_and_a_disagreeing_drain_file \
   test_check_ignores_an_older_sessions_record \
   test_marker_reports_capability \
   test_both_low_answers \
   test_spawn_refuses_a_claude_ship_while_both_low \
   test_handover_refusals_leave_the_helm_running \
   test_handover_moves_the_helm_and_workers_survive \
-  test_waiter_stands_down_when_away_mode_starts_in_the_grace \
+  test_waiter_stands_down_when_quiet_mode_starts_in_the_grace \
   test_handover_is_once_per_move

@@ -74,7 +74,7 @@
 #     primary; docs/configuration.md "Supervision host" owns the gate and its
 #     opt-out) runs bin/fm-supervision-host.sh in the arm's place, bound
 #     to this generation.
-#     To this hook it is an arm that also takes away-posture wakes itself and
+#     The host takes eligible routine wakes and
 #     ends its own park before the hook timeout with a "supervision-host:"
 #     line, which is actionable here like a wake line; its rewake banner
 #     carries every "supervision-host:" line the host printed, in order, while

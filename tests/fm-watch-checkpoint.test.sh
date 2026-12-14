@@ -348,21 +348,20 @@ run_host_checkpoint() {  # <home> <kind> [checkpoint args...]; sets STATUS
   FM_HOME="$home" "$home/root/bin/fm-watch-checkpoint.sh" "$@" >"$home/out.txt" 2>"$home/err.txt" || STATUS=$?
 }
 
-test_host_checkpoint_bounds_the_park_by_posture() {
-  local home f
+test_host_checkpoint_keeps_its_bound_in_quiet_mode() {
+  local home
   home=$(make_host_home host-bound)
   run_host_checkpoint "$home" boundary --seconds 5
   expect_code 124 "$STATUS" "a host park that reached its bound is a quiet checkpoint"
   assert_contains "$(cat "$home/out.txt")" "checkpoint: no actionable wake within 5s" "the boundary must read as the ordinary quiet line"
   assert_contains "$(cat "$home/host-env")" $'args=park\nprimary=codex\npark=5\nlimit=1235' \
     "attended, the host must park for the checkpoint's own bound with the codex pin and a turn limit past it"
-  rm -f "$home/state/.afk-contract"
   FM_HOME="$home" FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-contract.sh" enter >/dev/null 2>&1 \
     || fail "fixture: could not record quiet mode"
   run_host_checkpoint "$home" boundary --seconds 5
   expect_code 124 "$STATUS" "a park beside a quiet record that reached its bound is a quiet checkpoint"
   assert_contains "$(cat "$home/host-env")" 'park=5' "beside a quiet record the host must park for the attended bound"
-  pass "checkpoint: an opted-in home runs the host for the checkpoint's bound, raised only while away"
+  pass "checkpoint: an opted-in home runs the host for the checkpoint's bound in both ordinary and quiet mode"
 }
 
 test_host_checkpoint_passes_a_handback_and_reports_a_stand_down() {
@@ -427,7 +426,7 @@ test_queue_append_during_checkpoint_still_resurfaces
 test_signal_passes_through_and_exits_zero
 test_registered_check_uses_preserved_watcher_environment
 test_existing_singleton_watcher_is_not_success
-test_host_checkpoint_bounds_the_park_by_posture
+test_host_checkpoint_keeps_its_bound_in_quiet_mode
 test_host_checkpoint_passes_a_handback_and_reports_a_stand_down
 test_host_checkpoint_needs_the_file_and_honors_off
 test_real_host_checkpoint_ends_quietly_at_its_bound

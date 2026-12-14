@@ -186,13 +186,10 @@
 # body is preserved and archived through tasks-axi --archive-body). It closes
 # a question with `tasks-axi done` - or, with `--release`, lifts the hold with
 # `tasks-axi unhold` so a captain-gated WORK item resumes without closing - and
-# restores resolution-first body ordering. `--release` is attended-only: while
-# the away-posture record exists (state/.afk-contract, or the daemon flag
-# state/.afk, read as away; a quiet record is a present captain) it is refused
-# before anything is written, so an unattended supervisor cannot free held work
-# with its own words and then steer it; the captain releases the hold in an
-# attended session. A closing answer without `--release` is not gated by
-# posture. An exact retry also completes unfinished ordering normalization and
+# restores resolution-first body ordering. An unverified supervision record
+# prevents `--release` before any write. Quiet mode permits an approved
+# release. An exact retry also completes unfinished ordering normalization and
+# is idempotent only when its requested close mode matches the newest record;
 # is idempotent only when its requested close mode matches the newest record;
 # a changed decision or a mode mismatch is rejected.
 # A re-held task may record a new answer on top. On a task already closed outside this script,
@@ -271,8 +268,7 @@
 # token, alone or after one of those, binds the line to the secondmate call a
 # channel showed on a mirror row: it lands only while the row still mirrors
 # that call (expect_mate_call), and a replay matches only that call's record.
-# A `release` line while the away-posture
-# record exists is reported as `refused:` under the same attended-only rule as
+# A `release` line uses the same supervision check as
 # `answer --release` and feeds nothing. A key that names no task, a task that is
 # not held for the captain, or a task already closed is reported as `skipped:`
 # and feeds nothing. A replayed delivery whose answer digest and requested
@@ -419,8 +415,7 @@
 # A policy that can no longer settle is removed: silently once the task is done
 # or no longer a captain hold, and with a non-zero exit naming the cause when
 # the question changed or the PR ended in the other terminal state.
-# A `release` policy waits while the home is away, like `answer --release`, and
-# a later settle-pr applies it. Only github.com PRs supported
+# A `release` policy uses the same check as `answer --release`. Only github.com PRs supported
 # by the contribution observer qualify. settle-pr reads that observer's durable,
 # validated terminal evidence, never caller-supplied state or a captain answer.
 # It records forge-closed/forge-released reconciliation evidence before changing
@@ -2165,12 +2160,8 @@ write_owner() {  # <task-id> <owner> [<fresh-show-output>]
   OWNER_WRITTEN=1
 }
 
-# A captain hold is released only in an attended session. The away daemon flag
-# (state/.afk, bin/fm-wake-lib.sh fm_afk_mode) and the posture record
-# (state/.afk-contract, bin/fm-afk-contract.sh mode) are both read: either one
-# reading away refuses, a quiet record is a present captain, and no record is
-# attended. The check runs before any write, so a refusal leaves the hold and
-# the body untouched.
+# Refuse an unrecognized launcher flag or record before changing the hold.
+# A verified quiet record leaves ordinary release authority in effect.
 RELEASE_STATE_REASON='the supervision record cannot be verified. The decision stays held'
 release_attended() {
   if [ -e "$STATE/.afk" ] && [ "$(fm_afk_mode "$STATE")" = away ]; then
@@ -3515,7 +3506,7 @@ command_settle_pr() {
   validate_slug task-id "$id"
   policy="$DATA/$id/hold-pr-policy.json"
   [ -f "$policy" ] || return 0
-  # An answer can hold this lock for minutes while it waits on the away record;
+  # An answer can hold this lock while it waits on the supervision record;
   # the poll that calls this is cut after 30 seconds, so a busy task defers.
   CAPTAIN_CONTROL_LOCK="$STATE/.control-$id.lock"
   fm_lock_acquire_wait_bounded "$CAPTAIN_CONTROL_LOCK" 1 2>/dev/null || return 0
@@ -4372,7 +4363,7 @@ write_mate_call_binding() {  # <task-id> <decoded-body> <secondmate-id key> [<la
 #     not held for the captain, closed here without his answer, moved on to a
 #     later call, or records another answer (the first answer stands);
 #   1 anything else, such as an unreadable or busy backlog or a release the
-#     away posture refuses, which a later delivery retries.
+#     supervision check refuses, which a later delivery retries.
 command_deliver() {  # <task-id> --key <key> [--release]   (decision on stdin)
   local id=${1:-} key='' release='' tmp err reason before before_kind
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }

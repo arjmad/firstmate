@@ -78,11 +78,10 @@
 #
 # Who runs it. bin/fm-pr-merge.sh prints show's output as note: lines before
 # the forge merge (with --record under attended authority) and, after an
-# attended merge is confirmed, runs apply with the digest it showed; under
-# away or branch authority it leaves the patch pending, because nobody
-# reviewed it. bin/fm-teardown.sh runs apply --shown for a patch still pending
-# for a ship whose merge was recorded, when no away record exists and the main
-# session is the actor, and files a noticed row for a patch it leaves
+# attended merge is confirmed, runs apply with the digest it showed. Only
+# main may apply the patch. bin/fm-teardown.sh runs apply --shown for a patch
+# still pending after a recorded merge when supervision state is valid and
+# main is the actor. It files a noticed row for a patch it leaves
 # unapplied. Neither caller's exit changes with it.
 #
 # Environment: FM_HOME selects the home (patch paths are relative to it);

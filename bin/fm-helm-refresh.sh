@@ -50,7 +50,7 @@
 # daily is the same request with the daily checks in place of the typed offer.
 # It refuses, exits 1 and changes nothing unless all of these hold:
 #   - config/stow-guard holds daily=1 (restart=1 is not needed and not enough);
-#   - the lock, session id, pane, away-mode and cooldown checks above;
+#   - the lock, session id, pane, quiet-mode and cooldown checks above;
 #   - state/.stow-guard.json holds a daily record for exactly that session id,
 #     made within FM_HELM_REFRESH_OFFER_TTL seconds by bin/fm-stow-guard.sh's
 #     daily age ask, so only the stow guard's daily pass starts it;
@@ -71,7 +71,7 @@
 # that the pane is idle with an empty composer (fm_primary_pane_idle_proven),
 # with state/.question-open absent at each. It gives up, with no change, when
 # the request is replaced or removed, the lock moves to another pid or process,
-# the session id in state/.lock-session changes, away mode starts, restart=1
+# the session id in state/.lock-session changes, quiet mode starts, restart=1
 # leaves config/stow-guard, the captain submits a prompt after the request,
 # a fleet turn since the request ended with a message for the captain, the
 # pane leaves idle after a first proof for anything but a fleet wake (a
@@ -188,8 +188,8 @@ wakes_waiting() {
   [ "$(fm_wake_actor_pending_count main)" != 0 ]
 }
 
-# Away posture starts with state/.afk-contract before state/.afk is written.
-away_mode_on() {
+# Quiet mode starts with state/.afk-contract before state/.afk is written.
+quiet_mode_on() {
   [ -e "$STATE/.afk" ] || [ -e "$STATE/.afk-contract" ]
 }
 
@@ -286,7 +286,7 @@ if [ "$1" = request ] || [ "$1" = daily ]; then
   # Heimdall helm runs there.
   fm_primary_pane_transport --default-session \
     || refuse "this session runs in no tmux or Herdr pane a restart can prove"
-  ! away_mode_on || refuse "away mode is on"
+  ! quiet_mode_on || refuse "quiet mode is on"
   # Every /clear logs `typed` before its re-key wait, so a clear whose re-key
   # came late still counts.
   last_cleared=$(awk -F '\t' '$2 == "typed" || $2 == "cleared" { t = $1 } END { print t }' "$LOG" 2>/dev/null)
@@ -400,7 +400,7 @@ stop_reason() {
   lock_held || { echo "the session lock moved to another process"; return; }
   [ "$(cat "$STATE/.lock-session" 2>/dev/null)" = "$SID" ] \
     || { echo "the session changed before the clear"; return; }
-  ! away_mode_on || { echo "away mode turned on"; return; }
+  ! quiet_mode_on || { echo "quiet mode turned on"; return; }
   opted_in "$MODE" || { echo "config/stow-guard no longer holds $(opt_line "$MODE")"; return; }
   case "$(prompt_record_since "$REQUESTED_AT")" in
     *' captain') echo "the captain sent a new prompt after the request"; return ;;

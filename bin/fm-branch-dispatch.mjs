@@ -16,25 +16,19 @@
 //       corrupted=0|1   1 only when the scan itself is untrustworthy
 //       rows=<seq> ...  the exact sequence numbers the branch may claim
 //       tasks=<id> ...  the task ids those rows resolve to
-//       unscoped=0|1    1 when the claim names no task (a heartbeat review, or
-//                       a claimed heartbeat or check row), so a report on any
-//                       task or on fleet is in scope
-//     --heartbeat marks a heartbeat wake; --afk applies the away-posture
-//     collapse (docs/pi-supervision-branch.md "Postures").
+//       unscoped=0|1    1 for a heartbeat review of the whole fleet
+//     --heartbeat marks a heartbeat wake.
 //   fm-branch-dispatch.mjs offer
 //     Read one actionable close's reason line from stdin and print
 //     branchOfferForWake's verdict: eligible=0|1 (whether the branch may take
 //     this close at all, trigger class included), then the same five lines
-//     `scope` prints for the scan it judged. --afk judges it under the away
-//     posture.
+//     `scope` prints for the scan it judged.
 //   fm-branch-dispatch.mjs wake-prompt --report <surface> [--mirror-file <path>]
 //     Read the watcher's wake reason from stdin and print the branch wake
 //     prompt naming <surface> as the report surface. --mirror-file puts the
 //     host's dialog-mirror feed (bin/fm-host-mirror.sh) at its head; an empty
 //     feed adds nothing, and a feed that cannot be read exits 3 with no
-//     prompt, so the host hands the wake to main. --away appends the away tail with the
-//     record read-back from <path>; a missing or empty read-back prints the
-//     tail's fixed unavailable notice instead.
+//     prompt, so the host hands the wake to main.
 //
 // The state directory is FM_STATE_OVERRIDE, else $FM_HOME/state, else the
 // repository's own state/. Exit 0 on success, 2 on invalid use, 3 when a
@@ -61,13 +55,12 @@ function stateDir() {
 }
 
 function scopeLines(scope, heartbeat) {
-  const unscoped = heartbeat || scope.checkSeqs.length > 0 || scope.heartbeatSeqs.length > 0;
   return (
     `status=${scope.status}\n` +
     `corrupted=${scope.corrupted ? 1 : 0}\n` +
     `rows=${scope.eligibleSeqs.join(" ")}\n` +
     `tasks=${scope.eligibleTasks.join(" ")}\n` +
-    `unscoped=${unscoped ? 1 : 0}\n`
+    `unscoped=${heartbeat ? 1 : 0}\n`
   );
 }
 

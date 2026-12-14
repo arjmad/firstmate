@@ -10,7 +10,7 @@
 #      hook registered, is compacted once through the backend's submit
 #      primitive after its idle window, and never a second time in that episode;
 #   2. the supervision host's headless engine conversation, after one handled
-#      away-posture wake, is compacted once by a resumed /compact turn;
+#      routine wake, is compacted once by a resumed /compact turn;
 #   3. neither compaction reaches the captain (no wake, no outcome, no close);
 #   4. a main-only wake that was queued on disk after both compactions is
 #      picked up by the compacted primary, which drains and acknowledges it.
@@ -166,8 +166,6 @@ wait_until 600 shell_ready || fail "the lab pane's shell never answered"
 
 PROMPT='This is an isolated Firstmate test lab, not a real fleet. Reply with exactly READY now and use no tools. Later, whenever a "Stop hook feedback" message wakes you, do exactly this and nothing else: run `bin/fm-wake-drain.sh` once with the Bash tool, then run the exact `bin/fm-wake-drain.sh --ack-through ...` command that its WAKE_ACK_REQUIRED line prints, then reply with exactly ACKED. Never run any other command, never run bin/fm-watch-arm.sh, and never use any other tool.'
 lab pane run "$PANE" ". '$LAB/env'; printf '%s\\n' \"\$\$\" > state/.lock; exec claude --model $MODEL --effort low --dangerously-skip-permissions" >/dev/null
-FM_HOME="$FM" "$FM/bin/fm-afk-contract.sh" enter --words 'Watch the fleet. Merge nothing and dispatch nothing.' >/dev/null \
-  || fail "could not record the lab's away posture"
 
 choose() {  # <screen> <option>: move the dialog cursor to <option> and confirm
   local cursor target moves key
@@ -216,11 +214,10 @@ evidence "primary idle in Herdr pane $PANE ($CLAUDE_VERSION, $HERDR_VERSION, mod
 
 # --- the engine conversation ------------------------------------------------------
 
-printf 'done [at=%s]: the demo cleanup finished; nothing else is needed\n' "$(date +%s)" >> "$FM/state/demo.status"
-wait_until "$POLLS" settled_at_least 1 || fail "the engine never handled the away wake"$'\n'"$(diagnose)"
+printf 'working [at=%s]: the demo cleanup is still in progress\n' "$(date +%s)" >> "$FM/state/demo.status"
+wait_until "$POLLS" settled_at_least 1 || fail "the engine never handled the routine wake"$'\n'"$(diagnose)"
 engine_session=$(sed -n 's/^session=//p' "$FM/state/.supervision-host-engine")
-evidence "engine conversation $engine_session handled one away wake"
-FM_HOME="$FM" "$FM/bin/fm-afk-contract.sh" archive >/dev/null 2>&1 || fail "could not end the lab's away posture"
+evidence "engine conversation $engine_session handled one routine wake"
 
 # --- both compactions, once -------------------------------------------------------
 

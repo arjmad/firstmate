@@ -147,7 +147,7 @@ test_branch_prompt_routes_completed_scouts_through_guarded_cleanup() {
   # The emitted system prompt is the contract, not the generator's source or
   # proof that a model will obey it. No live agent or endpoint is involved.
   case "$prompt" in
-    *"For a completed scout, follow the scout-completion and captain-hold-lifecycle policies included below in both postures."*"After their completion gate passes, retain the report, claim the task's lease, and run \`bin/fm-teardown.sh <task>\` with no flags."*"Report the findings and cleanup result in that event's outcome, with every \`noticed-queue: unfiled:\` line teardown printed; a refusal is reported with its exact reason and never forced, worked around, or repaired by hand."*) ;;
+    *"For a completed scout, follow the scout-completion and captain-hold-lifecycle policies included below."*"After their completion gate passes, retain the report, claim the task's lease, and run \`bin/fm-teardown.sh <task>\` with no flags."*"Report the findings and cleanup result in that event's outcome, with every \`noticed-queue: unfiled:\` line teardown printed; a refusal is reported with its exact reason and never forced, worked around, or repaired by hand."*) ;;
     *) fail "branch prompt omits the completed-scout cleanup sequence or refusal reporting" ;;
   esac
   assert_contains "$prompt" \
@@ -1433,12 +1433,7 @@ test_branch_cannot_force_teardown_or_directly_relaunch() {
   pass "the branch cannot force a teardown or bypass fm-control for a relaunch"
 }
 
-# --- away posture: main parked, standing authority relocated -----------------
-
-
-
-# A quiet-mode record is a present captain: its spend cap never queues the
-# captain's own dispatch for a return, while an away record's cap still binds.
+# Quiet updates do not change the captain's dispatch authority.
 test_quiet_record_never_caps_a_present_captains_spawn() {
   local home root out
   home="$TMP_ROOT/quiet-spend-home"

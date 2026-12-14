@@ -72,8 +72,8 @@
 #     A silent acknowledgement never opens or extends a key, so a still-firing
 #     alert reaches firstmate again at least once a day, and a repeat that
 #     arrives before firstmate acknowledged the first note wakes as usual.
-# and the routine outcome it records reaches main's next drain: no away record
-# exists, jq is installed, the session lock's holder is alive, its process
+# The routine outcome must reach main's next drain. That requires jq, a
+# live holder of the session lock whose process
 # ancestry names a non-Pi harness, and this home runs the supervision host for
 # it (fm_supervision_host_enabled), which is where bin/fm-wake-drain.sh prints
 # BRANCH OUTCOMES, ROUTINE. Clears, drain --ack's opening, and a repeat's final

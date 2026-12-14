@@ -13,14 +13,9 @@
 # or omits anything it names a state/.subsuper-digests/ file holding every
 # buffered event verbatim.
 #
-# PRESENCE-GATING (the /afk contract). The daemon is the quiet-mode engine: it
-# injects ONLY when the durable quiet-mode flag state/.afk is present. Invoking
-# the /afk skill sets that flag and starts this daemon; any real (unmarked)
-# user message clears it and firstmate resumes full responsiveness.
-# When afk is off, normal fm-watch.sh always-on triage is the active mechanism.
-# Any buffered daemon escalations that remain while afk is off survive in
-# state/.subsuper-escalations and are flushed on the next "while you were out"
-# catch-up or when afk is re-entered.
+# The /quiet launcher starts this daemon and sets state/.afk. Only that
+# flag enables batched delivery. Ordinary watcher triage resumes when the
+# launcher stops the daemon and clears the flag.
 #
 # IN-BAND OPERATIONAL INPUT. bin/fm-operational-input.sh constructs every
 # current daemon injection as the away-supervisor kind after the stable
@@ -30,15 +25,10 @@
 # (fm_operational_harness_needs_record, Claude Code) instead receives the
 # owner's record-backed doorbell: the envelope is written to this home's
 # state/operational-inbox and only a plain doorbell line naming it is typed.
-# Firstmate's contract: a message that starts with the current prefix, a
-# legacy bare-marker daemon escalation, or a doorbell whose record this home
-# holds (a verbatim pasted copy of a live doorbell included) is internal (stay
-# afk); any other message means the captain is back
-# (exit afk, flush catch-up, resume per-wake responsiveness). The prefix and busy-guard solve the same problem - the
-# daemon and the human share one input channel - so they live together under
-# /afk.
+# The away-supervisor wire name identifies quiet digests. A digest never
+# changes permissions or the current notification mode.
 #
-# Reliability model (see the /afk skill):
+# Reliability model
 #   - Nothing is lost in quiet mode: while state/.afk exists, the watcher reverts
 #     to daemon-owned one-shot behavior and enqueues every wake to
 #     state/.wake-queue BEFORE advancing its suppression markers, so a
@@ -55,9 +45,7 @@
 #     fm-classify-lib.sh's combined predicate - instead gets its own longer
 #     PAUSE_RESURFACE_SECS recheck, never a wedge escalation, whether its pane
 #     reads idle or busy; only a status append that stops declaring the wait
-#     ends that routing. A captain-held transfer is not rechecked at all while
-#     an away record (state/.afk-contract, never quiet mode's) exists: nobody
-#     is there to answer it, and the return brief lists it.
+#     ends that routing.
 #     Crewmates are autonomous, so a delayed stale response does not stall a
 #     healthy crewmate's own progress.
 #     Buffered escalation delivery also has a max-defer alarm: if a digest stays
@@ -75,7 +63,7 @@
 # escalations before exit.
 #
 # Usage: fm-supervise-daemon.sh
-#          Long-lived background loop. Normally started by the /afk skill, which
+#          Long-lived background loop. Normally started by the /quiet skill, which
 #          sets state/.afk first. Env knobs:
 #          FM_SUPERVISOR_TARGET     supervisor endpoint target (override; otherwise
 #                                   auto-discovered per backend - $TMUX_PANE
@@ -110,9 +98,7 @@
 #          FM_PAUSE_RESURFACE_SECS  seconds a declared wait stays declared,
 #                                   idle or busy, before it re-surfaces as a
 #                                   recheck (default 14400, four hours); an
-#                                   `until` time cannot extend this bound, and a
-#                                   captain-held transfer is never rechecked
-#                                   while an away record exists
+#                                   `until` time cannot extend this bound
 #          FM_ESCALATE_BATCH_SECS   buffer window for batched escalation
 #                                   digests; 0 = flush immediately (default 90)
 #          FM_HEARTBEAT_SCAN_SECS   cadence for the catch-all status scan
@@ -197,12 +183,10 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 # classification predicates have exactly one definition.
 # shellcheck source=bin/fm-classify-lib.sh
 . "$FM_DAEMON_DIR/fm-classify-lib.sh"
-# The away-posture record owner: while state/.afk-contract exists an item held
-# for the captain is never rechecked (the watcher applies the same rule).
 
 # Supervisor-pane discovery (FM_SUPERVISOR_TARGET_DEFAULT,
 # FM_SUPERVISOR_BACKEND_DEFAULT, discover_supervisor_target,
-# discover_supervisor_backend). Shared with the script-owned away launcher
+# discover_supervisor_backend). Shared with the quiet launcher
 # (bin/fm-afk-launch.sh) so the captain-pane resolution has exactly one owner.
 # shellcheck source=bin/fm-supervisor-target-lib.sh
 . "$FM_DAEMON_DIR/fm-supervisor-target-lib.sh"
@@ -268,8 +252,7 @@ LOG_KEEP_LINES_DEFAULT=2000
 
 # --- presence-gating --------------------------------------------------------
 # bin/fm-operational-input.sh owns the U+2063 FIRSTMATE_OP bytes and typed
-# away-supervisor construction. The away-exit predicate intentionally retains
-# its landed leading-U+2063 compatibility behavior.
+# away-supervisor construction.
 AFK_FLAG_NAME=".afk"
 
 # Resolve the effective state dir. FM_STATE_OVERRIDE wins (testing); otherwise
@@ -301,9 +284,7 @@ afk_active() {  # <state>
   [ -e "$1/$AFK_FLAG_NAME" ]
 }
 
-# afk_enter / afk_exit: write/clear the quiet-mode flag. Called by the /afk
-# skill (enter) and by firstmate on user return (exit). Durable: a plain file,
-# so recovery (§5) re-enters afk if it is present after a restart.
+# afk_enter / afk_exit write and clear the quiet-mode flag.
 afk_enter() {  # <state>
   mkdir -p "$1"
   date '+%s' > "$1/$AFK_FLAG_NAME"
@@ -351,7 +332,7 @@ _collapse_newlines() {  # <text>
 
 # discover_supervisor_target / discover_supervisor_backend are owned by
 # bin/fm-supervisor-target-lib.sh (sourced above). fm_super_main below calls
-# them exactly as before; the away launcher reuses the identical resolution to
+# them exactly as before; the quiet launcher reuses the identical resolution to
 # pass the captain pane in as FM_SUPERVISOR_TARGET.
 
 # --- classification helpers (PURE: no side effects, testable) ---------------
@@ -488,8 +469,8 @@ classify_heartbeat() {
 
 # Anything unrecognized is escalated (fail-safe). A delivered unknown wake is
 # acknowledged by its exact distilled line in state/.subsuper-unknown-acked, so
-# that same identity does not escalate again in this quiet session; the away
-# entry and return paths clear that file. An identity still only buffered,
+# that same identity does not escalate again in this quiet session. The
+# launcher clears that file at startup. An identity still only buffered,
 # or never successfully flushed, is not acknowledged and still escalates.
 classify_unknown() {  # <reason>
   printf 'escalate|unknown wake: %s' "$1"

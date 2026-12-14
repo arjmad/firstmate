@@ -38,12 +38,8 @@
 # cycle only, for owners that start their own successor after every close
 # (OpenCode, omp).
 #
-# THE LOOP. It owns watcher cycles through bin/fm-watch-arm.sh. The posture is
-# the away-posture record state/.afk-contract, read at every close and again
-# when a turn starts: only an away record is away, and no record or quiet
-# mode's record (fm_afk_contract_away_present, bin/fm-afk-contract.sh AWAY OR
-# QUIET) is a present captain. On each actionable close:
-#   - attended (no away record): the close reaches main exactly as the arm printed
+# THE LOOP. It owns watcher cycles through bin/fm-watch-arm.sh. Each
+# actionable close reaches main exactly as the arm printed
 #     it, as without the host, unless the supervision session may take it: the
 #     home names a usable engine, its turns have every tool they need, this
 #     primary has a verified dialog mirror (bin/fm-host-mirror.sh verified;
@@ -65,31 +61,26 @@
 #     and failure path). The
 #     session's next park without --restart requests a take-over of its cycle
 #     rather than an ordinary attach; bin/fm-watch-arm.sh's --take-over header owns the
-#     conditions under which that restores a single owner and the fallback;
-#   - away (an away record exists): every close goes to the engine.
-# Every turn that starts attended meets that rule again at its start, so a
-# close accepted away whose turn starts attended (the captain returned in
-# between) or an attended close whose task turned main-only while the
-# successor started reaches main exactly as the arm printed it, and that
-# successor cycle stays running.
+#     conditions under which that restores a single owner and the fallback.
+# Before each turn the host checks eligibility again. A close whose task
+# turned main-only while the successor started reaches main unchanged, and
+# the successor cycle stays running.
 # A close the engine takes is handled in one order: it starts and verifies the
 # successor watcher cycle and confirms the handling handoff (the order
-# docs/watcher-continuity.md owns), computes the rows the branch may claim in
-# the turn's posture with the dispatch owner, publishes that grant
+# docs/watcher-continuity.md owns), computes the rows the branch may claim
+# with the dispatch owner, publishes that grant
 # (bin/fm-wake-grant.sh), runs one bounded headless engine turn
 # (bin/fm-supervision-engine-lib.sh) with the generated branch prompt
 # (bin/fm-branch-prompt.sh), the dialog-mirror feed (bin/fm-host-mirror.sh)
-# at the head of an attended wake and the away tail instead when away,
+# at the head of the wake,
 # releases the branch's leases and grant, and counts the wake handled only
 # when that turn exited cleanly, recorded a durable report
 # (bin/fm-branch-report.sh), and left none of its granted rows in the wake
 # queue. Before parking after a handled turn, it settles the successor handoff;
 # docs/watcher-continuity.md "Durable queue and turn-end backstop" owns how
 # that transition makes rows still queued for main recoverable. A handled wake
-# with only routine outcomes never wakes main, and neither does any handled
-# wake while away: captain outcomes wait in
-# the outcome store for the return drain's BRANCH OUTCOMES section. A handled
-# attended wake that recorded a captain outcome exits with one "supervision-host: branch-outcome:"
+# with only routine outcomes never wakes main. A handled wake that recorded
+# a captain outcome exits with one "supervision-host: branch-outcome:"
 # line naming its store rows, without the close it handled; main drains, where
 # the BRANCH OUTCOMES section (bin/fm-wake-drain.sh) presents every
 # unprocessed captain outcome until main acknowledges it. Otherwise the host
@@ -97,18 +88,8 @@
 # Every other outcome exits with the close's own reason line plus one
 # "supervision-host:" line saying why main has this wake, after stopping the
 # successor cycle so main's next turn end starts from the same state as
-# without the host. Whenever the captain returned during an away engine turn
-# that recorded visible outcomes, handled or not, the return brief was rendered
-# before they existed, so the host exits with the close, one "supervision-host:"
-# line naming them, and one line per visible outcome, for main to relay. The
-# default host injects nothing and has no delivery path of its own; the owner's
-# existing wake path delivers it, unless ACKNOWLEDGED HAND-BACK below adds
-# retries through its detached owner. The default fallback is
-# always to exit with the close's own reason line. That handoff is only a
-# prompt: each non-silent outcome recorded after the return is already a
-# durable queued wake
-# (bin/fm-branch-report.sh), so it still reaches main when the host dies at the
-# turn's end or its owner drops the handoff, as a superseded Cursor park does.
+# without the host. The default host delivers through its owner's existing
+# wake path. ACKNOWLEDGED HAND-BACK below adds retries for detached owners.
 #
 # A CAPTAIN QUESTION. While state/.question-open names a live keeper
 # (bin/fm-question-keeper.sh; fm_question_hold_open in bin/fm-question-lib.sh
@@ -158,7 +139,7 @@
 # FM_CODEX_MODEL_FREE_PARK=1: its boundary resets the quiet timer while keeping
 # the watcher and recovery generation alive, with no output to the model.
 # All other owners keep the bounded lifecycle. The boundary is checked on
-# every loop pass, however many closes are already waiting, and an away close
+# every loop pass, however many closes are already waiting. A close
 # whose engine turn could still be running at the turn limit (the turn bound
 # plus the engine grace), judged when the close arrives and again just before
 # the turn starts, is not handled: the host exits through the same boundary
@@ -177,7 +158,7 @@
 # processes, arms, and leases alone. The engine runs with
 # FM_SUPERVISION_ACTOR=branch, the session-lock holder as FM_LEASE_HOLDER_PID,
 # the primary's harness pin, and this turn's report id, so every guarded
-# script applies the same partition, leases, and away relocation it applies to
+# script applies the same partition and leases it applies to
 # the Pi branch. At activation the host stops anything a crashed predecessor
 # left running (recorded with identities, never by name), including the
 # engine descendants its turn recorded, removes that turn's files, and
@@ -1115,11 +1096,9 @@ health_record() {  # <engine-error 0|1> <reports>
   health_save
 }
 
-# Handle one close on the engine, in the posture the record gives when the
-# turn starts (TURN_POSTURE). Returns 0 when the wake is handled (or held
-# nothing the branch may claim), 2 with ATTENDED_WHY set when the turn starts
-# attended and the supervision session may not take the close
-# (attended_acceptor, whose offer scan is the turn's scope), else sets HANDLE_WHY and returns 1; sets ENGINE_ERROR
+# Handle one close. Return 0 for a handled wake or an empty claim, 2 with
+# ATTENDED_WHY when the branch cannot take it, or 1 with HANDLE_WHY on
+# failure. The offer scan determines the turn's scope. Set ENGINE_ERROR
 # when the turn failed on the engine itself. Runs in the host's own shell,
 # never a subshell, because it advances the host's grant and turn state.
 handle_wake() {  # <reason-lines>
@@ -1354,7 +1333,7 @@ while :; do
   esac
   REASON=$(printf '%s\n' "$ARM_TEXT" | grep -E '^(signal:|stale:|check:|heartbeat($|:))' || true)
 
-  # The away daemon owns triage while its flag exists; the owner stands down.
+  # The quiet daemon owns triage while its flag exists.
   # A close with no wake is the arm's own failure or attach result, which the
   # owner judges exactly as it judges the arm's. Exit status 0 in both: a
   # status above 128 tells the owner the host itself died.

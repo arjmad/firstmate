@@ -1552,14 +1552,10 @@ ${context.command}
         // the drain; that residual is accepted by the confused-agent-grade boundary.
         const reportRevisionBeforePrompt = durableReportRevision;
         const entryOffset = sessionManager.getEntries().length;
-        // A claimed check row names no task, so a prompt carrying one is not
-        // scoped by task (only possible in the away posture).
-        wakeTaskScope = heartbeat || scope.checkSeqs.length > 0 || scope.heartbeatSeqs.length > 0
+        // Heartbeats cover the fleet. All other offers are scoped by task.
+        wakeTaskScope = heartbeat
           ? null
           : { rows: [...scope.eligibleSeqs], tasks: new Set(scope.eligibleTasks) };
-        // Same residual: archive during snapshot publish or read-back still
-        // lets this prompt proceed; the guarded scripts revalidate, and the
-        // durable queue keeps every row (bin/fm-lease-lib.sh role-partition).
         try {
           await session.prompt(branchWakePrompt(message, "fm_branch_report"));
         } finally {

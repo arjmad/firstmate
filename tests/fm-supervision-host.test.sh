@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Behavior tests for the supervision host loop (stub engine, both postures, wakes, closes, mirror, return)
+# Behavior tests for the supervision host loop (stub engine, wakes, closes, mirror)
 # (bin/fm-supervision-host.sh, docs/supervision-host.md). Shared fixtures live
 # in tests/supervision-host-helpers.sh.
 #
@@ -626,33 +626,19 @@ test_turn_without_a_report_hands_the_wake_to_main() {
   pass "host: an engine turn that records no outcome hands its durable wake to main"
 }
 
-
-
-# Silent outcomes stay stored, but neither captain-return path names or relays
-# them when the host decides whether to hand the wake to main.
-
-
-
-
-
-# The live failure this guards: a Cursor park superseded by the captain's
-# return kills its host as the engine turn ends, so the host's own handoff is
-# never printed. The outcome still reaches main: the next host's first cycle
-# resurfaces the durable queue and main's drain presents it.
-
-
-
 # A host killed outright mid-turn leaves turn files, but the bounded engine's
 # watchdog stops the engine when its owner dies. The next host clears the files.
 
 test_next_host_clears_a_turn_its_killed_predecessor_left() {
   local home host engine
   home=$(make_home killed-mid-turn attended)
-  echo return-first > "$home/stub-mode"
+  echo hold-after-ack > "$home/stub-mode"
   start_host "$home"
   wait_until 150 watcher_live "$home" || fail "killed: the host never started a watcher cycle"
   append_status "$home" 'mid-turn when its host is killed'
-  wait_until 250 grep -qs 'supervision-host-return:1' "$home/state/.wake-queue" || fail "killed: the turn never reported"
+  wait_until 250 test -e "$home/after-ack" || fail "killed: the turn never acknowledged its wake"
+  FM_HOME="$home" timeout 10 bash -c '. "$1"; fm_wake_append check probe "check: probe"' _ "$ROOT/bin/fm-wake-lib.sh" \
+    || fail "killed: could not queue a check for main"
   host=$(awk -F '\t' '$1 == "host" { print $2 }' "$home/state/.supervision-host")
   engine=$(cut -f1 "$home/state/.supervision-host.engine-pid")
   kill -KILL "$host"

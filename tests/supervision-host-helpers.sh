@@ -46,16 +46,7 @@ FAKE_CLAUDE="$FAKEBIN/claude"
 #               branch closing a finished scout does, leaving nothing in flight
 #   hold-lease  the same, but leave the lease held (the host must release it),
 #               logging its check line while held
-#   return      handle, but the captain returns (the record is archived) before
-#               the turn ends
-#   return-silent the same, but the routine outcome is silent
-#   return-fail the same, then exit nonzero without a result
-#   return-fail-silent the same, but the routine outcome is silent
-#   return-many handle, then seed more than 1,000 same-turn receipts after an
-#               early visible outcome
-#   return-lookup-fail handle, then corrupt the store before the return lookup
-#   return-first the captain returns first, then handle, then block until the
-#               host is stopped (an owner killing its host at the turn's end)
+#   hold-after-ack handle and acknowledge, then block until the host stops
 #   noack       the same as handle, but skip the acknowledgement
 #   held        handle, but first block reading the $FM_HOME/stub-release FIFO
 #               until the test writes to it, so the test chooses when the turn
@@ -63,8 +54,6 @@ FAKE_CLAUDE="$FAKEBIN/claude"
 #   captain-held the same, but record a captain outcome before the turn ends
 #   emptyresult the same as handle, but print {} as its result
 #   noreport    drain and exit cleanly without a report
-#   go-away     the captain goes away (the record is written) mid-turn, then
-#               the turn reports verdict captain
 #   fail        exit nonzero at once, with no result and no report (an engine
 #               error the latch counts)
 #   hang        before anything else, start a descendant in a process group of
@@ -104,14 +93,10 @@ printf '%s\n' "$drain" > "$FM_HOME/engine-drain.$n"
 ack=$(printf '%s\n' "$drain" | sed -n 's/^WAKE_ACK_REQUIRED: after handling completes run bin\/fm-wake-drain.sh //p' | tail -1)
 task=$(sed -n 's/^tasks=//p' "$STATE/.supervision-host-turn" | awk '{ print $1 }')
 [ -n "$task" ] || task=fleet
-verdict=routine
-[ "$mode" != go-away ] || verdict=captain
 case "$mode" in
   fail) exit 3 ;;
-  handle|captain|captain-last|captain-close-before-return|held|captain-held|hold-lease|hold-marker|return|return-silent|return-fail|return-fail-silent|return-many|return-lookup-fail|return-first|noack|emptyresult|go-away)
+  handle|captain|captain-last|captain-close-before-return|held|captain-held|hold-lease|hold-marker|hold-after-ack|noack|emptyresult)
     case "$mode" in held|captain-held) read -r _ < "$FM_HOME/stub-release" ;; esac
-    [ "$mode" != return-first ] || "$FM_REPO/bin/fm-afk-contract.sh" archive >> "$FM_HOME/engine-return.log" 2>&1
-    [ "$mode" != go-away ] || "$FM_REPO/bin/fm-afk-contract.sh" enter --words 'gone mid-turn' >> "$FM_HOME/engine-return.log" 2>&1
     "$FM_REPO/bin/fm-lease.sh" claim "$task" >> "$FM_HOME/engine-lease.log" 2>&1
     [ "$mode" != hold-lease ] || "$FM_REPO/bin/fm-lease.sh" check "$task" >> "$FM_HOME/engine-lease.log" 2>&1
     if [ "$mode" = captain ] || [ "$mode" = captain-last ] || [ "$mode" = captain-held ] \
@@ -120,24 +105,7 @@ case "$mode" in
         --summary "stub escalated: $(printf '%s\n' "$drain" | grep -v '^WAKE_' | tr '\n' ' ' | cut -c1-400)" \
         >> "$FM_HOME/engine-report.log" 2>&1
     else
-      report_args=(--task "$task" --verdict "$verdict" --summary "stub handled $task")
-      case "$mode" in
-        return-silent|return-fail-silent)
-          report_args=(--task "$task" --verdict routine --summary 'still working; nothing new has happened; no action was taken' --silent true)
-          ;;
-      esac
-      "$FM_REPO/bin/fm-branch-report.sh" "${report_args[@]}" >> "$FM_HOME/engine-report.log" 2>&1
-    fi
-    if [ "$mode" = return-many ]; then
-      awk -v task="$task" 'BEGIN { for (seq = 2; seq <= 1001; seq++)
-        printf "{\"seq\":%d,\"epoch\":1,\"task\":\"%s\",\"wake\":\"host test\",\"verdict\":\"routine\",\"summary\":\"bulk silent fixture\",\"silent\":true}\n", seq, task
-      }' >> "$STATE/branch-outcomes.jsonl"
-      awk -v turn="$FM_BRANCH_REPORT_TURN" -v task="$task" 'BEGIN { for (seq = 2; seq <= 1001; seq++)
-        printf "%s\t%d\troutine\t%s\n", turn, seq, task
-      }' >> "$STATE/.supervision-host-receipts"
-    fi
-    if [ "$mode" = return-lookup-fail ]; then
-      printf 'not-json\n' >> "$STATE/branch-outcomes.jsonl"
+      "$FM_REPO/bin/fm-branch-report.sh" --task "$task" --verdict routine --summary "stub handled $task" >> "$FM_HOME/engine-report.log" 2>&1
     fi
     # shellcheck disable=SC2086 # the printed acknowledgement arguments
     [ -z "$ack" ] || [ "$mode" = noack ] || "$FM_REPO/bin/fm-wake-drain.sh" $ack >> "$FM_HOME/engine-ack.log" 2>&1
@@ -153,11 +121,10 @@ case "$mode" in
     esac
     [ "$mode" = hold-lease ] || "$FM_REPO/bin/fm-lease.sh" release "$task" >> "$FM_HOME/engine-lease.log" 2>&1
     [ "$mode" != captain-last ] || rm -f "$STATE/$task.meta"
-    case "$mode" in
-      return|return-silent|return-fail|return-fail-silent|return-many|return-lookup-fail) "$FM_REPO/bin/fm-afk-contract.sh" archive >> "$FM_HOME/engine-return.log" 2>&1 ;;
-    esac
-    case "$mode" in return-fail|return-fail-silent) exit 3 ;; esac
-    [ "$mode" != return-first ] || sleep "$FM_TEST_STUB_MAX_BLOCK_SECONDS"
+    if [ "$mode" = hold-after-ack ]; then
+      : > "$FM_HOME/after-ack"
+      sleep "$FM_TEST_STUB_MAX_BLOCK_SECONDS"
+    fi
     [ "$mode" != emptyresult ] || { printf '{}\n'; exit 0; }
     if [ "$mode" = hold-marker ]; then
       perl -e 'setpgrp(0, 0); exec @ARGV' bash -c '
@@ -245,7 +212,7 @@ pass() {
   printf 'ok - %s\n' "$1"
 }
 
-make_home() {  # <name> <attended|away|quiet> [config line]
+make_home() {  # <name> <attended|quiet> [config line]
   local home="$TMP_ROOT/$1"
   mkdir -p "$home/state" "$home/config" "$home/fakebin"
   # An unreachable backend: the watcher reads no endpoint as dead, so the only
@@ -642,15 +609,10 @@ stale_handled_after_resolved() {  # <home> <posture>
 }
 
 
-# Model the same returned driver with monitoring intact, in both postures
-assert_returned_driver_is_caught() {  # <attended|away>
+assert_returned_driver_is_caught() {  # <attended>
   local posture=$1 home
   home=$(make_primary_home "hook-returned-driver-$posture")
   ln -s "$ROOT/.agents" "$home/.agents"
-  if [ "$posture" = away ]; then
-    FM_HOME="$home" "$CONTRACT" enter --words 'keep the worker moving' >/dev/null 2>&1 \
-      || fail "returned driver: could not record away posture"
-  fi
   FM_STALE_ESCALATE_SECS=4 start_hook_session "$home"
   turn_end "$home"
   wait_until 150 watcher_live "$home" || fail "returned driver: no watcher started"
@@ -848,7 +810,7 @@ seed_idle_engine_record() {  # <home> <ended-age-seconds>
 # boundary, while under a 28799-second park the same turn runs.
 park_outcome() {  # <name> <park-seconds>; sets PARK_OUTCOME to boundary or handled
   local home
-  home=$(make_home "$1" away)
+  home=$(make_home "$1" attended)
   FM_SUPERVISION_HOST_PARK_SECONDS=$2 FM_SUPERVISION_HOST_TURN_TIMEOUT=26990 FM_SUPERVISION_ENGINE_GRACE=10 start_host "$home"
   wait_until 150 watcher_live "$home" || fail "$1: the host never started a watcher cycle"
   append_status "$home" 'one close'
@@ -951,13 +913,7 @@ trip_latch() {  # <home>
 }
 
 
-# The 2026-09-25 away-window flood: a held, green PR on a finished task was
-# re-escalated on every inactive-outcome cadence, because the branch
-# acknowledgement consumed the check row but left its terminal-outcome receipt
-# pending, so each later scan re-queued the same fingerprint. Through the real
-# watcher cadence, host, report surface, and drain, that unchanged situation
-# now reaches the captain exactly once, and a new event on the same task - a
-# decision - still reaches the captain path afterwards.
+# Check that an acknowledged outcome stays quiet across later scans.
 scan_marker_age() {  # <home> -> seconds since the last inactive-outcome scan
   perl -e 'my @s = stat $ARGV[0] or exit 1; print time - $s[9]' "$1/state/.inactive-outcome-reconcile"
 }
@@ -968,17 +924,6 @@ scan_idle() {  # <home>
   [ ! -e "$1/state/.inactive-outcome-reconcile.lock" ] && [ ! -L "$1/state/.inactive-outcome-reconcile.lock" ]
 }
 
-captain_rows() {  # <home>
-  local rows
-  rows=$(grep -c '"verdict":"captain"' "$1/state/branch-outcomes.jsonl" 2>/dev/null)
-  printf '%s\n' "${rows:-0}"
-}
-
-captain_rows_at_least() { [ "$(captain_rows "$1")" -ge "$2" ]; }
-
-flood_signal() {  # <home>
-  captain_rows_at_least "$1" 2 || grep -qs '	inactive-outcome:' "$1/state/.wake-queue"
-}
 
 
 assert_lost_handoff_keeps_watching() {  # <boundary|pass-through>

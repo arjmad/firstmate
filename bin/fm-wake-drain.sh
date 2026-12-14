@@ -680,10 +680,7 @@ EOF
 # main last drained (docs/supervision-host.md "Captain outcomes"). Off Pi this
 # presentation is what the Pi branch's transcript entries are. It runs only for
 # main, only where fm_supervision_host_outcomes_drained holds (the Pi branch
-# extension owns this path on Pi), and never while an away record exists,
-# because those outcomes wait for the return; quiet mode's record is a present
-# captain (bin/fm-afk-contract.sh AWAY OR QUIET). Bounded, and silent when
-# nothing is new or unprocessed.
+# extension owns this path on Pi). Bounded, and silent when nothing is new or unprocessed.
 #   - Captain outcomes come first and never wait behind routine ones. Every
 #     unprocessed captain row is presented on every drain until main
 #     acknowledges it, collapsed to one line per task: the task's newest
@@ -715,9 +712,7 @@ EOF
 # before it prints leaves every row unread. The budgets count bytes. When jq is
 # missing, the store cannot be read or projected, the section cannot be printed, or its read
 # cursor cannot advance, the section says so on stderr and fails, and the drain exits
-# nonzero after the rest of its presentation, so a caller such as the return
-# (bin/fm-afk-return.sh) keeps its catch-up gated instead of clearing over
-# outcomes a later drain would present again.
+# nonzero after the rest of its presentation so a later drain can retry.
 print_branch_outcomes_section() {
   local config rows through captain routine line seq task task_line target i
   local text='' used=0 shown=0 held=0 bytes item_bytes=600 captain_bytes=4000 routine_bytes=2000
@@ -977,13 +972,7 @@ if [ -n "$ACK_THROUGH" ]; then
     claim_main_rows_locked "$ACK_THROUGH" || exit 1
   fi
   if [ "$ACTOR" = branch ]; then
-    # An away-posture grant can name check-kind rows - the attended
-    # partition's check/decision exclusions lift under the away record
-    # (docs/pi-supervision-branch.md "Postures") - so a branch ack must retire
-    # the inactive-outcome and notice receipts carried by the exact granted
-    # sequences it consumes. Otherwise the receipt stays pending and every
-    # later reconcile scan re-queues the same fingerprint. Attended, a grant
-    # names no check row and both scans find nothing.
+    # Limit receipt retirement to the exact rows named in this grant.
     ACK_FINGERPRINTS=$(inactive_outcome_fingerprints "$ACK_THROUGH" 'inactive-outcome:' "$ELIGIBLE_ROWS_FILE") || exit 1
     ACK_NOTICE_FINGERPRINTS=$(inactive_outcome_fingerprints "$ACK_THROUGH" 'inactive-reconcile:' "$ELIGIBLE_ROWS_FILE") || exit 1
   else

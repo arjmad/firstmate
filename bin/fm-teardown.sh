@@ -182,8 +182,8 @@
 # prints bin/fm-home-patch.sh show for a data/<id>/home-patch.md still pending
 # and applies it with apply --shown, so only the digest an attended merge
 # showed the helm lands, when the task's merge was recorded
-# (state/<id>.pr-poll-merge-notified), no away record (or legacy state/.afk)
-# exists and the main session is the actor; that script owns the format and
+# (state/<id>.pr-poll-merge-notified), supervision state is valid and the
+# main session is the actor. That script owns the format and
 # what a patch may change. A pending patch it does not apply, a local-only
 # ship's included, is filed once as the routine noticed row
 # noticed-home-patch-<id>, and nothing here fails the teardown.
@@ -5288,9 +5288,9 @@ teardown_home_patch() {
     pending="a local-only ship records no merge, so the helm applies it by hand after review"
   elif [ "$TEARDOWN_HOME_PATCH_MERGED" != 1 ]; then
     pending="no merge of its PR was recorded"
-  elif [ "$(FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE "$SCRIPT_DIR/fm-afk-contract.sh" mode 2>/dev/null)" = away ] \
-    || { [ -e "$STATE/.afk" ] && [ "$(fm_afk_mode "$STATE")" = away ]; }; then
-    pending="an away record exists, so nobody reviewed it"
+  elif { [ -e "$STATE/.afk-contract" ] && ! FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE "$SCRIPT_DIR/fm-afk-contract.sh" validate >/dev/null 2>&1; } \
+    || { [ -e "$STATE/.afk" ] && [ "$(fm_afk_mode "$STATE")" != quiet ]; }; then
+    pending="the supervision record cannot be verified"
   elif [ "$(fm_lease_actor 2>/dev/null)" = branch ]; then
     pending="the supervision branch ran this teardown, so the helm did not review it"
   else

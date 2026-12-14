@@ -866,7 +866,7 @@ test_release_is_attended_only() {
   run_captain "$home" hold sample-widget --reason "captain go needed before shipping" >/dev/null \
     || fail "could not hold the work item for the captain"
   printf 'Not urgent; ship it as planned.\n' > "$home/go.txt"
-printf 'unrecognized\n' > "$home/state/.afk-contract"
+  printf 'unrecognized\n' > "$home/state/.afk-contract"
 
   rc=0
   run_captain "$home" answer sample-widget --decision-file "$home/go.txt" --release \
@@ -947,7 +947,7 @@ test_release_rechecks_away_after_waiting_on_task_lock() {
     >/dev/null 2>"$home/race.err" &
   local release_pid=$!
   sleep 1
-printf 'unrecognized\n' > "$home/state/.afk-contract"
+  printf 'unrecognized\n' > "$home/state/.afk-contract"
   kill "$holder" 2>/dev/null || true
   pkill -P "$holder" 2>/dev/null || true
   rm -rf "$home/state/.control-sample-widget.lock"
@@ -3135,7 +3135,7 @@ EOF
 # decoded wherever it is shown, so prose with every awkward character survives.
 test_hold_reason_round_trips_awkward_characters() {
   local home id reason stored json shown start verb fields out raw rc raw_rc mode
-  local title legacy body quoted_reason quoted_title quoted_legacy expected_reason until_args=()
+  local title legacy body quoted_reason quoted_title expected_reason until_args=()
   local malformed index=0 malformed_reasons=(
     'fm-hold-v1:/w==' 'fm-hold-v1:bm9ydGg=$' 'fm-hold-v1:bm9ydGg' 'fm-hold-v1:Zh=='
   )
@@ -3144,7 +3144,6 @@ test_hold_reason_round_trips_awkward_characters() {
   legacy='Visit https://example.test/%28literal%29 and %0A; fm-hold-v1:bm9ydGg='
   body=$'fm-hold-v1:bm9ydGg=\n  hold_reason: "%28"\n'
   quoted_title=$(jq -cn --arg value "$title" '$value')
-  quoted_legacy=$(jq -cn --arg value "$legacy" '$value')
   tasks_in "$home" add sample-legacy-call "$title" --kind captain --repo sample >/dev/null \
     || fail "could not create the legacy call"
   tasks_in "$home" hold sample-legacy-call --reason "$legacy" --kind captain >/dev/null \
