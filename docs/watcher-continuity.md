@@ -92,8 +92,8 @@ The hook fires on every Stop and StopFailure, covering API-error turn ends that 
 On either event, an eligible primary with supervision need admits one home-scoped owner, which foregrounds `bin/fm-watch-arm.sh` inside the hook-owned process tree.
 If a session exits mid-cycle and leaves an orphaned auto-arm hook, the replacement session's first eligible Stop or StopFailure supersedes its claim, attaches to the running watcher through `bin/fm-watch-arm.sh`, and delivers the cycle's close.
 [`turnend-guard.md`](turnend-guard.md#auto-arm-generation-claim) owns the open-claim definition.
-While supervision is still needed, or the [supervision host](supervision-host.md#captain-outcomes) hands back captain outcomes, and away mode remains inactive, an actionable close wakes the idle session through exit 2.
-StopFailure-driven continuations are paced rather than dropped during persistent API errors; after waiting, the hook stands down silently if away mode appeared or neither supervision nor such a hand-back still needs main.
+An actionable close wakes the idle session through exit 2 if supervision is still needed or the [supervision host](supervision-host.md#captain-outcomes) hands back captain outcomes. The hook stands down while `state/.afk` exists.
+StopFailure-driven continuations are paced during persistent API errors. After waiting, the hook rechecks the daemon flag and whether supervision or a hand-back still needs main.
 The script header owns the storm-bound mechanics, [configuration](configuration.md#environment-variables) lists the cooldown override, and [StopFailure verification](verification/supervision.md#stopfailure-auto-arm) records the Herdr-hosted evidence and deterministic regression entry point.
 
 ### Claude session-lock ownership
@@ -114,7 +114,7 @@ That verdict accepts either of two cases:
 
 With that verdict, a background session keeps arming after its transient helper chain is recycled.
 [`turnend-guard.md`](turnend-guard.md#guard-predicates) owns the Claude guard's behavior when that live owner is genuinely another session.
-The stale-owner claim occurs only after the existing AFK and supervision-need gates pass.
+The stale-owner claim occurs only after the daemon-flag and supervision-need checks pass.
 
 ### Claude arm failures
 
@@ -238,7 +238,6 @@ In its `--claude` mode it cooperates with the auto-arm.
 
 A recovery episode is one generation of the `state/.watcher-down` marker.
 It is retired only by the generation-bound acknowledgement the drain prints as `WAKE_ACK_REQUIRED`.
-The away return brief treats a still-open handling episode as a wake in progress, not watcher downtime; an open downtime episode remains a gap.
 
 ### Announcement
 
@@ -349,7 +348,7 @@ Failing the whole drain would strand the usable rows too.
 | Branch | Only claimed branch rows at or below its cutoff. |
 
 A main acknowledgement first claims every unreserved row at or below its cutoff, so none is stranded.
-It leaves a row above the cutoff that arrived after presentation unowned, so an away-session grant can still take it rather than handing every later wake back to main.
+A row above the cutoff that arrived after presentation remains unowned and eligible for a later claim.
 
 Every settled branch prompt releases any residual grant.
 So an omitted or failed acknowledgement leaves the durable row available to a later main drain.
@@ -365,10 +364,9 @@ If a branch offer loses the claim race to main, it rejects its settlement so the
 
 [`pi-supervision-branch.md`](pi-supervision-branch.md#components-and-their-owners) owns branch eligibility, mixed-queue dispatch, the pre-drain recheck, and heartbeat's all-or-nothing rule.
 
-While attended, a check-kind row is main-owned, including a heartbeat review.
+A check-kind row is main-owned, including a heartbeat review.
 So it is never part of a branch claim and never defers one.
 Main is woken for it on that check's own triggering close.
-Under the away-posture record the exclusion lifts and a check row is offered to and claimed by the branch like every other actionable row.
 
 `fm-wake-drain.sh` never reclassifies a row itself.
 It filters the queue to the current actor's opaque claim before same-key deduplication, then presents and acknowledges only that actor-local view.
@@ -557,7 +555,7 @@ It checks that a newly appended keyed decision is classified without rereading e
 
 - The auto-arm's scope.
 - Stale and live session owners.
-- Unchanged AFK and need boundaries.
+- The daemon flag and the need for supervision still gate recovery.
 - Single-flight.
 - Supersession of a dead session's orphaned claim by the replacement session's first Stop, including a resumed session that carries the dead one's conversation id, and a claim with no readable session lock.
 - A recycled background bridge keeping its live claim on the trusted session id pinned to the lock holder's recorded session-lock identity.

@@ -258,7 +258,7 @@ Each note is appended to the transcript as its own system-notice row, which Clau
 Silent routine outcomes show nothing.
 The mod checks the outcome store's display tail copy and the host's latch file every 3 seconds, so a note can land a few seconds after its outcome.
 On the first tail read in a session, it replays unprocessed captain outcomes and unread visible routine outcomes from the bounded copy, showing at most the newest 20 notes with a count of older due notes within that copy.
-A home whose outcome store predates the copy gains one at its next locked session start, even while away; if the copy first appears after the mod starts, the replay still uses the read and processed markers captured when the session started.
+A home whose outcome store predates the copy gains one at its next locked session start. If the copy first appears after the mod starts, the replay still uses the read and processed markers captured when the session started.
 On later reads, if the copy skips sequence numbers since the last seen outcome, one line counts the missing outcomes.
 The display copy's row and byte bounds are owned by [`fm-branch-outcome.sh`](../bin/fm-branch-outcome.sh); older outcomes and oversized rows cannot always be displayed by the mod, while the outcome store and main's delivery remain authoritative.
 Claude Code keeps each note in the session as a display-only entry and restores it on `claude --continue`, so the mod remembers in its own plugin store how far each session has followed the outcomes, and a resumed session replays only outcomes it has not shown.
@@ -284,7 +284,7 @@ Assistant text follows the [shared per-block preservation rule](#shared-preserva
 ### Record-backed operational doorbell
 
 Claude Code removes the U+2063 that starts those envelopes from every submitted prompt.
-Because of that, Firstmate delivers its away-mode escalations to a Claude Code primary as the record-backed doorbell `bin/fm-operational-input.sh` owns.
+Because of that, Firstmate delivers daemon escalations to a Claude Code primary as the record-backed doorbell `bin/fm-operational-input.sh` owns.
 The doorbell is a plain line naming a record under the home's `state/operational-inbox` that holds the envelope.
 
 Calm reads that record through the mod's file API and hides the doorbell row only when the record holds a current envelope.
@@ -307,7 +307,7 @@ Evidence for 2.1.280 and the record-backed doorbell is also in its [2026-09-25 r
   Claude Code states that its API may change between releases without notice.
   The mod is verified on Claude Code 2.1.272, 2.1.280, 2.1.282, 2.1.283, and 2.1.284 and refuses nothing newer.
 - Firstmate's typed producers bound for a Claude Code pane ride the record-backed doorbell, so they hide like any operational row.
-  Those producers are the away-mode daemon's escalations and a worker's launch brief.
+  Those producers are the quiet daemon's escalations and a worker's launch brief.
   Only an envelope that reaches Claude Code some other way, as bare typed or launch-prompt text, arrives without its U+2063 and stays visible.
 - Every record write prunes operational-inbox records once they reach about seven days of elapsed age (the boundary is approximate).
   Age alone does not remove a record without a later write.

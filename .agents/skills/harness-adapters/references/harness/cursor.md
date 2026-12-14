@@ -41,7 +41,7 @@ Auto-update changes the target, not this rule.
 Cursor parks its terminal cursor outside the composer: `#{cursor_y}` was below the footer idle and typed, with `#{cursor_flag}` zero, so cursor-anchored reads are always unknown.
 `../../../../../bin/fm-tmux-lib.sh` lets the bottom-most shape win only after structural Cursor proof.
 The composite then reads empty or pending, verified on 2026-08-13, while every other harness keeps strict blank-cursor behavior and a dead shell never reads empty.
-`../../../../../bin/fm-supervise-daemon.sh` can therefore require affirmatively empty before away-mode delivery without a Cursor-only branch.
+`../../../../../bin/fm-supervise-daemon.sh` can therefore require affirmatively empty before delivering an escalation without a Cursor-only branch.
 
 Submission also uses an idle-to-busy transition.
 Match stable token `ctrl+c to stop`, never spinner verbs that changed from `Working` to `Running` between turns.

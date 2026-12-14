@@ -1,6 +1,6 @@
-# Away-mode injection wedge alarm
+# Quiet daemon escalation alarm
 
-The away-mode sub-supervisor (`bin/fm-supervise-daemon.sh`) buffers escalations and injects them into Firstmate's own supervisor endpoint.
+The quiet daemon (`bin/fm-supervise-daemon.sh`) buffers escalations and injects them into Firstmate's own supervisor endpoint.
 When injection cannot confirm a submit past `FM_MAX_DEFER_SECS`, `inject_wedge_alarm` raises a rate-limited alarm so the stall never stays invisible.
 The active alert is pane-independent because a tmux status-line flash has no cross-backend equivalent and cannot reach an unattended captain reliably.
 The durable marker and tmux flash remain as additional signals.

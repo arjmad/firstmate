@@ -82,7 +82,7 @@ Example:
 
 These are possible follow-ups, deliberately left out of this version:
 
-- session start, away-mode, and quiet-mode events;
+- session start and quiet-mode events;
 - relaunch events;
 - whether a worker is currently working or idle, and when a turn ends; see the [runtime backend event sources](architecture.md#runtime-session-backends) for native activity observations;
 - sequence numbers and gap detection;

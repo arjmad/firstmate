@@ -3,7 +3,7 @@
 ![Multi-brain agent architecture: one agent, two branches of attention, events are commits](pi-supervision-branch-poster.svg)
 
 This document covers the supervision branch that runs fleet supervision beside the captain's chat on a Pi primary.
-Maintainers changing how wakes reach the branch, how its outcomes reach the captain, or how the attended and away postures differ need it.
+Maintainers changing how wakes reach the branch, how its outcomes reach the captain, or how the branch shares work with main need it.
 
 The poster is the visual of the idea.
 This document stays the owner and the contract.
@@ -26,7 +26,7 @@ This document stays the owner and the contract.
 
 Fleet supervision on the Pi primary harness runs on a second conversation - the supervision branch - inside the same `pi` process as the captain's chat.
 
-### What the branch handles while attended
+### What the branch handles
 
 Supervision is default-on.
 Once a Pi primary session owns this home's fleet lock, the branch handles two kinds of work:
@@ -45,11 +45,9 @@ Some wakes stay on main:
 - A signal or stale row whose task record no longer exists is retired rather than unresolvable: it names torn-down work with no project scope, so it is skipped like a permanently main-only row instead of returning the rest of the queue, heartbeat included, to main at the end of every task.
 - Every watcher-failure alarm also stays on main.
 
-All of that describes the attended posture.
-
 ### How outcomes reach main
 
-While attended, captain-relevant branch outcomes persist as exact, sequence-keyed visible transcript entries.
+Captain-relevant branch outcomes persist as exact, sequence-keyed visible transcript entries.
 They then open one sequence-keyed processing turn on main, which stays open until main acknowledges that sequence.
 
 ### Design source
@@ -69,7 +67,7 @@ This in-process supervision branch is Pi-only by construction:
   A home on any harness that already has an outcome store still receives the shared drain compatibility recovery described in [Lost-wake outcome backstop](#lost-wake-outcome-backstop).
 - It does not change which harness is primary and never moves a home to Pi.
 
-On a non-Pi home that runs the supervision host, the host runs the branch beside the primary, on Claude and Cursor also attended.
+On Claude and Cursor, a ready supervision host runs the branch beside the primary.
 [supervision-host.md](supervision-host.md) owns its scope and mechanism.
 
 ## Components and their owners
@@ -94,12 +92,10 @@ A successful row grant transfers ownership of exactly the currently branch-eligi
 
 What is never offered, or falls back to main:
 
-- While attended, a check-kind triggering close is never offered, even when other rows are eligible.
+- A check-kind triggering close is never offered, even when other rows are eligible.
   Check-kind closes are merge-confirmation polls, Relay mentions, credential/auth failures, and every other legitimately main-only class.
 - When a triggering close has no acceptor (extension absent, branch broken), it keeps today's wake-to-main path.
 - Watcher-failure alarms always go to main, because only main can repair the watcher cycle.
-
-The no-acceptor fallback and the alarms still reach main in that posture.
 
 #### Decision-owned rows
 
@@ -242,7 +238,7 @@ That work is tracked as follow-up `fm-pi-routine-delivery-idempotency-followup-r
 `bin/fm-lease-lib.sh` owns:
 
 - The per-task lease contract.
-- The posture-aware main-only role partition.
+- The main-only role partition.
 - The deliberate CONFUSED-AGENT-GRADE threat model these guards target.
   That threat model was captain-decided; adversarial-grade separation is out of scope and tracked as follow-up design work.
 
@@ -253,7 +249,7 @@ The guards are wired into these scripts:
 | Scripts | Guard behavior |
 | --- | --- |
 | `fm-send.sh`, `fm-control.sh`, and `fm-teardown.sh` | Overlap, lease-checked, with claim serialization retained through the mutation. |
-| `fm-pr-merge.sh`, `fm-merge-local.sh`, `fm-spawn.sh`, `fm-send.sh --resolve-key` for a decision key, and `fm-teardown.sh` for a second mate | Main-owned while attended; branch refused, except the PR merge's standing class that `fm-pr-merge.sh` owns. |
+| `fm-pr-merge.sh`, `fm-merge-local.sh`, `fm-spawn.sh`, `fm-send.sh --resolve-key` for a decision key, and `fm-teardown.sh` for a second mate | Main-owned. The only exception is the standing merge class that `fm-pr-merge.sh` enforces. |
 
 A relaunch through `fm-control` stays branch-legal recovery.
 Local-only landing and second-mate retirement never do ("Postures" below).
@@ -478,7 +474,6 @@ The branch accepts it without a project only when every branch-ownable row obser
 ### Co-present main-owned rows
 
 A heartbeat is never vetoed or ridden into main by a co-present check row or decision-owned signal/stale row.
-Those rows are main-owned while attended.
 They are excluded from what the branch may claim and left queued for main.
 Main is woken for each on its own watcher cycle, so nothing starves by being left behind.
 
@@ -551,7 +546,7 @@ under the standing checks enforced by `bin/fm-pr-merge.sh`.
 
 ### Cleanup after task completion
 
-Ordinary cleanup of landed ships and completed scouts needs no authority relocation; [`bin/fm-branch-prompt.sh`](../bin/fm-branch-prompt.sh) owns the branch's cleanup instructions, including lease acquisition and refusal reporting.
+[`bin/fm-branch-prompt.sh`](../bin/fm-branch-prompt.sh) owns the branch’s cleanup instructions for landed ships and completed scouts, including lease acquisition and refusal reporting.
 The generated prompt includes the [scout-completion](../.agents/skills/scout-completion/SKILL.md) and [captain-hold-lifecycle](../.agents/skills/captain-hold-lifecycle/SKILL.md) policies verbatim so their completion gate reaches hosts without automatic skill loading.
 
 ## Verification
@@ -583,15 +578,15 @@ The generated prompt includes the [scout-completion](../.agents/skills/scout-com
 - Store append-only behavior, the captain cursor barrier, processed-marker sequence bounds and absent-marker safety, and captain-only recorded ages.
 - Leases, guards, and non-branch-home invariance.
 
-`tests/fm-pr-merge-gates.test.sh` covers the branch actor merging a green task under the record, being refused on a red check, an unreported required check, or `--allow-red`/`--allow-missing` under it, and being refused at the partition while attended.
+`tests/fm-pr-merge-gates.test.sh` covers the standing merge class, invalid record refusals and unchanged approval requirements in quiet mode.
 
 `tests/fm-secondmate-safety.test.sh` covers the branch actor being refused second-mate retirement with the mate's record, home, route, and endpoint left intact.
 
 `tests/fm-send-resolve-key.test.sh` covers the decision-answer partition:
 
-- A needs-decision or captain-held key refuses the attended branch before anything is sent.
+- A needs-decision or captain-held key refuses the branch before anything is sent.
 - A `blocked:` key stays ordinary steering.
-- The record relocates the answer.
+- A stale record never gives the branch permission to answer a decision.
 
 `tests/fm-wake-drain-outcome-backstop.test.sh` covers keyless resurfacing, causal suppression, same-second ordering, one-shot presentation, first-drain index self-healing under the outcome lock, store-fault fail-closed behavior, bounded history cost and output, and the oversized-line limit.
 

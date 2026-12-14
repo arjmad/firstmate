@@ -493,9 +493,9 @@ Cursor uses the separate primary live guard named in [Cursor tests](#cursor-test
 
 `tests/fm-sessionstart-instruction-refresh-live-e2e.test.sh` is the separate opt-in real-Pi guard for a post-start AGENTS.md update followed by compaction.
 
-### Guard, monitoring, and away-mode tests
+### Guard, monitoring, and daemon tests
 
-`tests/fm-turnend-guard.test.sh`, `tests/fm-pi-watch-extension.test.sh`, and `tests/fm-daemon.test.sh` cover marked guard, monitoring, and away-mode delivery.
+`tests/fm-turnend-guard.test.sh`, `tests/fm-pi-watch-extension.test.sh`, and `tests/fm-daemon.test.sh` cover marked guard, monitoring, and daemon delivery.
 
 ### Transport evidence
 

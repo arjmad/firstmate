@@ -164,9 +164,9 @@ It changes only cells the program leaves at the default background, a harness th
 Firstmate never sends an OSC 11 query, because the answer would arrive in the worker as typed text.
 `state/.rex-tint-<id>` records the tint written, since a tint cannot be read back.
 
-## Away mode
+## Quiet mode
 
-Away and quiet supervision use the Rex block ID and its resolved session as the supervisor target.
+The quiet daemon uses the Rex block ID and its resolved session as the supervisor target.
 Naming `rex` in `config/wedge-alarm` adds an opt-in wedge alarm on Firstmate's own pane: a blocked `id=fm-wedge` record plus a desktop notification, removed after the next delivered digest; `auto` never adds it.
 
 ## Active limits

@@ -8,7 +8,7 @@ Archive provenance stays verbose rather than compact because the cold tier is ne
 
 ```markdown
 ## 2026-08-08 stow
-- (from learnings.md, tier: perishable, reinforced: 2026-06-30) While state/.afk exists, the away-daemon owns triage... [archived: unreinforced 39d]
+- (from learnings.md, tier: perishable, reinforced: 2026-06-30) Use the backup runner until network repairs finish on 2026-08-01. [archived: unreinforced 39d]
 ```
 
 Reasons include `unreinforced <N>d`, `unreinforced <N>p`, `budget oldest-first`, and `legacy-unvalidated`.
