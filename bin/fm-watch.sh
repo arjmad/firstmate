@@ -574,7 +574,7 @@ _event_cap_key=""
 _event_cap_ok=0
 _event_cap_fails=0
 
-# afk_present: 0 while the away-mode flag exists. When set, the daemon wraps this
+# afk_present: 0 while the quiet-mode flag exists. When set, the daemon wraps this
 # watcher and owns triage, so the watcher must behave one-shot (enqueue + exit on
 # every wake) and let the daemon classify - never absorb here, or the daemon's
 # digest/injection layer would never see the wake.
@@ -2651,8 +2651,8 @@ busy_stream_snapshot_current() {  # <task> <observed snapshot>
 # OFF unless the home creates config/paused-wait-supersession: absent the flag it
 # returns before any read, so the watcher spends no crew-state read here and
 # keeps the unchanged declared-wait cadence and wording. This applies to the
-# foreground watcher only: while the away-mode flag exists it also returns before
-# any read, so away mode keeps today's declared-wait pause cadence on every path.
+# foreground watcher only: while the quiet-mode flag exists it also returns before
+# any read, so quiet mode keeps today's declared-wait pause cadence on every path.
 paused_wait_superseded() {  # <window> <task>
   local win=$1 task=$2 line statusf key last run state reason rest part
   [ -e "$CONFIG/paused-wait-supersession" ] && ! afk_present || return 1
@@ -2811,7 +2811,7 @@ handle_paused_stale() {  # <window> <task> <hash>
 # than the ladder, because who owes that answer does not depend on what the pane
 # is rendering, and the recheck names that supervisor and the action that clears
 # it. An unconfigured home keeps the unchanged ladder there.
-# Away mode remains daemon-owned and receives the undecorated wake identity for
+# Quiet mode remains daemon-owned and receives the undecorated wake identity for
 # its own classification, which is why the declaration is read before the afk
 # branch rather than after it.
 busy_turn_bound_check() {  # <window> <task> <hash> <since-file> <escalation-file> [dialog-name]
@@ -2825,7 +2825,7 @@ busy_turn_bound_check() {  # <window> <task> <hash> <since-file> <escalation-fil
   fi
   if status_is_paused_or_captain_held "$(status_declared_wait_line "$statusf")"; then
     if afk_present; then
-      # Away mode is daemon-owned, so this bound hands off the PLAIN wake identity
+      # Quiet mode is daemon-owned, so this bound hands off the PLAIN wake identity
       # and lets the daemon classify the declaration itself - the undecorated
       # identity the rest of this function's contract promises. Running the wedge
       # timer here instead would decorate the wake as a possible wedge, and that
@@ -2842,7 +2842,7 @@ busy_turn_bound_check() {  # <window> <task> <hash> <since-file> <escalation-fil
       # deferral chains are cleared exactly as handle_paused_stale clears
       # them, so an undeclared busy phase that had already started the timer does
       # not resume its count the moment the declaration is lifted. Normal-mode
-      # pause tracking stays unwritten here, exactly as the idle away-mode handoff
+      # pause tracking stays unwritten here, exactly as the idle quiet-mode handoff
       # leaves it, because the daemon owns that bookkeeping.
       key=$(window_key "$win")
       wedge_episode_end "$key"

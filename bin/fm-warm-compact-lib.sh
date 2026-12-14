@@ -26,7 +26,7 @@
 # session back; the actions below act only on "due".
 #
 # THE PRIMARY. fm_warm_compact_primary types /compact through the backend's
-# verified submit primitive (fm_backend_send_text_submit, the one the away-mode
+# verified submit primitive (fm_backend_send_text_submit, the one the quiet-mode
 # daemon injects through), only when the backend reports the agent not busy and
 # the composer provably empty. It never uses raw pane send-text or send-keys.
 #

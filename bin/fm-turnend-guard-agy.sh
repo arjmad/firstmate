@@ -102,7 +102,7 @@ if ! fm_session_lock_owned_by_self "$STATE"; then
   fm_session_lock_owned_by_self "$STATE" || allow_stop
 fi
 
-# Away mode owns the watcher and its own triage; never park and never wake.
+# Quiet mode owns the watcher and its own triage; never park and never wake.
 [ -e "$STATE/.afk" ] && allow_stop
 
 # The ceiling bounds hook-driven turns. Reaching it while supervision is still
@@ -196,7 +196,7 @@ while [ "$attempt" -lt "$ARM_ATTEMPTS" ]; do
   ARM_PID=$!
   while kill -0 "$ARM_PID" 2>/dev/null; do
     # Stand down when a newer Stop claimed the baton, the session lock moved,
-    # or away mode started and its daemon now owns the watcher.
+    # or quiet mode started and its daemon now owns the watcher.
     if ! park_still_ours || ! fm_session_lock_owned_by_self "$STATE" || [ -e "$STATE/.afk" ]; then
       allow_stop
     fi

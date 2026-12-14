@@ -236,7 +236,7 @@ $reason"
 
 # --- park ownership ----------------------------------------------------------
 # Last arrival wins. The short owner lock serializes publication with only the
-# final ownership, away-mode, output, and repair-budget commit.
+# final ownership, quiet-mode, output, and repair-budget commit.
 claim_park() {
   local seq tmp
   lock_acquire_bounded "$OWNER_LOCK" || return 1
@@ -294,7 +294,7 @@ if [ "$LOOP_COUNT" -ge "$LOOP_CEILING" ]; then
   emit_followup turn-end-guard "FIRSTMATE SUPERVISION FOLLOW-UP CEILING REACHED - this session has taken $LOOP_COUNT consecutive hook-driven turns without a captain message, so automatic wake delivery stops here to bound the loop. Queued wakes stay durable: run bin/fm-wake-drain.sh, handle them, and run its exact WAKE_ACK_REQUIRED command. Supervision resumes automatically at the next turn end after the captain's next message."
 fi
 
-# Away mode owns the watcher and its own triage; never park and never wake.
+# Quiet mode owns the watcher and its own triage; never park and never wake.
 [ -e "$STATE/.afk" ] && exit 0
 
 if ! fm_supervision_needed "$STATE" "$GRACE"; then
@@ -342,7 +342,7 @@ while [ "$attempt" -lt "$ARM_ATTEMPTS" ]; do
   fi
   ARM_PID=$!
   while kill -0 "$ARM_PID" 2>/dev/null; do
-    # Stand down for either reason: a newer stop claimed the baton, or away mode
+    # Stand down for either reason: a newer stop claimed the baton, or quiet mode
     # started and its daemon now owns the watcher and all triage.
     if ! park_still_ours || ! current_session_still_ours || [ -e "$STATE/.afk" ]; then
       STAND_DOWN=1
@@ -359,7 +359,7 @@ while [ "$attempt" -lt "$ARM_ATTEMPTS" ]; do
   wait "$ARM_PID" 2>/dev/null || HOST_RC=$?
   ARM_PID=
 
-  # Away mode may have been entered while parked: the daemon owns triage now.
+  # Quiet mode may have been entered while parked: the daemon owns triage now.
   [ -e "$STATE/.afk" ] && exit 0
 
   ACTIONABLE=0

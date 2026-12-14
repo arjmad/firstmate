@@ -32,7 +32,7 @@
 # primary checkout - the main home or a genuinely marked secondmate home - and
 # stay a silent, fast no-op inside child task worktrees.
 #
-# Away mode (state/.afk): the away-mode daemon owns supervision and runs the
+# Quiet mode (state/.afk): the quiet daemon owns supervision and runs the
 # watcher one-shot, restarting it after every wake, so the watch lock is
 # regularly unheld at a turn boundary with nothing wrong. A live
 # identity-matched daemon holding this home, plus a fresh beacon, is what
@@ -64,7 +64,7 @@
 # (docs/turnend-guard.md records the 2026-07-21 incident). In --claude mode this
 # guard ignores stop_hook_active and instead cooperates with the Stop-owned
 # auto-arm (bin/fm-claude-stop-autoarm.sh), which fires on the same Stop event:
-#   1. a live identity-matched watcher with a fresh beacon - or, in away mode, a
+#   1. a live identity-matched watcher with a fresh beacon - or, in quiet mode, a
 #      live identity-matched daemon with a fresh beacon - allows immediately;
 #   2. an unhealthy session with a live session-lock owner it does not
 #      own under the shared ancestry-or-trusted-id verdict exits with a read-only
@@ -257,11 +257,11 @@ if fm_watcher_healthy "$STATE" "$WATCH" "$GRACE" "$FM_HOME"; then
   allow_supervised_stop
 fi
 
-# Away mode transfers supervision ownership from the watcher to the away-mode
+# Quiet mode transfers supervision ownership from the watcher to the quiet-mode
 # daemon, which runs the watcher one-shot and starts its replacement after every
 # wake (bin/fm-supervise-daemon.sh). A turn boundary regularly lands in that
 # hand-off, when no watcher process holds the lock and nothing is wrong, so
-# requiring one here alarmed on healthy away-mode supervision. A live
+# requiring one here alarmed on healthy quiet-mode supervision. A live
 # identity-matched daemon holding this home is the right owner to test for.
 # The beacon half of the predicate still applies: a daemon that stops
 # restarting its watcher still blocks once the beacon passes grace, and a home

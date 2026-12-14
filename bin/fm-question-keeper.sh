@@ -18,7 +18,7 @@
 #     keeper starts - holds each close it would hand to main
 #     (state/.question-held) and stays parked instead of ending its park;
 #   - runs bin/fm-supervision-host.sh park itself whenever no live host is
-#     recorded and the away daemon's flag is absent, so the host's engine keeps
+#     recorded and the quiet daemon's flag is absent, so the host's engine keeps
 #     taking the wakes the supervision branch may take;
 #   - watches the session transcript for the question's tool result, which
 #     Claude writes both when the captain answers and when he cancels.

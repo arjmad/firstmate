@@ -56,7 +56,7 @@
 # container proof is `unknown` and callers defer. This replaced tmux's
 # permissive "blank cursor row = empty = safe to inject" rule fleet-wide: a
 # blank row under the cursor can be a modal dialog, a dead shell between
-# transcript rules, or a mid-redraw pane, and the away-mode injector types
+# transcript rules, or a mid-redraw pane, and the quiet-mode injector types
 # escalations into whatever it calls empty. Positive container proof means one
 # of the shapes in the catalogue below.
 #
@@ -173,7 +173,7 @@
 # followed by U+00A0 NO-BREAK SPACE. POSIX `[[:space:]]` includes U+00A0 only
 # under some locales, so every trim used to be locale-dependent: the same live
 # pane read `empty` under a UTF-8 shell and `pending` under LC_ALL=C (a
-# daemon, launchd, or ssh context), deferring every away-mode escalation.
+# daemon, launchd, or ssh context), deferring every quiet-mode escalation.
 # fm_composer_normalize_trim_var is the one fix: it maps every code point
 # Unicode gives the property White_Space=Yes outside ASCII onto a plain ASCII
 # space before any trim or comparison, byte-exactly, so the verdict cannot
@@ -548,7 +548,7 @@ FM_DELIVERY_GROK_BUSY_REGEX_DEFAULT='Ctrl\+c:cancel'
 # same version rendered both `Working` and `Running` beside its braille spinner
 # in two consecutive turns, while `ctrl+c to stop` was present for the whole
 # turn and absent the instant it ended (verified live, 2026.08.11-e8db854).
-# This is a DELIVERY guard only - it acknowledges a submit and gates away-mode
+# This is a DELIVERY guard only - it acknowledges a submit and gates quiet-mode
 # injection. Cursor's recorded worker state comes from its transcript fold in
 # bin/fm-busy-lib.sh, never from this row.
 FM_DELIVERY_CURSOR_BUSY_REGEX_DEFAULT='ctrl\+c to stop'

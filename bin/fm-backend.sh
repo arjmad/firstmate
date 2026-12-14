@@ -423,7 +423,7 @@ fm_backend_detect_cmux_app_is_ancestor() {
 
 # fm_backend_explicit_name: the explicitly selected backend, FM_BACKEND env
 # then config/backend; returns 1 when neither selects one. fm_backend_resolve and
-# the away-mode t3code discovery gate (bin/fm-supervisor-target-lib.sh) share it.
+# the quiet-mode t3code discovery gate (bin/fm-supervisor-target-lib.sh) share it.
 fm_backend_explicit_name() {
   local line v
   if [ -n "${FM_BACKEND:-}" ]; then
@@ -547,7 +547,7 @@ fm_backend_validate_spawn() {  # <name>
 #   secondmate         flag: bin/fm-spawn.sh accepts a --secondmate spawn.
 #   remote-secondmate  flag: a remote secondmate's endpoint can run on it
 #                      (bin/fm-remote-secondmate-control.sh says why).
-#   supervisor         flag: the away-mode daemon can supervise a firstmate
+#   supervisor         flag: the quiet daemon can supervise a firstmate
 #                      pane on it (bin/fm-supervise-daemon.sh says why).
 #   required-tools     list: the backend-specific CLI tools a home on it needs
 #                      (fm_backend_required_tools says why each is).
@@ -1728,7 +1728,7 @@ fm_backend_busy_state() {  # <backend> <target>
 # fm_backend_composer_state: classify the composer/input area of <target> as
 # empty|pending|pending-unproven|unknown for callers that need a pre-submit
 # input guard, a submit acknowledgement, or a launch-readiness check. It is
-# exposed so a caller other than the send path (the away-mode daemon's
+# exposed so a caller other than the send path (the quiet daemon's
 # supervisor-pane pending-input guard in bin/fm-supervise-daemon.sh, and
 # fm-spawn.sh's kimi readiness/delivery checks) can ask the same question
 # without duplicating per-backend composer reading. Every adapter's named

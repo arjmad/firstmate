@@ -1,4 +1,4 @@
-# config/wedge-alarm - active alert channels for the away-mode injection wedge
+# config/wedge-alarm - active alert channels for the quiet-mode injection wedge
 # alarm (bin/fm-supervise-daemon.sh's inject_wedge_alarm). Copy this into a
 # local, gitignored config/wedge-alarm and edit. One channel directive per
 # non-empty, non-comment line; every listed non-off channel fires, best-effort.
@@ -19,7 +19,7 @@
 # Optional: sound:off keeps macOS banners silent; delete it to restore sound.
 #
 # An ABSENT config/wedge-alarm behaves as `auto` (default-on on macOS): the
-# alarm exists precisely so a wedged away-mode primary stays visible.
+# alarm exists precisely so a wedged quiet-mode primary stays visible.
 #
 # Example: a macOS banner plus a push to a phone via ntfy.sh, so a wedge that
 # happens overnight reaches you even away from the machine.

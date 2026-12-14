@@ -11,7 +11,7 @@
 # one-time cache reset and its notification-only effects.
 #
 # Obsolete markers are not garbage-collected automatically. For optional cleanup,
-# stop both the watcher and away daemon, then archive the obsolete files outside
+# stop both the watcher and quiet daemon, then archive the obsolete files outside
 # STATE (or remove the reviewed files). Limit this to per-endpoint marker families:
 # .hash-, .count-, .stale-, .stale-since-, .churn-since-, .dead-reported-,
 # .wedge-escalations-, .wedge-permanent-, .wedge-terminal-queued-,

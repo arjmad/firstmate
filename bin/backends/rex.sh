@@ -1551,7 +1551,7 @@ fm_backend_rex_mark_read() { # <target> [id]
       else "\($r.state // "")\t\($r.kind // "")\t\($r.msg // "")\t\($r.title // "")\t\($r.progress // "")" end' 2>/dev/null
 }
 
-# fm_backend_rex_alert: the away daemon's wedge alarm on Firstmate's own pane:
+# fm_backend_rex_alert: the quiet daemon's wedge alarm on Firstmate's own pane:
 # a blocked record (id=fm-wedge, kind permission) plus an OSC 777 desktop
 # notification, in one write. fm_backend_rex_alert_clear removes the record.
 fm_backend_rex_alert() { # <target> <title> <body>

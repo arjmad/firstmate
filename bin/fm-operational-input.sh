@@ -34,7 +34,7 @@
 # Verification has two strengths: fm_operational_doorbell_record_kind checks only
 # the named record, which presentation-only consumers mirror (the Claude Code
 # Calm mod), while fm_operational_doorbell_kind also requires the record to sit in
-# the given home's own operational inbox, which the away-mode return check uses.
+# the given home's own operational inbox.
 #
 # CLI:
 #   fm-operational-input.sh encode <kind>  # body on stdin, encoded input stdout
@@ -58,7 +58,7 @@ FM_OPERATIONAL_VERSION=v1
 FM_OPERATIONAL_HEADER_PREFIX="${FM_OPERATIONAL_PREFIX}${FM_OPERATIONAL_VERSION} "
 FM_OPERATIONAL_KINDS='session-start watcher turn-end-guard away-supervisor launch-brief branch-outcome'
 
-# Compatibility name retained for the away-mode owner and its tests.
+# Keep the marker name for existing input readers.
 # shellcheck disable=SC2034 # Public source-library variable used by callers.
 FM_INJECT_MARK=$FM_OPERATIONAL_MARK
 

@@ -23,7 +23,7 @@
 # text proves acknowledgement. Busy, unknown, or pending input is never
 # overwritten. The existing backend submit primitive owns Enter retries.
 # Removing the opt-in, losing the pinned session, or entering daemon-backed
-# away mode stops retries and leaves the current arm for its next owner.
+# quiet mode stops retries and leaves the current arm for its next owner.
 set -u
 
 case "${1:-}" in

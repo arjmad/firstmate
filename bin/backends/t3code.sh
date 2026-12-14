@@ -141,7 +141,7 @@ fm_backend_t3code_thread_create() {  # <project-id> <title> <branch> <worktree> 
 }
 
 # fm_backend_t3code_thread_for_home <home>: the live T3 thread running the
-# firstmate whose home is <home>, for away-mode supervisor discovery
+# firstmate whose home is <home>, for quiet-mode supervisor discovery
 # (bin/fm-t3-mcp.mjs thread-for-root owns the cwd match). Exactly one match
 # prints its id (0); none prints nothing (1); more than one is an error naming
 # the ids (2); an unreadable server is silent (1) so the caller falls through
@@ -168,7 +168,7 @@ console.error("error: " + d.error.message);
 # sent it, so a resend after a lost reply lands on the message T3 already
 # committed instead of a second one, until the captain signs in again; under
 # a new sign-in the same id is a new delivery and can duplicate. A caller
-# that holds its own logical delivery (the away daemon's frozen digest) passes
+# that holds its own logical delivery (the quiet daemon's frozen digest) passes
 # its id in FM_T3CODE_CLIENT_REQUEST_ID, with no expiry. Otherwise the id is
 # recorded under state/t3code-sends, keyed by thread and text, until an
 # outcome is proven; a record older than an hour starts a new delivery, so

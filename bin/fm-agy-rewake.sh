@@ -29,7 +29,7 @@
 #       Internal: the detached rewaker loop started by ensure.
 #
 # The rewaker stands down, stopping only its own tracked arm child, as soon as
-# the recorded lock owner changes or dies, away mode starts, config/agy-async is
+# the recorded lock owner changes or dies, quiet mode starts, config/agy-async is
 # removed, the supervision need vanishes with state/.wake-queue empty, the
 # channel moves to another conversation, or a newer rewaker claims
 # state/.agy-rewake.pid. It releases that pidfile before each send attempt so a

@@ -1187,7 +1187,7 @@ async function listThreads(session, projectId, statuses) {
   return [...seen.values()];
 }
 
-// thread-for-root: away-mode supervisor discovery. T3 puts no thread id into
+// thread-for-root: quiet-mode supervisor discovery. T3 puts no thread id into
 // the agent's environment, so the only self-discovery is a cwd match: on the
 // project rooted at <root>, the unarchived thread with no worktree of its own
 // whose run is active (the daemon starts from inside the captain's own turn).

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # fm-supervisor-target-lib.sh - the single owner of supervisor-endpoint discovery.
 #
-# The away-mode daemon (bin/fm-supervise-daemon.sh) must know which pane (or,
+# The quiet daemon (bin/fm-supervise-daemon.sh) must know which pane (or,
 # on t3code, which T3 thread) runs firstmate itself, both to inject escalations
 # into it and, for the daemon, to validate that target at startup. The script-owned away launcher
 # (bin/fm-afk-launch.sh) must resolve the SAME captain pane BEFORE it creates a
