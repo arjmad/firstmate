@@ -557,8 +557,13 @@ SH
   mkfifo "$home/detached.go"
   ( env -u CLAUDE_PID -u CLAUDE_CODE_SESSION_ID \
     FM_HOME="$home" FM_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh" PATH="$home/fakebin:$PATH" \
-    CLAUDE_PID=7204 CLAUDE_CODE_SESSION_ID=tagged-session \
-    bash -c 'read -r _ < "$FM_HOME/detached.go"; "$0" park > "$FM_HOME/host.out" 2>&1; printf "%s\n" "$?" > "$FM_HOME/host.rc"' "$HOST" 2>> "$home/claude.err" & )
+    CLAUDE_PID=7204 CLAUDE_CODE_SESSION_ID=tagged-session MIRROR_ROOT="$MIRROR_ROOT" \
+    bash -c '
+      read -r _ < "$FM_HOME/detached.go"
+      FM_ROOT_OVERRIDE="$MIRROR_ROOT" "$MIRROR_ROOT/bin/fm-host-mirror.sh" hook claude < "$FM_HOME/mirror-seed.0"
+      "$0" park > "$FM_HOME/host.out" 2>&1
+      printf "%s\n" "$?" > "$FM_HOME/host.rc"
+    ' "$HOST" 2>> "$home/claude.err" & )
   printf 'go\n' > "$home/detached.go"
   wait_until 150 watcher_live "$home" || fail "tagged: the host never started a watcher cycle: $(cat "$home/host.out")"
   append_status "$home" 'step one'
