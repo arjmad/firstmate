@@ -16,10 +16,15 @@ set -u
 # shellcheck source=tests/supervision-host-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/supervision-host-helpers.sh"
 
-
-
-
-# When opted out, the home must pass the close straight to main.
+# Main receives the original close once. The host records its reason privately.
+assert_signal_passed_to_main() {
+  local home=$1 reason=$2
+  [ "$(grep -c '^signal: .*demo\.status' "$home/host.out")" -eq 1 ] ||
+    fail "expected one signal on main: $(cat "$home/host.out")"
+  assert_no_re '^supervision-host' "$home/host.out" "the host must pass the original close through unchanged"
+  assert_grep "	pass-through	attended	$reason	signal:" "$home/state/.supervision-host.log" \
+    "the host log must record the reason for leaving the close on main"
+}
 
 test_latch_keeps_attended_closes_on_main_and_skips_unopted_homes() {
   local home health
@@ -39,9 +44,8 @@ test_latch_keeps_attended_closes_on_main_and_skips_unopted_homes() {
   park_again "$home"
   append_status "$home" 'after opting out'
   wait_until_deadline 60 host_exited "$home" || fail "latch scope: the close after the opt-out did not reach main"
-  assert_re '^supervision-host: the home no longer runs the supervision host$' "$home/host.out" \
-    "a home opted out by config/supervision-host-off must hand the close back as the opt-out, not the latch"
-  assert_no_re 'paused' "$home/host.out" "a home opted out by config/supervision-host-off must not read the latch"
+  assert_signal_passed_to_main "$home" "the home does not run the supervision host"
+  [ "$(cat "$home/state/.supervision-host-health")" = "$health" ] || fail "opting out changed the latch"
   [ "$(engine_calls "$home")" -eq 2 ] || fail "an engine ran after the latch tripped"
   pass "host: an attended close in a latched session reaches main as the arm printed it and leaves the latch as it was, and a home that opted out with off never reads it"
 }
@@ -511,10 +515,9 @@ test_unverified_engine_hands_every_wake_to_main() {
   wait_until 150 watcher_live "$home" || fail "no engine: the host never started a watcher cycle"
   append_status "$home" 'anything'
   wait_until_deadline 60 host_exited "$home" || fail "no engine: the wake did not reach main"
-  assert_re "^supervision-host: no supervision engine runs here: config/supervision-host names 'pi', which is not a verified supervision engine" \
-    "$home/host.out" "an unverified engine must be named on the wake it hands to main"
+  assert_signal_passed_to_main "$home" "no supervision engine"
   ! ls "$home"/engine-call.* >/dev/null 2>&1 || fail "no engine: an engine ran"
-  pass "host: a home naming an unverified engine hands every wake to main with the reason"
+  pass "host: an unverified engine leaves the close with main and records the reason in the log"
 }
 
 test_host_outside_the_lock_owner_stands_down() {

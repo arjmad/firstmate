@@ -1958,10 +1958,7 @@ if (dispatch("check: unresolved fleet event", []).accepted) {
   throw new Error("branch accepted an unscoped, non-heartbeat fleet wake");
 }
 
-// The legacy away daemon flag means nothing on Pi, where the daemon is never
-// launched: the branch keeps accepting (docs/pi-supervision-branch.md
-// "Postures"; the away-posture record itself is covered by
-// test_away_record_parks_main_and_presents_after_archive).
+// Pi owns its own supervision branch and ignores a leftover daemon flag.
 writeFileSync(`${home}/state/.afk`, "");
 if (!dispatch("signal: legacy flag present").accepted) throw new Error("branch declined a wake over the legacy daemon flag");
 rmSync(`${home}/state/.afk`);
@@ -4850,7 +4847,7 @@ function stage(task, presented, span) {
 
 // Both routing paths: the Pi dispatcher and the attended supervision host.
 function verdicts() {
-  return [false, true].map((attendedHost) => scopeForUnreadWake(state, false, false, attendedHost).eligibleSeqs.includes("1"));
+  return [false, true].map((attendedHost) => scopeForUnreadWake(state, false, attendedHost).eligibleSeqs.includes("1"));
 }
 
 function expectRoute(label, presented, span, toBranch) {
@@ -4886,7 +4883,7 @@ expectRoute("captain-held declaration", "working: history\n", "captain-held [key
 
 // The host decides the whole close through the offer rule, which must agree.
 stage("mate", hold, "done: sample-c PR merged\n");
-if (!branchOfferForWake(state, `signal: ${state}/mate.status`, false, true).eligible) {
+if (!branchOfferForWake(state, `signal: ${state}/mate.status`, true).eligible) {
   throw new Error("the attended-host offer kept a routine second-mate close on main behind an unrelated hold");
 }
 
@@ -4911,7 +4908,7 @@ for (const [order, queue] of [
     stage("mate", hold, span);
     writeFileSync(`${state}/.wake-queue`, queue);
     for (const attendedHost of [false, true]) {
-      const scope = scopeForUnreadWake(state, false, false, attendedHost);
+      const scope = scopeForUnreadWake(state, false, attendedHost);
       if (scope.eligibleSeqs.length !== (toBranch ? 2 : 0)) {
         throw new Error(`${order}, ${span.trim()}: expected ${toBranch ? "both rows on the branch" : "both rows on main"}: ${JSON.stringify(scope)}`);
       }
@@ -4975,7 +4972,7 @@ function stage(presented, unread, queue = [staleRow]) {
 // The Pi dispatcher and the attended supervision host must agree.
 function expectOffer(label, wake, toBranch) {
   for (const attendedHost of [false, true]) {
-    const verdict = branchOfferForWake(state, wake, false, attendedHost);
+    const verdict = branchOfferForWake(state, wake, attendedHost);
     if (verdict.eligible !== toBranch) {
       throw new Error(`${label}: expected ${toBranch ? "branch" : "main"} (host=${attendedHost}): ${JSON.stringify(verdict)}`);
     }
@@ -5008,7 +5005,7 @@ stage(asked, "", ["1\t1\tsignal\tcrew.status\tneeds-decision: crew.status"]);
 expectOffer("the decision signal itself", `signal: ${state}/crew.status`, false);
 stage(asked, "working: routine follow-up\n", ["1\t1\tsignal\tcrew.status\tsignal: crew.status"]);
 for (const [attendedHost, toBranch] of [[false, true], [true, false]]) {
-  const verdict = branchOfferForWake(state, `signal: ${state}/crew.status`, false, attendedHost);
+  const verdict = branchOfferForWake(state, `signal: ${state}/crew.status`, attendedHost);
   if (verdict.eligible !== toBranch) {
     throw new Error(`a crewmate status wake changed routing (host=${attendedHost}): ${JSON.stringify(verdict)}`);
   }
@@ -5022,7 +5019,7 @@ for (const queue of [
 ]) {
   stage(asked, "", queue);
   for (const attendedHost of [false, true]) {
-    const scope = scopeForUnreadWake(state, true, false, attendedHost);
+    const scope = scopeForUnreadWake(state, true, attendedHost);
     if (scope.eligibleSeqs.join(",") !== "3" || scope.eligibleTasks.length !== 0) {
       throw new Error(`a heartbeat claimed a stale row ahead of its unread decision (host=${attendedHost}): ${JSON.stringify(scope)}`);
     }
@@ -5035,12 +5032,12 @@ for (const queue of [
 // whole-log rule, so it holds the stale row behind it on main.
 stage(asked, "working: routine follow-up\n", ["1\t1\tsignal\tcrew.status\tsignal: crew.status", staleRow.replace("\t1\tstale", "\t2\tstale")]);
 for (const attendedHost of [false, true]) {
-  if (branchOfferForWake(state, `signal: ${state}/crew.status`, false, attendedHost).eligible) {
+  if (branchOfferForWake(state, `signal: ${state}/crew.status`, attendedHost).eligible) {
     throw new Error(`a signal trigger beside a shown-decision stale row left main (host=${attendedHost})`);
   }
 }
 for (const [attendedHost, toBranch] of [[false, true], [true, false]]) {
-  if (branchOfferForWake(state, staleWake, false, attendedHost).eligible !== toBranch) {
+  if (branchOfferForWake(state, staleWake, attendedHost).eligible !== toBranch) {
     throw new Error(`stale beside a routine signal row: expected ${toBranch ? "branch" : "main"} (host=${attendedHost})`);
   }
 }
