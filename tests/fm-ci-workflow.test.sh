@@ -652,7 +652,9 @@ test_a_draft_run_mails_no_failure_but_keeps_its_red_check() {
     "event=workflow_dispatch action= association= head= number="; do
     # shellcheck disable=SC2086  # each context is a deliberate word list
     checks=$(job_results $context) || fail "could not resolve the run's jobs ($context)"
-    printf '%s\n' "$checks" | grep -qx $'Ready for review\tsuccess\tfalse' \
+    local prefix=''
+    case "$context" in event=*) prefix='Non-PR - ' ;; esac
+    printf '%s\n' "$checks" | grep -qx "$prefix"$'Ready for review\tsuccess\tfalse' \
       || fail "off a draft ($context) Ready for review must pass with no failure allowance, got:"$'\n'"$checks"
   done
   pass "a draft run concludes success with Ready for review still red, and keeps failing on a real failure"
@@ -918,7 +920,7 @@ YAML.load_file(ARGV[0]).fetch("jobs").each do |id, job|
   on_draft = draft_runs.include?(id) ? "" : "Not run for draft - "
   [["labeled", "docs", nil, "Not run for label - "], ["labeled", "full-ci", nil, ""], ["synchronize", "", nil, ""],
    ["synchronize", "", false, ""], ["synchronize", "", true, on_draft], ["labeled", "docs", true, "Not run for label - "]].each do |action, label, draft, want|
-    got = Expression.evaluate(prefix, {"github.event.action" => action, "github.event.label.name" => label,
+    got = Expression.evaluate(prefix, {"github.event_name" => "pull_request", "github.event.action" => action, "github.event.label.name" => label,
       "github.event.pull_request.draft" => draft}).to_s
     raise "#{id} prefix under #{action} #{label.inspect} draft=#{draft.inspect} is #{got.inspect}, wanted #{want.inspect}" unless got == want
   end
@@ -1052,7 +1054,13 @@ RUBY
 }
 
 test_protected_drafts_preserve_both_required_names() {
-  local checks after outcome
+  local checks after outcome event verdict
+  for event in push workflow_dispatch; do
+    checks=$(published_checks event="$event" action= association= head= number= protected_suite=1) || fail "cannot simulate $event"
+    for verdict in "Ready for review" "Full suite"; do
+      printf '%s\n' "$checks" | grep -qx "Non-PR - $verdict"$'\tsuccess' || fail "$event could supply $verdict"
+    done
+  done
   checks=$(published_checks protected_suite=1 draft=true) || fail "cannot read protected draft"
   printf '%s\n' "$checks" | grep -qx $'Not run for draft - Ready for review\tskipped' \
     || fail "a protected draft should skip the hold under a separate name"

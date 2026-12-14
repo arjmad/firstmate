@@ -910,7 +910,7 @@ jobs:
   # After branch protection requires Full suite, a draft can leave both
   # required names absent. A late draft must never replace a ready result.
   ready-for-review:
-    name: ${{ (github.event.action == 'labeled' && github.event.label.name != 'full-ci') && 'Not run for label - ' || github.event.pull_request.draft && vars.FM_CI_FULL_SUITE_REQUIRED == '1' && 'Not run for draft - ' || '' }}Ready for review
+    name: ${{ github.event_name != 'pull_request' && 'Non-PR - ' || (github.event.action == 'labeled' && github.event.label.name != 'full-ci') && 'Not run for label - ' || github.event.pull_request.draft && vars.FM_CI_FULL_SUITE_REQUIRED == '1' && 'Not run for draft - ' || '' }}Ready for review
     runs-on: ubuntu-24.04
     if: ${{ !(github.event_name == 'push' && vars.FM_CI_SKIP_PUSH == '1') && !(github.event.action == 'labeled' && github.event.label.name != 'full-ci') && !(github.event.pull_request.draft && vars.FM_CI_FULL_SUITE_REQUIRED == '1') }}
     continue-on-error: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
@@ -936,7 +936,7 @@ jobs:
   # from its older event could finish after, and mask, a later full-ci pass.
   # On drafts the default hold or branch protection keeps the PR waiting.
   full-suite:
-    name: ${{ (github.event.action == 'labeled' && github.event.label.name != 'full-ci') && 'Not run for label - ' || github.event.pull_request.draft && 'Not run for draft - ' || '' }}Full suite
+    name: ${{ github.event_name != 'pull_request' && 'Non-PR - ' || (github.event.action == 'labeled' && github.event.label.name != 'full-ci') && 'Not run for label - ' || github.event.pull_request.draft && 'Not run for draft - ' || '' }}Full suite
     runs-on: ubuntu-24.04
     # Fast tier: the verdict reads its needed jobs' results.
     timeout-minutes: 5
