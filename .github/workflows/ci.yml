@@ -67,7 +67,7 @@ concurrency:
 #
 # Draft gate (fork patch, docs/fork-decisions/2026-11-24-ci-draft-gate.md): a
 # draft PR runs only the CI plan, the coverage guard and the invariants, and the
-# Ready for review job fails saying to mark it ready, so a draft head never
+# Ready for review job normally fails saying to mark it ready, so a draft head never
 # reads as fully tested; that failure alone does not fail the run, so GitHub
 # mails no "Run failed" for it (docs/fork-decisions/2026-12-04-ci-draft-hold-no-run-failure.md).
 # Marking it ready (ready_for_review) runs the full suite
@@ -907,10 +907,12 @@ jobs:
   # On a draft its failure is a hold, not a fault, so continue-on-error keeps
   # the run from failing: GitHub mails the actor of every failed run, while
   # the check itself stays red. Off a draft it carries no such allowance.
+  # After branch protection requires Full suite, a draft can leave both
+  # required names absent. A late draft must never replace a ready result.
   ready-for-review:
-    name: ${{ (github.event.action == 'labeled' && github.event.label.name != 'full-ci') && 'Not run for label - ' || '' }}Ready for review
+    name: ${{ github.event_name != 'pull_request' && format('Non-PR {0} - ', github.run_id) || (github.event.action == 'labeled' && github.event.label.name != 'full-ci') && 'Not run for label - ' || github.event.pull_request.draft && vars.FM_CI_FULL_SUITE_REQUIRED == '1' && 'Not run for draft - ' || '' }}Ready for review
     runs-on: ubuntu-24.04
-    if: ${{ !(github.event_name == 'push' && vars.FM_CI_SKIP_PUSH == '1') && !(github.event.action == 'labeled' && github.event.label.name != 'full-ci') }}
+    if: ${{ !(github.event_name == 'push' && vars.FM_CI_SKIP_PUSH == '1') && !(github.event.action == 'labeled' && github.event.label.name != 'full-ci') && !(github.event.pull_request.draft && vars.FM_CI_FULL_SUITE_REQUIRED == '1') }}
     continue-on-error: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
     # Fast tier: one shell test of the event's draft flag.
     timeout-minutes: 5
@@ -932,9 +934,9 @@ jobs:
   # as passing. On an unrelated label event it skips under the prefixed name
   # like every other job: that run is never cancelled, so a verdict it computed
   # from its older event could finish after, and mask, a later full-ci pass.
-  # On a draft it skips, and Ready for review carries the failure instead.
+  # On drafts the default hold or branch protection keeps the PR waiting.
   full-suite:
-    name: ${{ (github.event.action == 'labeled' && github.event.label.name != 'full-ci') && 'Not run for label - ' || github.event.pull_request.draft && 'Not run for draft - ' || '' }}Full suite
+    name: ${{ github.event_name != 'pull_request' && format('Non-PR {0} - ', github.run_id) || (github.event.action == 'labeled' && github.event.label.name != 'full-ci') && 'Not run for label - ' || github.event.pull_request.draft && 'Not run for draft - ' || '' }}Full suite
     runs-on: ubuntu-24.04
     # Fast tier: the verdict reads its needed jobs' results.
     timeout-minutes: 5
