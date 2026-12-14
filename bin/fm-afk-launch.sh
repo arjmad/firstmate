@@ -742,25 +742,44 @@ fm_afk_launch_start_native() {
 # A successful daemon exit does not mean the last injection succeeded.
 # Its original wakes may already be acknowledged. Give the normal drain
 # one durable reference to the full buffer before ending the session.
-fm_afk_launch_handoff_pending() {
-  local buf="$FM_AFK_LAUNCH_STATE/.subsuper-escalations" dir digest note=''
+fm_afk_launch_handoff_pending() (
+  local buf="$FM_AFK_LAUNCH_STATE/.subsuper-escalations" dir digest name key note
   [ -s "$buf" ] || return 0
   [ -f "$buf" ] && [ -r "$buf" ] && [ -w "$buf" ] || return 1
-  dir="$FM_AFK_LAUNCH_STATE/.subsuper-digests"
-  mkdir -p "$dir" || return 1
-  digest=$(mktemp "$dir/quiet.XXXXXX") || return 1
-  if [ -s "$buf.frozen" ]; then
-    note=" (T3 delivery unconfirmed through line $(awk 'END {print NR-2}' "$buf.frozen"), check the session first)"
-  fi
-  if ! cat "$buf" > "$digest" ||
-     ! fm_wake_append check "quiet-stop:$(basename "$digest")" "check: read pending quiet updates$note at $digest"; then
-    rm -f "$digest"
+  # Stop owns the launcher lock. Never hold it behind a stalled drain.
+  if ! fm_lock_acquire_wait_bounded "$FM_WAKE_QUEUE_LOCK" 2; then
+    fm_afk_launch_log "could not acquire the wake queue lock, pending updates preserved"
     return 1
   fi
+  trap 'fm_lock_release "$FM_WAKE_QUEUE_LOCK"' EXIT
+
+  # Persist the digest name before publishing. A stop interrupted after append
+  # can finish retiring this buffer under the same lock without another wake.
+  dir="$FM_AFK_LAUNCH_STATE/.subsuper-digests"
+  mkdir -p "$dir" || return 1
+  name=$(cat "$buf.handoff" 2>/dev/null || true)
+  if ! [[ "$name" =~ ^quiet\.[a-zA-Z0-9]{6}$ ]] || ! cmp -s "$buf" "$dir/$name"; then
+    digest=$(mktemp "$dir/quiet.XXXXXX") || return 1
+    name=${digest##*/}
+    if ! cat "$buf" > "$digest" ||
+       ! printf '%s\n' "$name" | fm_afk_contract_write_atomic "$buf.handoff"; then
+      rm -f "$digest"
+      return 1
+    fi
+  fi
+  digest="$dir/$name"
+  key="quiet-stop:$name"
+  note="Check the session for prior delivery before acting."
+  if [ -s "$buf.frozen" ]; then
+    note="T3 delivery unconfirmed through line $(awk 'END {print NR-2}' "$buf.frozen"). $note"
+  fi
+  if ! fm_wake_queued_carries_locked check "$key" "$digest"; then
+    fm_wake_append_locked check "$key" "check: $note Read pending quiet updates at $digest" || return 1
+  fi
   : > "$buf" || return 1
-  fm_afk_launch_log "pending quiet updates queued for bin/fm-wake-drain.sh$note at $digest"
-  rm -f "$buf" "$buf.since" "$buf.frozen" "$buf.frozen-msg" "$buf.next-since"
-}
+  fm_afk_launch_log "$note Read pending quiet updates via bin/fm-wake-drain.sh at $digest"
+  rm -f "$buf" "$buf.since" "$buf.frozen" "$buf.frozen-msg" "$buf.next-since" "$buf.handoff"
+)
 
 fm_afk_launch_stop() {
   local pid pid_identity current_identity result=0 read_result archived closed_daemon_terminal=0

@@ -36,6 +36,6 @@ Only an explicit `/quiet off` or request to resume normal updates ends quiet.
 If no daemon was needed, leave the ordinary supervision cycle running.
 Otherwise run `bin/fm-afk-launch.sh stop`. If it fails, fix the reported
 problem and retry before starting another watcher. Run `bin/fm-wake-drain.sh`
-and read any pending quiet digest at the path it prints. Check unconfirmed
-deliveries against the session before acting. Handle outstanding items once,
+and read any pending quiet digest at the path it prints. Check the session
+for earlier delivery before acting. Handle outstanding items once,
 acknowledge the drain and resume supervision under section 8 of `AGENTS.md`.

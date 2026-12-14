@@ -521,8 +521,8 @@ unit_stop_ordering() {
 unit_stop_hands_off_pending_once() {
   local st
   st=$(mktemp -d "${TMPDIR:-/tmp}/fm-quiet-handoff.XXXXXX")
+  local -x FM_HOME="$st" FM_STATE_OVERRIDE="$st/state"
   if (
-    export FM_HOME="$st" FM_STATE_OVERRIDE="$st/state"
     local buf="$st/state/.subsuper-escalations" drain="$ROOT/bin/fm-wake-drain.sh" digest gen
     mkdir -p "$st/state"
     enter_posture "$st" && "$LAUNCH" start-native || exit 1
@@ -558,6 +558,50 @@ unit_stop_hands_off_pending_once() {
     pass "quiet stop: one readable wake survives deferred delivery, failed publication and restart until acknowledged"
   else
     fail "quiet stop: pending updates lost or duplicated during handoff"
+  fi
+  rm -rf "$st"
+}
+
+unit_stop_retries_queue_handoff() {
+  local st
+  st=$(mktemp -d "${TMPDIR:-/tmp}/fm-quiet-retry.XXXXXX")
+  local -x FM_HOME="$st" FM_STATE_OVERRIDE="$st/state"
+  if (
+    local buf="$st/state/.subsuper-escalations" first stop_rc=0
+    . "$ROOT/bin/fm-wake-lib.sh"
+    . "$ROOT/bin/fm-timeout-lib.sh"
+    enter_posture "$st" && "$LAUNCH" start-native || exit 1
+    printf 'check: confirm the result\n' > "$buf"
+
+    # This process owns the queue lock throughout the bounded stop.
+    fm_lock_try_acquire "$FM_WAKE_QUEUE_LOCK" || exit 1
+    fm_run_timed 8 "$LAUNCH" stop > "$st/busy" 2>&1 || stop_rc=$?
+    fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+    [ "$stop_rc" = 1 ] && grep -q 'wake queue lock' "$st/busy" || exit 1
+    [ -s "$buf" ] && [ -e "$st/state/.afk" ] && [ ! -d "$st/state/.afk-launch.lock" ] || exit 1
+
+    # Interrupt just after the real append and before clearing the pane buffer.
+    bash -c '
+      . "$1"
+      fm_wake_append_locked() {
+        ( . "$FM_AFK_LAUNCH_DIR/fm-wake-lib.sh"; fm_wake_append_locked "$@" ) || return 1
+        exit 77
+      }
+      ! fm_afk_launch_main stop
+    ' _ "$LAUNCH" >/dev/null 2>&1 || exit 1
+    first=$(cat "$FM_WAKE_QUEUE") || exit 1
+    [ -s "$buf" ] && [ -e "$st/state/.afk" ] || exit 1
+    grep -Fq "Check the session for prior delivery" "$FM_WAKE_QUEUE" || exit 1
+    "$LAUNCH" stop > "$st/retried" 2>&1 || exit 1
+    grep -Fq "Check the session for prior delivery" "$st/retried" || exit 1
+    [ ! -s "$buf" ] && [ ! -e "$buf.handoff" ] && [ ! -e "$st/state/.afk" ] || exit 1
+    [ "$(cat "$FM_WAKE_QUEUE")" = "$first" ] || exit 1
+    set -- "$st/state"/.subsuper-digests/quiet.*
+    [ "$#" = 1 ] && [ "$(cat "$1")" = "check: confirm the result" ]
+  ); then
+    pass "quiet stop: a busy lock times out, interrupted publication reuses one digest and flags possible pane delivery"
+  else
+    fail "quiet stop: queue lock blocked shutdown or retry repeated the handoff"
   fi
   rm -rf "$st"
 }
@@ -1630,6 +1674,7 @@ unit_mode_refresh_preserves_quiet
 unit_mode_garbage_and_legacy_content_reads_away
 unit_stop_ordering
 unit_stop_hands_off_pending_once
+unit_stop_retries_queue_handoff
 unit_stop_rejects_reused_pid
 unit_failed_start_rolls_back_state
 unit_concurrent_start_serialized
