@@ -3353,8 +3353,8 @@ test_claude_worker_kit_fails_closed() {
       # skillOverrides still applies.
       printf '%s' "$settings" | jq -e '.allowedMcpServers == [] and .skillOverrides == {"atlas":"off"}' >/dev/null \
         || fail "a deny-all fallback let the kit's allowlist reopen servers: $settings"
-      [ "$(printf '%s' "$(fm_test_launch_command "$launch")" | grep -o '"allowedMcpServers"' | wc -l)" = 1 ] \
-        || fail "the deny-all launch carries allowedMcpServers more than once: $settings"
+      [ "$(printf '%s\n' "$(fm_test_launch_command "$launch")" | grep -o '"allowedMcpServers"' | wc -l)" -eq 1 ] \
+        || fail "the deny-all launch must carry allowedMcpServers exactly once: $settings"
     else
       assert_contains "$out" "worker kit $kits/" "the $setup warning must name the kit"
       assert_contains "$out" "denied every MCP server" "the $setup warning must say every server is denied"
