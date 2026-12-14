@@ -5,13 +5,6 @@
 # GitHub merge its status calls unreviewed, and bin/fm-dod-lib.sh tells a ship
 # worker to run the review before its ready report.
 #
-# An Infinitary pull request, one whose head branch in the same repository
-# starts with inf/, is exempt whatever it changes (Arjun, 2026-12-02: its work
-# gets neither fleet review; docs/fork-decisions/2026-12-06-one-merge-path.md).
-# A head branch from a fork is not exempt, and one that cannot be read leaves
-# the state unreadable, so publish posts nothing over an exempt status. The
-# exemption covers the gate self-edit statement below too.
-#
 # Every other pull request takes the review tier of what it touches (fork
 # patch, docs/fork-decisions/2026-12-11-review-tiers.md; Arjun, 2026-12-10,
 # review redesign spec item 1, "Three tiers by what it touches", which ends his
@@ -211,8 +204,7 @@
 #       Exits 0, 1 when that REVIEW.md cannot be read, or 2 when the URL is
 #       not a GitHub pull request.
 #   fm-code-review.sh status <pr-url>
-#       Prints one line: `exempt: ...` (an Infinitary pull request, or a low
-#       review tier, which it names), `reviewed: diff <id> ...`, or
+#       Prints `exempt: ...` for the low review tier, `reviewed: diff <id> ...`, or
 #       `unreviewed: diff <id> ...`, which alone of the two names its tier,
 #       then in observe mode the optional `gate-observe: ...` line. Exits 0 for exempt or reviewed, 1 for
 #       unreviewed, and 2 when the pull request cannot be read or the URL is
@@ -462,22 +454,6 @@ code_review_has_table() {
   cat "$err" >&2
   rm -f "$err"
   return 2
-}
-
-# Whether the pull request is Infinitary's (see the header): returns 0 when its
-# head branch is in the same repository and starts with inf/, 1 otherwise, and
-# 2 when the read fails, so a failed read never turns an exempt status into
-# pending.
-code_review_infinitary() {
-  local out
-  out=$(gh pr view "$FM_PR_NUMBER" --repo "$FM_PR_OWNER/$FM_PR_REPO" \
-    --json headRefName,isCrossRepository --jq '[.isCrossRepository, .headRefName] | @tsv' 2>/dev/null) \
-    || return 2
-  case $out in
-    *$'\n'*) return 1 ;;
-    false$'\t'inf/?*) return 0 ;;
-  esac
-  return 1
 }
 
 # The merge-gate focus, one rule per line; `args` joins it into one line,
@@ -1414,18 +1390,6 @@ code_review_run() {
   fi
   if [ "$cmd" = review ]; then code_review_loop_lock || return 1; fi
   code_review_loop_detect || return 1
-  if [ "$CODE_REVIEW_LOOP" = pilot ]; then
-    local inf=0
-    code_review_infinitary || inf=$?
-    case $inf in
-      0)
-        echo 'review plan: {"action":"checks","reason":"same-repository inf/ branch"}'
-        [ "$cmd" = plan ] || echo "posted: 0 inline, 0 file and 0 general comments for 0 findings on $FM_PR_URL, since no review ran"
-        return 0 ;;
-      1) ;;
-      *) return 1 ;;
-    esac
-  fi
   code_review_gate_check || return 1
   code_review_tier
   tier=$CODE_REVIEW_TIER
@@ -1918,7 +1882,7 @@ CODE_REVIEW_HAS_TABLE=
 # Sets CODE_REVIEW_LINE to the status line and returns 0 exempt or reviewed, 1
 # unreviewed, 2 unreadable; sets CODE_REVIEW_DIFF_ID for a code-changing PR.
 code_review_status() {
-  local ids changes gate=0 gate_why inf current
+  local ids changes gate=0 gate_why current
   CODE_REVIEW_BASE=
   CODE_REVIEW_TIER=
   CODE_REVIEW_TIER_WHY=
@@ -1928,20 +1892,7 @@ code_review_status() {
   CODE_REVIEW_GATE_FILES=
   CODE_REVIEW_GATE_STATED=0
   CODE_REVIEW_GATE_NOTE=
-  inf=0
-  code_review_infinitary || inf=$?
-  case $inf in
-    0)
-      CODE_REVIEW_LINE="exempt: $FM_PR_URL is an Infinitary pull request (a same-repository inf/ head branch), which gets no fleet review"
-      return 0
-      ;;
-    1) ;;
-    *)
-      echo "error: could not read the head branch of $FM_PR_URL, which decides whether it is Infinitary's" >&2
-      return 2
-      ;;
-  esac
-  # Every other pull request takes its review tier, after the gate check, so a
+  # Determine the review tier after the gate check, so a
   # pull request that edits its own gate files is high and never exempt.
   code_review_gate_check || return 2
   code_review_tier
@@ -2228,7 +2179,6 @@ code_review_post_status() {  # <head> <rc>
   fi
   case $CODE_REVIEW_LINE in
     exempt:*" is low tier for review "*) desc="exempt: low review tier, so it merges on its checks alone" ;;
-    exempt:*) desc="exempt: an Infinitary inf/ pull request gets no fleet review" ;;
     reviewed:*) desc="reviewed: a code review record covers diff ${CODE_REVIEW_DIFF_ID:0:12}" ;;
     *) desc="unreviewed: run fm-code-review.sh review, then record" ;;
   esac
