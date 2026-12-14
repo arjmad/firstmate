@@ -138,25 +138,27 @@ def projected($input; $saved; $now; $max_age):
        elif $o.can_merge == true and $task.merge_authority == "attended"
          and $task.yolo == "on" and $recorded_head == $observed_head then
          {actor:"fleet",reason:"checks green; verify standing merge requirements",_standing:true}
-       elif $o.can_merge == true then
-         {actor:"captain",reason:"checks green; merge approval needed",_current_approval:($task != null)}
+       elif $o.can_merge == true then {actor:"captain",reason:"checks green; merge approval needed"}
        else {actor:"maintainer",reason:"delivery awaits the maintainer"} end) as $action
-    | $k + {kind:($record.kind // ($k.url | contribution_kind)),
+    | $k + {_current:($task != null),kind:($record.kind // ($k.url | contribution_kind)),
          checked_at:$record.checked_at,checked:$fresh,final:$final,head:($observed_head // $recorded_head // $o.head),verdict:$verdict,reviews:$reviews,
          distinct_checks:($checks | length),missing_verdicts:(($no_verdict | length) + (($o.absent_checks // []) | length)),
          pending_checks:($pending | length),failed_checks:($failed | length),
          stale_verdicts:((if $stale then 1 else 0 end) + ([$reviews[] | select(.freshness == "STALE")] | length)),
          signals:($record.pending // [])} + $action]
-  # Count the URL once. A live hold or another current owner's approval still
-  # wins. A saved observation alone cannot veto the current standing check.
+  # Count the URL once. Live holds, current approvals and unresolved work
+  # precede a standing check. A former owner's generic approval does not.
   | group_by(.url)
   | map(. as $owners
       | sort_by(if .hold != null then 0
-                elif ._current_approval then 1
-                elif ._standing then 2
-                elif .actor == "captain" then 3
-                elif .actor == "fleet" then 4 else 5 end)
-      | first | del(._current_approval, ._standing)
+                elif ._current and .actor == "captain" then 1
+                elif ._current and .actor == "fleet" and ._standing != true then 2
+                elif ._current and .actor == "maintainer" then 3
+                elif ._standing then 4
+                elif .actor == "captain" then 5
+                elif .actor == "fleet" then 6 else 7 end,
+                .verdict.freshness != "current")
+      | first | del(._current, ._standing)
       | . + {tasks:($owners | map(.task) | unique)});
 def summary($rows; $errors):
   {known:($rows | length),checked:([$rows[] | select(.checked)] | length),

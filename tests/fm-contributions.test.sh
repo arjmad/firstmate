@@ -580,6 +580,35 @@ test_unobserved_head_leaves_verdict_unknown() {
   pass 'an unavailable current head leaves verdict freshness unknown'
 }
 
+check_shared_standing_routes() {
+  local home=$1 owner url=https://github.com/o/r/pull/8
+  jq '.tasks += [(.tasks[0] | .id="archive")]' "$home/input.json" > "$home/both.json" \
+    || fail 'could not stage two current owners with standing checks'
+  # Acknowledging a comment clears the signal, not the work it requires.
+  # Neither the first nor the last owner by task name gets special treatment.
+  for owner in archive delivery; do
+    mutate_record "$home" "$owner" '.records[0].pending=[{token:"comment:9"}]'
+    with_home "$home" "$ROOT/bin/fm-contributions.sh" verdict "$owner" "$url" "$HEAD_A" \
+      "$url#issuecomment-9" fleet 'correct the output' || fail 'could not record the correction'
+    with_home "$home" "$ROOT/bin/fm-contributions.sh" ack "$owner" "$url" comment:9 \
+      || fail 'could not acknowledge the comment'
+    with_home "$home" "$ROOT/bin/fm-contributions.sh" snapshot "$home/both.json" --all \
+      | jq -e --arg owner "$owner" --arg head "$HEAD_A" '.known == 1 and .counts.fleet == 1
+        and (.rows[0] | .task == $owner and .reason == "correct the output" and .signals == []
+          and .verdict.freshness == "current" and .verdict.head == $head)' >/dev/null \
+      || fail "standing checks displaced the current verdict for $owner"
+    mutate_record "$home" "$owner" '.records[0].verdict=null'
+  done
+  mutate_record "$home" delivery '.records[0].observation.checks[0].conclusion="failure"'
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" snapshot "$home/both.json" --all \
+    | jq -e '.rows[0].failed_checks == 1 and .rows[0].reason == "checks failed"' >/dev/null \
+    || fail 'standing checks displaced another current owner with failing checks'
+  mutate_record "$home" delivery '.records[0].observation |= (.checks[0].conclusion="success" | .review_decision="REVIEW_REQUIRED")'
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" snapshot "$home/both.json" --all \
+    | jq -e '.rows[0].actor == "maintainer" and .rows[0].reason == "review required"' >/dev/null \
+    || fail 'standing checks displaced a required review'
+}
+
 test_quiet_yolo_is_fleet_work() {
   local home mode yolo out change
   home=$(new_home quiet-yolo)
@@ -631,6 +660,7 @@ test_quiet_yolo_is_fleet_work() {
       | jq -e '.counts.captain == 1 and .captain[0].task == "archive"' >/dev/null \
       || fail "one current owner borrowed standing merge authority from another: $change"
   done
+  check_shared_standing_routes "$home"
   pass 'ordinary and quiet sessions route only current yolo deliveries to the fleet'
 }
 
