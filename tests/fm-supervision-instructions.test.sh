@@ -406,7 +406,73 @@ test_literal_paths_in_rendered_snippets() {
   pass "snippets preserve literal ampersands, quotes and spaces in paths across primary harnesses"
 }
 
+# assert_links_resolve <label> <rendered>: every local Markdown link target in
+# a rendered block must be a plain repo-root path that exists, because the
+# block is read in a session at the repo root or from its saved copy under
+# state/.digest-read/, never from docs/supervision-protocols/ where its source
+# docs live.
+assert_links_resolve() {
+  local label=$1 rendered=$2 target path count=0
+  while IFS= read -r target; do
+    [ -n "$target" ] || continue
+    target=${target#](}
+    target=${target%)}
+    case "$target" in
+      '#'*|[a-z]*://*|mailto:*) continue ;;
+    esac
+    path=${target%%#*}
+    case "/$path/" in
+      //|/[/]*|*/../*|*/./*) fail "$label: link target is not a plain repo-root path: $target" ;;
+    esac
+    [ -e "$ROOT/$path" ] || fail "$label: link target does not exist from the repo root: $target"
+    count=$((count + 1))
+  done <<EOF
+$(printf '%s\n' "$rendered" | grep -oE '\]\([^)]*\)' || true)
+EOF
+  printf '%s\n' "$count"
+}
+
+# Links render as repo-root paths for every protocol, the codex park protocol
+# and the supervision-host section, on stdout and in the --pointer copy.
+test_rendered_links_resolve_from_repo_root() {
+  local home config harness host out copy code total=0 n
+  home="$TMP_ROOT/links-home"
+  config="$TMP_ROOT/links-config"
+  mkdir -p "$home/state/.digest-read" "$config"
+  for host in off on; do
+    rm -f "$config/supervision-host" "$config/supervision-host-off"
+    if [ "$host" = on ]; then : > "$config/supervision-host"; else : > "$config/supervision-host-off"; fi
+    for harness in claude codex opencode pi pi-signed grok cursor omp agy unknown; do
+      out=$(FM_HOME="$home" FM_CONFIG_OVERRIDE="$config" "$RENDER" --harness "$harness")
+      n=$(assert_links_resolve "$harness host=$host stdout" "$out") || exit 1
+      total=$((total + n))
+      copy="$home/state/.digest-read/$harness-$host.supervision.md"
+      FM_HOME="$home" FM_CONFIG_OVERRIDE="$config" "$RENDER" --harness "$harness" --pointer "$copy" >/dev/null
+      [ -s "$copy" ] || fail "$harness host=$host: the pointer copy was not written"
+      n=$(assert_links_resolve "$harness host=$host pointer copy" "$(cat "$copy")") || exit 1
+      total=$((total + n))
+    done
+  done
+  code="$TMP_ROOT/links-codex-park-code"
+  mkdir -p "$code/docs"
+  cp -R "$ROOT/bin" "$code/bin"
+  cp -R "$ROOT/docs/supervision-protocols" "$code/docs/supervision-protocols"
+  cat > "$code/bin/fm-codex-stop-park.sh" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" = --capable ]
+SH
+  chmod +x "$code/bin/fm-codex-stop-park.sh"
+  out=$(FM_HOME="$home" FM_CONFIG_OVERRIDE="$config" "$code/bin/fm-supervision-instructions.sh" --harness codex)
+  assert_contains "$out" "fm-codex-stop-park.sh" "the codex park fixture did not render the park protocol"
+  n=$(assert_links_resolve "codex park" "$out") || exit 1
+  [ "$n" -gt 0 ] || fail "the codex park protocol rendered no links to check"
+  total=$((total + n))
+  [ "$total" -gt 0 ] || fail "no rendered link was checked"
+  pass "every rendered supervision link is a repo-root path that exists ($total links checked)"
+}
+
 test_literal_paths_in_rendered_snippets
+test_rendered_links_resolve_from_repo_root
 test_supervision_host_protocol_on_a_claude_home_unless_off
 test_supervision_host_protocol_on_every_arm_owner
 test_selected_harness_block_only
