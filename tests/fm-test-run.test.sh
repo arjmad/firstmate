@@ -114,6 +114,7 @@ init_changed_fixture_repo() {
     fm-quota-choose.test.sh \
     fm-pi-watch-extension.test.sh \
     fm-pi-windows-shell-invocation.test.sh \
+    fm-afk-contract.test.sh \
     fm-bearings-snapshot.test.sh \
     fm-bearings-board-render.test.sh \
     fm-backend-cmux.test.sh \
