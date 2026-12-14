@@ -202,7 +202,7 @@ Harness-aware turn-end guards are structural backstops, not permission to omit t
 ### Away-mode and quiet-mode stub
 
 Use `/afk` for an explicit away request and `/quiet` for an explicit quiet request. For an existing session, follow the mode in `bin/fm-afk-contract.sh mode` or, for a legacy `state/.afk` file, `fm_afk_mode` in `bin/fm-wake-lib.sh`.
-For an operational message, use `bin/fm-operational-input.sh classify` on the original input. Only `away-supervisor` calls for the away guide by message kind. A startup notice or shared marker alone does not change mode.
+Use `bin/fm-operational-input.sh classify` on marked input. Both modes send `away-supervisor` escalations. For those and plain notices pointing to a saved escalation, use the recorded mode to select the guide. A startup notice or shared marker alone selects neither guide.
 Load `away-quiet-supervision` for either mode or an away escalation.
 
 

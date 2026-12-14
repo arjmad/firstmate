@@ -1,7 +1,7 @@
 ---
 name: afk
 description: >-
-  Use for /afk, an explicit request to go away, an active away record, or an away-supervisor escalation classified by bin/fm-operational-input.sh.
+  Use for /afk, an explicit request to go away, or a recorded away session. For escalations check the recorded mode first. Quiet mode uses /quiet.
   Load it at once in the /afk turn, before any other work, and on the first unmarked message while away to render the return brief.
 user-invocable: true
 metadata:

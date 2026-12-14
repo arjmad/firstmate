@@ -1,7 +1,7 @@
 2026-12-06: Arjun chose "Shared command + required review" in a selector, after 11 PRs in 30 days merged from T3 and Claude sessions with a raw `gh pr merge` or `gh-axi pr merge` that skipped every guard of `bin/fm-pr-merge.sh`.
 Decision: every operator session merges through `bin/fm-pr-merge.sh`, which takes a URL-first form for a pull request no task records and runs every live gate on it, and `bin/fm-code-review.sh publish` posts a `review` commit status at the head, which a base branch's protection can then require.
 The review status requires a record covering the diff unless the current review tier allows an exemption. Branch names grant none.
-[The current review tiers](2026-12-11-review-tiers.md) supersede the earlier tier rules. Editing a gate still requires its review statement.
+[The current review tiers](2026-12-11-review-tiers.md) supersede the earlier tier rules. For gate edits, enforce mode requires a statement, observe logs an omission and off skips this check.
 A merge that finds no review record names the exact `review` and `record` commands, with this home's script path and pinned model, instead of a placeholder.
 Why: a guard that only firstmate's workers pass protects nothing a direct session merges, and the merge-guard hook fires only in a primary home.
 The fleet's half, branch protection requiring `review` and the harness guidance line, lands after this.
