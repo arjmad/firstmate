@@ -611,6 +611,26 @@ test_quiet_yolo_is_fleet_work() {
       | jq -e '.counts.captain == 1 and .counts.fleet == 0' >/dev/null \
       || fail "a stale input bypassed the normal approval route: $change"
   done
+  # Keep the input frozen: archive has only a saved observation of the same PR.
+  record "$home" archive 8 open mergeable
+  mutate_record "$home" archive '.records[0].observation.can_merge=true'
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" snapshot "$home/input.json" --all \
+    | jq -e '.known == 1 and .counts.fleet == 1 and .rows[0].task == "delivery"
+      and .rows[0].tasks == ["archive","delivery"]
+      and .rows[0].reason == "checks green; verify standing merge requirements"' >/dev/null \
+    || fail 'a former owner displaced the current standing merge check'
+  jq '.backlog.records += [{id:"archive",structured:true,hold_bucket:"live",hold_reason:"scope"}]' \
+    "$home/input.json" > "$home/held.json" || fail 'could not stage a live hold'
+  with_home "$home" "$ROOT/bin/fm-contributions.sh" snapshot "$home/held.json" --all \
+    | jq -e '.counts.captain == 1 and .captain[0].hold == "archive"' >/dev/null \
+    || fail 'standing merge checks hid a live hold on another task'
+  for change in '.yolo="off"' '.pr.head=""' '.merge_authority="unknown"'; do
+    jq ".tasks += [(.tasks[0] | .id=\"archive\" | $change)]" "$home/input.json" \
+      > "$home/both.json" || fail 'could not stage two current owners'
+    with_home "$home" "$ROOT/bin/fm-contributions.sh" snapshot "$home/both.json" --all \
+      | jq -e '.counts.captain == 1 and .captain[0].task == "archive"' >/dev/null \
+      || fail "one current owner borrowed standing merge authority from another: $change"
+  done
   pass 'ordinary and quiet sessions route only current yolo deliveries to the fleet'
 }
 

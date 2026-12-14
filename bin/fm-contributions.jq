@@ -85,9 +85,8 @@ def projected($input; $saved; $now; $max_age):
     | ([$input.backlog.records[]? | select(.structured and
          (.id == $k.task or ((.links // []) | index($k.url)) != null))
          | select(.hold_bucket == "live")] | first) as $hold
-    | ([$input.tasks[]? | select(.id == $k.task and .pr.url == $k.url)
-       | select(.pr.head != null and .pr.head != "")] | first) as $task
-    | ($task.pr.head // null) as $recorded_head
+    | ([$input.tasks[]? | select(.id == $k.task and .pr.url == $k.url)] | first) as $task
+    | (if $task.pr.head == "" then null else $task.pr.head end) as $recorded_head
     | ($record.observation // {}) as $o
     | (if $record.error == null and $record.observation != null and ($o.head | sha) then $o.head else null end) as $observed_head
     | (($record.checked_at // "") | try fromdateiso8601 catch null) as $checked
@@ -138,8 +137,9 @@ def projected($input; $saved; $now; $max_age):
        # Route the next check only. The merge gate owns all approval decisions.
        elif $o.can_merge == true and $task.merge_authority == "attended"
          and $task.yolo == "on" and $recorded_head == $observed_head then
-         {actor:"fleet",reason:"checks green; verify standing merge requirements"}
-       elif $o.can_merge == true then {actor:"captain",reason:"checks green; merge approval needed"}
+         {actor:"fleet",reason:"checks green; verify standing merge requirements",_standing:true}
+       elif $o.can_merge == true then
+         {actor:"captain",reason:"checks green; merge approval needed",_current_approval:($task != null)}
        else {actor:"maintainer",reason:"delivery awaits the maintainer"} end) as $action
     | $k + {kind:($record.kind // ($k.url | contribution_kind)),
          checked_at:$record.checked_at,checked:$fresh,final:$final,head:($observed_head // $recorded_head // $o.head),verdict:$verdict,reviews:$reviews,
@@ -147,10 +147,16 @@ def projected($input; $saved; $now; $max_age):
          pending_checks:($pending | length),failed_checks:($failed | length),
          stale_verdicts:((if $stale then 1 else 0 end) + ([$reviews[] | select(.freshness == "STALE")] | length)),
          signals:($record.pending // [])} + $action]
-  # Multiple filed tasks may own the same URL. Retain every owner but count a
-  # contribution once; any live arbitration wins over action-free duplicates.
+  # Count the URL once. A live hold or another current owner's approval still
+  # wins. A saved observation alone cannot veto the current standing check.
   | group_by(.url)
-  | map(. as $owners | sort_by(if .actor == "captain" then 0 elif .actor == "fleet" then 1 else 2 end) | first
+  | map(. as $owners
+      | sort_by(if .hold != null then 0
+                elif ._current_approval then 1
+                elif ._standing then 2
+                elif .actor == "captain" then 3
+                elif .actor == "fleet" then 4 else 5 end)
+      | first | del(._current_approval, ._standing)
       | . + {tasks:($owners | map(.task) | unique)});
 def summary($rows; $errors):
   {known:($rows | length),checked:([$rows[] | select(.checked)] | length),
