@@ -24,7 +24,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$REPO_ROOT}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
-DOC_DIR="$REPO_ROOT/docs/supervision-protocols"
+DOC_DIR_REL=docs/supervision-protocols
+DOC_DIR="$REPO_ROOT/$DOC_DIR_REL"
 
 HARNESS=
 READ_ONLY=0
@@ -189,6 +190,55 @@ if [ "$X_MODE" -eq 0 ] && [ -f "$x_mode_env" ]; then
   X_MODE=1
 fi
 
+# The protocol docs link relative to docs/supervision-protocols/, but the block
+# is read in a session at the repo root or from its saved copy under
+# state/.digest-read/, so each local link target renders as its repo-root path.
+
+# repo_root_link <target>: set REPLY to <target> resolved from DOC_DIR_REL to a
+# repo-root path, its #anchor kept; an anchor-only, absolute, or URL target, or
+# one that climbs above the repo root, is left unchanged.
+repo_root_link() {
+  local target=$1 path anchor='' part joined='' parts=() kept=()
+  REPLY=$target
+  case "$target" in
+    '#'*|/*) return 0 ;;
+  esac
+  [[ $target =~ ^[A-Za-z][A-Za-z0-9+.-]*: ]] && return 0
+  path=${target%%#*}
+  [ "$path" = "$target" ] || anchor="#${target#*#}"
+  IFS=/ read -r -a parts <<< "$DOC_DIR_REL/$path"
+  for part in "${parts[@]}"; do
+    case "$part" in
+      ''|.) ;;
+      ..)
+        [ "${#kept[@]}" -gt 0 ] || return 0
+        unset 'kept[${#kept[@]}-1]'
+        ;;
+      *) kept+=("$part") ;;
+    esac
+  done
+  for part in ${kept[@]+"${kept[@]}"}; do
+    joined="${joined:+$joined/}$part"
+  done
+  REPLY="$joined$anchor"
+}
+
+# rewrite_links <line>: set REPLY to <line> with every Markdown link target
+# passed through repo_root_link.
+rewrite_links() {
+  local rest=$1 out='' target
+  while [[ $rest == *']('* ]]; do
+    out+="${rest%%']('*}]("
+    rest=${rest#*']('}
+    [[ $rest == *')'* ]] || break
+    target=${rest%%')'*}
+    rest=${rest#*')'}
+    repo_root_link "$target"
+    out+="$REPLY)"
+  done
+  REPLY=$out$rest
+}
+
 render_snippet() {  # [snippet]
   local line tags snippet=${1:-$SNIPPET} codex_tag=codex-checkpoint
   [ "$CODEX_PARK" -eq 0 ] || codex_tag=codex-park
@@ -204,6 +254,9 @@ render_snippet() {  # [snippet]
         esac
         line=${line#*\} }
         ;;
+    esac
+    case "$line" in
+      *']('*) rewrite_links "$line"; line=$REPLY ;;
     esac
     line=${line//__FM_PI_EXT__/$pi_ext}
     line=${line//__FM_PI_TURNEND_EXT__/$pi_turnend_ext}
@@ -399,8 +452,8 @@ write_pointer_copy() {
 # prints the full block instead, so the rules are never only behind a pointer
 # that does not exist.
 if [ -n "$POINTER_COPY" ] && write_pointer_copy; then
-  sources="docs/supervision-protocols/$(basename "$SNIPPET")"
-  [ -z "$HOST_SNIPPET" ] || sources="$sources and docs/supervision-protocols/$(basename "$HOST_SNIPPET")"
+  sources="$DOC_DIR_REL/$(basename "$SNIPPET")"
+  [ -z "$HOST_SNIPPET" ] || sources="$sources and $DOC_DIR_REL/$(basename "$HOST_SNIPPET")"
   printf '%s\n' "$RULE"
   printf 'SUPERVISION OPERATING INSTRUCTIONS (short form) - primary harness: %s\n' "$HARNESS"
   printf '%s\n' "$RULE"
