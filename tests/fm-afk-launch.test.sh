@@ -58,6 +58,12 @@ GLOBAL_CLEANUP() {
 }
 trap GLOBAL_CLEANUP EXIT
 
+quiet_test_pid_identity() (
+  # shellcheck source=/dev/null
+  . "$ROOT/bin/fm-wake-lib.sh"
+  fm_pid_identity "$1"
+)
+
 enter_posture() {  # <home>
   FM_HOME="$1" FM_STATE_OVERRIDE="$1/state" FM_AFK_MODE=quiet "$CONTRACT" enter >/dev/null 2>&1
 }
@@ -366,8 +372,7 @@ unit_fresh_vs_refresh() {
   lock="$st/state/.supervise-daemon.lock"
   mkdir -p "$lock"
   printf '%s' "$sleep_pid" > "$lock/pid"
-  # shellcheck source=/dev/null
-  ( . "$ROOT/bin/fm-wake-lib.sh"; fm_pid_identity "$sleep_pid" > "$lock/pid-identity" 2>/dev/null ) || true
+  quiet_test_pid_identity "$sleep_pid" > "$lock/pid-identity" 2>/dev/null || true
   FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" "$START" >/dev/null 2>&1
   if [ -e "$st/state/.subsuper-escalations" ] && [ -e "$st/state/.subsuper-inject-wedged" ] \
      && [ -e "$st/state/.subsuper-unknown-acked" ]; then
@@ -418,7 +423,7 @@ unit_mode_refresh_preserves_quiet() {
   lock="$qhome/state/.supervise-daemon.lock"
   mkdir -p "$lock"
   printf '%s' "$sleep_pid" > "$lock/pid"
-  ( . "$ROOT/bin/fm-wake-lib.sh"; fm_pid_identity "$sleep_pid" > "$lock/pid-identity" 2>/dev/null ) || true
+  quiet_test_pid_identity "$sleep_pid" > "$lock/pid-identity" 2>/dev/null || true
   # The exact real-entry shape: a bare direct re-write with no explicit mode,
   # simulating the terminal-side fm-afk-start.sh redundant write that would
   # silently clobber quiet back to away if it were not preserve-on-refresh.
@@ -493,8 +498,7 @@ unit_stop_ordering() {
   lock="$st/state/.supervise-daemon.lock"
   mkdir -p "$lock"
   printf '%s' "$daemon_pid" > "$lock/pid"
-  # shellcheck source=/dev/null
-  ( . "$ROOT/bin/fm-wake-lib.sh"; fm_pid_identity "$daemon_pid" > "$lock/pid-identity" 2>/dev/null ) || true
+  quiet_test_pid_identity "$daemon_pid" > "$lock/pid-identity" 2>/dev/null || true
   printf 'none\t-\tnative\n' > "$st/state/.afk-daemon-terminal"
   FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" "$LAUNCH" stop >/dev/null 2>&1
   # shellcheck disable=SC2031 # The background daemon writes this shared file; no shell variable is reassigned.
@@ -562,13 +566,34 @@ unit_stop_hands_off_pending_once() {
   rm -rf "$st"
 }
 
+quiet_ack_one() {
+  local home=$1 drain="$ROOT/bin/fm-wake-drain.sh" gen
+  "$drain" > "$home/rows" 2> "$home/ack" || return 1
+  gen=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--recovery-generation //p' "$home/ack")
+  "$drain" --ack-through "$(cut -f2 "$home/rows")" --recovery-generation "$gen" >/dev/null 2>&1
+}
+
+quiet_interrupt_after_append() {
+  # Exit after the actual queue write and before the buffer is retired.
+  bash -c '
+    . "$1"
+    fm_wake_append_locked() {
+      ( . "$FM_AFK_LAUNCH_DIR/fm-wake-lib.sh"; fm_wake_append_locked "$@" ) || return 1
+      exit 77
+    }
+    ! fm_afk_launch_main stop
+  ' _ "$LAUNCH" >/dev/null 2>&1
+}
+
 unit_stop_retries_queue_handoff() {
   local st
   st=$(mktemp -d "${TMPDIR:-/tmp}/fm-quiet-retry.XXXXXX")
   local -x FM_HOME="$st" FM_STATE_OVERRIDE="$st/state"
   if (
     local buf="$st/state/.subsuper-escalations" first stop_rc=0
+    # shellcheck source=/dev/null
     . "$ROOT/bin/fm-wake-lib.sh"
+    # shellcheck source=/dev/null
     . "$ROOT/bin/fm-timeout-lib.sh"
     enter_posture "$st" && "$LAUNCH" start-native || exit 1
     printf 'check: confirm the result\n' > "$buf"
@@ -580,15 +605,19 @@ unit_stop_retries_queue_handoff() {
     [ "$stop_rc" = 1 ] && grep -q 'wake queue lock' "$st/busy" || exit 1
     [ -s "$buf" ] && [ -e "$st/state/.afk" ] && [ ! -d "$st/state/.afk-launch.lock" ] || exit 1
 
-    # Interrupt just after the real append and before clearing the pane buffer.
-    bash -c '
-      . "$1"
-      fm_wake_append_locked() {
-        ( . "$FM_AFK_LAUNCH_DIR/fm-wake-lib.sh"; fm_wake_append_locked "$@" ) || return 1
-        exit 77
-      }
-      ! fm_afk_launch_main stop
-    ' _ "$LAUNCH" >/dev/null 2>&1 || exit 1
+    # Publication takes the recovery lock second. An unrelated wake can be
+    # acknowledged after this failed attempt without proving our publication.
+    stop_rc=0
+    fm_lock_try_acquire "$st/state/.watcher-down.lock" || exit 1
+    fm_run_timed 8 "$LAUNCH" stop > "$st/marker-busy" 2>&1 || stop_rc=$?
+    fm_lock_release "$st/state/.watcher-down.lock"
+    [ "$stop_rc" = 1 ] && [ -s "$buf" ] && [ -s "$buf.handoff" ] || exit 1
+    [ ! -e "$FM_WAKE_QUEUE_LOCK" ] && [ ! -e "$st/state/.afk-launch.lock" ] || exit 1
+    [ ! -s "$FM_WAKE_QUEUE" ] && [ -f "$st/state/.afk" ] || exit 1
+    fm_wake_append check other "check: unrelated" && quiet_ack_one "$st" || exit 1
+    [ -s "$buf.handoff" ] && [ ! -e "$buf.handoff.published" ] || exit 1
+
+    quiet_interrupt_after_append || exit 1
     first=$(cat "$FM_WAKE_QUEUE") || exit 1
     [ -s "$buf" ] && [ -e "$st/state/.afk" ] || exit 1
     grep -Fq "Check the session for prior delivery" "$FM_WAKE_QUEUE" || exit 1
@@ -604,6 +633,39 @@ unit_stop_retries_queue_handoff() {
     fail "quiet stop: queue lock blocked shutdown or retry repeated the handoff"
   fi
   rm -rf "$st"
+}
+
+unit_stop_retry_after_ack() {
+  local st change
+  for change in unchanged appended replaced; do
+    st=$(mktemp -d "${TMPDIR:-/tmp}/fm-quiet-acked.XXXXXX")
+    local -x FM_HOME="$st" FM_STATE_OVERRIDE="$st/state"
+    if (
+      local buf="$st/state/.subsuper-escalations" queue="$st/state/.wake-queue" digest
+      mkdir -p "$st/state"
+      enter_posture "$st" && "$LAUNCH" start-native || exit 1
+      printf 'check: first\n' > "$buf"
+      quiet_interrupt_after_append && quiet_ack_one "$st" || exit 1
+      [ -s "$buf" ] && [ ! -s "$queue" ] && [ -s "$buf.handoff.published" ] || exit 1
+      case "$change" in
+        appended) printf 'check: newer\n' >> "$buf" ;;
+        replaced) printf 'check: newer\n' > "$buf" ;;
+      esac
+      "$LAUNCH" stop >/dev/null 2>&1 || exit 1
+      [ ! -s "$buf" ] && [ ! -e "$buf.handoff.published" ] && [ ! -e "$st/state/.afk" ] || exit 1
+      if [ "$change" = unchanged ]; then
+        [ ! -s "$queue" ] && [ "$(cat "$queue.seq")" = 1 ]
+      else
+        digest=$(sed -n 's/.*pending quiet updates at //p' "$queue")
+        [ "$(cat "$digest")" = "check: newer" ] && [ "$(cat "$queue.seq")" = 2 ]
+      fi
+    ); then
+      pass "quiet stop: retry after acknowledgement keeps only new work ($change buffer)"
+    else
+      fail "quiet stop: retry after acknowledgement lost or duplicated work ($change buffer)"
+    fi
+    rm -rf "$st"
+  done
 }
 
 unit_stop_rejects_reused_pid() {
@@ -689,8 +751,7 @@ unit_lock_initialization_grace() {
     sleep 0.15
     if [ -d "$st/state/.afk-launch.lock" ]; then
       printf '%s' "$$" > "$st/state/.afk-launch.lock/pid"
-      # shellcheck source=/dev/null
-      ( . "$ROOT/bin/fm-wake-lib.sh"; fm_pid_identity "$$" > "$st/state/.afk-launch.lock/pid-identity" 2>/dev/null ) || true
+      quiet_test_pid_identity "$$" > "$st/state/.afk-launch.lock/pid-identity" 2>/dev/null || true
       # shellcheck disable=SC2031 # The subshell writes the path value; it does not reassign the variable.
       : > "$marker"
       sleep 0.15
@@ -1320,8 +1381,7 @@ unit_stop_validates_before_signal() {
   sleeper_pid=$!
   mkdir -p "$st/state/.supervise-daemon.lock"
   printf '%s' "$sleeper_pid" > "$st/state/.supervise-daemon.lock/pid"
-  # shellcheck source=/dev/null
-  ( . "$ROOT/bin/fm-wake-lib.sh"; fm_pid_identity "$sleeper_pid" > "$st/state/.supervise-daemon.lock/pid-identity" )
+  quiet_test_pid_identity "$sleeper_pid" > "$st/state/.supervise-daemon.lock/pid-identity"
   FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" "$LAUNCH" stop >/dev/null 2>&1 || true
   if kill -0 "$sleeper_pid" 2>/dev/null && [ -e "$st/state/.afk" ]; then
     pass "stop validation: malformed record causes no daemon or state side effects"
@@ -1376,8 +1436,7 @@ unit_stop_confirms_daemon_exit() {
   # shellcheck disable=SC2031 # The background PID is captured immediately in this shell.
   daemon_pid=$!
   printf '%s' "$daemon_pid" > "$st/state/.supervise-daemon.lock/pid"
-  # shellcheck source=/dev/null
-  ( . "$ROOT/bin/fm-wake-lib.sh"; fm_pid_identity "$daemon_pid" > "$st/state/.supervise-daemon.lock/pid-identity" )
+  quiet_test_pid_identity "$daemon_pid" > "$st/state/.supervise-daemon.lock/pid-identity"
   if FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" bash -c '
     . "$1"
     seq() { printf "1\n"; }
@@ -1410,8 +1469,7 @@ unit_refresh_validates_record() {
   # shellcheck disable=SC2031 # The background PID is captured immediately in this shell.
   daemon_pid=$!
   printf '%s' "$daemon_pid" > "$st/state/.supervise-daemon.lock/pid"
-  # shellcheck source=/dev/null
-  ( . "$ROOT/bin/fm-wake-lib.sh"; fm_pid_identity "$daemon_pid" > "$st/state/.supervise-daemon.lock/pid-identity" )
+  quiet_test_pid_identity "$daemon_pid" > "$st/state/.supervise-daemon.lock/pid-identity"
   if FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" FM_SUPERVISOR_TARGET=unused \
     FM_SUPERVISOR_BACKEND=tmux bash -c '
       . "$1"
@@ -1675,6 +1733,7 @@ unit_mode_garbage_and_legacy_content_reads_away
 unit_stop_ordering
 unit_stop_hands_off_pending_once
 unit_stop_retries_queue_handoff
+unit_stop_retry_after_ack
 unit_stop_rejects_reused_pid
 unit_failed_start_rolls_back_state
 unit_concurrent_start_serialized

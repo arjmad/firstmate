@@ -743,7 +743,7 @@ fm_afk_launch_start_native() {
 # Its original wakes may already be acknowledged. Give the normal drain
 # one durable reference to the full buffer before ending the session.
 fm_afk_launch_handoff_pending() (
-  local buf="$FM_AFK_LAUNCH_STATE/.subsuper-escalations" dir digest name key note
+  local buf="$FM_AFK_LAUNCH_STATE/.subsuper-escalations" dir digest name key note bytes rest
   [ -s "$buf" ] || return 0
   [ -f "$buf" ] && [ -r "$buf" ] && [ -w "$buf" ] || return 1
   # Stop owns the launcher lock. Never hold it behind a stalled drain.
@@ -757,6 +757,27 @@ fm_afk_launch_handoff_pending() (
   # can finish retiring this buffer under the same lock without another wake.
   dir="$FM_AFK_LAUNCH_STATE/.subsuper-digests"
   mkdir -p "$dir" || return 1
+  note="Check the session for prior delivery before acting."
+  fm_wake_note_quiet_publication_locked || return 1
+  if [ -f "$buf.handoff.published" ]; then
+    name=$(cat "$buf.handoff.published") || return 1
+    [[ "$name" =~ ^quiet\.[a-zA-Z0-9]{6}$ ]] || return 1
+    digest="$dir/$name"
+    # A published prefix can have new events behind it. Never discard a
+    # replacement buffer or include the already published events again.
+    bytes=$(wc -c < "$digest") || return 1
+    if head -c "$bytes" "$buf" | cmp -s - "$digest"; then
+      rest=$(mktemp "$buf.remaining.XXXXXX") || return 1
+      if ! tail -c "+$((bytes + 1))" "$buf" > "$rest" || ! _fm_atomic_replace "$rest" "$buf"; then
+        rm -f "$rest"
+        return 1
+      fi
+      fm_afk_launch_log "$note Already handed off pending quiet updates at $digest"
+      rm -f "$buf.since" "$buf.frozen" "$buf.frozen-msg" "$buf.next-since" || return 1
+    fi
+    rm -f "$buf.handoff.published" || return 1
+    [ -s "$buf" ] || { rm -f "$buf"; return; }
+  fi
   name=$(cat "$buf.handoff" 2>/dev/null || true)
   if ! [[ "$name" =~ ^quiet\.[a-zA-Z0-9]{6}$ ]] || ! cmp -s "$buf" "$dir/$name"; then
     digest=$(mktemp "$dir/quiet.XXXXXX") || return 1
@@ -769,13 +790,11 @@ fm_afk_launch_handoff_pending() (
   fi
   digest="$dir/$name"
   key="quiet-stop:$name"
-  note="Check the session for prior delivery before acting."
   if [ -s "$buf.frozen" ]; then
     note="T3 delivery unconfirmed through line $(awk 'END {print NR-2}' "$buf.frozen"). $note"
   fi
-  if ! fm_wake_queued_carries_locked check "$key" "$digest"; then
-    fm_wake_append_locked check "$key" "check: $note Read pending quiet updates at $digest" || return 1
-  fi
+  fm_wake_append_locked --marker-wait 2 check "$key" \
+    "check: $note Read pending quiet updates at $digest" || return 1
   : > "$buf" || return 1
   fm_afk_launch_log "$note Read pending quiet updates via bin/fm-wake-drain.sh at $digest"
   rm -f "$buf" "$buf.since" "$buf.frozen" "$buf.frozen-msg" "$buf.next-since" "$buf.handoff"

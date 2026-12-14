@@ -1083,7 +1083,7 @@ _fm_wake_append_recovery_restore_locked() {
   local marker="$STATE/.watcher-down" lock previous=$FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN
   [ -n "$previous" ] || return 0
   lock="${marker}.lock"
-  fm_lock_acquire_wait "$lock" || return 1
+  fm_recovery_lock_wait "$lock" "${1:-}" || return 1
   if ! fm_recovery_marker_read "$marker" \
     || [ "$FM_RECOVERY_MARKER_TOKEN" != "$FM_WAKE_APPEND_RECOVERY_PUBLISHED_TOKEN" ]; then
     fm_lock_release "$lock"
@@ -3105,13 +3105,19 @@ fm_wake_append_guarded() {
   return "$status"
 }
 
-# fm_wake_append_locked <kind> <key> <payload> [predicate [predicate args...]]
+# fm_wake_append_locked [--marker-wait <seconds>] <kind> <key> <payload> [predicate [predicate args...]]
 # Locked core of fm_wake_append: appends the wake row under an already-held
 # FM_WAKE_QUEUE_LOCK. Callers that must commit another durable record atomically
 # with the append (holding this lock excludes the drain's acknowledgement, which
 # deletes consumed rows under the same lock) acquire the lock once, run this and
 # their own write, then release.
 fm_wake_append_locked() {
+  local marker_wait=''
+  if [ "$1" = --marker-wait ]; then
+    case "${2:-}" in ''|*[!0-9]*|0) return 2 ;; esac
+    marker_wait=$2
+    shift 2
+  fi
   local kind=$1 key=$2 payload=$3 clean_key clean_payload epoch seq seq_file status
   local recovery_marker guard=${4:-}
   shift 3
@@ -3128,7 +3134,7 @@ fm_wake_append_locked() {
   recovery_marker="$STATE/.watcher-down"
   status=0
 
-  _fm_recovery_marker_publish "$recovery_marker" downtime "" append "$guard" "$@" || status=$?
+  _fm_recovery_marker_publish "$recovery_marker" downtime "$marker_wait" append "$guard" "$@" || status=$?
   if [ "$status" -eq 0 ]; then
     seq=$(cat "$seq_file" 2>/dev/null || echo 0)
     case "$seq" in
@@ -3153,7 +3159,7 @@ fm_wake_append_locked() {
     printf '%s\t%s\t%s\t%s\t%s\n' "$epoch" "$seq" "$kind" "$clean_key" "$clean_payload" >> "$FM_WAKE_QUEUE" || status=$?
   fi
   if [ "$status" -ne 0 ]; then
-    _fm_wake_append_recovery_restore_locked || true
+    _fm_wake_append_recovery_restore_locked "$marker_wait" || true
   else
     FM_WAKE_APPEND_RECOVERY_PREVIOUS_TOKEN=
     FM_WAKE_APPEND_RECOVERY_PUBLISHED_TOKEN=
@@ -3197,6 +3203,19 @@ fm_wake_queued_carries_locked() {
   awk -F '\t' -v kind="$kind" -v key="$key" -v needle="$needle" \
     'NF >= 5 && $3 == kind && $4 == key && index($5, needle) { found = 1; exit }
      END { exit !found }' "$FM_WAKE_QUEUE" 2>/dev/null
+}
+
+# A quiet stop can die between publishing its digest and clearing the buffer.
+# While the queue is locked, retain the exact publication before a drain can
+# remove that row. An unrelated wake or an advancing sequence proves nothing.
+fm_wake_note_quiet_publication_locked() {
+  local marker="$STATE/.subsuper-escalations.handoff" name
+  [ -f "$marker" ] || return 0
+  name=$(cat "$marker") || return 1
+  [[ "$name" =~ ^quiet\.[a-zA-Z0-9]{6}$ ]] || return 0
+  if fm_wake_queued_carries_locked check "quiet-stop:$name" "$STATE/.subsuper-digests/$name"; then
+    _fm_atomic_replace "$marker" "$marker.published" || return 1
+  fi
 }
 
 fm_wake_secondmate_progress_marker_write() { # <task> <observed-at> <oldest-row-key>

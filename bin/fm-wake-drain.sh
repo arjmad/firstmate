@@ -1018,6 +1018,10 @@ if [ -n "$ACK_THROUGH" ]; then
       exit 1
     }
   fi
+  fm_wake_note_quiet_publication_locked || {
+    echo "wake drain: could not record the quiet handoff, retaining the queue" >&2
+    exit 1
+  }
   HANDOFF_ACK=
   if [ "$ACTOR" = main ] && [ -f "$STATE/.supervision-handoff-pending" ]; then
     HANDOFF_TOKEN=$(cat "$STATE/.supervision-handoff-pending") || exit 1
