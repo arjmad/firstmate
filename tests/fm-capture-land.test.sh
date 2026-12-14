@@ -28,6 +28,7 @@ new_case() {
   cp -R "$ROOT/bin" "$c/code/bin"
   cat > "$c/code/bin/fm-pr-merge.sh" <<STUB
 #!/usr/bin/env bash
+[ "\${FM_REVIEW_REQUIRE_CAPTURE:-}" = 1 ] || exit 2
 echo "\$*" >> '$c/merge.log'
 echo merge >> '$c/order.log'
 cp "\$FM_HOME/state/\$1.meta" '$c/meta-at-merge' 2>/dev/null || true
@@ -40,6 +41,7 @@ STUB
   # PR's head is not its --expected-head, and otherwise marks the PR reviewed.
   cat > "$c/code/bin/fm-code-review.sh" <<STUB
 #!/usr/bin/env bash
+[ "\${FM_REVIEW_REQUIRE_CAPTURE:-}" = 1 ] || exit 2
 echo "\$*" >> '$c/review.log'
 echo "\$1" >> '$c/order.log'
 state=\$(cat '$c/review-state' 2>/dev/null || echo unreviewed)
@@ -146,7 +148,7 @@ test_unreviewed_capture_is_reviewed_and_recorded_before_merge() {
   assert_equals 0 "$RC" "an unreviewed capture PR with a clean review lands: $OUT"
   assert_equals "status review record merge" "$(tr '\n' ' ' < "$c/order.log" | sed 's/ $//')" \
     "the review runs and is recorded before the merge"
-  assert_equals "review $URL" "$(sed -n 2p "$c/review.log")" \
+  assert_equals "review $URL --author capture" "$(sed -n 2p "$c/review.log")" \
     "the review runs on the review script's own pinned model"
   assert_contains "$(sed -n 3p "$c/review.log")" "record $URL --expected-head $HEAD_SHA --note " \
     "the record is bound to the checked head and names the unattended review"
@@ -171,6 +173,8 @@ test_review_that_does_not_pass_keeps_the_record_and_merges_nothing() {
   echo "posted: 2 inline, 0 file and 0 general comments for 2 findings on $URL" > "$c/review-out"
   land "$c" "$URL"
   assert_equals 1 "$RC" "a review with findings does not land"
+  assert_contains "$OUT" "after a push run fm-code-review.sh review $URL --author capture" "capture fix must be reviewed"
+  assert_contains "$OUT" "--answer ID" "capture recovery must explain blocker answers"
   assert_contains "$(printf '%s\n' "$OUT" | tail -n 1)" "not landed: code review posted 2 finding(s) on $URL" \
     "the last line, which autoland's wake carries, names the findings first, inside its 160 characters"
   assert_equals "status review" "$(tr '\n' ' ' < "$c/order.log" | sed 's/ $//')" "nothing is recorded or merged"

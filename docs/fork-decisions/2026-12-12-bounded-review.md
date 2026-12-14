@@ -1,0 +1,78 @@
+2026-12-12: bound the cross-family review to three rounds per pull request.
+The owner chose this limit in the December 10 review redesign to keep checking fixes without restarting the same review.
+This updates [the cross-family gate](2026-12-11-cross-family-gate.md) and the record checks in [review tiers](2026-12-11-review-tiers.md).
+A clean review can finish after one round.
+Both high-tier reviewers count as one round.
+A model failure before publication consumes no round.
+
+## Direct use
+
+Run `bin/fm-code-review.sh plan "$url" --author codex` for a read-only preview in a temporary clone.
+Use the actual author family, one of `codex`, `claude` or `gemini`.
+If the branch and task metadata cannot establish the author, supply it explicitly.
+The preview does not call models or post to the pull request.
+
+- `checks` — Follow the existing exemption and checks procedure.
+- `full` — Run `bin/fm-code-review.sh review "$url" --author codex` on the first revision.
+- `delta` — Use the same command to check fixes, affected callers and new failures since the last reviewed head.
+- `covered` — Answer open findings and record the reviewed patch once.
+- `escalate` — Stop for an owner decision. A limit or an unsafe comparison cannot approve a change.
+
+Standard review requires one other family.
+High review runs Claude and Codex concurrently, validating both replies before it posts findings.
+A reviewer from the author's own family is supplemental.
+Gemini is supported as an author only.
+
+Automated skill captures use `--author capture` because several models may have edited a checkout.
+They require both reviewers even at standard risk, including when the caller selects legacy mode.
+Capture landing requires capture authorship in status, record and the merge wrapper.
+A generic review, including a legacy one, cannot stand in for the capture pair.
+If recording was interrupted, a retry can reuse a complete capture review with no findings and no open blockers.
+Before posting findings the launcher posts a publication marker.
+A missing run report after that marker requires an owner decision.
+
+Each blocker carries an ID made from the run, reviewer and ordinal.
+The next prompt includes the open IDs with up to 1,000 characters of evidence per finding.
+To fit a single comment the launcher shortens all excerpts together, falling back to IDs and the original threads if needed.
+Both complete report bodies must fit before the first finding posts.
+Fix or answer each one in its thread, then run `bin/fm-code-review.sh record "$url" --expected-head "$current_head"` with one `--answer ID 'reason and verification'` per open blocker.
+Add the existing `--gate` statement for a gate edit.
+A clean follow-up or blanket note cannot discharge prior blockers.
+A trusted operator attests to the answers and still judges their substance.
+
+## Compatibility
+
+The record must reference the latest complete run for the current tier, author, target branch and patch fingerprint.
+A bounded record requires the exact current head, since identical patch IDs can affect different locations.
+After a rebase, plan again and escalate if the previous head is no longer an ancestor.
+Oversized patches fall back to the head commit. All bounded coverage still requires the same merge base.
+Before posting success, recheck the target branch, merge base, diff and head.
+A refused merge can retry only on the same branch and head after checking review coverage again.
+A changed patch requires a descendant of the reviewed head at the same merge base for incremental review.
+A merge-style base update also needs a new review, even if the patch ID stays unchanged.
+A delta is safe when the only parents are the previous head and the new merge base, their unique common base is the previous merge base, and the patch ID is unchanged.
+The reviewer examines everything added since the previous head. This consumes a round.
+Unproven ancestry, changed coverage requirements, incomplete published runs and exhausted rounds require owner attention.
+Status, publish and merge recognize bounded evidence without the original environment.
+For ordinary PRs a plain record retry can republish an existing legacy review.
+If the only missing item is the gate statement, add it before planning.
+The final read verifies the head and target together. GitHub pins only the head on merge, so a retarget after that read remains possible.
+The compatibility setting `FM_REVIEW_LOOP=off` cannot carry or replace bounded evidence.
+Only legacy workflows accept `--family` overrides or `--carry`.
+
+Review and record share a per-PR lock for callers using the same local cache.
+The launcher rechecks history and revision before posting findings.
+Both legacy and bounded writers acquire the lock before detecting the review mode.
+Two hosts can still race and spend quota, so keep one writer per PR.
+Consecutive complete reports for the same revision count as one round and retain all open blockers.
+Two complete pairs may post interleaved reports for that revision.
+Partial pairs cannot be combined across runs.
+As before, the gate trusts comments from owners, members and collaborators.
+It cannot authenticate a provider call or verify thread closure independently.
+
+| What | Files or functions | Upstream code touched | Status | Last checked sync |
+| --- | --- | --- | --- | --- |
+| Bound review, carry open blockers and verify the recorded run on the merge path | `bin/fm-code-review.sh`, `bin/fm_review_loop.py`, `tests/fm-code-review.test.sh`, `tests/test_review_loop.py`, `tests/fm-pr-merge.test.sh`, `tests/pr-merge-helpers.sh` | `tests/fm-pr-merge.test.sh`, `tests/pr-merge-helpers.sh` | carried | 5091e530 |
+| Apply the real comment filters to legacy records in the GitHub Enterprise and captain hold fixtures | `tests/fm-pr-check-security.test.sh`, `tests/captain-hold-helpers.sh`, `tests/fm-captain-hold-teardown.test.sh` | same files | carried | 5091e530 |
+| Align merge refusal and capture routing | `bin/fm-pr-merge.sh`, `bin/fm-capture-land.sh`, `tests/fm-capture-land.test.sh` | `bin/fm-pr-merge.sh` | carried | 5091e530 |
+| Explain and test planning, individual answers and escalation | `docs/scripts.md`, `docs/task-lifecycle.md`, `.agents/skills/crewmate-delivery-protocol/SKILL.md`, `tests/fm-dod-lib.test.sh` | same files | carried | 5091e530 |

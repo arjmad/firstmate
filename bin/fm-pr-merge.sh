@@ -497,9 +497,9 @@
 # released, until the new head shows every unwaived required check and no
 # check still running; a timeout refuses as not merged, and a run stopped
 # mid-wait leaves an updated pull request that a later run merges once green. Every gate then runs again on the
-# new head: green and required checks, landed work, the code review, whose
-# record carries over only while bin/fm-code-review.sh still reads the diff
-# as reviewed and otherwise refuses for a fresh review, and the door. A head
+# new head: green and required checks, landed work, code review and the door.
+# Only legacy records can carry over. A bounded PR must review the new
+# head, even for the same patch. Plan checks whether a delta is safe. A head
 # still BEHIND after that one update refuses. A one-way door merging on
 # --one-way-approved and a caller-requested --auto are never updated, because
 # the new head would be a new merge call or the update would outlive this run.
@@ -1940,9 +1940,10 @@ EOF
 # merge is retried only on this read and never re-verified onto a moved head.
 github_clean_at_verified_head() {
   local json
-  json=$(gh pr view "$URL" --json state,mergeStateStatus,headRefOid 2>/dev/null) || return 1
-  printf '%s' "$json" | jq -e --arg head "$FM_PR_MERGE_HEAD" \
-    '.state == "OPEN" and .mergeStateStatus == "CLEAN" and .headRefOid == $head' >/dev/null 2>&1
+  json=$(gh pr view "$URL" --json state,mergeStateStatus,headRefOid,baseRefName 2>/dev/null) || return 1
+  printf '%s' "$json" | jq -e --arg head "$FM_PR_MERGE_HEAD" --arg base "$FM_PR_GITHUB_BASE" \
+    '.state == "OPEN" and .mergeStateStatus == "CLEAN" and .headRefOid == $head
+     and .baseRefName == $base' >/dev/null 2>&1
 }
 
 # Behind base (see the header). True when the verified pull request is BEHIND
@@ -2918,6 +2919,7 @@ CODE_REVIEW_STATUS=0
 CODE_REVIEW_GATE_OBSERVED=
 require_code_review() {
   local line status=0 out
+  CODE_REVIEW_WAIVED=false
   out=$(FM_CONFIG_OVERRIDE="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$SCRIPT_DIR/fm-code-review.sh" status "$URL") || status=$?
   CODE_REVIEW_STATUS=$status
   line=$(printf '%s\n' "$out" | sed -n 1p)
@@ -2980,8 +2982,8 @@ print_code_review_commands() {  # [<fm-code-review status line>]
   model=$(FM_CONFIG_OVERRIDE="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
     bash -c '. "$1/fm-dod-lib.sh" && fm_dod_code_review_model' _ "$SCRIPT_DIR" 2>/dev/null) \
     || model=claude-opus-5-5
-  printf 'error: give it its code review: run %s review %s --model %s --author <family>, where <family> is the model family that wrote the PR (claude or codex), which runs the cross-family gate review headless (the other model family than the PR'"'"'s author; --model is the Claude reviewer'"'"'s) and posts its findings to the PR in many minutes; fix or answer each finding and push; then run %s record %s%s, which records the review and publishes the review status; then merge again\n' \
-    "$SCRIPT_DIR/fm-code-review.sh" "$URL" "${model:-claude-opus-5-5}" "$SCRIPT_DIR/fm-code-review.sh" "$URL" "$gate" >&2
+  printf 'error: give it its code review: run %s plan %s --author <family> first. Stop for the owner on escalate. For full or delta run %s review %s --model %s --author <family>, using the actual author family. Fix or answer each finding and rerun plan after a push. For covered, then run %s record %s%s, adding --expected-head <current-sha> and one --answer ID "reason and verification" per open blocker. Confirm publication before merging.\n' \
+    "$SCRIPT_DIR/fm-code-review.sh" "$URL" "$SCRIPT_DIR/fm-code-review.sh" "$URL" "${model:-claude-opus-5-5}" "$SCRIPT_DIR/fm-code-review.sh" "$URL" "$gate" >&2
 }
 
 # The `review` commit status (bin/fm-code-review.sh publish) at the live head,
@@ -3743,7 +3745,7 @@ case "$PROVIDER" in
       github_verify_sync_method || exit 1
       if ! require_code_review; then
         [ "$FM_PR_GITHUB_BRANCH_UPDATED" = false ] || [ "$CODE_REVIEW_STATUS" -ne 1 ] \
-          || printf 'error: the update from %s changed the pull request'"'"'s diff, so its earlier review record does not cover head %s; it needs a fresh review before it merges\n' \
+          || printf 'error: the update from %s produced a new head; its earlier review record does not cover head %s; it needs a fresh review before it merges\n' \
             "$FM_PR_GITHUB_BASE" "$FM_PR_MERGE_HEAD" >&2
         exit 1
       fi
@@ -3790,7 +3792,7 @@ case "$PROVIDER" in
         github_verify_sync_method || exit 1
         if ! require_code_review; then
           [ "$CODE_REVIEW_STATUS" -ne 1 ] \
-            || printf 'error: the update from %s changed the pull request'"'"'s diff, so its earlier review record does not cover head %s; it needs a fresh review before it merges\n' \
+            || printf 'error: the update from %s produced a new head; its earlier review record does not cover head %s; it needs a fresh review before it merges\n' \
               "$FM_PR_GITHUB_BASE" "$FM_PR_MERGE_HEAD" >&2
           exit 1
         fi
@@ -3815,6 +3817,9 @@ case "$PROVIDER" in
         "${merge_args[@]+"${merge_args[@]}"}" "$@" 2>&1) || merge_status=$?
       [ "$merge_status" -ne 0 ] && [ "$merge_attempt" -lt 3 ] || break
       sleep $((mergeable_retry_delay * merge_attempt))
+      # Refresh the verdict first, then check both refs together immediately
+      # before retrying. GitHub pins only the head on the merge request.
+      require_code_review || exit 1
       github_clean_at_verified_head || break
       printf 'note: GitHub refused the merge of %s but it still reads open and CLEAN at head %s; retrying (attempt %s): %s\n' \
         "$URL" "$FM_PR_MERGE_HEAD" "$((merge_attempt + 1))" "$merge_output" >&2

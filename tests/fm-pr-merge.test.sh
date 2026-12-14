@@ -145,6 +145,21 @@ test_direct_session_merges_through_every_gate() {
 
 test_direct_session_keeps_the_head_check_and_review_guards() {
   local case_dir head=d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2
+  local id
+  case_dir=$(make_direct_case direct-tier-upgrade "$head")
+  id=$(github_pr_diff_id "$case_dir")
+  {
+    github_pr_comment OWNER "<!-- fm-code-review-run v1 run=1-1 reviewer=claude model=test head=$head findings=0 author=codex tier=standard -->
+<!-- fm-loop v1 base=main merge=$head diff=$id blockers=0 -->"
+    github_pr_comment OWNER "<!-- fm-code-review v1 diff=$id head=$head -->
+<!-- fm-loop-record run=1-1 -->"
+  } | jq -s . > "$case_dir/github-pr-comments.json"
+  printf 'high: changed policy\n' > "$case_dir/tier"
+  run_direct_merge "$case_dir" https://github.com/example/repo/pull/44
+  expect_code 1 "$RC" "direct-tier-upgrade: stale review must block merge: $(cat "$case_dir/stderr")"
+  assert_grep 'high tier' "$case_dir/stderr" "direct-tier-upgrade: missing reason: $(cat "$case_dir/stderr")"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "direct-tier-upgrade: merge ran with one reviewer"
+
   case_dir=$(make_direct_case direct-red "$head")
   record_direct_review "$case_dir" "$head"
   write_github_red_json "$case_dir" "$head" ci
@@ -1113,6 +1128,39 @@ test_github_transient_refusal_of_a_clean_pr_is_retried() {
     "github-transient-refusal-clean: the landed retry was not verified"
   assert_no_grep 'GitHub merge outcome was not successful' "$case_dir/stderr" \
     "github-transient-refusal-clean: a landed merge was reported unmerged"
+
+  case_dir=$(make_case github-refusal-waiver)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  write_github_outcome "$case_dir" OPEN false false main
+  printf '%s\n' state=MERGED merged=true queued=false base=main > "$case_dir/github-outcome-after-merge"
+  echo "first attempt refused" > "$case_dir/github-merge-fails-once"
+  write_github_pr_files "$case_dir" bin/tool.sh
+  record_direct_review "$case_dir" "$head"
+  mv "$case_dir/github-pr-comments.json" "$case_dir/github-retry-comments"
+  clear_github_pr_review "$case_dir"
+  rc=0
+  FM_PR_GITHUB_MERGEABLE_RETRY_DELAY=0 \
+    run_pr_merge "$case_dir" task-x1 "$url" --waive-review "test only" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "review arrived during retry: $(cat "$case_dir/stderr")"
+  assert_grep 'waived:' "$case_dir/stderr" "first attempt did not need the waiver"
+  assert_grep 'was not needed' "$case_dir/stderr" "retry ignored new record"
+  [ ! -e "$case_dir/state/code-review-waivers.log" ] || fail "logged unused waiver from refused attempt"
+
+  case_dir=$(make_case github-refusal-retargeted)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  write_github_outcome "$case_dir" OPEN false false main
+  echo "base moved" > "$case_dir/github-merge-fails-once"
+  jq '.baseRefName = "release"' "$case_dir/github-view.json" > "$case_dir/github-retry-view"
+  rc=0
+  FM_PR_GITHUB_MERGEABLE_RETRY_DELAY=0 \
+    run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "github-refusal-retargeted: cannot reuse verification on another target"
+  [ "$(grep -c '^pr merge ' "$case_dir/gh.log")" -eq 1 ] || fail "retried after target changed"
+
+  awk '/issues\/.*comments/ { review=NR } /state,mergeStateStatus,headRefOid,baseRefName/ { final=NR }
+       END { exit !(review && final > review) }' "$case_dir/gh.log" || fail "retry did not recheck refs after review"
 
   case_dir=$(make_case github-refusal-not-clean)
   mkdir -p "$case_dir/wt"

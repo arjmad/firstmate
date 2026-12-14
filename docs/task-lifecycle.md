@@ -121,7 +121,10 @@ Both families run one shared prompt with firstmate's merge-gate focus (fork patc
 The ship worker runs it on its own PR before its ready report, naming its own family with `--author`, fixes each finding it agrees is real, answers the rest in the PR, and records it once after its last push, as its Definition of done (`bin/fm-dod-lib.sh`) says.
 The author-side `tstack-sol-loop` before the gate ended with the switch on 2026-12-11, and [`crewmate-delivery-protocol`](../.agents/skills/crewmate-delivery-protocol/SKILL.md) "Code review" owns the steps and when the review escalates to firstmate.
 A high-tier PR gets both families from the same command, each with its own run comment.
-A tiny follow-up pushed after that record may carry it with `record --carry` instead of a new review (Arjun's 2026-10-26 relaxation); `bin/fm-code-review.sh` owns what a carry covers.
+The [bounded review](fork-decisions/2026-12-12-bounded-review.md) counts both reviewers together and allows at most three rounds per PR.
+A new patch needs an incremental review and a reason for each open blocker before recording.
+Escalate when the new diff cannot be isolated or another round would exceed the limit.
+Only legacy mode permits `record --carry`.
 The review also reads the repository's `REVIEW.md`, with the files it includes, from the PR's base branch, never the PR's copy (fork patch, `docs/fork-decisions/2026-11-17-review-md-layering.md`).
 A PR that edits its own gate needs its record to state what that gate change loosens or tightens, under the home's [`config/gate-self-edit`](configuration.md#gate-self-edit-mode-configgate-self-edit) mode (fork patch, `docs/fork-decisions/2026-11-17-gate-self-edit.md`).
 The worker runs it headless on pinned models, in a throwaway blob-less clone detached at the PR's base branch, never the worker's checkout, with `bin/fm-code-review.sh review <pr-url> --model <model> --author <family>`, so the review stays crewmate work on every harness and never runs on whatever model the captain's chat default happens to be.

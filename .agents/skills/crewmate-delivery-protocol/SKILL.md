@@ -23,26 +23,31 @@ This step applies to a code-changing GitHub PR, before the done report; a PR on 
    `reviewed` needs nothing more, except the gate statement in step 4 when `status` says the PR edits its own gate files.
    `exempt` runs no review: a low review tier PR (docs, one machine's config, business records, as the fleet's table names them) or an Infinitary `inf/` PR, the two exempt kinds.
    On a low-tier `exempt`, run `<review script> publish <pr-url>`, which posts the exempt `review` status at the head, so a branch that requires that status does not wait for the merge to post it.
-2. On `unreviewed`, once the local checks the repository's own guidance names pass on your pushed branch, run the merge-gate review once with the shell command `<review script> review <pr-url> --model <model> --author <family>`, where `<family>` is the model family that wrote the PR's changes, which is yours unless an earlier worker on another model pushed them: `claude` for a Claude model, `codex` for a Codex or other OpenAI model, and `claude` for any other model, so Codex reviews it.
+   If status says `add the statement with fm-code-review.sh record`, an existing review only needs its gate statement.
+   Use step 4 with `--expected-head <current-head>` and rerun status before planning, including for legacy records.
+2. On any other `unreviewed` verdict, once the required local checks pass on your pushed branch, run `<review script> plan <pr-url> --author <family>`.
+   Name the actual author family (`claude`, `codex` or `gemini`). Ask the owner if authorship is uncertain.
+   For `full` or `delta`, run `<review script> review <pr-url> --model <model> --author <family>`.
+   For `covered`, go to step 3. For `checks`, follow step 1. For `escalate`, follow step 5.
    It is the cross-family gate: one shared review prompt, run headless by the other model family than yours (Codex Sol reviews a Claude-written PR, Claude on `<model>` a Codex-written one), and by both families when its first line names the PR high tier, in a throwaway checkout, never your own, then posts each finding to the PR itself, with one run comment per reviewer; a refused URL runs no review.
    Do not invoke a review in your own session instead: your session runs your own family with your full kit, so only the headless command gives the PR its cross-family gate.
    Name your family yourself: without `--author` the script infers it from your task record and says so in its first line, but a wrong guess posts a review by your own family before you can stop it.
    There is no separate author-side Sol loop: do not run `tstack-sol-loop` for this PR.
    A review takes longer than a shell tool's default time limit, so run that command in the background or with your harness's longest command timeout, and wait for it to exit before you go on.
-   If the command cannot run here, or `review` exits non-zero, append `blocked:` naming its error instead of done; that includes Codex not signed in or out of quota, because the gate never falls back to your own family.
-3. Then push a fix for every finding you agree is real, and reply in the PR thread of every finding you do not.
-   After your last push, run `<review script> status <pr-url>` once more, because a fix can change the PR's tier.
-   When it names a higher tier than the review's first line did (standard to high), run `<review script> review <pr-url> --model <model> --author <family> --family <the family that has not reviewed it>` first, because `record` does not yet check that both families ran.
-   When it reads `exempt`, your fixes left a low-tier diff: publish as in step 1 and record nothing.
-   Otherwise run `<review script> record <pr-url>` and confirm it prints `reviewed`.
+   When the launcher's fresh plan reports `escalate`, follow step 5 even if `review` exits nonzero.
+   If the current head is already covered, go to step 3.
+   For other errors, including a command that cannot run here, append `blocked:` naming its error instead of done; that includes Codex not signed in or out of quota, because the gate never falls back to your own family.
+3. Fix real defects, verify your changes and answer each finding in its PR thread with evidence.
+   After a push, return to step 1. Follow-up reviews check only the new diff and its effects.
+   If no push is needed after a successful review, run the step 2 plan again to read the published evidence and open IDs.
+   Confirm the current head still matches the plan’s `reviewed_head`. If it changed, return to step 1.
+   Once the plan reports `covered`, run `<review script> record <pr-url> --author <family> --expected-head <current-head>` with one `--answer ID 'reason and verification'` for every open blocker in the plan.
+   Confirm it prints `reviewed`. A blanket note, a clean follow-up or `--carry` cannot clear prior blockers.
 4. When `status` or `record` says the PR edits its own gate files, also pass `--gate '<what the change loosens or tightens against the base branch gate, or nothing loosened>'` to that `record`, with no apostrophe in it.
    Run it even on `reviewed` until `status` no longer says the PR edits its own gate files; an `exempt` PR needs no statement.
-5. Pushes that fix or answer this review's findings are covered by the one `record` you run after your last push.
-   Only a push after `record` that changes the diff needs a new review, and a rebase that leaves the diff alone needs none.
-6. For a small follow-up pushed after `record`, run `<review script> record <pr-url> --carry` instead of a new review.
-   The script decides what a carry covers, and when it refuses, its message says whether to run the carry again or the review again.
-7. Count this PR's full records, the `fm-code-review v1` comments you posted without a `fm-code-review-carry` or `fm-code-review-gate` line, rather than relying on memory.
-   With three already posted, a change that would need another review does not get one: append `needs-decision [at=<epoch>]: {why the PR keeps needing review}` and stop instead of looping.
+5. Stop on `escalate`. Append `needs-decision [at=<epoch>]: {reason, remaining blockers and options}`.
+   The launcher counts both reviewers together and permits at most three rounds per PR, including fixes.
+   Do not override the reviewer selection, restart the budget or record an uncovered change.
 
 ## Checks
 
