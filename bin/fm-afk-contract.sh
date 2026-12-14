@@ -197,7 +197,7 @@ fm_afk_contract_archive_record() {  # <validated record>, under the contract loc
 }
 
 fm_afk_contract_retire_inactive() (
-  local record=$1 STATE=$FM_AFK_CONTRACT_STATE lock
+  local record=$1 lock
   lock="$STATE/.supervise-daemon.lock"
   # Never orphan a daemon, race its startup, or lose work it acknowledged.
   # Only the launcher can stop it and recover the escalation buffer.
@@ -225,7 +225,7 @@ fm_afk_contract_cmd_archive() {
     return 1
   }
   if [ "$kind" = legacy ]; then
-    fm_afk_contract_retire_inactive "$record"
+    STATE=$FM_AFK_CONTRACT_STATE fm_afk_contract_retire_inactive "$record"
   elif [ "$#" -eq 0 ]; then
     fm_afk_contract_archive_record "$record"
   fi
