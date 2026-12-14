@@ -860,7 +860,7 @@ test_remote_reserved_pending_reply_key_closes_locally() {
 # either actor; and while the away-posture record exists the same branch
 # answer is sent and closes the key, because main is parked. Main itself never
 # meets the partition.
-test_decision_answer_partition_relocates_under_the_record() {
+test_decision_answer_partition_survives_a_stale_record() {
   local dir fb log home rc out
   dir="$TMP_ROOT/partition"; mkdir -p "$dir"
   fb=$(make_stubs "$dir"); log="$dir/send.log"
@@ -890,29 +890,19 @@ test_decision_answer_partition_relocates_under_the_record() {
   grep -qF "refreshed the token; resume" "$home/state/t1.inbox/001.msg" \
     || fail "the branch's blocker answer did not reach the worker's inbox"
 
-  # Under the record: the same decision answer is sent and closes the key.
-  FM_HOME="$home" "$ROOT/bin/fm-afk-contract.sh" enter >/dev/null || fail "away entry failed"
+  # A stale record cannot upgrade a supervision branch to MAIN.
+  printf 'version: 2\nwords: -\n' > "$home/state/.afk-contract"
+  rc=0
   out=$(env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$home" FM_HOME="$home" FM_SEND_LOG="$log" FM_SEND_SETTLE=0 \
     FM_SUPERVISION_ACTOR=branch "$SEND" t1 --resolve-key api-shape "go with REST" 2>&1); rc=$?
-  expect_code 0 "$rc" "under the away-posture record the branch's decision answer must be sent: $out"
-  assert_contains "$out" "main is parked" "the relocation did not announce itself"
-  sed -E 's/ \[at=[0-9]+\]//' "$home/state/t1.status" | grep -qF 'resolved [key=api-shape]: answered: go with REST' \
-    || fail "the relocated answer did not close the decision:"$'\n'"$(cat "$home/state/t1.status")"
-  grep -qF "go with REST" "$home/state/t1.inbox/002.msg" \
-    || fail "the relocated answer did not reach the worker's inbox"
-  out=$(drain_out "$home")
-  if printf '%s' "$out" | grep -F '[key=api-shape]' >/dev/null; then
-    fail "the relocated answer left the decision open: $out"
-  fi
-
-  # Main never meets the partition, attended or not.
-  FM_HOME="$home" "$ROOT/bin/fm-afk-contract.sh" archive >/dev/null || fail "away archive failed"
+  expect_code 6 "$rc" "a stale record must never give the branch a decision"
+  rm "$home/state/.afk-contract"
   printf 'needs-decision [key=db]: postgres or sqlite\n' >> "$home/state/t1.status"
   run_send "$fb" "$home" "$log" t1 --resolve-key db "postgres"; rc=$?
   expect_code 0 "$rc" "main answering a decision attended is unaffected by the partition"
   sed -E 's/ \[at=[0-9]+\]//' "$home/state/t1.status" | grep -qF 'resolved [key=db]: answered: postgres' \
     || fail "main's attended decision answer did not close the key"
-  pass "fm-send --resolve-key: a decision answer refuses the attended branch before sending, a blocked: key stays steering, and the away-posture record relocates the answer"
+  pass "a branch can resolve blockers but cannot answer a decision even beside an old record"
 }
 
 # The reported failure this pair exists for: a worker trailed its key AFTER the
@@ -1197,4 +1187,4 @@ test_long_decision_key_refuses_before_send
 test_stamped_close_line_stays_within_the_status_line_cap
 test_failed_close_recovery_command_is_shell_safe
 test_remote_reserved_pending_reply_key_closes_locally
-test_decision_answer_partition_relocates_under_the_record
+test_decision_answer_partition_survives_a_stale_record

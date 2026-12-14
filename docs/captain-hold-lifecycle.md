@@ -116,7 +116,7 @@ The `answer` subcommand records the captain's exact words and resolves the call 
 It requires a non-empty captain decision file of at most 8192 bytes.
 With [answer words enabled](configuration.md#answer-words-confighold-answer-words), it also refuses a file containing only an option selection, such as `A`.
 `bin/fm-captain-hold.sh --help` owns the exact selection shapes it refuses.
-`answer --release` is attended-only: while the away-posture record exists it is refused before anything is written, and the keyed-answer intake refuses a `release` line the same way, because only the captain in an attended session releases a captain hold.
+`answer --release` requires the captain's decision. A quiet session follows the same rule.
 A quiet record is a present captain and does not refuse.
 It then works in this order:
 
@@ -385,7 +385,7 @@ The observer invokes settlement for both fresh and retained terminal observation
 It records evidence before applying the declared task transition, under the task's control lock.
 A retry uses that evidence to finish an interrupted transition without writing a second resolution.
 The existing parent channel receives the resolution before the declaration is retired.
-A `release` declaration follows the attended-only rule of [Answering a call](#answering-a-call-answer): while the home is away or the away-posture record is locked the hold stays unchanged, and a later poll applies the declaration after the captain returns.
+Release follows the same rule as [answering a call](#answering-a-call-answer).
 When another command holds the task, for example a captain answer in progress, settlement leaves the declaration unchanged and a later poll applies it.
 Linking a follow-up PR to the held task keeps its declaration valid.
 A declaration that can no longer settle is removed, and the observer prints one diagnostic line when the question changed or the PR ended in the other terminal state.
@@ -498,7 +498,6 @@ That local window is normally only seconds wide and requires re-holding a task w
 A re-hold inside the window makes cleanup retain the row rather than publish it, so the delivery is omitted until the stale hold is cleared from that row.
 Queued forge merges cannot be covered locally.
 The forge performs the merge asynchronously after the local command has returned, when no lock this code could hold would still be held.
-The away-posture restriction on queued merges and its residual limits are owned by [architecture.md](architecture.md#delivery-modes-are-explicit-per-task).
 
 ## Record divergence
 
@@ -622,7 +621,7 @@ The suite does not test the accepted merge-to-cleanup re-hold window or asynchro
 - The chat channel reaches the same intake.
 - `test_answer_words_are_opt_in` verifies default intake and records, both without configuration and with pre-existing settings only.
 - With answer words enabled, `test_option_answers_keep_their_displayed_words` exercises the option-word guard: `answer` refuses a decision file that is only an option selection, the intake skips an option selection with an empty or blank label and closes it once the label arrives, a blank label on a free-text answer is not recorded as displayed words, the record keeps the raw selection with its displayed meaning, each answered fixture exposes one `Selected answer:` field cut at the first newline of a multi-line decision, and a reconciled close exposes none.
-- `test_release_is_attended_only` exercises the attended-only release: the away posture record and the away daemon flag each refuse `answer --release` and a `release` intake line without writing, while no record and a quiet record release, and a closing answer is not gated.
+- `test_release_is_attended_only` checks that a quiet session preserves the normal release rules.
 - Hold-set stamping precedes visible hold state, preserves an active lifecycle's timestamp, and resets after release.
 - Interrupted answer closure retains the stamp until close and restores resolution-first ordering on retry.
 - Deferral through `--until` leaves `captain_actionable` false until due.

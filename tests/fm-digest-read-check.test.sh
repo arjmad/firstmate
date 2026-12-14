@@ -242,7 +242,7 @@ if [ -n "${FM_SESSION_START_SUPERVISION_COPY:-}" ] && [ -n "${FAKE_REAL_SUPERVIS
   # copy is not required.
   required=1
   [ "${1:-}" != --reemit ] || required=0
-  "$FAKE_REAL_SUPERVISION" --harness claude --read-only 0 --afk 0 --afk-mode away --x-mode 0 \
+  "$FAKE_REAL_SUPERVISION" --harness claude --read-only 0 --afk 0 --x-mode 0 \
     --pointer "$FM_SESSION_START_SUPERVISION_COPY" --pointer-required "$required"
 elif [ -n "${FM_SESSION_START_SUPERVISION_COPY:-}" ] && [ -z "${FAKE_NO_SUPERVISION:-}" ]; then
   printf 'supervision rule\n' > "$FM_SESSION_START_SUPERVISION_COPY"

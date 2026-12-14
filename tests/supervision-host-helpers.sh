@@ -258,16 +258,11 @@ make_home() {  # <name> <attended|away|quiet> [config line]
   printf 'project=demo\nwindow=fm-demo\nharness=claude\n' > "$home/state/demo.meta"
   echo handle > "$home/stub-mode"
   # The captain has spoken in this session, so an attended wake has a mirror.
-  [ "$2" = away ] \
-    || printf '{"hook_event_name":"UserPromptSubmit","prompt_id":"p0","prompt":"watch the fleet for me"}' > "$home/mirror-seed.0"
-  if [ "$2" = away ]; then
-    FM_HOME="$home" "$CONTRACT" enter --words 'watch the fleet; merge nothing' >/dev/null 2>&1 \
-      || fail "fixture: could not record the away posture"
-  fi
+  printf '{"hook_event_name":"UserPromptSubmit","prompt_id":"p0","prompt":"watch the fleet for me"}' > "$home/mirror-seed.0"
   # Quiet mode's record with no daemon flag: a quiet entry whose daemon never
   # started or stopped, left beside a present captain.
   if [ "$2" = quiet ]; then
-    FM_HOME="$home" FM_AFK_MODE=quiet "$CONTRACT" enter --words 'keep routine wakes off my main' >/dev/null 2>&1 \
+    FM_HOME="$home" FM_AFK_MODE=quiet "$CONTRACT" enter >/dev/null 2>&1 \
       || fail "fixture: could not record quiet mode"
     [ "$(FM_HOME="$home" "$CONTRACT" mode)" = quiet ] || fail "fixture: the record is not quiet mode's"
   fi
@@ -940,14 +935,14 @@ trip_latch() {  # <home>
   park_again "$1"
   append_status "$1" 'first'
   wait_until_deadline 60 host_exited "$1" || fail "latch: the first engine error did not hand the wake back"
-  assert_re '^supervision-host: the away session could not take this wake: the engine turn failed \(exit 3\); this wake is yours$' \
+  assert_re '^supervision-host: the supervision session could not take this wake: the engine turn failed \(exit 3\); this wake is yours$' \
     "$1/host.out" "the first engine error must hand the wake back with its reason"
   assert_no_re 'paused' "$1/host.out" "one engine error must not latch the session"
   main_drain_and_ack "$1"
   park_again "$1"
   append_status "$1" 'second'
   wait_until_deadline 60 host_exited "$1" || fail "latch: the second engine error did not hand the wake back"
-  assert_re '^supervision-host: the away session could not take this wake: the engine turn failed \(exit 3\); this wake is yours$' \
+  assert_re '^supervision-host: the supervision session could not take this wake: the engine turn failed \(exit 3\); this wake is yours$' \
     "$1/host.out" "the tripping handback must still say why"
   assert_re '^supervision-host: the supervision session is paused after repeated engine errors; every wake reaches you for the next 5 minutes' \
     "$1/host.out" "the second consecutive engine error must trip the latch with one line"

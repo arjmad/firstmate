@@ -138,15 +138,14 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-codex-stop-park.sh`  | Register native Codex sessions under the [Stop park configuration](configuration.md#codex-native-stop-park-configcodex-stop-park) and park supervision in the asynchronous Stop hook, delivering wakes through the native thread queue |
 | `fm-watch-checkpoint.sh` | Run one bounded foreground watcher checkpoint for Codex-style supervision            |
 | `fm-watch.sh`            | Singleton-safe watcher: absorb benign wakes, detect stalled local-secondmate wake queues, and exit on actionable ones |
-| `fm-watch-key-lib.sh`    | Shared per-window watcher marker identity for the watcher and away daemon             |
+| `fm-watch-key-lib.sh`    | Shared per-window watcher marker identity for the watcher and quiet daemon             |
 | `fm-inactive-reconcile.sh` | Reconcile long-inactive direct crewmate terminal outcomes without forge access |
 | `fm-account-drain.sh`    | Opt-in two-account Claude drain: the helm account-move check and self-handover, and the both-accounts-low spawn answer |
-| `fm-afk-contract.sh`     | Own the away-or-quiet record's posture, schema, entry, read-back, archive, and cross-subsystem authority lock |
-| `fm-afk-start.sh`        | Run the common sourceable away-mode daemon entry in the foreground                      |
-| `fm-afk-launch.sh`       | Own away/quiet entry (same-turn record write, then read-back), exit, rollback, and any backend terminal lifecycle |
-| `fm-afk-return.sh`       | Own deterministic return shutdown, the return brief, catch-up evidence, and the firstmate-actionable blocker gate |
+| `fm-afk-contract.sh`     | Own quiet records and their lock |
+| `fm-afk-start.sh`        | Run the quiet daemon in the foreground |
+| `fm-afk-launch.sh`       | Enter, stop or recover quiet supervision |
 | `fm-supervisor-target-lib.sh` | Resolve the shared supervisor target and backend for the daemon and launcher       |
-| `fm-supervise-daemon.sh` | Presence-gated away-mode sub-supervisor: self-handle routine wakes, guard injection by the detected primary harness, escalate batched digests, alert on failed delivery |
+| `fm-supervise-daemon.sh` | Presence-gated quiet daemon: self-handle routine wakes, guard injection by the detected primary harness, escalate batched digests, alert on failed delivery |
 | `fm-crew-state.sh`       | Print one deterministic current-state line for a crew                                |
 | `fm-progress.sh`         | Print a fast read-only progress projection of the helm and its direct reports (phase, time in phase, busy, step n/m, and a secondmate's children from its cached summary) for a polling display |
 | `fm-nm-run-lib.sh`       | Single owner of shared no-mistakes run-attribution primitives and rules             |

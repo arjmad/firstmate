@@ -90,7 +90,7 @@ test_branch_prompt_is_byte_stable_and_above_cache_floor() {
   # carries the post-merge steer rule: a live post-update deploy already ran,
   # and the worker only checks it.
   case "$out_a" in
-    *"# Standing merges"*"your steer passes on each \`post-merge:\` line the merge printed"*"asks only for read-only checks, never a redeploy or a service restart, even one the brief or the \`ready:\` line planned"*"never passes on a verdict from a post-update command's output (such as \`gateway_restart=needed\`) as a step owed"*"# Postures"*) ;;
+    *"# Standing merges"*"your steer passes on each \`post-merge:\` line the merge printed"*"asks only for read-only checks, never a redeploy or a service restart, even one the brief or the \`ready:\` line planned"*"never passes on a verdict from a post-update command's output (such as \`gateway_restart=needed\`) as a step owed"*"# Discipline"*) ;;
     *) fail "branch prompt lost the post-merge steer rule" ;;
   esac
   pass "branch prompt is byte-stable across homes, cwd, timezone, and time, above the cache floor"
@@ -1435,211 +1435,7 @@ test_branch_cannot_force_teardown_or_directly_relaunch() {
 
 # --- away posture: main parked, standing authority relocated -----------------
 
-# The relocation is exactly bin/fm-lease-lib.sh's role-partition paragraph:
-# the branch passes the main-only partition for the PR merge and a fresh spawn
-# ONLY while a confirmed, live away-posture record exists; local-only landing
-# is never relocated; the record's spend cap binds a fresh ordinary spawn for
-# either actor; and an unconfirmed, archived, or invalid record is absence,
-# restoring the attended refusal byte for byte.
-test_away_record_relocates_main_owned_actions_to_the_branch() {
-  local home root out status refusal
-  home="$TMP_ROOT/away-home"
-  root="$TMP_ROOT/away-root"
-  mkdir -p "$home/state" "$root"
-  git init -q -b main "$root"
-  git -C "$root" commit -q --allow-empty -m init
-  ln -s "$ROOT/bin" "$root/bin"
-  refusal="error: PR merge (fm-pr-merge) refused for the supervision branch, which merges only a green, reviewed, two-way door GitHub pull request of a yolo task:
-  - task task-x does not record yolo=on, so its standing posture does not let firstmate merge it
-  - task task-x does not record https://github.com/o/r/pull/1 as its pr=, so it is not the task's ready pull request
-error: leave this merge to main: report it with verdict captain and the PR URL (role partition: docs/pi-supervision-branch.md)"
 
-  # Attended: the refusal wording every caller already pins.
-  out=$(FM_HOME="$home" FM_SUPERVISION_ACTOR=branch "$ROOT/bin/fm-pr-merge.sh" task-x https://github.com/o/r/pull/1 2>&1)
-  status=$?
-  [ "$status" -eq 6 ] || fail "attended branch fm-pr-merge exited $status, not 6: $out"
-  assert_contains "$out" "$refusal" "attended refusal lost its wording"
-
-  # /afk is the go: the one entry call writes the record that relocates.
-  FM_HOME="$home" "$ROOT/bin/fm-afk-contract.sh" enter --spend 2 >/dev/null || fail "away entry failed"
-
-  # Under the record the partition passes and the merge script reaches its
-  # OWN gate (no task record here), never the partition refusal.
-  out=$(FM_HOME="$home" FM_SUPERVISION_ACTOR=branch "$ROOT/bin/fm-pr-merge.sh" task-x https://github.com/o/r/pull/1 2>&1)
-  status=$?
-  [ "$status" -ne 6 ] || fail "branch fm-pr-merge still hit the partition under the record: $out"
-  assert_contains "$out" "main is parked" "the relocation did not announce itself"
-  assert_contains "$out" "task metadata is unavailable" "the merge did not reach its own gate under the record"
-
-  # Local-only landing is never relocated: it has no record-side gate.
-  out=$(FM_HOME="$home" FM_SUPERVISION_ACTOR=branch "$ROOT/bin/fm-merge-local.sh" task-x 2>&1)
-  status=$?
-  [ "$status" -eq 6 ] || fail "branch fm-merge-local was relocated under the record (exit $status): $out"
-  assert_contains "$out" "local-only landing (fm-merge-local) refused" "merge-local refusal lost its wording under the record"
-
-  # A fresh spawn passes the partition and meets the spend cap: one ordinary
-  # task record against a cap of 2, then a second ordinary record refuses.
-  # An arbitrary id is not already-queued work, so the branch is refused at
-  # that gate rather than proceeding to ordinary validation.
-  fm_write_meta "$home/state/task-a.meta" "window=fm-task-a" "kind=ship"
-  fm_write_meta "$home/state/mate-1.meta" "window=remote:mate-1" "kind=secondmate"
-  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_SUPERVISION_ACTOR=branch \
-    "$ROOT/bin/fm-spawn.sh" task-new --mode no-mistakes --yolo off 2>&1)
-  status=$?
-  [ "$status" -ne 6 ] || fail "branch fm-spawn still hit the partition under the record: $out"
-  assert_contains "$out" "main is parked" "the spawn relocation did not announce itself"
-  assert_contains "$out" "queued unblocked work" "an arbitrary branch spawn was not held to queued work"
-  assert_not_contains "$out" "caps concurrent workers" "one ordinary task under a cap of 2 was refused"
-  fm_write_meta "$home/state/task-b.meta" "window=fm-task-b" "kind=ship"
-  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_SUPERVISION_ACTOR=branch \
-    "$ROOT/bin/fm-spawn.sh" task-new --mode no-mistakes --yolo off 2>&1)
-  status=$?
-  [ "$status" -eq 1 ] || fail "spend-cap refusal exited $status, not 1: $out"
-  assert_contains "$out" "caps concurrent workers at 2 and 2 ordinary task(s) are live" "spend-cap refusal lost its count"
-  # The cap binds main too: the posture, not the actor, is what caps spend.
-  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" "$ROOT/bin/fm-spawn.sh" task-new --mode no-mistakes --yolo off 2>&1)
-  status=$?
-  [ "$status" -eq 1 ] || fail "main spawn past the cap exited $status, not 1: $out"
-  assert_contains "$out" "caps concurrent workers" "main was not held to the spend cap"
-
-  rm -f "$root/bin"
-  mkdir -p "$root/bin"
-  for f in "$ROOT/bin"/*; do
-    ln -s "$f" "$root/bin/${f##*/}"
-  done
-  rm -f "$root/bin/fm-afk-contract.sh"
-  cat > "$root/bin/fm-afk-contract.sh" <<WRAPPER
-#!/usr/bin/env bash
-set -eu
-REAL="$ROOT/bin/fm-afk-contract.sh"
-COUNT="$home/contract-call-count"
-n=0
-[ -f "\$COUNT" ] && n=\$(cat "\$COUNT")
-n=\$((n + 1))
-printf '%s\n' "\$n" > "\$COUNT"
-if [ "\$n" -eq 2 ]; then
-  "\$REAL" archive >/dev/null
-fi
-exec "\$REAL" "\$@"
-WRAPPER
-  chmod +x "$root/bin/fm-afk-contract.sh"
-  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" "$root/bin/fm-spawn.sh" task-new --mode no-mistakes --yolo off 2>&1) || true
-  assert_not_contains "$out" "caps concurrent workers" "a field-read after archive refused a main spawn via the spend cap"
-  assert_not_contains "$out" "no readable spend cap" "a field-read after archive killed the spawn instead of restoring attended behavior"
-  FM_HOME="$home" "$ROOT/bin/fm-afk-contract.sh" enter --spend 2 >/dev/null || fail "away re-entry failed"
-
-  # Archive is absence: the attended refusal returns, byte for byte.
-  FM_HOME="$home" "$ROOT/bin/fm-afk-contract.sh" archive >/dev/null || fail "away archive failed"
-  out=$(FM_HOME="$home" FM_SUPERVISION_ACTOR=branch "$ROOT/bin/fm-pr-merge.sh" task-x https://github.com/o/r/pull/1 2>&1)
-  status=$?
-  [ "$status" -eq 6 ] || fail "an archived record still relocated the merge (exit $status): $out"
-  assert_contains "$out" "$refusal" "the attended refusal changed after archive"
-  assert_not_contains "$out" "main is parked" "an archived record still announced a relocation"
-  out=$(FM_HOME="$home" "$ROOT/bin/fm-spawn.sh" task-new --mode no-mistakes --yolo off 2>&1)
-  assert_not_contains "$out" "caps concurrent workers" "the spend cap outlived the record"
-  # A record that no longer validates is absence too.
-  printf 'version: 99\n' > "$home/state/.afk-contract"
-  out=$(FM_HOME="$home" FM_SUPERVISION_ACTOR=branch "$ROOT/bin/fm-pr-merge.sh" task-x https://github.com/o/r/pull/1 2>&1)
-  status=$?
-  [ "$status" -eq 6 ] || fail "an invalid record relocated the merge (exit $status): $out"
-  assert_contains "$out" "$refusal" "the attended refusal changed under an invalid record"
-  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" "$ROOT/bin/fm-spawn.sh" task-new --mode no-mistakes --yolo off 2>&1)
-  assert_not_contains "$out" "caps concurrent workers" "an invalid record refused a main spawn via the spend cap"
-  assert_not_contains "$out" "no readable spend cap" "an invalid record refused a main spawn for an unreadable cap"
-  # Quiet mode's record is a present captain (bin/fm-afk-contract.sh AWAY OR
-  # QUIET), so it relocates nothing: main keeps its standing authority.
-  rm -f "$home/state/.afk-contract"
-  FM_HOME="$home" FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-contract.sh" enter --words 'keep routine wakes off my main' >/dev/null \
-    || fail "quiet entry failed"
-  out=$(FM_HOME="$home" FM_SUPERVISION_ACTOR=branch "$ROOT/bin/fm-pr-merge.sh" task-x https://github.com/o/r/pull/1 2>&1)
-  status=$?
-  [ "$status" -eq 6 ] || fail "quiet mode's record relocated the merge to the branch (exit $status): $out"
-  assert_contains "$out" "$refusal" "the attended refusal changed under quiet mode's record"
-  assert_not_contains "$out" "main is parked" "quiet mode's record announced a relocation"
-  pass "the away-posture record relocates the PR merge and a spawn under the spend cap to the branch, never local landing, and only while confirmed, valid, and away"
-}
-
-test_away_branch_spawn_requires_queued_dispatchable_work() {
-  local home root out status
-  home="$TMP_ROOT/away-queued-home"
-  root="$TMP_ROOT/away-queued-root"
-  mkdir -p "$home/state" "$home/data" "$home/config" "$root"
-  git init -q -b main "$root"
-  git -C "$root" commit -q --allow-empty -m init
-  ln -s "$ROOT/bin" "$root/bin"
-  fm_test_tasks_toml "$home/.tasks.toml"
-  printf 'manual\n' > "$home/config/backlog-backend"
-  cat > "$home/data/backlog.md" <<'EOF'
-## In flight
-- [ ] task-inflight - orphaned in-flight work
-
-## Queued
-- [ ] task-queued - already queued work
-
-## Done
-EOF
-  FM_HOME="$home" "$ROOT/bin/fm-afk-contract.sh" enter --spend 2 >/dev/null || fail "away entry failed"
-
-  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_SUPERVISION_ACTOR=branch \
-    "$ROOT/bin/fm-spawn.sh" task-arbitrary --mode no-mistakes --yolo off 2>&1)
-  status=$?
-  [ "$status" -eq 1 ] || fail "an arbitrary branch spawn exited $status, not 1: $out"
-  assert_contains "$out" "queued unblocked work" "an arbitrary id was dispatched under the record"
-
-  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_SUPERVISION_ACTOR=branch \
-    "$ROOT/bin/fm-spawn.sh" task-queued --mode no-mistakes --yolo off 2>&1)
-  status=$?
-  assert_not_contains "$out" "queued unblocked work" "a queued item was refused as if it were arbitrary: $out"
-  [ "$status" -ne 6 ] || fail "a queued branch spawn hit the partition: $out"
-  assert_contains "$out" "main is parked" "the queued spawn lost its relocation note"
-
-  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_SUPERVISION_ACTOR=branch \
-    "$ROOT/bin/fm-spawn.sh" task-inflight --mode no-mistakes --yolo off 2>&1)
-  status=$?
-  [ "$status" -eq 1 ] || fail "an in-flight branch spawn exited $status, not 1: $out"
-  assert_contains "$out" "queued unblocked work" "an in-flight row was dispatched by the away branch"
-
-  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_SUPERVISION_ACTOR=branch \
-    "$ROOT/bin/fm-spawn.sh" mate-new --secondmate 2>&1)
-  status=$?
-  [ "$status" -eq 6 ] || fail "a branch secondmate spawn exited $status, not 6: $out"
-  assert_contains "$out" "the supervision branch never performs this action" "a branch secondmate spawn was not refused at the partition"
-
-  rm -f "$root/bin"
-  mkdir -p "$root/bin"
-  for f in "$ROOT/bin"/*; do
-    ln -s "$f" "$root/bin/${f##*/}"
-  done
-  rm -f "$root/bin/fm-afk-contract.sh"
-  cat > "$root/bin/fm-afk-contract.sh" <<WRAPPER
-#!/usr/bin/env bash
-set -eu
-REAL="$ROOT/bin/fm-afk-contract.sh"
-COUNT="$home/contract-validate-count"
-if [ "\${1:-}" = validate ]; then
-  n=0
-  [ -f "\$COUNT" ] && n=\$(cat "\$COUNT")
-  n=\$((n + 1))
-  printf '%s\n' "\$n" > "\$COUNT"
-  if [ "\$n" -eq 2 ]; then
-    "\$REAL" archive >/dev/null
-  fi
-fi
-exec "\$REAL" "\$@"
-WRAPPER
-  chmod +x "$root/bin/fm-afk-contract.sh"
-  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_SUPERVISION_ACTOR=branch \
-    "$root/bin/fm-spawn.sh" task-queued --mode no-mistakes --yolo off 2>&1)
-  status=$?
-  [ "$status" -eq 6 ] || fail "an archived-after-early-guard spawn exited $status, not 6: $out"
-  assert_contains "$out" "the supervision branch never performs this action" \
-    "archiving between the early guard and the gate did not restore the attended refusal"
-
-  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" \
-    "$ROOT/bin/fm-spawn.sh" task-arbitrary --mode no-mistakes --yolo off 2>&1)
-  assert_not_contains "$out" "queued unblocked work" "main's attended spawn was held to the branch queued-work gate"
-  pass "relocated branch spawn admits only already-queued dispatchable work, including on a manual-backend home"
-}
 
 # A quiet-mode record is a present captain: its spend cap never queues the
 # captain's own dispatch for a return, while an away record's cap still binds.
@@ -1650,71 +1446,14 @@ test_quiet_record_never_caps_a_present_captains_spawn() {
   mkdir -p "$home/state" "$root/bin"
   git init -q -b main "$root"
   git -C "$root" commit -q --allow-empty -m init
-  FM_AFK_MODE=quiet FM_HOME="$home" "$ROOT/bin/fm-afk-contract.sh" enter --spend 1 >/dev/null || fail "quiet entry failed"
+  FM_AFK_MODE=quiet FM_HOME="$home" "$ROOT/bin/fm-afk-contract.sh" enter >/dev/null || fail "quiet entry failed"
   fm_write_meta "$home/state/task-a.meta" "window=fm-task-a" "kind=ship"
   fm_write_meta "$home/state/task-b.meta" "window=fm-task-b" "kind=ship"
   out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" "$ROOT/bin/fm-spawn.sh" task-new --mode no-mistakes --yolo off 2>&1)
   assert_not_contains "$out" "caps concurrent workers" "a quiet record capped a present captain's spawn"
-  FM_HOME="$home" "$ROOT/bin/fm-afk-contract.sh" enter --spend 1 >/dev/null 2>&1 || fail "away entry over quiet failed"
-  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" "$ROOT/bin/fm-spawn.sh" task-new --mode no-mistakes --yolo off 2>&1)
-  assert_contains "$out" "caps concurrent workers at 1 and 2 ordinary task(s) are live" "the away record's cap no longer binds"
-  pass "a quiet-mode record never caps a present captain's spawn, while the away record's cap still binds"
+  pass "a quiet-mode record never caps a present captain's spawn"
 }
 
-test_away_spend_cap_is_rechecked_under_the_task_set_lock() {
-  local home root out i
-  home="$TMP_ROOT/away-cap-lock-home"
-  root="$TMP_ROOT/away-cap-lock-root"
-  mkdir -p "$home/state" "$home/data" "$home/config" "$root/bin"
-  git init -q -b main "$root"
-  git -C "$root" commit -q --allow-empty -m init
-  for f in "$ROOT/bin"/*; do
-    ln -s "$f" "$root/bin/${f##*/}"
-  done
-  rm -f "$root/bin/fm-afk-contract.sh"
-  cat > "$root/bin/fm-afk-contract.sh" <<WRAPPER
-#!/usr/bin/env bash
-set -eu
-REAL="$ROOT/bin/fm-afk-contract.sh"
-COUNT="$home/contract-field-count"
-if [ "\${1:-}" = field ]; then
-  n=0
-  [ -f "\$COUNT" ] && n=\$(cat "\$COUNT")
-  n=\$((n + 1))
-  printf '%s\n' "\$n" > "\$COUNT"
-  if [ "\$n" -eq 1 ]; then
-    : > "$home/early-cap-passed"
-    i=0
-    while [ ! -f "$home/competitor-published" ]; do
-      i=\$((i + 1))
-      [ "\$i" -lt 200 ] || exit 1
-      sleep 0.05
-    done
-  fi
-fi
-exec "\$REAL" "\$@"
-WRAPPER
-  chmod +x "$root/bin/fm-afk-contract.sh"
-  FM_HOME="$home" "$ROOT/bin/fm-afk-contract.sh" enter --spend 1 >/dev/null || fail "away entry failed"
-
-  FM_HOME="$home" FM_ROOT_OVERRIDE="$root" \
-    "$root/bin/fm-spawn.sh" task-q1 --mode no-mistakes --yolo off \
-    > "$home/q1.out" 2>&1 &
-  i=0
-  while [ ! -f "$home/early-cap-passed" ]; do
-    i=$((i + 1))
-    [ "$i" -lt 200 ] || fail "spawn never reached the early spend-cap check: $(cat "$home/q1.out" 2>/dev/null || true)"
-    sleep 0.05
-  done
-  fm_write_meta "$home/state/task-live.meta" "window=fm-task-live" "kind=ship"
-  : > "$home/competitor-published"
-  wait || true
-  out=$(cat "$home/q1.out" 2>/dev/null || true)
-  assert_contains "$out" "caps concurrent workers at 1 and 1 ordinary task(s) are live" \
-    "the paused spawn did not recheck the cap after the competitor published: $out"
-  [ ! -f "$home/state/task-q1.meta" ] || fail "the stale-count spawn published after a competitor landed"
-  pass "the away spend cap is rechecked under the task-set lock so concurrent spawns cannot both publish"
-}
 
 test_branch_prompt_is_byte_stable_and_above_cache_floor
 test_branch_prompt_home_include_is_appended_last
@@ -1751,7 +1490,4 @@ test_guard_holds_exclusivity_through_mutation
 test_claim_refuses_the_other_actors_name_loudly
 test_release_actor_drops_only_that_actors_leases
 test_branch_cannot_force_teardown_or_directly_relaunch
-test_away_record_relocates_main_owned_actions_to_the_branch
-test_away_branch_spawn_requires_queued_dispatchable_work
-test_away_spend_cap_is_rechecked_under_the_task_set_lock
 test_quiet_record_never_caps_a_present_captains_spawn

@@ -144,7 +144,7 @@
 # an acknowledged note is no longer pending. FM_INBOX_NOW (epoch seconds)
 # overrides the clock for tests.
 # `ready` is the read-only primary-readiness projection (lock, wake-consumer
-# health, away posture, observation time). It never acquires the session lock
+# health, presence, observation time). It never acquires the session lock
 # and never infers liveness from a lock file, a session, or a pane.
 #
 # Configuration. A region, a model id and an AWS profile name somebody's account
@@ -612,9 +612,6 @@ close_alert_for_note_locked() {  # <path> <id>
 silent_ack_presented() {
   local pid primary lib="$FM_ROOT/bin/fm-supervision-engine-lib.sh"
   [ -r "$lib" ] && command -v jq >/dev/null 2>&1 || return 1
-  # The drain holds outcomes back while an away record exists.
-  [ "$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$FM_ROOT/bin/fm-afk-contract.sh" mode 2>/dev/null)" != away ] \
-    || return 1
   # The drain's own read of the store must succeed, or it would skip the row.
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$FM_ROOT/bin/fm-branch-outcome.sh" present >/dev/null 2>&1 \
     || return 1
@@ -1781,8 +1778,6 @@ cmd_ready() {
     else
       posture=unknown
     fi
-  elif [ -e "$STATE/.afk-contract" ]; then
-    posture=away
   else
     posture=present
   fi

@@ -1083,11 +1083,11 @@ write_github_outcome() {
     "base=$base" > "$case_dir/github-outcome"
 }
 
-write_away_record() {
+write_quiet_record() {
   local case_dir=$1
   shift
   FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
-    "$ROOT/bin/fm-afk-contract.sh" enter "$@" >/dev/null
+    FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-contract.sh" enter "$@" >/dev/null
 }
 
 # tea_merge_line <tea.log> [n]: the nth (default: last) merge invocation logged

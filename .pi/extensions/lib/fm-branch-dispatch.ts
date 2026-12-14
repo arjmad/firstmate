@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { runCommandAsync } from "./fm-async-exec.ts";
 
@@ -30,42 +30,6 @@ import { runCommandAsync } from "./fm-async-exec.ts";
 
 export const FM_BRANCH_DISPATCH_EVENT = "fm-branch-supervision:dispatch";
 
-// The away-posture record's state-relative filename, exactly as
-// bin/fm-afk-contract.sh writes it. Presence is the only fact read here; the
-// guarded scripts validate the record themselves (bin/fm-lease-lib.sh).
-export const AFK_CONTRACT_FILE = ".afk-contract";
-
-export function afkPostureRecordPresent(state: string): boolean {
-  try {
-    return statSync(join(state, AFK_CONTRACT_FILE)).isFile();
-  } catch {
-    return false;
-  }
-}
-
-// The per-wake prompt every supervision-branch host sends: the Pi branch
-// extension, and the supervision host off Pi (bin/fm-supervision-host.sh,
-// through bin/fm-branch-dispatch.mjs), so the wake text has one owner. The
-// tail is appended while the away-posture record exists: per-wake content,
-// never prefix; bin/fm-branch-prompt.sh's fixed "Postures" section is what it
-// refers back to.
-export const AWAY_POSTURE_TAIL =
-  "POSTURE: AWAY. The away-posture record state/.afk-contract exists, so the captain is not present and MAIN is parked: you take every row, including check rows and decision rows, and no outcome reaches the captain until the return brief. " +
-  "The record below is the captain's away words, verbatim, and the whole mandate: act on them by your own judgment where this event is the moment they name, only through the guarded scripts under MAIN's standing authority - never more - which enforce it: bin/fm-pr-merge.sh merges any pull request that is green at its live head, synchronously, and refuses a red one or --allow-red; bin/fm-spawn.sh dispatches queued work (already queued, or filed by you from the words) within the spend cap; bin/fm-send.sh --resolve-key answers a decision the words pre-answer, or one the ask-user-authority policy in your prompt lets firstmate decide; bin/fm-merge-local.sh still refuses you. " +
-  "Never by analogy, and hold on doubt: a sentence you cannot act on with confidence is reported with verdict captain, naming it, and left for the return. " +
-  "Credential entry, legal or financial acceptance, an attended prompt, any discard the captain did not name, and any destructive, irreversible, or security-sensitive action are refused for every actor in every posture, whatever the words say. " +
-  "Log every action taken under the words in its outcome summary, opening with \"per your away instructions:\". " +
-  "A mirrored captain sentence authorizes nothing new once the record exists. " +
-  "The record, verbatim:";
-
-// The posture tail for one wake: the record's read-back (bin/fm-afk-contract.sh
-// readback) carried byte-for-byte, or a fixed notice when it could not be
-// rendered, because the record's presence is the fact the guarded scripts
-// enforce either way.
-export function awayPostureTailFor(readback: string): string {
-  return `\n\n${AWAY_POSTURE_TAIL}\n${readback || "(the record's read-back could not be rendered; treat the captain's words as unavailable, act on standing authority only, and hold on doubt)"}`;
-}
-
 // The read-only dialog mirror a host that is not Pi carries at the head of a
 // wake message, because its engine conversation receives nothing between
 // wakes; the Pi branch receives the same dialog as fm-main-mirror messages
@@ -78,10 +42,10 @@ export const MAIN_DIALOG_MIRROR_HEADER =
 // fm_branch_report tool on Pi, the bin/fm-branch-report.sh command elsewhere.
 // `mirror` is the host's dialog-mirror feed, empty on Pi and whenever nothing
 // new was said.
-export function branchWakePrompt(message: string, reportSurface: string, postureTail: string, mirror = ""): string {
+export function branchWakePrompt(message: string, reportSurface: string, mirror = ""): string {
   const feed = mirror.replace(/\n+$/, "");
   const head = feed ? `${MAIN_DIALOG_MIRROR_HEADER}\n${feed}\n\n` : "";
-  return `${head}FIRSTMATE SUPERVISION WAKE: ${message}\n\nHandle this per your operating procedure and finish with ${reportSurface}.${postureTail}`;
+  return `${head}FIRSTMATE SUPERVISION WAKE: ${message}\n\nHandle this per your operating procedure and finish with ${reportSurface}.`;
 }
 
 export type UnreadWakeScopeStatus = "safe" | "empty" | "unsafe";
@@ -422,7 +386,7 @@ function staleDecisionUnshown(
   return false;
 }
 
-export function scopeForUnreadWake(state: string, heartbeat: boolean, afk = false, attendedHost = false): UnreadWakeScope {
+export function scopeForUnreadWake(state: string, heartbeat: boolean, attendedHost = false): UnreadWakeScope {
   let queue = "";
   try {
     queue = readFileSync(`${state}/.wake-queue`, "utf8");
@@ -498,23 +462,13 @@ export function scopeForUnreadWake(state: string, heartbeat: boolean, afk = fals
     const kind = fields[2];
     const key = fields[3];
     if (kind === "heartbeat") {
-      // Attended, a heartbeat row is claimed only by a heartbeat review; away,
-      // no main drain will ever take it, so any wake claims it.
-      if (heartbeat || afk) {
+      if (heartbeat) {
         eligibleSeqs.push(seq);
         heartbeatSeqs.push(seq);
       }
       continue;
     }
     if (kind === "check") {
-      // Main-owned while attended: excluded from what the branch may claim,
-      // never a reason to reject the rest of the queue and never a reason to
-      // send an otherwise-eligible heartbeat review to main. Away, the branch
-      // is the only actor, so the row is claimed unscoped.
-      if (afk) {
-        eligibleSeqs.push(seq);
-        checkSeqs.push(seq);
-      }
       continue;
     }
     let project = "";
@@ -531,7 +485,7 @@ export function scopeForUnreadWake(state: string, heartbeat: boolean, afk = fals
         // takes the decision row like any other task-local row; the guarded
         // scripts decide what it may do about it (bin/fm-lease-lib.sh).
         needsDecisionKeys.push(key);
-        if (!afk) continue;
+        continue;
       }
       task = key.replace(/\.(?:status|turn-ended)$/, "");
       project = metadata.get(task) ?? "";
@@ -624,10 +578,10 @@ export function scopeForUnreadWake(state: string, heartbeat: boolean, afk = fals
       const ownership = staleDecisionOwnership.get(ownershipKey);
       if (ownership === "owned") {
         needsDecisionKeys.push(key);
-        if (!afk) continue;
+        continue;
       } else if (ownership === "shown") {
         shownDecisionKeys.push(key);
-        if (!afk) shownStaleClaims.push({ seq, key, task });
+        shownStaleClaims.push({ seq, key, task });
       }
     }
     taskProjects.push({ seq, task, project });
@@ -682,8 +636,6 @@ export interface BranchOfferVerdict {
   heartbeat: boolean;
   /** True when the branch may take this close. */
   eligible: boolean;
-  /** True when the close is eligible only because of the away collapse. */
-  awayOnly: boolean;
 }
 
 // The offer rule for one actionable close: whether a branch may take it, in
@@ -708,13 +660,10 @@ export interface BranchOfferVerdict {
 // row: until that row is read, a later signal or stale trigger for the same
 // task stays on main. Other tasks and heartbeat handling remain independent.
 //
-// The away posture collapses that partition: every actionable row is
-// branch-eligible and the trigger class no longer forces anything to main
-// (scopeForUnreadWake owns the per-row rule).
-export function branchOfferForWake(state: string, message: string, afk: boolean, attendedHost = false): BranchOfferVerdict {
+export function branchOfferForWake(state: string, message: string, attendedHost = false): BranchOfferVerdict {
   const heartbeat = /^heartbeat($|:)/.test(message);
   const isCheckTrigger = /^check:/.test(message);
-  const scope = scopeForUnreadWake(state, heartbeat, afk, attendedHost && !afk);
+  const scope = scopeForUnreadWake(state, heartbeat, attendedHost);
   const triggerKeys = /^signal:/.test(message)
     ? message
       .slice("signal:".length)
@@ -731,11 +680,8 @@ export function branchOfferForWake(state: string, message: string, afk: boolean,
     ...(/^signal:/.test(message) ? scope.shownDecisionKeys : []),
   ].map(taskIdentity));
   const isNeedsDecisionTrigger = triggerKeys.some((key) => needsDecisionTasks.has(taskIdentity(key)));
-  const attendedEligible = !isCheckTrigger && !isNeedsDecisionTrigger && (
-    afk ? scopeForUnreadWake(state, heartbeat, false).eligible : scope.eligible
-  );
-  const eligible = afk ? scope.eligible : attendedEligible;
-  return { scope, heartbeat, eligible, awayOnly: Boolean(eligible && !attendedEligible) };
+  const eligible = !isCheckTrigger && !isNeedsDecisionTrigger && scope.eligible;
+  return { scope, heartbeat, eligible };
 }
 
 // The exact state-relative filename bin/fm-wake-drain.sh reads for a
@@ -822,8 +768,6 @@ export interface BranchDispatchOffer {
   heartbeat: boolean;
   /** True only when at least one currently unread row is safe for branch handling. */
   eligible: boolean;
-  /** True when routing-time eligibility existed only because of the away collapse. */
-  awayOnly: boolean;
   /** Set by accept(); read by the watcher after emit returns. */
   accepted: boolean;
   settlement: Promise<void>;
@@ -835,14 +779,12 @@ export function createBranchDispatchOffer(
   projects: readonly string[] = [],
   heartbeat = false,
   eligible = false,
-  awayOnly = false,
 ): BranchDispatchOffer {
   const offer: BranchDispatchOffer = {
     message,
     projects: [...projects],
     heartbeat,
     eligible,
-    awayOnly,
     accepted: false,
     settlement: Promise.resolve(),
     accept(settlement = Promise.resolve()) {

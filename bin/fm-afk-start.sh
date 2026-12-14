@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Enter away mode and run the sub-supervisor daemon in a harness-tracked
+# Enter quiet mode and run the sub-supervisor daemon in a harness-tracked
 # foreground process when one is not already alive.
 #
 # Usage: fm-afk-start.sh
@@ -56,7 +56,6 @@ FM_AFK_DAEMON="$FM_AFK_START_DIR/fm-supervise-daemon.sh"
 # timing is what proves these caches and episode clocks belong to a prior session.
 # Durable wake-queue rows and classification positions must remain intact for
 # replay and catch-all reconciliation by bin/fm-supervise-daemon.sh.
-# .agents/skills/afk/SKILL.md "Stale-artifact lifecycle" owns the session contract.
 fm_afk_clear_stale_artifacts() {  # <state-dir>
   local state=$1
   rm -f "$state/.subsuper-escalations" \
@@ -119,16 +118,9 @@ fm_afk_flag_write() {  # <state-dir> [mode]
     pending attempt=0 status=1 mode
   mkdir -p "$state" || return 1
   [ ! -d "$state/.afk" ] || return 1
-  # An explicit mode is a caller's deliberate request (a fresh /afk or /quiet
-  # entry). Omitted means "just refresh" (an already-running daemon, or
-  # recovery re-entering generically) and PRESERVES whatever mode is already
-  # on disk via fm_afk_mode - which itself falls back to "away" when nothing
-  # is on disk yet, so a genuinely fresh unspecified entry still defaults
-  # away. This is what keeps a refresh from silently flipping a captain's
-  # quiet mode back to away underneath them (kunchenguid/firstmate#2356).
   case "$requested_mode" in
-    away|quiet) mode=$requested_mode ;;
-    *) mode=$(fm_afk_mode "$state") ;;
+    quiet|'') mode=quiet ;;
+    *) return 1 ;;
   esac
   pending=$(mktemp "$state/.afk.pending.XXXXXX") || return 1
   { printf '%s\n' "$mode"; date '+%s'; } > "$pending" || { rm -f "$pending"; return 1; }
@@ -157,7 +149,7 @@ fm_afk_start_main() {
   if [ "${FM_AFK_STATE_PREPARED:-0}" = 1 ]; then
     [ -f "$FM_AFK_STATE/.afk" ] || { echo "afk: launcher-prepared state is missing" >&2; return 1; }
   else
-    fm_afk_flag_write "$FM_AFK_STATE" || { echo "afk: failed to write away-mode flag" >&2; return 1; }
+    fm_afk_flag_write "$FM_AFK_STATE" || { echo "afk: failed to write quiet-mode flag" >&2; return 1; }
   fi
 
   local pid

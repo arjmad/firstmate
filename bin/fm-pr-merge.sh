@@ -28,7 +28,7 @@
 # session. Every live gate below runs unchanged: open, mergeable, green with
 # every required check reported at the exact current head and bound to it,
 # landed work, upstream syncs, the code review, the door, the customer-visible
-# preview, and the away-posture authority read with its attended-only flags,
+# preview, and the authority check,
 # under a per-pull-request control lock in this home's state. A URL any task in
 # this home records as pr= or also_pr_<repo>=, in any letter case, is refused,
 # naming the task form, because that task's holds and outcome are its own.
@@ -171,8 +171,7 @@
 # requires every other required check to have reported and every check to be
 # green unless separately waived by --allow-red. It matches the required
 # context name even for an app-bound requirement, and never waives an unreadable
-# required source or producer read. Both are
-# refused while the away-posture record exists, and neither
+# required source or producer read. Neither waiver
 # applies on GitLab, where a merge already requires the head pipeline to have
 # succeeded, or on Forgejo, where a merge already requires the head's combined
 # commit status to have succeeded. After gh returns success, GitHub's live
@@ -198,7 +197,7 @@
 # a concurrent push refuses the update without changing that replacement head,
 # and this request never retries against the newly observed head.
 # An accepted update uses GitHub's merge-commit default. Under the merge and
-# away locks, a shared polling budget (15 seconds by default) covers waiting for
+# supervision locks, a shared polling budget (15 seconds by default) covers waiting for
 # the new head to appear, recording it, and waiting for its checks and a transient
 # UNKNOWN mergeable state to settle. Every poll repeats the full preflight,
 # even before the updated head appears. A draft, closed PR, conflict, unreadable
@@ -211,9 +210,7 @@
 # the merge again once checks pass.
 # If the pull request remains open and the base branch has an effective
 # merge_queue rule, an attended refusal names the queue's configured merge
-# method and exact --attended-override -- --auto --<method> retry flags. While
-# the away-posture record exists, asynchronous merge requests are refused and
-# queue retry flags are not offered because they would outlive away authority.
+# method and exact --attended-override -- --auto --<method> retry flags.
 # An attended caller that already passed the configured method with --auto is
 # told instead that the accepted request has not entered the queue and its queue
 # state has to be re-checked.
@@ -246,8 +243,7 @@
 # when GitLab reports head_pipeline as present and null: a failed, running,
 # canceled, or stale pipeline still refuses, every other condition still
 # holds, and a project that requires a pipeline to succeed still refuses
-# through detailed_merge_status. It is refused while the away-posture record
-# exists and on any forge other than GitLab. The verified head is then passed
+# through detailed_merge_status. Only GitLab supports this flag. The verified head is passed
 # to glab as --sha, so a push that lands between that read and the merge fails
 # the merge instead of landing commits nothing verified. A recorded pr_head that disagrees with the live head is
 # reported rather than trusted, because a rebase moves the head and leaves the
@@ -274,8 +270,7 @@
 # fresh at merge time (bin/fm-pr-check.sh already required one at arm time,
 # but a login can be renamed or removed afterwards). Reading and merging both
 # need tea and jq, and either one absent stops the merge before any state is
-# recorded. Forgejo has no merge-queue or scheduled-merge concept, so unlike
-# GitHub and GitLab there is no away-mode async/queued case to detect: every
+# recorded. Forgejo has no merge queue or scheduled merge. Every
 # accepted Forgejo merge here is immediate, and any caller-passed extra
 # argument beyond a merge method is refused rather than silently dropped,
 # because there is no established translation from a gh/glab-style flag into
@@ -284,22 +279,7 @@
 # Before either forge merge, the task's existing per-task control lock
 # serializes the captain-hold check through the forge command. A still-held or
 # unreadable row refuses before that command, so a captain approval must be
-# recorded as an `answer --release` before this entrypoint is invoked. While
-# an away record exists (a quiet-mode record is a present captain, so its
-# merges stay attended: bin/fm-afk-contract.sh mode) any green merge may
-# proceed under away authority:
-# the record's presence is the whole mechanical fact, and which merge the
-# captain's away words meant is the supervision session's reading
-# (bin/fm-branch-prompt.sh "Postures"). An unreadable record refuses rather
-# than being skipped, neither posture releases a captain hold, and away
-# authority lapses when the record is archived.
-# The authority read and synchronous forge command share the away record's
-# cross-subsystem lock, which bin/fm-afk-contract.sh owns, closing the common
-# live-owner TOCTOU; failure to take it refuses before the forge call. Async and
-# queued paths are refused while away. Two confused-agent-grade limitations are
-# accepted rather than hidden: queue or base changes after GitHub's preflight can
-# still enqueue, and killing this shell can orphan a forge child after stale-lock
-# recovery. docs/architecture.md owns those away-merge limits, while
+# recorded as an `answer --release` before this entrypoint is invoked.
 # docs/captain-hold-lifecycle.md owns the separate merge-to-cleanup residual.
 # A failed forge command releases the lock after it returns. A successful one
 # retains the lock until the accepted merge authority is persisted against the
@@ -319,7 +299,7 @@
 # --remove-source-branch) are refused by default; --attended-override, parsed
 # before the optional -- separator, re-enables those forge flags for an
 # explicit captain instruction and never skips the live green check, the
-# away-record read, or a captain hold.
+# supervision-record read, or a captain hold.
 #
 # Companion PRs (fork patch, docs/fork-decisions.md 2026-10-14): a URL that
 # the task record already carries as also_pr_<repo>= (bin/fm-pr-check.sh
@@ -339,8 +319,7 @@
 # separate argument, waives only that refusal for one merge on the captain's
 # word, and once the forge accepts that merge it is appended to
 # state/code-review-waivers.log as one tab-separated line of epoch, task id,
-# URL, verified head, and reason. Like --allow-red it is
-# refused while the away-posture record exists. The same status also owns the
+# URL, verified head, and reason. The same status also owns the
 # gate self-edit rule (docs/fork-decisions/2026-11-17-gate-self-edit.md), read
 # under this home's config: in enforce mode it reads a pull request that edits
 # its own gate unreviewed until its record states the gate change, and in
@@ -367,8 +346,7 @@
 # head a new merge call. An attended --one-way-approved, passed only on the
 # captain's explicit current word to merge that PR, merges it once that hold
 # is released through `answer --release`; it refuses when no hold was recorded
-# for the URL at the verified head, never skips any other gate, and, like
-# --allow-red, is refused while the away-posture record exists. Standing yolo
+# for the URL at the verified head and never skips any other gate. Standing yolo
 # never supplies it. Once the forge confirms such a merge landed it is appended
 # to state/one-way-door-merges.log as one tab-separated line of epoch, task id,
 # URL, verified head, and blast radius.
@@ -386,13 +364,12 @@
 # that recorded it was. A file that is missing, empty, or binary refuses before
 # any forge call; a comment that does not post refuses the merge. Readers such
 # as sites' theme-go-live.py match `^Approved: Arjun [0-9]{4}-[0-9]{2}-[0-9]{2}: .+`.
-# It is GitHub-only, refused while the away-posture record exists, and never
+# It is GitHub-only and never
 # skips any other gate. A github.com/arjmad/sites PR is customer-visible unless
 # its body says `Visual review: none`, as pr_body_visual_review_none below
 # reads it, and a body that could not be read is customer-visible too (audit
 # a4-15). Once its door gate passes, such a PR is refused without
-# --captain-approval-file, under any posture: standing yolo never supplies the
-# flag, and while away it is refused, so the PR waits for the captain. The
+# --captain-approval-file. Standing yolo never supplies the flag. The
 # first such refusal at a head records visual_hold=<url> <head> in the task
 # meta and holds the task for the captain through bin/fm-captain-hold.sh as an
 # arjun-only call whose reason is exactly `Customer-visible PR <url> needs
@@ -401,7 +378,7 @@
 # Launchpad's Merges page lists a call by that form, and a later refusal at
 # the same head holds nothing again. A branch standing merge places no such
 # hold (main brings that call), and neither does the re-check after a branch
-# update, which runs under the away record's lock. While the hold stands the
+# update, which runs under the supervision record's lock. While the hold stands the
 # held-task gate refuses even an approved merge, so his yes is recorded with
 # `bin/fm-captain-hold.sh answer <id> --decision-file <file> --release` and the
 # merge re-run with `--captain-approval-file` naming that same file. When
@@ -418,27 +395,6 @@
 # machine PR with no scaffold brief, and a no-mistakes or local-only ship. It
 # runs just before the door gate, so the captain is never asked about a PR this
 # refusal would still stop; adding the line needs no push and no new review.
-# Away Class line (fork patch, docs/fork-decisions/2026-11-28-away-class-line.md):
-# while the away-posture record exists, a GitHub merge run with --add-class
-# <word> (a known word, chosen by the caller from the task) whose body has no
-# Class line appends that one line, after one blank line, to the body exactly
-# as the forge holds it, under the away record's lock, then reads the body
-# back and refuses unless it is the old body plus that line. The edit can
-# start a workflow at the same head, which GitHub queues asynchronously, so
-# the run then waits FM_PR_GITHUB_CLASS_SETTLE seconds (default 20, at most
-# 60), a bound rather than a proof that every such workflow has registered,
-# and every live gate reads the pull request again, once, so a check that
-# registered as pending or red refuses; the merge then runs as usual. A run
-# writes at most once and never after the merge lock is held, and a line gone
-# again on a later read refuses and holds for the captain's return. That is
-# the only PR write away authority makes before a merge. The flag writes nothing and
-# refuses for a body that already carries another Class word or an invalid
-# one, a body that changed since the live verify, a body where the appended
-# line would not read as that word (an unclosed code fence), or a task whose
-# brief asks for no line; it is refused attended,
-# where the line is added by hand, and on GitLab and Forgejo. A body already
-# carrying the same word merges without a write, so a re-run is safe.
-#
 # Branch standing merges (fork patch, docs/fork-decisions.md 2026-10-27): while
 # attended, the supervision branch actor merges only the class Arjun named for
 # it, and require_merge_actor below owns that class. The pull request is on
@@ -455,8 +411,8 @@
 # security-sensitive is the branch's reading under bin/fm-branch-prompt.sh,
 # since no record states it. Such a merge persists the authority branch and
 # publishes a silent landed branch outcome rather than a check wake
-# (bin/fm-merge-outcome-lib.sh, origin branch). The away posture is unchanged:
-# a branch under a live away record merges under away authority as before.
+# (bin/fm-merge-outcome-lib.sh, origin branch).
+#
 # Landed work (fork patch, docs/fork-decisions.md 2026-10-28): after the live
 # green check, a GitHub merge, companion PRs included, is refused when merging
 # the verified head would undo a commit its base branch already holds, naming
@@ -468,8 +424,7 @@
 # because the merge has already landed, or as a note when --allow-revert allowed it;
 # a merge left in the merge queue is not checked again when it lands. An attended --allow-revert, passed only
 # on the captain's explicit word for a pull request whose point is undoing that
-# work, waives the pre-merge refusal for one merge; like --allow-red it is
-# refused while the away-posture record exists, and it is refused on GitLab and
+# work, waives the pre-merge refusal for one merge. It is refused on GitLab and
 # Forgejo, whose merges this check does not read yet.
 # Upstream syncs (fork patch, docs/fork-decisions.md 2026-11-19): a GitHub
 # pull request whose verified head merged in a lineage its base branch does not
@@ -523,8 +478,8 @@
 # --record, for teardown's apply --shown), and once the forge confirms an attended merge the
 # patch is applied through bin/fm-home-patch.sh apply --digest with the digest
 # shown, so a patch changed in between is not applied; that script owns the
-# format, what a patch may change, and the applied record. A merge under away
-# or branch authority, a patch that appeared or did not apply when shown, leaves
+# format, what a patch may change, and the applied record. Branch authority
+# or a patch that appeared or did not apply when shown leaves
 # it unapplied with an actionable line, a companion PR never touches it, and
 # neither step changes this script's exit.
 # Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>]... [--allow-missing <check-name>] [--allow-no-pipeline] [--waive-review <reason>] [--one-way-approved] [--allow-revert] [--captain-approval-file <path>] [--add-class <word>] [-- <extra forge merge args>]
@@ -653,22 +608,10 @@ ONE_WAY_APPROVED=false
 ALLOW_REVERT=false
 CAPTAIN_APPROVAL_FILE=
 CAPTAIN_APPROVAL_LINE=
-ADD_CLASS=
-FM_PR_CLASS_WRITTEN=false
-FM_PR_CLASS_REVERIFIED=false
 EXPECTED_HEAD=
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --add-class)
-      [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "error: --add-class needs a class word" >&2; exit 2; }
-      [ -z "$ADD_CLASS" ] || { echo "error: --add-class may be specified only once" >&2; exit 2; }
-      ADD_CLASS=$2
-      shift 2
-      ;;
-    --add-class=*)
-      echo "error: --add-class requires a separate class word argument" >&2
-      exit 2
-      ;;
+    --add-class|--add-class=*) echo "error: edit the Class line in the PR body before merging" >&2; exit 2 ;;
     --allow-revert)
       ALLOW_REVERT=true
       shift
@@ -814,16 +757,6 @@ if [ -n "$CAPTAIN_APPROVAL_FILE" ]; then
       ;;
   esac
   CAPTAIN_APPROVAL_LINE="Approved: Arjun $approval_date: $approval_words"
-fi
-if [ -n "$ADD_CLASS" ]; then
-  if [ "$PROVIDER" != github ]; then
-    echo "error: --add-class applies only to GitHub" >&2
-    exit 2
-  fi
-  if ! fm_pr_class_valid "$ADD_CLASS"; then
-    printf "error: --add-class '%s' is not one of: %s\n" "$ADD_CLASS" "$FM_PR_CLASS_WORDS" >&2
-    exit 2
-  fi
 fi
 if [ -n "$EXPECTED_HEAD" ] && ! fm_pr_head_valid "$EXPECTED_HEAD"; then
   echo "error: --expected-head requires a full lowercase commit sha" >&2
@@ -1114,21 +1047,6 @@ FM_PR_GITHUB_AUTO_REQUESTED=false
 if [ "$PROVIDER" = github ] && caller_requested_auto_merge "$@"; then
   FM_PR_GITHUB_AUTO_REQUESTED=true
 fi
-FM_PR_GITLAB_ASYNC_REQUESTED=false
-if [ "$PROVIDER" = gitlab ]; then
-  for arg in "$@"; do
-    case "$arg" in
-      --auto-merge|--when-pipeline-succeeds) FM_PR_GITLAB_ASYNC_REQUESTED=true ;;
-      --auto-merge=*|--when-pipeline-succeeds=*)
-        case "${arg#*=}" in
-          [tT]|[tT][rR][uU][eE]|1) FM_PR_GITLAB_ASYNC_REQUESTED=true ;;
-          [fF]|[fF][aA][lL][sS][eE]|0) FM_PR_GITLAB_ASYNC_REQUESTED=false ;;
-        esac
-        ;;
-    esac
-  done
-fi
-FM_PR_AWAY_POSTURE=false
 
 fm_backlog_directory_present "$STATE" "state directory" || {
   echo "error: PR merge refused: $FM_BACKLOG_TRANSITION_ERROR" >&2
@@ -1173,30 +1091,19 @@ fi
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 # Role partition: merging is MAIN-owned while attended, except the branch
-# standing class in the header (contract: bin/fm-lease-lib.sh; no-op in homes
-# without a branch actor). While the away-posture record exists main is parked
-# and this one action relocates to the branch, which then meets exactly the
-# same gates below as main would: green at its live head, synchronous, under
-# the record lock. This precedes the task record's other reads, because the
-# wrong actor is refused for its role whatever that record says.
+# standing class in the header (contract: bin/fm-lease-lib.sh).
 # shellcheck source=bin/fm-lease-lib.sh
 . "$SCRIPT_DIR/fm-lease-lib.sh"
 
-# The merge actor (see the header's branch standing paragraph). MAIN, and the
-# branch while the away record relocates MAIN's authority, pass to the gates
-# below unchanged. An attended branch passes only for the standing class; every
-# reason it falls outside is named, and it exits before any forge merge or
-# captain hold. Run
-# again under the away record's lock and from the door gate, so a posture that
-# changed in between still meets the whole class.
+# A supervision branch may merge only within its standing class.
 FM_PR_BRANCH_STANDING=false
 FM_PR_DOOR=
 require_merge_actor() {
   local actor reasons='' yolo=''
   FM_PR_BRANCH_STANDING=false
   actor=$(fm_lease_actor) || exit "$FM_LEASE_REFUSE_EXIT"
-  if [ "$actor" != branch ] || fm_lease_away_relocated; then
-    fm_lease_forbid_branch "PR merge (fm-pr-merge)" --away-relocated
+  if [ "$actor" != branch ]; then
+    fm_lease_forbid_branch "PR merge (fm-pr-merge)"
     return 0
   fi
   [ "$PROVIDER" = github ] \
@@ -1341,7 +1248,6 @@ fi
 # the merge request. Sets FM_PR_MERGE_HEAD to the verified head on success and
 # returns non-zero after reporting every condition that failed.
 FM_PR_MERGE_HEAD=
-FM_PR_GITLAB_ASYNC_CONFIGURED=false
 FM_PR_EXPECTED_HEAD_REFUSAL=
 
 note_expected_head() {
@@ -1356,7 +1262,7 @@ gitlab_verify_mergeable() {
   local json fields line pipeline_waived
   local total=0 named=0 refusals=''
   local state='' detail='' conflicts='' discussions=''
-  local live_head='' pipeline_sha='' pipeline_status='' pipeline_absent='' async_configured=''
+  local live_head='' pipeline_sha='' pipeline_status='' pipeline_absent=''
 
   # GITLAB_HOST is set to the same host the project URL already carries, so the
   # instance is taken from the parsed URL by both signals and never from the
@@ -1379,8 +1285,7 @@ gitlab_verify_mergeable() {
         "head=" + ((.sha // "") | tostring),
         "pipeline_sha=" + ((.head_pipeline.sha // "") | tostring),
         "pipeline_status=" + ((.head_pipeline.status // "") | tostring),
-        "pipeline_absent=" + (if has("head_pipeline") and .head_pipeline == null then "true" else "false" end),
-        "async_configured=" + (if .merge_when_pipeline_succeeds == true or (.merge_after != null) then "true" else "false" end)
+        "pipeline_absent=" + (if has("head_pipeline") and .head_pipeline == null then "true" else "false" end)
       else
         error("merge request payload is not an object")
       end' 2>/dev/null); then
@@ -1398,7 +1303,6 @@ gitlab_verify_mergeable() {
       pipeline_sha=*) pipeline_sha=${line#pipeline_sha=} ;;
       pipeline_status=*) pipeline_status=${line#pipeline_status=} ;;
       pipeline_absent=*) pipeline_absent=${line#pipeline_absent=} ;;
-      async_configured=*) async_configured=${line#async_configured=} ;;
       *) continue ;;
     esac
     named=$((named + 1))
@@ -1470,7 +1374,6 @@ FIELDS
       "$URL" "$live_head" >&2
   fi
   FM_PR_MERGE_HEAD=$live_head
-  FM_PR_GITLAB_ASYNC_CONFIGURED=$async_configured
   FM_PR_BODY_READ=false
   FM_PR_BODY=$(printf '%s' "$json" | jq -r '.description // "" | tostring' 2>/dev/null) && FM_PR_BODY_READ=true
 }
@@ -2345,7 +2248,7 @@ require_released_captain_hold() {
 }
 
 FM_PR_MERGE_AUTHORITY=
-# The authority read. bin/fm-merge-authority-lib.sh owns what the away-posture
+# The authority read. bin/fm-merge-authority-lib.sh owns what the supervision
 # record's presence means; this function owns what a merge run may do about it,
 # so the answer the merge poll later tags its ledger row with is the same answer
 # resolved here. An unreadable record refuses rather than being skipped.
@@ -2353,82 +2256,31 @@ resolve_merge_authority() {
   FM_PR_MERGE_AUTHORITY=
   if fm_merge_authority_resolve "$FM_HOME" "$STATE" "$META" "$ID"; then
     FM_PR_MERGE_AUTHORITY=$FM_MERGE_AUTHORITY
-    # An attended branch standing merge (see the header) is tagged as such,
-    # and an away record the actor gate did not read as live refuses it.
     if [ "$FM_PR_BRANCH_STANDING" = true ]; then
-      if [ "$FM_PR_MERGE_AUTHORITY" != attended ]; then
-        echo "error: PR merge refused - the away-posture record reads as $FM_PR_MERGE_AUTHORITY authority, which a branch standing merge never runs under; nothing was merged" >&2
-        return 1
-      fi
       FM_PR_MERGE_AUTHORITY=branch
     fi
     return 0
   fi
-  echo "error: PR merge refused - the away-posture record could not be read; nothing was merged" >&2
+  echo "error: PR merge refused - the supervision record could not be read; nothing was merged" >&2
   return 1
 }
 
-# Take the away record's own lock (bin/fm-afk-contract.sh owns it) so that
+# Take the supervision record's own lock (bin/fm-afk-contract.sh owns it) so that
 # record cannot be published, replaced, or archived between the authority read
 # below and the forge command that acts on it. Refuses without the lock: a merge
 # on authority nothing is holding still is exactly what this closes. This is the
-# only path that holds both the per-task control lock and the away-record lock,
-# and it always takes them in that order; the away-record side takes only its own
+# only path that holds both the per-task control lock and the supervision-record lock,
+# and it always takes them in that order; the supervision-record side takes only its own
 # lock, so the pair cannot deadlock.
-hold_away_record_for_merge() {
+hold_supervision_lock_for_merge() {
   fm_afk_contract_lock_hold "$STATE" && return 0
-  echo "error: PR merge refused - the away-posture record could not be locked for the merge; nothing was merged" >&2
+  echo "error: PR merge refused - the supervision record could not be locked for the merge; nothing was merged" >&2
   return 1
 }
 
-require_current_away_authority() {
-  FM_PR_AWAY_POSTURE=false
-  if fm_afk_contract_away_present "$STATE"; then
-    FM_PR_AWAY_POSTURE=true
-    if [ "$PROVIDER" = github ] && [ "$FM_PR_GITHUB_AUTO_REQUESTED" = true ]; then
-      echo "error: --auto is attended-only; while the away-posture record exists only a synchronous merge may run under its authority lock" >&2
-      return 2
-    fi
-    if [ "$PROVIDER" = gitlab ] \
-      && { [ "$FM_PR_GITLAB_ASYNC_REQUESTED" = true ] || [ "$FM_PR_GITLAB_ASYNC_CONFIGURED" = true ]; }; then
-      echo "error: GitLab auto-merge is attended-only; while the away-posture record exists only an immediate merge may run under its authority lock" >&2
-      return 2
-    fi
-  fi
+require_current_merge_authority() {
   require_merge_actor
   resolve_merge_authority || return 1
-  if [ "$FM_PR_AWAY_POSTURE" = true ] && [ "${#ALLOW_RED[@]}" -gt 0 ]; then
-    echo "error: --allow-red is attended-only; while the away-posture record exists the green check is absolute" >&2
-    return 2
-  fi
-  if [ "$FM_PR_AWAY_POSTURE" = true ] && [ "${#ALLOW_MISSING[@]}" -gt 0 ]; then
-    echo "error: --allow-missing is attended-only; while the away-posture record exists every required check must report" >&2
-    return 2
-  fi
-  if [ "$FM_PR_AWAY_POSTURE" = true ] && [ -n "$WAIVE_REVIEW" ]; then
-    echo "error: --waive-review is attended-only; while the away-posture record exists a code-changing pull request needs its code review record" >&2
-    return 2
-  fi
-  if [ "$FM_PR_AWAY_POSTURE" = true ] && [ "$ALLOW_NO_PIPELINE" = true ]; then
-    echo "error: --allow-no-pipeline is attended-only; while the away-posture record exists a GitLab merge requires a successful head pipeline" >&2
-    return 2
-  fi
-  if [ "$FM_PR_AWAY_POSTURE" = true ] && [ "$ONE_WAY_APPROVED" = true ]; then
-    echo "error: --one-way-approved is attended-only; while the away-posture record exists a one-way door waits for the captain's return" >&2
-    return 2
-  fi
-  if [ "$FM_PR_AWAY_POSTURE" = true ] && [ -n "$CAPTAIN_APPROVAL_FILE" ]; then
-    echo "error: --captain-approval-file is attended-only; while the away-posture record exists the captain's approval is never written for him" >&2
-    return 2
-  fi
-  if [ "$FM_PR_AWAY_POSTURE" = true ] && [ "$ALLOW_REVERT" = true ]; then
-    echo "error: --allow-revert is attended-only; while the away-posture record exists a merge never undoes landed work" >&2
-    return 2
-  fi
-  if [ "$FM_PR_AWAY_POSTURE" != true ] && [ -n "$ADD_CLASS" ]; then
-    echo "error: --add-class is away-only; attended, edit the PR body yourself and merge again" >&2
-    return 2
-  fi
 }
 
 # The Merge Danger reading (see the header). Reads the PR body on stdin and
@@ -2525,7 +2377,7 @@ record_one_way_hold() {  # [retract]
 }
 
 # The one-way door gate (see the header), run once every other pre-merge
-# condition holds and before the away record is locked. FM_PR_BODY is the body
+# condition holds and before the supervision record is locked. FM_PR_BODY is the body
 # the provider's live verify read. A refused one-way door releases the task
 # control lock first, because bin/fm-captain-hold.sh takes that same lock to
 # place the hold.
@@ -2771,25 +2623,14 @@ require_visual_review_approval() {  # [--no-hold]
 # The effort-class gate (see the header's effort-class paragraph), run just
 # before the door gate on every forge. FM_PR_BODY is the body the live verify
 # read.
-# --read-only (the re-check after the merge lock is held) never writes.
 require_pr_class() {
-  local class status=0 may_write=true
-  [ "${1:-}" != --read-only ] || may_write=false
-  [ "$FM_PR_CLASS_WRITTEN" = false ] || may_write=false
+  local class status=0
   # The Class line counts a firstmate task's effort, which its brief asks
   # for; a direct session has no task, so it merges as one briefed before it.
   if [ "$DIRECT" = true ]; then
-    [ -z "$ADD_CLASS" ] || {
-      printf 'error: refusing to merge %s: a direct merge has no task brief asking for a Class line, so --add-class has nothing to add; merge without it\n' "$URL" >&2
-      return 1
-    }
     return 0
   fi
   if ! fm_pr_class_brief_requires "$DATA/$ID/brief.md"; then
-    [ -z "$ADD_CLASS" ] || {
-      printf "error: refusing to merge %s: task %s's brief asks for no Class line, so --add-class has nothing to add; merge without it\n" "$URL" "$ID" >&2
-      return 1
-    }
     return 0
   fi
   if [ "$FM_PR_BODY_READ" != true ]; then
@@ -2797,107 +2638,17 @@ require_pr_class() {
     return 1
   fi
   class=$(printf '%s\n' "$FM_PR_BODY" | fm_pr_class_of_body) || status=$?
-  # One write per run, before the merge lock: a line gone again later refuses.
-  if [ "$status" -eq 1 ] && [ -n "$ADD_CLASS" ] && [ "$may_write" = true ]; then
-    github_add_class_line || return 1
-    status=0
-    class=$(printf '%s\n' "$FM_PR_BODY" | fm_pr_class_of_body) || status=$?
-  fi
   case "$status" in
     0)
-      if [ -n "$ADD_CLASS" ] && [ "$class" != "$ADD_CLASS" ]; then
-        printf "error: refusing to merge %s: its body already carries Class: %s, and --add-class only adds a missing line, never changes one\n" "$URL" "$class" >&2
-        return 1
-      fi
       printf 'verified: %s carries Class: %s\n' "$URL" "$class" >&2
       return 0
       ;;
     1) printf "error: refusing to merge %s: task %s's brief asks for a \`Class: <word>\` line and its body has none\n" "$URL" "$ID" >&2 ;;
     *) printf "error: refusing to merge %s: its Class line reads '%s', not one of: %s\n" "$URL" "$class" "$FM_PR_CLASS_WORDS" >&2 ;;
   esac
-  if [ "$status" -ne 1 ] && [ -n "$ADD_CLASS" ]; then
-    echo "error: --add-class only adds a missing line, never changes one, so this body waits for the captain's return" >&2
-    return 1
-  fi
-  if [ -n "$ADD_CLASS" ]; then
-    echo "error: the Class line went missing after this run read or added it, so --add-class writes no more and this PR waits for the captain's return" >&2
-    return 1
-  fi
-  if [ "$status" -eq 1 ] && [ "$FM_PR_AWAY_POSTURE" = true ] && [ "$PROVIDER" = github ]; then
-    printf 'error: while away, re-run the merge with --add-class <word>, the word that fits the task (bin/fm-pr-class-lib.sh defines each); it adds that one line and nothing else\n' >&2
-    return 1
-  fi
   # shellcheck disable=SC2016 # the backticks are literal Markdown
   printf 'error: add one line `Class: <word>` to the PR body (bin/fm-pr-class-lib.sh defines each word), then re-run the merge; editing the body needs no push and no new review\n' >&2
   return 1
-}
-
-# The away Class line (see the header's paragraph of that name): the one PR
-# write away authority makes before a merge. Under the away record's lock it
-# re-reads the body, refuses one that changed since the live verify or that
-# carries any Class line, appends exactly one `Class: <word>` line (after one
-# blank line) and nothing else, and reads the body back to confirm the forge
-# holds exactly that. FM_PR_BODY becomes the body read back.
-github_add_class_line() {
-  local took=false rc=0
-  # The behind-base re-check runs with the merge's own hold already taken.
-  if [ -z "${FM_AFK_CONTRACT_LOCK_HELD:-}" ]; then
-    if ! fm_afk_contract_lock_hold "$STATE"; then
-      printf 'error: refusing to merge %s: the away-posture record could not be locked to add its Class line; nothing was written\n' "$URL" >&2
-      return 1
-    fi
-    took=true
-  fi
-  github_add_class_line_locked || rc=$?
-  [ "$took" != true ] || fm_afk_contract_lock_release || true
-  return "$rc"
-}
-
-github_add_class_line_locked() {
-  local before after expected fresh status=0
-  if ! fm_afk_contract_away_present "$STATE"; then
-    printf 'error: refusing to merge %s: --add-class is away-only and the away-posture record is gone; nothing was written\n' "$URL" >&2
-    return 1
-  fi
-  if ! before=$(gh pr view "$PR_NUMBER" --repo "$PR_OWNER/$PR_REPO" --json body 2>/dev/null) \
-    || ! printf '%s' "$before" | jq -e '.body == null or (.body | type == "string")' >/dev/null 2>&1; then
-    printf 'error: refusing to merge %s: its body could not be re-read to add its Class line; nothing was written\n' "$URL" >&2
-    return 1
-  fi
-  # A coarse edited-since guard: command substitution drops trailing newlines
-  # from both sides, which is harmless because the write below is built from
-  # this locked re-read, not from FM_PR_BODY.
-  fresh=$(printf '%s' "$before" | jq -r '.body // ""')
-  printf '%s\n' "$fresh" | fm_pr_class_of_body >/dev/null || status=$?
-  if [ "$fresh" != "$FM_PR_BODY" ] || [ "$status" -ne 1 ]; then
-    printf 'error: refusing to merge %s: its body changed after it was read, so --add-class wrote nothing; re-run the merge\n' "$URL" >&2
-    return 1
-  fi
-  # The old body exactly as the forge holds it, one blank line, and the line.
-  expected=$(printf '%s' "$before" | jq -c --arg w "$ADD_CLASS" \
-    '(.body // "") as $b | $b + (if $b == "" or ($b | endswith("\n")) then "" else "\n" end)
-      + (if $b == "" then "" else "\n" end) + "Class: " + $w + "\n"')
-  # A body ending inside an open code fence would hide the line from the gate.
-  if [ "$(printf '%s' "$expected" | jq -j . | fm_pr_class_of_body)" != "$ADD_CLASS" ]; then
-    printf 'error: refusing to merge %s: a line appended to its body would not read as Class: %s (an unclosed code fence?), so nothing was written\n' "$URL" "$ADD_CLASS" >&2
-    return 1
-  fi
-  # GitHub's body update takes no expected-body guard, so a forge-side edit
-  # landing between the re-read above and this write is overwritten; the
-  # away lock serializes only this home's own actors.
-  if ! printf '%s' "$expected" | jq -j . \
-    | gh pr edit "$PR_NUMBER" --repo "$PR_OWNER/$PR_REPO" --body-file - >/dev/null 2>&1; then
-    printf 'error: refusing to merge %s: the forge refused the edit that adds Class: %s\n' "$URL" "$ADD_CLASS" >&2
-    return 1
-  fi
-  if ! after=$(gh pr view "$PR_NUMBER" --repo "$PR_OWNER/$PR_REPO" --json body 2>/dev/null) \
-    || ! printf '%s' "$after" | jq -e --argjson e "$expected" '.body == $e' >/dev/null 2>&1; then
-    printf 'error: refusing to merge %s: its body did not read back as the old body plus Class: %s\n' "$URL" "$ADD_CLASS" >&2
-    return 1
-  fi
-  FM_PR_BODY=$(printf '%s' "$after" | jq -r '.body')
-  FM_PR_CLASS_WRITTEN=true
-  printf 'verified: added Class: %s to the body of %s under away authority, and nothing else\n' "$ADD_CLASS" "$URL" >&2
 }
 
 # Called only once the forge accepted the merge, so the log holds one-way
@@ -3259,28 +3010,6 @@ persist_accepted_merge_authority() {
   return 1
 }
 
-# While away, a merge proceeds only when the base branch's rules prove no
-# merge queue, because a queued merge can land after its away authority
-# lapses with the record's archive. A repository whose
-# plan does not expose branch rules at all (GitHub's "Upgrade to GitHub Pro or
-# make this repository public" 403) proves that on its own, since such a
-# repository cannot have a merge_queue rule either; see
-# github_read_queue_method, which resolves that specific 403 to status=none.
-# Every other failure to read the queue state (auth, rate limit, network, a
-# 404, or an unrelated 403) stays unreadable and refuses the merge. The merge
-# stays synchronous (--auto is refused earlier) and every other gate still
-# applies.
-refuse_github_queue_while_away() {
-  [ "$FM_PR_AWAY_POSTURE" = true ] || return 0
-  # Accepted confused-agent-grade limitation, as in bin/fm-lease-lib.sh, not an
-  # oversight: a queue rule or PR base change after this preflight can still
-  # enqueue the merge, which can land after its away authority lapses.
-  github_read_queue_method
-  [ "$FM_PR_GITHUB_QUEUE_STATUS" = none ] && return 0
-  echo "error: GitHub merge refused while away because the base branch's merge-queue state does not prove an immediate merge; nothing was handed to the forge" >&2
-  return 2
-}
-
 require_recorded_pr_identity() {
   local existing
   [ -z "$COMPANION_REPO" ] || return 0
@@ -3341,10 +3070,6 @@ github_caller_method_is() {
 
 github_report_queue_rules() {
   local queue_method methods_display
-  if [ "$FM_PR_AWAY_POSTURE" = true ]; then
-    printf 'error: the direct merge did not land while the away-posture record exists; merge-queue retry flags are unavailable because a queued merge would outlive its authority\n' >&2
-    return 0
-  fi
   github_read_queue_method
   case "$FM_PR_GITHUB_QUEUE_STATUS" in
     single)
@@ -3413,12 +3138,8 @@ github_report_unmerged_outcome() {
     fi
   fi
   if [ "$FM_PR_GITHUB_QUEUE_OBSERVED" != true ]; then
-    if [ "$FM_PR_AWAY_POSTURE" = true ]; then
-      printf 'error: the synchronous merge did not land while the away-posture record exists; no asynchronous merge or queue retry is available under away authority\n' >&2
-    else
       printf 'error: the merge queue could not be observed for %s because the queue-aware read was unavailable, so a pull request already in the merge queue cannot be told apart from one that never entered it; re-check the pull request'"'"'s merge queue state before retrying\n' \
         "$URL" >&2
-    fi
     return 0
   fi
   github_report_queue_rules
@@ -3647,9 +3368,9 @@ direct_already_merged
 # Record before either forge call. This arms the merge poll without claiming a
 # landed outcome, so even a provider read failure after a real merge cannot
 # leave teardown without the PR identity it needs to verify the result.
-away_status=0
-require_current_away_authority || away_status=$?
-[ "$away_status" -eq 0 ] || exit "$away_status"
+authority_status=0
+require_current_merge_authority || authority_status=$?
+[ "$authority_status" -eq 0 ] || exit "$authority_status"
 if [ "$DIRECT" = false ]; then
   require_recorded_pr_identity || exit 1
   record_pr_metadata || exit 1
@@ -3691,10 +3412,6 @@ if [ -z "$COMPANION_REPO" ] && [ "$DIRECT" = false ]; then
   fi
 fi
 
-# Accepted confused-agent-grade limitation, as in bin/fm-lease-lib.sh, not an
-# oversight: if this lock-owning shell dies while its gh or glab child lives,
-# stale-owner recovery can release the record for archive or replacement and
-# the orphaned forge child can still merge on the lapsed away authority.
 case "$PROVIDER" in
   github)
     merge_output=
@@ -3750,31 +3467,17 @@ case "$PROVIDER" in
         exit 1
       fi
       require_pr_class || exit 1
-      # The Class edit can start a workflow at the same head, which GitHub
-      # queues asynchronously, so the run waits a bounded settle time and
-      # every live gate reads the pull request again, once, before the merge.
-      if [ "$FM_PR_CLASS_WRITTEN" = true ] && [ "$FM_PR_CLASS_REVERIFIED" = false ]; then
-        FM_PR_CLASS_REVERIFIED=true
-        class_settle=${FM_PR_GITHUB_CLASS_SETTLE:-20}
-        case "$class_settle" in
-          [0-9] | [1-5][0-9] | 60) ;;
-          *) class_settle=20 ;;
-        esac
-        sleep "$class_settle"
-        continue
-      fi
       require_door_authority || exit 1
       require_visual_review_approval || exit 1
       github_branch_needs_update "$@" || break
       github_update_branch_from_base || exit 1
     done
-    # The away record is locked first, so this last presence and authority read
+    # The supervision record is locked first, so this last presence and authority read
     # and the forge command below share one live-owner critical section.
-    hold_away_record_for_merge || exit 1
-    away_status=0
-    require_current_away_authority || away_status=$?
-    [ "$away_status" -eq 0 ] || exit "$away_status"
-    refuse_github_queue_while_away || exit 2
+    hold_supervision_lock_for_merge || exit 1
+    authority_status=0
+    require_current_merge_authority || authority_status=$?
+    [ "$authority_status" -eq 0 ] || exit "$authority_status"
     # Still BEHIND here only when the automatic update above stood aside (see
     # the header's behind-base paragraph): explicit --update-branch consent
     # takes upstream's bounded update under these locks and then re-runs the
@@ -3796,7 +3499,7 @@ case "$PROVIDER" in
               "$FM_PR_GITHUB_BASE" "$FM_PR_MERGE_HEAD" >&2
           exit 1
         fi
-        require_pr_class --read-only || exit 1
+        require_pr_class || exit 1
         require_visual_review_approval --no-hold || exit 1
       elif [ -n "$EXPECTED_HEAD" ]; then
         echo "error: $URL is behind its base; updating its source branch requires explicit --update-branch consent on this authorized merge request (the update remains if new checks prevent merging)" >&2
@@ -3959,19 +3662,15 @@ case "$PROVIDER" in
     # in between is refused by GitLab instead of merged unverified. --yes only
     # skips the interactive confirmation, which no supervised run can answer;
     # the conditions above are what authorize the merge.
-    # The away record is locked first, so this last presence and authority read
+    # The supervision record is locked first, so this last presence and authority read
     # and the forge command below share one live-owner critical section.
-    hold_away_record_for_merge || exit 1
-    away_status=0
-    require_current_away_authority || away_status=$?
-    [ "$away_status" -eq 0 ] || exit "$away_status"
+    hold_supervision_lock_for_merge || exit 1
+    authority_status=0
+    require_current_merge_authority || authority_status=$?
+    [ "$authority_status" -eq 0 ] || exit "$authority_status"
     merge_status=0
-    gitlab_merge_args=()
-    if [ "$FM_PR_AWAY_POSTURE" = true ]; then
-      gitlab_merge_args=(--auto-merge=false)
-    fi
     GITLAB_HOST="$FM_PR_HOST" glab mr merge "$PR_NUMBER" -R "$PROJECT_URL" \
-      --sha "$FM_PR_MERGE_HEAD" --yes "$@" "${gitlab_merge_args[@]+"${gitlab_merge_args[@]}"}" || merge_status=$?
+      --sha "$FM_PR_MERGE_HEAD" --yes "$@" || merge_status=$?
     if [ "$merge_status" -ne 0 ]; then
       fm_afk_contract_lock_release || true
       fm_lock_release "$MERGE_CONTROL_LOCK" || true
@@ -3994,12 +3693,12 @@ case "$PROVIDER" in
     forgejo_verify_mergeable || exit 1
     require_pr_class || exit 1
     require_door_authority || exit 1
-    # The away record is locked first, so this last presence and authority
+    # The supervision record is locked first, so this last presence and authority
     # read and the forge command below share one live-owner critical section.
-    hold_away_record_for_merge || exit 1
-    away_status=0
-    require_current_away_authority || away_status=$?
-    [ "$away_status" -eq 0 ] || exit "$away_status"
+    hold_supervision_lock_for_merge || exit 1
+    authority_status=0
+    require_current_merge_authority || authority_status=$?
+    [ "$authority_status" -eq 0 ] || exit "$authority_status"
     # head_commit_id binds the merge to the head this run verified: Forgejo's
     # REST API rejects a mismatched value with "head out of date" (verified
     # against a real instance), matching --match-head-commit/--sha above. tea

@@ -59,73 +59,10 @@ GLOBAL_CLEANUP() {
 trap GLOBAL_CLEANUP EXIT
 
 enter_posture() {  # <home>
-  FM_HOME="$1" FM_STATE_OVERRIDE="$1/state" "$CONTRACT" enter >/dev/null 2>&1
+  FM_HOME="$1" FM_STATE_OVERRIDE="$1/state" FM_AFK_MODE=quiet "$CONTRACT" enter >/dev/null 2>&1
 }
 
-# ---------------------------------------------------------------------------
-# UNIT 0: /afk is itself the go. `enter` writes the away-posture record in the
-# same call, with no separate confirmation, and prints the announcement and the
-# read-back after the record exists; on Pi the entry ends there, and every
-# daemon path requires that record.
-# ---------------------------------------------------------------------------
-unit_enter_records_the_posture_in_one_step_without_a_daemon() {
-  local st out rc
-  st=$(mktemp -d "${TMPDIR:-/tmp}/fm-afk-enter.XXXXXX")
-  mkdir -p "$st/state"
-  out=$(FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" "$LAUNCH" enter \
-    --words 'merge the windows fix when green' --expected-return 2026-09-08T08:00Z --spend 2 2>&1)
-  rc=$?
-  if [ "$rc" -eq 0 ] && [ -f "$st/state/.afk-contract" ] && [ ! -e "$st/state/.afk-contract.proposed" ] \
-    && [ "$(FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" "$CONTRACT" words)" = 'merge the windows fix when green' ] \
-    && [ "$(FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" "$CONTRACT" field expected_return)" = 2026-09-08T08:00Z ] \
-    && [ "$(FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" "$CONTRACT" field spend_max_concurrent_workers)" = 2 ] \
-    && [ ! -e "$st/state/.afk" ] && [ ! -e "$st/state/.afk-daemon-terminal" ] \
-    && printf '%s' "$out" | grep -F 'hold-for-return only. No phone channel is configured; anything that needs you waits for your return.' >/dev/null \
-    && printf '%s' "$out" | grep -F '    merge the windows fix when green' >/dev/null \
-    && ! printf '%s' "$out" | grep -iE 'say go|to confirm|not yet confirmed' >/dev/null; then
-    pass "enter: one call writes the record with the words, expected return, and spend cap, reads it back without asking for a go, and launches no daemon"
-  else
-    fail "enter: record, read-back, or daemon state wrong (rc=$rc): $out"
-  fi
-  out=$(FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" "$LAUNCH" enter --words 'merge it' --grant fix-windows 2>&1)
-  rc=$?
-  if [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -F -- '--grant was retired' >/dev/null \
-    && [ "$(FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" "$CONTRACT" words)" = 'merge the windows fix when green' ]; then
-    pass "enter: the retired --grant flag is refused by name and leaves the standing record alone"
-  else
-    fail "enter: --grant was not refused by name (rc=$rc): $out"
-  fi
-  printf 'schema\tfm-afk-return.v1\nphase\tblocked\n' > "$st/state/.afk-return-catchup"
-  if FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" "$LAUNCH" enter --words 'merge task a PR when green' >/dev/null 2>&1; then
-    fail "enter: accepted a new mandate while the prior return catch-up was pending"
-  elif [ "$(FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" "$CONTRACT" words)" = 'merge the windows fix when green' ]; then
-    pass "enter: refuses while the prior return catch-up is pending"
-  else
-    fail "enter: a refused entry changed the standing record"
-  fi
-  rm -rf "$st"
-}
 
-# No launch path waits for a separate go: the retired two-step subcommands are
-# refused by name and write nothing, so no caller can stage a mandate that then
-# waits on a human response before it binds.
-unit_retired_two_step_entry_is_refused() {
-  local st cmd out rc
-  st=$(mktemp -d "${TMPDIR:-/tmp}/fm-afk-retired.XXXXXX")
-  mkdir -p "$st/state"
-  for cmd in propose confirm; do
-    out=$(FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" "$LAUNCH" "$cmd" --words 'merge it when green' 2>&1)
-    rc=$?
-    if [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -F "'$cmd' was retired" >/dev/null \
-      && [ ! -e "$st/state/.afk-contract" ] && [ ! -e "$st/state/.afk-contract.proposed" ] \
-      && [ ! -d "$st/state/.afk-launch.lock" ]; then
-      pass "$cmd: the retired wait-for-go step is refused by name, writes nothing, and releases the launcher lock"
-    else
-      fail "$cmd: the retired step was not refused cleanly (rc=$rc): $out"
-    fi
-  done
-  rm -rf "$st"
-}
 
 unit_pi_never_launches_the_daemon() {
   local st harness out rc
@@ -136,7 +73,7 @@ unit_pi_never_launches_the_daemon() {
       FM_SUPERVISOR_TARGET=unused FM_SUPERVISOR_BACKEND=tmux FM_AFK_LAUNCH_ENTRY="$SLEEPER" \
       bash -c '. "$1"; fm_afk_launch_primary_harness() { printf "%s" "$FM_TEST_HARNESS"; }; fm_afk_launch_main start' _ "$LAUNCH" 2>&1)
     rc=$?
-    if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -F "the away daemon is no longer launched on $harness" >/dev/null \
+    if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -F "Pi handles routine wakes" >/dev/null \
       && [ ! -e "$st/state/.afk" ] && [ ! -e "$st/state/.afk-daemon-terminal" ] && [ ! -e "$st/state/.afk-contract" ]; then
       pass "$harness: start refuses to launch the daemon and writes no state"
     else
@@ -179,26 +116,6 @@ unit_test_harness_seam_requires_the_marker() {
   pass "FM_TEST_HARNESS seam is inert without the test marker"
 }
 
-unit_pi_enter_stop_does_not_claim_a_daemon_terminal() {
-  local st out rc
-  st=$(mktemp -d "${TMPDIR:-/tmp}/fm-afk-pi-stop.XXXXXX")
-  mkdir -p "$st/state"
-  enter_posture "$st" || fail "pi stop: could not enter fixture posture"
-  [ ! -e "$st/state/.afk" ] || fail "pi stop: fixture error: enter wrote the away flag"
-  [ ! -e "$st/state/.afk-daemon-terminal" ] || fail "pi stop: fixture error: enter recorded a daemon terminal"
-  [ ! -e "$st/state/.supervise-daemon.log" ] || fail "pi stop: fixture error: a daemon log already existed"
-  out=$(FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" "$LAUNCH" stop 2>&1)
-  rc=$?
-  if [ "$rc" -eq 0 ] \
-    && printf '%s' "$out" | grep -F 'no daemon terminal was running' >/dev/null \
-    && ! printf '%s' "$out" | grep -F 'daemon terminal torn down' >/dev/null \
-    && [ ! -e "$st/state/.afk-contract" ]; then
-    pass "pi enter stop: reports that no daemon terminal was running"
-  else
-    fail "pi enter stop: claimed a daemon teardown or failed (rc=$rc): $out"
-  fi
-  rm -rf "$st"
-}
 
 unit_daemon_entry_requires_the_record() {
   local st out rc
@@ -207,12 +124,12 @@ unit_daemon_entry_requires_the_record() {
   out=$(FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" "$LAUNCH" start-native 2>&1)
   rc=$?
   if [ "$rc" -ne 0 ] && [ ! -e "$st/state/.afk-contract" ] && [ ! -e "$st/state/.afk" ] \
-    && printf '%s' "$out" | grep -F 'an away-posture record is required; run enter' >/dev/null; then
+    && printf '%s' "$out" | grep -F 'a quiet record is required; run enter' >/dev/null; then
     pass "daemon entry: no daemon lifecycle starts without the away-posture record"
   else
     fail "daemon entry: started without a record or the refusal was unclear (rc=$rc): $out"
   fi
-  if FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" "$LAUNCH" enter --words 'merge task a PR when green' >/dev/null 2>&1 \
+  if FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" FM_AFK_MODE=quiet "$LAUNCH" enter >/dev/null 2>&1 \
     && FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" "$LAUNCH" start-native >/dev/null 2>&1 \
     && [ -e "$st/state/.afk" ]; then
     pass "daemon entry: enter then start-native run back to back with no confirmation between them"
@@ -223,20 +140,6 @@ unit_daemon_entry_requires_the_record() {
   rm -rf "$st"
 }
 
-unit_failed_daemon_launch_preserves_the_record() {
-  local st
-  st=$(mktemp -d "${TMPDIR:-/tmp}/fm-afk-failed-record.XXXXXX")
-  mkdir -p "$st/state"
-  enter_posture "$st" || fail "failed start: could not enter fixture posture"
-  if ! FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" FM_SUPERVISOR_TARGET=unused \
-    FM_SUPERVISOR_BACKEND=unsupported "$LAUNCH" start >/dev/null 2>&1 \
-    && [ -f "$st/state/.afk-contract" ] && [ ! -e "$st/state/afk-contracts" ]; then
-    pass "failed start: preserves the posture record enter wrote"
-  else
-    fail "failed start: changed the posture record enter wrote"
-  fi
-  rm -rf "$st"
-}
 
 unit_stop_archives_the_record_last() {
   local st epoch
@@ -248,7 +151,7 @@ unit_stop_archives_the_record_last() {
   if FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" "$LAUNCH" stop >/dev/null 2>&1 \
     && [ ! -e "$st/state/.afk" ] && [ ! -e "$st/state/.afk-contract" ] \
     && [ -f "$st/state/afk-contracts/$epoch.afk-contract" ]; then
-    pass "stop: clears the away flag and archives the posture record under its entry time"
+    pass "stop: clears the quiet flag and archives the posture record under its entry time"
   else
     fail "stop: the posture record was not archived (state: $(ls -a "$st/state"))"
   fi
@@ -345,7 +248,7 @@ unit_per_task_markers_session_scoped() {
       && ! compgen -G "$state/.subsuper-pause-until-due-*" >/dev/null
   }
 
-  # The return path drops the session's markers with the away flag.
+  # The return path drops the session's markers with the quiet flag.
   seed_markers
   : > "$state/.afk"
   FM_HOME="$st" FM_STATE_OVERRIDE="$state" "$LAUNCH" stop >/dev/null 2>&1
@@ -504,20 +407,6 @@ unit_mode_explicit_write() {
   rm -rf "$st"
 }
 
-unit_mode_fresh_defaults_away() {
-  local st out
-  st=$(mktemp -d "${TMPDIR:-/tmp}/fm-afk-mode-default.XXXXXX")
-  mkdir -p "$st/state"
-  FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" \
-    bash -c '. "$1"; fm_afk_launch_flag_write' _ "$LAUNCH"
-  out=$(read_mode "$st/state")
-  if [ "$out" = away ]; then
-    pass "mode: a fresh entry with FM_AFK_MODE unset defaults to away"
-  else
-    fail "mode: fresh unset-mode entry wrote '$out' instead of away"
-  fi
-  rm -rf "$st"
-}
 
 unit_mode_refresh_preserves_quiet() {
   local qhome sleep_pid lock out
@@ -545,54 +434,6 @@ unit_mode_refresh_preserves_quiet() {
   rm -rf "$qhome"
 }
 
-# A live quiet daemon must follow the record when /afk turns it into away;
-# a refresh before that entry must not silently turn quiet into away.
-unit_mode_quiet_daemon_to_away() {
-  local command qhome sleep_pid lock mode rc
-  for command in start start-native; do
-    qhome=$(mktemp -d "${TMPDIR:-/tmp}/fm-afk-quiet-to-away.XXXXXX")
-    mkdir -p "$qhome/state"
-    FM_HOME="$qhome" FM_STATE_OVERRIDE="$qhome/state" FM_AFK_MODE=quiet "$LAUNCH" enter >/dev/null 2>&1 \
-      || fail "$command: could not enter quiet mode"
-    printf 'quiet\n%s\n' "$(date '+%s')" > "$qhome/state/.afk"
-    sleep 600 &
-    # shellcheck disable=SC2031 # The background PID is captured immediately in this shell.
-    sleep_pid=$!
-    lock="$qhome/state/.supervise-daemon.lock"
-    mkdir -p "$lock"
-    printf '%s' "$sleep_pid" > "$lock/pid"
-    ( . "$ROOT/bin/fm-wake-lib.sh"; fm_pid_identity "$sleep_pid" > "$lock/pid-identity" 2>/dev/null ) || true
-
-    FM_HOME="$qhome" FM_STATE_OVERRIDE="$qhome/state" FM_SUPERVISOR_TARGET=unused \
-      FM_SUPERVISOR_BACKEND=tmux "$LAUNCH" "$command" >/dev/null 2>&1
-    rc=$?
-    mode=$(FM_HOME="$qhome" FM_STATE_OVERRIDE="$qhome/state" "$CONTRACT" mode)
-    if [ "$rc" -eq 0 ] && [ "$mode" = quiet ] && [ "$(head -n 1 "$qhome/state/.afk")" = quiet ]; then
-      pass "$command: an unset-mode quiet refresh preserves the quiet record and flag"
-    else
-      fail "$command: quiet refresh changed the record or flag (rc=$rc, record=$mode)"
-    fi
-
-    FM_HOME="$qhome" FM_STATE_OVERRIDE="$qhome/state" "$LAUNCH" enter >/dev/null 2>&1
-    rc=$?
-    mode=$(FM_HOME="$qhome" FM_STATE_OVERRIDE="$qhome/state" "$CONTRACT" mode)
-    if [ "$rc" -ne 0 ] || [ "$mode" != away ]; then
-      fail "$command: /afk did not convert the live quiet record to away (rc=$rc, record=$mode)"
-    fi
-    FM_HOME="$qhome" FM_STATE_OVERRIDE="$qhome/state" FM_SUPERVISOR_TARGET=unused \
-      FM_SUPERVISOR_BACKEND=tmux "$LAUNCH" "$command" >/dev/null 2>&1
-    rc=$?
-    if [ "$rc" -eq 0 ] && [ "$(head -n 1 "$qhome/state/.afk")" = away ] \
-      && [ "$(FM_HOME="$qhome" FM_STATE_OVERRIDE="$qhome/state" "$CONTRACT" mode)" = away ]; then
-      pass "$command: /afk over a running quiet daemon refreshes the flag to away"
-    else
-      fail "$command: /afk record and daemon flag disagree after refresh (rc=$rc)"
-    fi
-    kill "$sleep_pid" 2>/dev/null || true
-    wait "$sleep_pid" 2>/dev/null || true
-    rm -rf "$qhome"
-  done
-}
 
 unit_mode_garbage_and_legacy_content_reads_away() {
   local st out
@@ -1044,111 +885,7 @@ unit_native_lifecycle() {
   rm -rf "$st"
 }
 
-# A Claude home runs the supervision host by default and it is the home's away
-# session, so away mode launches no daemon there with no file or any file but
-# off; quiet mode still does, a plain refresh of a running quiet daemon is
-# still allowed, and an off file keeps the away daemon.
-unit_supervision_host_claude_home_runs_no_away_daemon() {
-  local st out rc line
-  st=$(mktemp -d "${TMPDIR:-/tmp}/fm-afk-host.XXXXXX")
-  mkdir -p "$st/state" "$st/config"
-  for line in - ''; do
-    rm -f "$st/config/supervision-host" "$st/state/.afk-contract"
-    [ "$line" = - ] || printf '%s\n' "$line" > "$st/config/supervision-host"
-    FM_CONFIG_OVERRIDE="$st/config" enter_posture "$st" || fail "supervision host: could not enter fixture posture"
-    out=$(FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" FM_CONFIG_OVERRIDE="$st/config" "$LAUNCH" start-native 2>&1)
-    rc=$?
-    if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -F 'runs the supervision host (docs/supervision-host.md)' >/dev/null \
-      && [ ! -e "$st/state/.afk" ] && [ ! -e "$st/state/.afk-daemon-terminal" ] && [ -f "$st/state/.afk-contract" ]; then
-      pass "supervision host: away start-native on a claude home (config file: ${line:-empty}) refuses the daemon and keeps the record"
-    else
-      fail "supervision host: away start-native did not refuse cleanly with config file ${line:-empty} (rc=$rc): $out"
-    fi
-  done
-  rm -f "$st/state/.afk-contract"
-  FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" FM_AFK_MODE=quiet "$CONTRACT" enter >/dev/null 2>&1 \
-    || fail "supervision host: could not enter quiet fixture posture"
-  if FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" FM_CONFIG_OVERRIDE="$st/config" FM_AFK_MODE=quiet "$LAUNCH" start-native >/dev/null 2>&1 \
-    && [ "$(head -n 1 "$st/state/.afk")" = quiet ] \
-    && FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" FM_CONFIG_OVERRIDE="$st/config" "$LAUNCH" start-native >/dev/null 2>&1 \
-    && [ "$(head -n 1 "$st/state/.afk")" = quiet ]; then
-    pass "supervision host: quiet start-native and a plain refresh of the quiet daemon still prepare the daemon"
-  else
-    fail "supervision host: quiet mode was refused or lost its mode on a claude host home"
-  fi
-  FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" FM_CONFIG_OVERRIDE="$st/config" "$LAUNCH" stop >/dev/null 2>&1 || true
-  : > "$st/config/supervision-host-off"
-  FM_CONFIG_OVERRIDE="$st/config" enter_posture "$st" || fail "supervision host: could not enter the off fixture posture"
-  out=$(FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" FM_CONFIG_OVERRIDE="$st/config" "$LAUNCH" start-native 2>&1)
-  rc=$?
-  if [ "$rc" -eq 0 ] && [ "$(head -n 1 "$st/state/.afk" 2>/dev/null)" = away ]; then
-    pass "supervision host: config/supervision-host-off keeps the away daemon on a claude home"
-  else
-    fail "supervision host: config/supervision-host-off did not keep the away daemon (rc=$rc): $out"
-  fi
-  FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" FM_CONFIG_OVERRIDE="$st/config" "$LAUNCH" stop >/dev/null 2>&1 || true
-  rm -rf "$st"
-}
 
-# Every non-Pi primary with an arm owner runs the host under the same file, so
-# away mode launches no daemon there, quiet mode still does, and a harness with
-# no arm owner (kimi) keeps the daemon. `enter` says so when the file selects
-# no engine for that primary.
-unit_supervision_host_other_harnesses_run_no_away_daemon() {
-  local st harness out rc
-  st=$(mktemp -d "${TMPDIR:-/tmp}/fm-afk-host-harness.XXXXXX")
-  mkdir -p "$st/state" "$st/config"
-  daemon_allowed() {  # <harness> [mode]
-    FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" FM_CONFIG_OVERRIDE="$st/config" FM_TEST_HARNESS="$1" FM_AFK_MODE="${2:-}" \
-      bash -c '. "$1"; fm_afk_launch_primary_harness() { printf "%s" "$FM_TEST_HARNESS"; }; fm_afk_launch_daemon_allowed' _ "$LAUNCH" 2>&1
-  }
-  for harness in cursor opencode omp grok codex agy; do
-    daemon_allowed "$harness" >/dev/null || fail "$harness: a home without config/supervision-host must keep the away daemon"
-  done
-  daemon_allowed claude >/dev/null && fail "claude: a home without config/supervision-host runs the host, so it must refuse the away daemon"
-  : > "$st/config/supervision-host-off"
-  for harness in claude cursor opencode omp grok codex agy; do
-    daemon_allowed "$harness" >/dev/null || fail "$harness: a home opted out by config/supervision-host-off must keep the away daemon"
-  done
-  rm -f "$st/config/supervision-host-off"
-  : > "$st/config/supervision-host"
-  for harness in cursor opencode omp grok codex agy; do
-    out=$(daemon_allowed "$harness"); rc=$?
-    [ "$rc" -ne 0 ] || fail "$harness: an opted-in home must refuse the away daemon"
-    printf '%s' "$out" | grep -F "not launched on this $harness home, which runs the supervision host" >/dev/null \
-      || fail "$harness: the refusal must name the host: $out"
-    daemon_allowed "$harness" quiet >/dev/null || fail "$harness: quiet mode must still launch the daemon on an opted-in home"
-  done
-  daemon_allowed kimi >/dev/null || fail "kimi has no arm owner to run the host, so it must keep the away daemon"
-  pass "supervision host: away mode on an opted-in cursor, opencode, omp, grok, codex, or agy home launches no daemon"
-
-  enter_with() {  # <harness> <config line, off for the opt-out, or ->
-    rm -f "$st/state/.afk-contract" "$st/config/supervision-host" "$st/config/supervision-host-off"
-    case "$2" in
-      -) ;;
-      off) : > "$st/config/supervision-host-off" ;;
-      *) printf '%s\n' "$2" > "$st/config/supervision-host" ;;
-    esac
-    FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" FM_CONFIG_OVERRIDE="$st/config" FM_TEST_HARNESS="$1" \
-      bash -c '. "$1"; fm_afk_launch_primary_harness() { printf "%s" "$FM_TEST_HARNESS"; }; fm_afk_launch_main enter --words "watch the fleet"' _ "$LAUNCH" 2>&1
-  }
-  out=$(enter_with cursor ''); rc=$?
-  [ "$rc" -eq 0 ] && [ -f "$st/state/.afk-contract" ] || fail "enter on an opted-in cursor home failed (rc=$rc): $out"
-  printf '%s' "$out" | grep -F "Supervision host: no engine runs the away session on this home (the primary harness 'cursor' has no verified supervision engine)" >/dev/null \
-    || fail "enter must say when the host has no engine for this primary: $out"
-  out=$(enter_with cursor claude)
-  printf '%s' "$out" | grep -F 'Supervision host: no engine' >/dev/null && fail "enter must stay quiet when the file names a verified engine: $out"
-  out=$(enter_with cursor -)
-  printf '%s' "$out" | grep -F 'Supervision host' >/dev/null && fail "enter must stay quiet on a home without the file: $out"
-  out=$(enter_with claude '')
-  printf '%s' "$out" | grep -F 'Supervision host: no engine' >/dev/null && fail "a claude home's own engine must count as an engine: $out"
-  out=$(enter_with claude -)
-  printf '%s' "$out" | grep -F 'Supervision host: no engine' >/dev/null && fail "a claude home without the file runs its own engine: $out"
-  out=$(enter_with cursor off)
-  printf '%s' "$out" | grep -F 'Supervision host' >/dev/null && fail "enter must stay quiet on a home that opted out: $out"
-  pass "supervision host: enter names a missing engine on an opted-in home and says nothing otherwise"
-  rm -rf "$st"
-}
 
 # An opted-in Claude home for the /quiet units: the verified engine (a stub),
 # this shell as the main session's lock holder, and a valid dialog mirror, so
@@ -1188,21 +925,12 @@ unit_daemon_quiet_entry_holds_nothing_for_a_return() {
   if [ "$rc" -eq 0 ] \
     && [ "$(FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" "$CONTRACT" mode)" = quiet ] \
     && printf '%s' "$out" | grep -F 'Quiet mode recorded at ' >/dev/null \
-    && printf '%s' "$out" | grep -F 'nothing waits for your return' >/dev/null \
+    && printf '%s' "$out" | grep -F 'Ordinary authority and decisions are unchanged' >/dev/null \
     && ! printf '%s' "$out" | grep -F 'hold-for-return' >/dev/null \
     && ! printf '%s' "$out" | grep -F 'Away posture' >/dev/null; then
     pass "quiet entry: the daemon-backed quiet record announces a present captain with nothing held for a return"
   else
     fail "quiet entry: the quiet record read as away or hold-for-return (rc=$rc): $out"
-  fi
-  out=$(FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" "$LAUNCH" enter 2>&1)
-  rc=$?
-  if [ "$rc" -eq 0 ] \
-    && [ "$(FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" "$CONTRACT" mode)" = away ] \
-    && printf '%s' "$out" | grep -F 'hold-for-return only' >/dev/null; then
-    pass "quiet entry: a later /afk entry turns the quiet record into the away posture, which holds for the return"
-  else
-    fail "quiet entry: /afk over quiet mode did not record away (rc=$rc): $out"
   fi
   rm -rf "$st"
 }
@@ -1231,9 +959,9 @@ unit_supervision_host_quiet_statement() {
     out=$(FM_TEST_HARNESS=$harness quiet_in "$st" "$LAUNCH" quiet-check); rc=$?
     quiet_expect 0 'Quiet mode needs nothing on this home' "$harness: quiet-check must say quiet mode needs nothing where the attended host runs"
   done
-  out=$(quiet_in "$st" env FM_AFK_MODE=quiet "$LAUNCH" enter --words "stay quiet"); rc=$?
+  out=$(quiet_in "$st" env FM_AFK_MODE=quiet "$LAUNCH" enter); rc=$?
   if [ "$rc" -ne 3 ] || [ -e "$st/state/.afk-contract" ] || [ -e "$st/state/.afk" ] \
-    || ! printf '%s' "$out" | grep -F 'quiet mode writes no away-posture record on this home' >/dev/null; then
+    || ! printf '%s' "$out" | grep -F 'quiet mode writes no quiet record on this home' >/dev/null; then
     fail "a quiet enter where the attended host runs must write no record that would park a present captain (rc=$rc): $out"
   fi
   [ ! -e "$st/state/.host-mirror-cursor.next" ] || fail "quiet-check must stage no mirror cursor"
@@ -1246,7 +974,7 @@ unit_supervision_host_quiet_statement() {
   printf 'key=%s\nerrors=2\ncooldown=300\nretry_after=%s\n' "$key" "$(( $(date +%s) + 300 ))" > "$st/state/.supervision-host-health"
   out=$(quiet_in "$st" "$LAUNCH" quiet-check); rc=$?
   quiet_expect 0 'paused after repeated engine errors: routine wakes reach this conversation until it recovers, and its next retry is due at' "quiet-check during the latch's cooldown must say the session is paused"
-  out=$(quiet_in "$st" env FM_AFK_MODE=quiet "$LAUNCH" enter --words "stay quiet"); rc=$?
+  out=$(quiet_in "$st" env FM_AFK_MODE=quiet "$LAUNCH" enter); rc=$?
   [ "$rc" -eq 3 ] && [ ! -e "$st/state/.afk-contract" ] || fail "a quiet enter while the latch holds must write nothing (rc=$rc): $out"
   printf 'key=%s\nerrors=2\ncooldown=300\nretry_after=%s\n' "$key" "$(( $(date +%s) - 10 ))" > "$st/state/.supervision-host-health"
   out=$(quiet_in "$st" "$LAUNCH" quiet-check)
@@ -1301,14 +1029,11 @@ unit_supervision_host_quiet_fallback() {
   [ ! -e "$st/state/.host-mirror-cursor.next" ] || fail "quiet-check must stage no mirror cursor"
   pass "supervision host: quiet-check names what the attended host lacks"
 
-  out=$(quiet_in "$st" env FM_AFK_MODE=quiet "$LAUNCH" enter --words "stay quiet"); rc=$?
+  out=$(quiet_in "$st" env FM_AFK_MODE=quiet "$LAUNCH" enter); rc=$?
   [ "$rc" -eq 0 ] && [ "$(quiet_in "$st" "$CONTRACT" field mode)" = quiet ] \
     || fail "a quiet enter where the attended host is unready must record quiet mode for the daemon (rc=$rc): $out"
   out=$(quiet_in "$st" env FM_AFK_MODE=away "$LAUNCH" start-native); rc=$?
-  if [ "$rc" -eq 0 ] || [ -e "$st/state/.afk" ] \
-    || ! printf '%s' "$out" | grep -F 'the away daemon is not launched on this claude home' >/dev/null; then
-    fail "an explicit away start must still refuse the away daemon in away wording (rc=$rc): $out"
-  fi
+  [ "$rc" -ne 0 ] && [ ! -e "$st/state/.afk" ] || fail "retired daemon mode started"
   printf 'away\n' > "$st/state/.afk"
   out=$(quiet_in "$st" "$LAUNCH" start-native); rc=$?
   [ "$rc" -eq 0 ] && [ "$(head -n 1 "$st/state/.afk")" = quiet ] \
@@ -1323,47 +1048,6 @@ unit_supervision_host_quiet_fallback() {
   rm -rf "$st"
 }
 
-# /afk then /quiet on an opted-in Claude home: the away record parks main, so
-# quiet-check and a quiet enter refuse and name it, whatever state/.afk says,
-# until the return archives it. Covered with the attended host ready, and over
-# a quiet daemon that fell back because the dialog mirror was missing.
-unit_supervision_host_quiet_after_afk() {
-  local st out rc
-  st=$(mktemp -d "${TMPDIR:-/tmp}/fm-afk-quiet-away.XXXXXX")
-  quiet_home "$st"
-  refuses_under_away_record() {  # <case>
-    cp "$st/state/.afk-contract" "$st/away-record"
-    out=$(quiet_in "$st" "$LAUNCH" quiet-check); rc=$?
-    quiet_expect 2 'away record (state/.afk-contract) is live' "$1: quiet-check under a live away record must refuse and name it"
-    out=$(quiet_in "$st" env FM_AFK_MODE=quiet "$LAUNCH" enter --words "stay quiet"); rc=$?
-    quiet_expect 3 'away record (state/.afk-contract) is live' "$1: a quiet enter under a live away record must refuse and name it"
-    cmp -s "$st/state/.afk-contract" "$st/away-record" || fail "$1: a refused quiet enter must leave the away record untouched"
-  }
-
-  out=$(quiet_in "$st" "$LAUNCH" enter --words "back after lunch"); rc=$?
-  [ "$rc" -eq 0 ] && [ -f "$st/state/.afk-contract" ] && [ ! -e "$st/state/.afk" ] \
-    || fail "/afk on an opted-in claude home must write the away record and no daemon flag (rc=$rc): $out"
-  refuses_under_away_record "ready host"
-  quiet_in "$st" "$LAUNCH" stop >/dev/null || fail "the return's stop must archive the away record"
-  out=$(quiet_in "$st" "$LAUNCH" quiet-check); rc=$?
-  quiet_expect 0 'Quiet mode needs nothing on this home' "quiet-check after the return must say quiet mode needs nothing"
-  pass "supervision host: /quiet under a live away record refuses and names it until the return"
-
-  rm -f "$st/state/.host-mirror.jsonl"
-  quiet_in "$st" env FM_AFK_MODE=quiet "$LAUNCH" enter --words "stay quiet" >/dev/null \
-    && quiet_in "$st" "$LAUNCH" start-native >/dev/null && [ "$(head -n 1 "$st/state/.afk")" = quiet ] \
-    || fail "a quiet entry without the dialog mirror must prepare the quiet daemon"
-  out=$(quiet_in "$st" "$LAUNCH" enter --words "back after lunch"); rc=$?
-  [ "$rc" -eq 0 ] && [ -z "$(quiet_in "$st" "$CONTRACT" field mode)" ] && [ "$(head -n 1 "$st/state/.afk")" = quiet ] \
-    || fail "/afk over the quiet daemon must record away words and leave the quiet flag (rc=$rc): $out"
-  refuses_under_away_record "over a quiet daemon"
-  quiet_in "$st" "$LAUNCH" stop >/dev/null || fail "the return's stop must stop the quiet daemon and archive the record"
-  [ ! -e "$st/state/.afk" ] && [ ! -e "$st/state/.afk-contract" ] || fail "the return must leave no flag or record"
-  out=$(quiet_in "$st" "$LAUNCH" quiet-check); rc=$?
-  quiet_expect 1 'the dialog mirror is missing or could not be read' "quiet-check after the return must again send quiet mode to the daemon"
-  pass "supervision host: /quiet under a live away record over a fallback quiet daemon refuses until the return"
-  rm -rf "$st"
-}
 
 # A quiet start that fails after a quiet enter wrote its record, with no
 # daemon running, archives that record and leaves no flag, so the present
@@ -1373,7 +1057,7 @@ unit_supervision_host_quiet_failed_start() {
   st=$(mktemp -d "${TMPDIR:-/tmp}/fm-afk-quiet-failed.XXXXXX")
   quiet_home "$st"
   rm -f "$st/state/.host-mirror.jsonl"
-  quiet_in "$st" env FM_AFK_MODE=quiet "$LAUNCH" enter --words "stay quiet" >/dev/null \
+  quiet_in "$st" env FM_AFK_MODE=quiet "$LAUNCH" enter >/dev/null \
     || fail "a quiet entry without the dialog mirror must record quiet mode"
   out=$(quiet_in "$st" env FM_SUPERVISOR_TARGET=unused FM_SUPERVISOR_BACKEND=unsupported "$LAUNCH" start); rc=$?
   if [ "$rc" -eq 0 ] || [ -e "$st/state/.afk-contract" ] || [ -e "$st/state/.afk" ] \
@@ -1383,10 +1067,10 @@ unit_supervision_host_quiet_failed_start() {
   printf '%s\n' "$QUIET_MIRROR" > "$st/state/.host-mirror.jsonl"
   out=$(quiet_in "$st" "$LAUNCH" quiet-check); rc=$?
   quiet_expect 0 'Quiet mode needs nothing on this home' "once the mirror returns after a failed quiet start, the attended host must treat the captain as present"
-  quiet_in "$st" env FM_AFK_MODE=quiet "$LAUNCH" enter --words "stay quiet" >/dev/null; rc=$?
+  quiet_in "$st" env FM_AFK_MODE=quiet "$LAUNCH" enter >/dev/null; rc=$?
   [ "$rc" -eq 3 ] && [ ! -e "$st/state/.afk-contract" ] || fail "a quiet enter after a failed quiet start must again write nothing (rc=$rc)"
   rm -f "$st/state/.host-mirror.jsonl"
-  quiet_in "$st" env FM_AFK_MODE=quiet "$LAUNCH" enter --words "stay quiet" >/dev/null \
+  quiet_in "$st" env FM_AFK_MODE=quiet "$LAUNCH" enter >/dev/null \
     || fail "a second quiet entry without the dialog mirror must record quiet mode"
   out=$(quiet_in "$st" env FM_SUPERVISOR_TARGET=unused "$LAUNCH" start-native); rc=$?
   [ "$rc" -eq 0 ] && [ "$(head -n 1 "$st/state/.afk")" = quiet ] \
@@ -1394,13 +1078,6 @@ unit_supervision_host_quiet_failed_start() {
   quiet_in "$st" "$LAUNCH" stop >/dev/null || true
   pass "supervision host: a failed quiet start archives its quiet record so the present captain is not parked"
 
-  : > "$st/config/supervision-host-off"
-  quiet_in "$st" "$LAUNCH" enter --words "back after lunch" >/dev/null || fail "an away entry must record the away words"
-  cp "$st/state/.afk-contract" "$st/away-record"
-  out=$(quiet_in "$st" env FM_SUPERVISOR_TARGET=unused FM_SUPERVISOR_BACKEND=unsupported "$LAUNCH" start); rc=$?
-  [ "$rc" -ne 0 ] && cmp -s "$st/state/.afk-contract" "$st/away-record" && [ ! -e "$st/state/.afk" ] \
-    || fail "a failed away start must keep its away record (rc=$rc): $out"
-  pass "supervision host: a failed away start keeps its away record"
   rm -rf "$st"
 }
 
@@ -1898,20 +1575,14 @@ e2e_rex() {
 
 unit_clear_stale
 unit_per_task_markers_session_scoped
-unit_enter_records_the_posture_in_one_step_without_a_daemon
-unit_retired_two_step_entry_is_refused
 unit_pi_never_launches_the_daemon
 unit_test_harness_seam_requires_the_marker
-unit_pi_enter_stop_does_not_claim_a_daemon_terminal
 unit_daemon_entry_requires_the_record
-unit_failed_daemon_launch_preserves_the_record
 unit_stop_archives_the_record_last
 unit_relative_paths_are_absolute_before_daemon_launch
 unit_fresh_vs_refresh
 unit_mode_explicit_write
-unit_mode_fresh_defaults_away
 unit_mode_refresh_preserves_quiet
-unit_mode_quiet_daemon_to_away
 unit_mode_garbage_and_legacy_content_reads_away
 unit_stop_ordering
 unit_stop_rejects_reused_pid
@@ -1928,12 +1599,9 @@ unit_readiness_failure_rolls_back_terminal
 unit_readiness_failure_preserves_unconfirmed_record
 unit_tmux_absence_distinguishes_probe_failure
 unit_native_lifecycle
-unit_supervision_host_claude_home_runs_no_away_daemon
-unit_supervision_host_other_harnesses_run_no_away_daemon
 unit_daemon_quiet_entry_holds_nothing_for_a_return
 unit_supervision_host_quiet_statement
 unit_supervision_host_quiet_fallback
-unit_supervision_host_quiet_after_afk
 unit_supervision_host_quiet_failed_start
 unit_native_entry_preserves_prepared_state
 unit_close_failure_preserves_record

@@ -892,9 +892,9 @@ SHARED-RULE-LINE" "a present shared captain file did not print its section"
 
 # --- unread inbox notes ------------------------------------------------------
 
-# An AFK section folds when absent, so the next heading or the folded line ends it.
+# The quiet section appears only while active, so the next heading or the folded line ends it.
 unread_inbox_section() {  # <digest>
-  printf '%s\n' "$1" | awk '/^Unread inbox notes/ { flag = 1; next } flag && (/^AFK$/ || /^Folded, nothing to report: / || /^====/) { flag = 0 } flag'
+  printf '%s\n' "$1" | awk '/^Unread inbox notes/ { flag = 1; next } flag && (/^QUIET$/ || /^Folded, nothing to report: / || /^====/) { flag = 0 } flag'
 }
 
 test_unread_inbox_notes_listed() {
@@ -1893,7 +1893,7 @@ EOF
   pass "non-Pi session start neither sweeps nor replays Pi branch state"
 }
 
-test_session_start_seeds_the_outcome_display_tail_while_away() {
+test_session_start_seeds_the_outcome_display_tail() {
   local rec root home fakebin out store tail
   rec=$(new_world outcome-tail-seed)
   IFS='|' read -r root home fakebin <<EOF
@@ -1908,16 +1908,13 @@ EOF
     || fail "could not store the captain outcome"
   FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" mark-read --through 1 || fail "could not mark the outcome read"
   rm -f "$tail"
-  FM_HOME="$home" "$ROOT/bin/fm-afk-contract.sh" enter --words 'away for the afternoon' >/dev/null \
-    || fail "could not record the away posture"
 
   out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
-  assert_contains "$out" "away posture recorded" "the digest did not report the away posture"
   [ -f "$tail" ] || fail "session start did not seed the display tail copy of an existing outcome store while away"
   [ "$(cat "$tail")" = "$(cat "$store")" ] || fail "the seeded display tail is not the store's rows verbatim"
   [ "$(cat "$home/state/.branch-outcomes-cursor")" = 1 ] || fail "seeding the display tail moved the read cursor"
   [ ! -e "$home/state/.branch-outcomes-processed" ] || fail "seeding the display tail acknowledged the captain outcome"
-  pass "session start seeds an existing outcome store's absent display tail copy while away, moving no marker"
+  pass "session start seeds an existing outcome store's absent display tail copy on startup, moving no marker"
 }
 
 # --- deferred network stage -------------------------------------------------
@@ -3279,7 +3276,7 @@ EOF
   out=$(FM_SESSION_START_SUPERVISION_COPY="$copy" FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
   assert_contains "$out" "SUPERVISION OPERATING INSTRUCTIONS (short form) - primary harness: claude" "the short form did not print"
   assert_contains "$out" "are saved at $copy" "the short form does not name its saved copy"
-  assert_contains "$out" "bin/fm-supervision-instructions.sh --harness claude --afk 0 --afk-mode away --x-mode 0 for the same block" \
+  assert_contains "$out" "bin/fm-supervision-instructions.sh --harness claude --afk 0 --x-mode 0 for the same block" \
     "the short form does not say how to render the block again when its copy is gone"
   assert_contains "$out" "every other tool is refused until it is read" "a full start's short form does not say its copy is forced"
   assert_contains "$out" "WAKE_ACK_REQUIRED" "the short form lost the acknowledgement rule"
@@ -3288,7 +3285,7 @@ EOF
   assert_not_contains "$out" "Mode: Claude Stop-hook-owned supervision." "the full block still printed beside its short form"
   assert_contains "$out" "Follow the supervision operating instructions saved at $copy" "NEXT STEP still points at a block above"
   expected=$(env FM_HOME="$home" FM_ROOT_OVERRIDE="$root" \
-    "$ROOT/bin/fm-supervision-instructions.sh" --harness claude --read-only 0 --afk 0 --afk-mode away --x-mode 0)
+    "$ROOT/bin/fm-supervision-instructions.sh" --harness claude --read-only 0 --afk 0 --x-mode 0)
   assert_equals "$(cat "$copy")" "$expected" "the saved copy is not the full supervision block"
 
   reemit=$(FM_SESSION_START_SUPERVISION_COPY="$copy" FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ \
@@ -3309,14 +3306,14 @@ EOF
   assert_contains "$reemit" "Follow the supervision short form above (read the full copy saved at $copy only for a case it lists) for harness 'claude'." \
     "a re-emit's NEXT STEP does not name the copy only for the listed cases"
   assert_not_contains "$out" "- BRANCH OUTCOMES: process each entry" "a full start's short form gained the re-emit's inline BRANCH OUTCOMES rule"
-  # Away posture is one of the listed cases, so its NEXT STEP still names the copy.
+  # Quiet supervision is one of the listed cases, so its NEXT STEP still names the copy.
   : > "$home/state/.afk"
   reemit=$(FM_SESSION_START_SUPERVISION_COPY="$copy" FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ \
     PATH="$fakebin:$BASE_PATH" env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
     "$SESSION_START" --reemit)
   rm -f "$home/state/.afk"
-  assert_contains "$reemit" "Away mode is active. Follow the supervision short form above (read the full copy saved at $copy only for a case it lists):" \
-    "an away re-emit's NEXT STEP does not name the saved copy"
+  assert_contains "$reemit" "Quiet mode is active. Follow the supervision short form above (read the full copy saved at $copy only for a case it lists):" \
+    "a quiet re-emit's NEXT STEP does not name the saved copy"
 
   out=$(FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
   assert_contains "$out" "SUPERVISION OPERATING INSTRUCTIONS - primary harness: claude" "a start with no saved copy lost the full block"
@@ -3357,10 +3354,10 @@ EOF
   out=$(FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
   folded=$(printf '%s\n' "$out" | grep '^Folded, nothing to report: ')
   [ "$(printf '%s\n' "$folded" | grep -c .)" -eq 1 ] || fail "a full start did not print exactly one folded-sections line: $out"
-  assert_contains "$folded" "Folded, nothing to report: BOOTSTRAP (silent - all good); unread inbox notes (none); AFK (absent); public commitments (none)" \
+  assert_contains "$folded" "Folded, nothing to report: BOOTSTRAP (silent - all good); unread inbox notes (none); public commitments (none)" \
     "the folded line did not name each empty section in digest order"
   assert_not_contains "$folded" "captain-shared.md" "the folded line named the absent shared captain file"
-  for heading in BOOTSTRAP AFK 'Unread inbox notes (state/inbox)' 'Public commitments' 'data/captain-shared.md (shared, main-authoritative, read-only in secondmate homes)'; do
+  for heading in BOOTSTRAP QUIET 'Unread inbox notes (state/inbox)' 'Public commitments' 'data/captain-shared.md (shared, main-authoritative, read-only in secondmate homes)'; do
     printf '%s\n' "$out" | grep -Fxq "$heading" && fail "the folded section '$heading' still printed its heading"
   done
   # A network stage still running is content, so it prints as before.
@@ -3379,7 +3376,7 @@ EOF
     reemit=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ PATH="$fakebin:$BASE_PATH" \
       env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT "$SESSION_START" --reemit)
     folded=$(printf '%s\n' "$reemit" | grep '^Folded, nothing to report: ')
-    assert_contains "$folded" "BOOTSTRAP (silent - all good); unread inbox notes (none); AFK (absent); public commitments (none); " \
+    assert_contains "$folded" "BOOTSTRAP (silent - all good); unread inbox notes (none); public commitments (none); " \
       "a re-emit did not fold its empty sections"
     case "$folded" in
       *'NETWORK CHECKS (silent - no problems found).')
@@ -3398,7 +3395,7 @@ EOF
   printf 'SHARED-RULE-LINE\n' > "$home/data/captain-shared.md"
   out=$(FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$(fm_test_base_path_sans "$BASE_PATH" node)")
   rm -f "$home/state/.afk"
-  for heading in BOOTSTRAP AFK 'Unread inbox notes (state/inbox)' 'data/captain-shared.md (shared, main-authoritative, read-only in secondmate homes)'; do
+  for heading in BOOTSTRAP QUIET 'Unread inbox notes (state/inbox)' 'data/captain-shared.md (shared, main-authoritative, read-only in secondmate homes)'; do
     printf '%s\n' "$out" | grep -Fxq "$heading" || fail "the section '$heading' did not print once it had content: $out"
   done
   assert_contains "$out" "MISSING: node" "the bootstrap section lost its content"
@@ -3424,9 +3421,9 @@ EOF
 
   out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
   assert_contains "$out" "(none)" "empty fleet did not report (none) for in-flight tasks"
-  assert_contains "$out" "absent" "empty fleet's AFK section did not report absent"
+  assert_not_contains "$out" "load /quiet" "an empty home must not load quiet mode"
 
-  pass "an empty fleet reports (none) for in-flight tasks and an absent AFK flag"
+  pass "an empty fleet reports (none) for in-flight tasks and no quiet supervisor"
 }
 
 test_next_step_sources_x_mode_cadence() {
@@ -3450,26 +3447,6 @@ EOF
   pass "session start emits X-mode cadence guidance in the harness supervision block"
 }
 
-test_next_step_afk_delegates_to_daemon() {
-  local rec root home fakebin out
-  rec=$(new_world next-step-afk)
-  IFS='|' read -r root home fakebin <<EOF
-$rec
-EOF
-  make_fake_toolchain "$fakebin"
-  make_fake_ps_claude "$fakebin"
-  : > "$home/state/.afk"
-
-  out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
-
-  assert_contains "$out" "away-mode supervision is active" "AFK digest did not report away mode"
-  assert_contains "$out" "Away mode is active" "next step did not switch to AFK guidance"
-  assert_contains "$out" "daemon owns the watcher" "next step did not delegate watcher ownership to the daemon"
-  assert_contains "$out" "- Away mode: active" "supervision block did not include active AFK state"
-  assert_not_contains "$out" "  bin/fm-watch-arm.sh" "AFK next step still told the agent to arm the watcher directly"
-
-  pass "next step delegates watcher ownership to the AFK daemon"
-}
 
 test_next_step_quiet_mode_delegates_to_daemon() {
   local rec root home fakebin out
@@ -3510,37 +3487,12 @@ EOF
 
   out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
 
-  assert_contains "$out" "present - quiet mode recorded at" "AFK digest did not name the quiet record"
-  assert_contains "$out" "nothing is held for a return" "AFK digest did not say the quiet record holds nothing"
-  assert_contains "$out" "the quiet daemon owns the watcher" "AFK digest lost the quiet daemon line"
+  assert_contains "$out" "quiet daemon owns the watcher" "quiet record lost daemon ownership"
   assert_not_contains "$out" "hold-for-return" "AFK digest read the quiet record as hold-for-return"
 
-  FM_HOME="$home" "$ROOT/bin/fm-afk-contract.sh" enter >/dev/null 2>&1 || fail "away entry over quiet failed"
-  out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
-  assert_contains "$out" "present - away posture recorded at" "AFK digest did not name the away record"
-  assert_contains "$out" "hold-for-return only" "AFK digest lost hold-for-return for an away record"
-
-  pass "the AFK digest reads a quiet record as a present captain holding nothing, and an away record as hold-for-return"
+  pass "the quiet daemon keeps normal decision handling"
 }
 
-test_next_step_afk_legacy_empty_flag_defaults_away() {
-  local rec root home fakebin out
-  rec=$(new_world next-step-afk-legacy)
-  IFS='|' read -r root home fakebin <<EOF
-$rec
-EOF
-  make_fake_toolchain "$fakebin"
-  make_fake_ps_claude "$fakebin"
-  : > "$home/state/.afk"
-
-  out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
-
-  assert_contains "$out" "away-mode supervision is active" "a legacy empty .afk flag was not read as away mode"
-  assert_contains "$out" "Away mode is active" "a legacy empty .afk flag did not drive away-mode next-step guidance"
-  assert_not_contains "$out" "Quiet mode" "a legacy empty .afk flag leaked quiet-mode text"
-
-  pass "a legacy empty .afk flag (written before mode existed) still reads as away mode"
-}
 
 test_supervision_block_exactly_one_and_pi_diagnostic() {
   local rec root home fakebin out block_count wake_line sup_line context_line
@@ -3843,7 +3795,7 @@ test_abnormal_digest_death_banners_and_exits_zero
 test_composition_invokes_real_scripts
 test_branch_outcome_replay_respects_captain_barrier_and_lease_sweep
 test_non_pi_session_start_leaves_branch_state_untouched
-test_session_start_seeds_the_outcome_display_tail_while_away
+test_session_start_seeds_the_outcome_display_tail
 test_backlog_compact_tasks_axi_omits_bodies_and_keeps_metadata
 test_backlog_queued_bound_discloses_its_remainder
 test_backlog_held_rows_show_live_calls_and_near_dates_and_count_the_rest
@@ -3852,10 +3804,8 @@ test_backlog_compact_manual_backend_skips_indented_bodies
 test_backlog_compact_tasks_axi_unavailable_uses_manual_fallback
 test_fleet_digest_empty_fleet
 test_next_step_sources_x_mode_cadence
-test_next_step_afk_delegates_to_daemon
 test_next_step_quiet_mode_delegates_to_daemon
 test_quiet_record_digest_holds_nothing_for_a_return
-test_next_step_afk_legacy_empty_flag_defaults_away
 test_supervision_block_exactly_one_and_pi_diagnostic
 test_pi_signed_primary_uses_pi_extensions_without_identity_normalization
 test_pi_diagnostic_rejects_stale_loaded_marker

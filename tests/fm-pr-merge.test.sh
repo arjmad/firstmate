@@ -710,7 +710,7 @@ test_later_rulings_are_listed_without_blocking_the_merge() {
 
 # A task's home patch (bin/fm-home-patch.sh, audit a1-61) prints as note: lines
 # before the forge merge and is applied once an attended merge lands; a failed
-# merge, an away merge and a companion PR leave it unapplied.
+# merge, a failed merge and a companion PR leave it unapplied.
 write_home_patch_fixture() {  # <case_dir>
   local home="$1/home"
   printf '%s\n' 'old learning' > "$home/data/learnings.md"
@@ -743,7 +743,7 @@ test_home_patch_is_noted_then_applied_after_an_attended_merge() {
   pass "an attended merge notes the home patch before the forge and applies it after"
 }
 
-test_home_patch_waits_on_a_failed_away_or_companion_merge() {
+test_home_patch_waits_on_a_failed_or_companion_merge() {
   local case_dir rc url=https://github.com/example/repo/pull/962
   case_dir=$(make_case home-patch-failed)
   mkdir -p "$case_dir/wt"
@@ -756,19 +756,6 @@ test_home_patch_waits_on_a_failed_away_or_companion_merge() {
   expect_code 1 "$rc" "home-patch-failed: the merge should fail"
   grep -qx 'old learning' "$case_dir/home/data/learnings.md" || fail "home-patch-failed: a failed merge applied the patch"
 
-  case_dir=$(make_case home-patch-away)
-  mkdir -p "$case_dir/wt"
-  add_gh_mocks "$case_dir" acacacacacacacacacacacacacacacacacacacac
-  printf '\nyolo=on\n' >> "$case_dir/state/task-x1.meta"
-  write_away_record "$case_dir"
-  write_home_patch_fixture "$case_dir"
-  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr" \
-    || fail "home-patch-away: the away merge should succeed: $(cat "$case_dir/stderr")"
-  assert_grep "actionable: merged $url under away authority, so its home patch data/task-x1/home-patch.md stays unapplied" \
-    "$case_dir/stderr" "home-patch-away: no actionable line named the pending patch"
-  grep -qx 'old learning' "$case_dir/home/data/learnings.md" || fail "home-patch-away: an away merge applied the patch"
-  [ ! -e "$case_dir/home/data/task-x1/home-patch.shown" ] \
-    || fail "home-patch-away: an away merge recorded a digest nobody reviewed"
 
   case_dir=$(make_case home-patch-companion)
   mkdir -p "$case_dir/wt"
@@ -781,7 +768,7 @@ test_home_patch_waits_on_a_failed_away_or_companion_merge() {
     || fail "home-patch-companion: the companion merge should succeed: $(cat "$case_dir/stderr")"
   assert_no_grep 'home-patch: task-x1' "$case_dir/stderr" "home-patch-companion: a companion merge noted the task's patch"
   grep -qx 'old learning' "$case_dir/home/data/learnings.md" || fail "home-patch-companion: a companion merge applied the patch"
-  pass "a failed, away or companion merge leaves the home patch unapplied"
+  pass "a failed or companion merge leaves the home patch unapplied"
 }
 
 # A companion PR recorded on the task (fm-pr-check.sh --also) merges under the
@@ -3167,15 +3154,7 @@ test_attended_main_home_merge_queues_no_wake() {
   assert_absent "$case_dir/state/parent-replies.status" \
     "main-merge-no-wake: a main home wrote a parent reply channel it does not have"
 
-  case_dir=$(make_home_case main-merge-away-wake)
-  add_gh_mocks "$case_dir" 7777777777777777777777777777777777777777
-  : >"$case_dir/gh-axi.log"
-  write_away_record "$case_dir" --words 'merge it when green'
-  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" \
-    >"$case_dir/stdout" 2>"$case_dir/stderr" || fail "main-merge-away-wake: merge failed"
-  [ "$(grep -c -F "merge landed: task-x1 $url away" "$case_dir/state/.wake-queue")" -eq 1 ] \
-    || fail "main-merge-away-wake: an away-posture merge left no single durable wake for the return brief"
-  pass "an attended merge the helm makes itself queues no wake, while an away-posture merge still leaves one"
+  pass "the helm does not wake itself for a merge it completed"
 }
 
 test_queued_github_merge_leaves_the_poll_armed() {
@@ -3205,22 +3184,14 @@ test_distinct_merged_prs_keep_distinct_wakes() {
   first_url=https://github.com/example/repo/pull/68
   second_url=https://github.com/example/repo/pull/69
   case_dir=$(make_home_case distinct-merge-wakes)
-  add_gh_mocks "$case_dir" bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-  : >"$case_dir/gh-axi.log"
-  write_away_record "$case_dir" --words 'merge both when green'
-
-  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$first_url" \
-    >"$case_dir/stdout-1" 2>"$case_dir/stderr-1" \
-    || fail "distinct-merge-wakes: first merge failed"
-  rm -f "$case_dir/state/task-x1.check.sh" \
-    "$case_dir/state/task-x1.pr-poll" \
-    "$case_dir/state/task-x1.pr-poll-registration"
-  # The first PR's merge is already confirmed (the notified marker
-  # fm_merge_outcome_report wrote), so the task's next PR is accepted with
-  # pr= still bound to the first URL; no hand-edit of the recorded identity.
-  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$second_url" \
-    >"$case_dir/stdout-2" 2>"$case_dir/stderr-2" \
-    || fail "distinct-merge-wakes: second merge failed"
+  # The normal poll path publishes confirmed external outcomes.
+  (
+    # shellcheck source=bin/fm-merge-outcome-lib.sh
+    . "$ROOT/bin/fm-merge-outcome-lib.sh"
+    for url in "$first_url" "$second_url"; do
+      fm_merge_outcome_report "$case_dir/home" "$case_dir/state" task-x1 "$url" poll external || exit 1
+    done
+  ) || fail "distinct-merge-wakes: poll outcome failed"
 
   [ "$(grep -c -F "$first_url" "$case_dir/state/.wake-queue")" -eq 1 ] \
     || fail "distinct-merge-wakes: first merge wake was missing or duplicated"
@@ -3237,12 +3208,11 @@ test_distinct_merged_prs_keep_distinct_wakes() {
 }
 
 test_uncommitted_marker_retry_is_never_silent() {
-  local case_dir url count
+  local case_dir url
   url=https://github.com/example/repo/pull/67
   case_dir=$(make_home_case uncommitted-wake-retry)
   add_gh_mocks "$case_dir" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   : >"$case_dir/gh-axi.log"
-  write_away_record "$case_dir" --words 'merge it when green'
   cat >"$case_dir/fakebin/mv" <<'SH'
 #!/usr/bin/env bash
 case "${!#}" in
@@ -3266,9 +3236,7 @@ SH
     "uncommitted-wake-retry: failed marker commit was not loud"
   [ -f "$case_dir/state/task-x1.check.sh" ] \
     || fail "uncommitted-wake-retry: failed commit disarmed the retry poll"
-  count=$(grep -c -F "$url" "$case_dir/state/.wake-queue")
-  [ "$count" -ge 1 ] \
-    || fail "uncommitted-wake-retry: failed marker commit lost the durable outcome"
+  assert_grep "$url" "$case_dir/stdout-1" "failed marker commit lost the merge receipt"
   [ ! -e "$case_dir/state/task-x1.pr-poll-merge-notified" ] \
     || fail "uncommitted-wake-retry: failed marker commit was treated as complete"
 
@@ -3276,9 +3244,7 @@ SH
     >"$case_dir/stdout-2" 2>"$case_dir/stderr-2" \
     || fail "uncommitted-wake-retry: retry failed"
   unset FM_TEST_MARKER_FAILURE FM_TEST_REAL_MV
-  count=$(grep -c -F "$url" "$case_dir/state/.wake-queue")
-  [ "$count" -ge 1 ] \
-    || fail "uncommitted-wake-retry: retry left the merge silent"
+  assert_grep "$url" "$case_dir/stdout-2" "retry lost the merge receipt"
   [ -f "$case_dir/state/task-x1.pr-poll-merge-notified" ] \
     || fail "uncommitted-wake-retry: retry did not commit the canonical marker"
   pass "an uncommitted marker retry preserves at least one durable outcome"
@@ -3495,7 +3461,7 @@ test_direct_landing_leaves_the_other_forms_alone
 test_verified_merge_records_pr_and_head
 test_later_rulings_are_listed_without_blocking_the_merge
 test_home_patch_is_noted_then_applied_after_an_attended_merge
-test_home_patch_waits_on_a_failed_away_or_companion_merge
+test_home_patch_waits_on_a_failed_or_companion_merge
 test_recorded_companion_pr_merges_without_rebinding_the_task
 test_pr_metadata_is_recorded_before_the_forge_call
 test_merge_failure_propagates_after_recording

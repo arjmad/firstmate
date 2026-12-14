@@ -394,21 +394,6 @@ test_expected_head_keeps_existing_refusals() {
   [ -z "$(tea_merge_line "$case_dir/tea.log")" ] \
     || fail "expected-head-fj-status: a Forgejo merge ran on a failed status"
 
-  case_dir=$(make_case expected-head-away)
-  mkdir -p "$case_dir/wt"
-  add_gh_mocks "$case_dir" "$head"
-  write_away_record "$case_dir" --words 'merge task-x1 when green'
-  set +e
-  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/215 \
-    --expected-head "$head" --allow-red lint \
-    > "$case_dir/stdout" 2> "$case_dir/stderr"
-  rc=$?
-  set -e
-  expect_code 2 "$rc" "expected-head-away: an attended-only waiver while away must still refuse"
-  assert_grep '--allow-red is attended-only' "$case_dir/stderr" \
-    "expected-head-away: the authority refusal was skipped"
-  assert_no_grep 'pr merge' "$case_dir/gh.log" \
-    "expected-head-away: gh pr merge ran against the away authority"
 
   case_dir=$(make_case expected-head-identity)
   mkdir -p "$case_dir/wt"
@@ -769,7 +754,7 @@ test_github_updated_head_other_refusals_stop_waiting() {
 test_github_behind_update_requires_opt_in_and_passing_guards() {
   local case_dir rc scenario head
   head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-  for scenario in no-consent red draft unreadable-authority away-queue; do
+  for scenario in no-consent red draft unreadable-authority; do
     case_dir=$(make_case "github-behind-guard-$scenario")
     add_gh_mocks "$case_dir" "$head"
     jq '.mergeStateStatus = "BEHIND"' "$case_dir/github-view.json" > "$case_dir/view.tmp"
@@ -784,10 +769,6 @@ test_github_behind_update_requires_opt_in_and_passing_guards() {
         mv "$case_dir/view.tmp" "$case_dir/github-view.json"
         ;;
       unreadable-authority) chmod 000 "$case_dir/home/data/backlog.md" ;;
-      away-queue)
-        printf 'merge_method=MERGE\n' > "$case_dir/github-rules"
-        write_away_record "$case_dir" --words 'merge task-x1 when green'
-        ;;
     esac
     set +e
     if [ "$scenario" = no-consent ]; then
@@ -1369,15 +1350,6 @@ test_allow_revert_is_an_attended_github_waiver() {
   assert_grep 'waived: whether merging https://github.com/example/repo/pull/90 undoes landed work could not be read' \
     "$case_dir/stderr" "landed-allow-revert-unreadable: the waiver did not say the check was unreadable"
 
-  case_dir=$(make_case landed-allow-revert-away)
-  mkdir -p "$case_dir/wt"
-  add_revert_repo "$case_dir" stale
-  write_away_record "$case_dir" --words 'merge task-x1 when green'
-  run_revert_merge "$case_dir" --allow-revert
-  expect_code 2 "$RC" "landed-allow-revert-away: --allow-revert must be refused while away"
-  assert_grep '--allow-revert is attended-only' "$case_dir/stderr" \
-    "landed-allow-revert-away: the refusal did not name attended-only"
-  assert_no_grep 'pr merge' "$case_dir/gh.log" "landed-allow-revert-away: gh pr merge ran while away"
 
   case_dir=$(make_case landed-allow-revert-value)
   run_revert_merge "$case_dir" --allow-revert=yes

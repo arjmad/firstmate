@@ -17,7 +17,7 @@ When this session owns supervision:
 5. A park recovery or failure message is actionable: drain and inspect `state/.codex-park.json`.
    One failed arm is retried automatically; a repeated failure or failed queue delivery selects the existing foreground checkpoint protocol for the rest of this session.
    The synchronous turn-end guard reports a missing owner or failed delivery, including on the next turn after the parked process dies.
-6. Away and quiet daemons retain supervision while `state/.afk` exists.
+6. The quiet daemon retains supervision while `state/.afk` exists.
    On a supervision-host home, the same hook parks on that host and preserves its existing posture and wake-routing decisions.
 
 The hook never consumes or acknowledges a durable wake record.

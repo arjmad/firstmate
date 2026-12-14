@@ -35,10 +35,6 @@ test_returned_driver_is_caught_attended() {
 }
 
 
-test_returned_driver_is_caught_away() {
-  assert_returned_driver_is_caught away
-  pass "host+hook: a driver returning to an idle worker is stale-handled while away"
-}
 
 
 test_lost_boundary_handoff() { assert_lost_handoff_keeps_watching boundary; }
@@ -480,7 +476,7 @@ test_claude_stop_hook_rewakes_a_present_captain_beside_a_quiet_record() {
   home=$(make_primary_home hook-quiet-record)
   # This case runs an engine turn from the primary root, whose prompt reads the skills.
   ln -s "$ROOT/.agents" "$home/.agents"
-  FM_HOME="$home" FM_AFK_MODE=quiet "$CONTRACT" enter --words 'keep routine wakes off my main' >/dev/null 2>&1 \
+  FM_HOME="$home" FM_AFK_MODE=quiet "$CONTRACT" enter >/dev/null 2>&1 \
     || fail "fixture: could not record quiet mode"
   echo captain > "$home/stub-mode"
   start_hook_session "$home"
@@ -982,7 +978,6 @@ fm_test_run \
   test_main_only_close_after_handled_turn_restores_inherited_handling \
   test_main_only_close_after_handled_turn_delivers_restore_failure \
   test_returned_driver_is_caught_attended \
-  test_returned_driver_is_caught_away \
   test_lost_boundary_handoff \
   test_lost_pass_through_handoff \
   test_acknowledged_handoff_at_the_turn_keeps_the_pass_through_row \

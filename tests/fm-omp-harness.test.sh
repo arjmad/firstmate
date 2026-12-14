@@ -785,7 +785,7 @@ test_watch_extension_runs_the_supervision_host() {  # [away|quiet]
     # QUIET): the extension asks the record owner, so the same handback carries
     # no away note.
     for f in fm-afk-contract.sh fm-classify-lib.sh fm-timeout-lib.sh; do cp "$ROOT/bin/$f" "$repo/bin/$f"; done
-    FM_HOME="$home" FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-contract.sh" enter --words 'keep routine wakes off my main' >/dev/null 2>&1 \
+    FM_HOME="$home" FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-contract.sh" enter >/dev/null 2>&1 \
       || fail "fixture: could not record quiet mode"
   else
     : > "$home/state/.afk-contract"
@@ -847,7 +847,7 @@ for (const needle of [
   if (!sent[0].m.includes(needle)) throw new Error(`the follow-up lacks '${needle}': ${sent[0].m}`);
 }
 const awayNote = sent[0].m.includes("not from the captain: it is not a return");
-if (process.env.RECORD_KIND === "quiet" ? awayNote : !awayNote) {
+if (awayNote) {
   throw new Error(`the away note must appear exactly under an away record (${process.env.RECORD_KIND}): ${sent[0].m}`);
 }
 await handlers.get("before_agent_start")({ type: "before_agent_start", prompt: sent[0].m }, {});

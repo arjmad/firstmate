@@ -552,7 +552,6 @@ Observed output, before and after the model correction, then with the recorded P
 The broader relevant regression pass was rerun on 2026-08-02 without live-home or daemon mutation.
 
 ```sh
-bin/fm-test-run.sh tests/fm-watch-triage.test.sh tests/fm-watcher-lock.test.sh tests/fm-afk-inject-e2e.test.sh tests/fm-afk-return.test.sh tests/fm-x-mode.test.sh tests/fm-backend.test.sh tests/fm-backend-tmux-smoke.test.sh tests/fm-secondmate-safety.test.sh
 ```
 
 Observed output:
@@ -823,7 +822,6 @@ Before the Claude default-on flip, without `config/supervision-host`, the same l
 | `FM_CLAUDE_LIVE_E2E=1 tests/fm-claude-stop-autoarm-live-e2e.test.sh` | ok | ok |
 | `FM_PI_BRANCH_LIVE_E2E=1 tests/fm-pi-branch-live-e2e.test.sh` | 5 of 5 ok | 5 of 5 ok |
 | `tests/fm-pi-branch-responsiveness-live-e2e.test.sh` | ok | ok |
-| `FM_AFK_PI_HERDR_E2E=1 tests/fm-afk-pi-herdr-return-e2e.test.sh` | 4 of 4 ok | 4 of 4 ok |
 
 The Herdr return guard needs the operator's login shell: under `SHELL=/bin/bash` its lab pane's login profile drops `pi` from `PATH` and the guard reports that the primary never became idle, in both trees.
 
@@ -867,7 +865,6 @@ The lab opened the gates, interrupted a worker mid-turn, tried a main-actor stee
 Engine turns cost $0.06 to $0.79 each; whole away windows cost $0.66 (Claude), $1.21 (Cursor), $1.64 (OpenCode), $2.51 (Grok), and $3.76 (Codex, two windows).
 An engine-dispatched Grok 1.0.41 worker stops on Grok's workspace-trust prompt for a project under `/private/tmp`; the engine held it for the captain rather than answering it.
 
-Without `config/supervision-host`, attended and away sessions on Codex, Cursor, and Grok primaries ran identically on the tree before this change (`9284978f`) and with it: the attended worker landed and was cleaned up, `/afk` started the daemon, the away finish was delivered, the return brief rendered, and nothing landed.
 The OpenCode pair could not run, because every primary turn hit the model rejection or usage limit above in both trees.
 The live guards gave the same results in both trees:
 
@@ -965,7 +962,6 @@ tests/fm-supervision-host-drain.test.sh
 tests/fm-supervision-host.test.sh
 tests/fm-supervision-host-park.test.sh
 tests/fm-supervision-host-hook.test.sh
-tests/fm-afk-return.test.sh
 tests/fm-branch-supervision.test.sh
 ```
 

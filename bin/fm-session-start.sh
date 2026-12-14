@@ -48,7 +48,7 @@
 #   3. wake-drain     - presents durable wakes and advances recovery handling
 #                       state, so it only runs when locked. The local bounded
 #                       inactive-outcome startup scan runs in the deferred worker.
-#                       First, on every harness and away posture, it seeds the
+#                       First, on every harness, it seeds the
 #                       outcome store's display tail copy when that is absent
 #                       (bin/fm-branch-outcome.sh seed-tail).
 #   4. supervision-instructions - the one emitted operating block for the
@@ -65,7 +65,7 @@
 #   6. fleet digest   - a compact data/backlog.md identity/metadata listing,
 #                       every state/*.meta, a bounded state/*.status tail,
 #                       the unread inbox notes (bin/fm-inbox.sh unread),
-#                       the away posture (state/.afk-contract and the legacy
+#                       quiet mode (state/.afk-contract and the
 #                       state/.afk daemon flag), and a cheap per-task
 #                       endpoint-liveness read, each bounded and crash-
 #                       isolated so one task's read can never abort the
@@ -1255,7 +1255,6 @@ fi
 stage supervision-instructions
 AFK_PRESENT=0
 [ -e "$STATE/.afk" ] && AFK_PRESENT=1
-AFK_MODE=$(fm_afk_mode "$STATE")
 X_MODE_PRESENT=0
 [ -f "$CONFIG/x-mode.env" ] && X_MODE_PRESENT=1
 
@@ -1321,7 +1320,6 @@ fi
   --harness "$PRIMARY_HARNESS" \
   --read-only "$READ_ONLY" \
   --afk "$AFK_PRESENT" \
-  --afk-mode "$AFK_MODE" \
   --x-mode "$X_MODE_PRESENT" \
   ${SUPERVISION_POINTER_ARGS[@]+"${SUPERVISION_POINTER_ARGS[@]}"}
 [ "${#SUPERVISION_POINTER_ARGS[@]}" -eq 0 ] || [ ! -s "$FM_SESSION_START_SUPERVISION_COPY" ] || SUPERVISION_POINTER=1
@@ -1536,36 +1534,12 @@ else
   [ "$INBOX_RC" -eq 0 ] || printf '(the inbox could not be read; run bin/fm-inbox.sh list)\n'
 fi
 
-# The away posture is the record (bin/fm-afk-contract.sh); the legacy flag
-# still marks a running daemon on the harnesses that launch one.
-# A quiet record (bin/fm-afk-contract.sh mode) is a present captain: it holds
-# nothing for a return.
-[ ! -f "$STATE/.afk-contract" ] && [ ! -e "$STATE/.afk" ] || subsection "AFK"
-if [ -f "$STATE/.afk-contract" ]; then
-  if [ "$("$SCRIPT_DIR/fm-afk-contract.sh" mode 2>/dev/null)" = quiet ]; then
-    printf 'present - quiet mode recorded at %s (the captain is present and nothing is held for a return: requested actions proceed under ordinary attended authority; only an explicit /quiet off exits it)' \
-      "$("$SCRIPT_DIR/fm-afk-contract.sh" field entered 2>/dev/null || printf unknown)"
-  else
-    printf 'present - away posture recorded at %s (hold-for-return only; bin/fm-afk-contract.sh readback for the mandate)' \
-      "$("$SCRIPT_DIR/fm-afk-contract.sh" field entered 2>/dev/null || printf unknown)"
-  fi
-  if [ -e "$STATE/.afk" ]; then
-    if [ "$AFK_MODE" = quiet ]; then
-      printf '; the quiet daemon owns the watcher.\n'
-    else
-      printf '; the away daemon owns the watcher.\n'
-    fi
-  else
-    printf '; no daemon runs, the ordinary supervision session continues.\n'
-  fi
-elif [ -e "$STATE/.afk" ]; then
-  if [ "$AFK_MODE" = quiet ]; then
-    printf 'present - quiet-mode supervision is active; the daemon owns the watcher, only an explicit /quiet off exits it (legacy flag with no posture record).\n'
-  else
-    printf 'present - away-mode supervision is active; the daemon owns the watcher (legacy flag with no posture record).\n'
-  fi
-else
-  FOLDED+=("AFK (absent)")
+if [ "$AFK_PRESENT" -eq 1 ]; then
+  subsection "QUIET"
+  printf 'quiet-mode supervision is active. The quiet daemon owns the watcher, only an explicit /quiet off exits it.\n'
+elif [ -f "$STATE/.afk-contract" ] && [ "$("$SCRIPT_DIR/fm-afk-contract.sh" mode 2>/dev/null)" = quiet ]; then
+  subsection "QUIET"
+  printf 'Quiet mode was requested but no daemon flag is present. Check /quiet startup.\n'
 fi
 
 # Public commitments made through the myfirstmate relay. A promise to reply in a
@@ -1664,19 +1638,12 @@ drain, spawn, steer, merge, or repair fleet state from here. Only a session
 with verified fleet-lock ownership may perform mutable follow-up.
 
 EOF
-elif [ "$AFK_PRESENT" -eq 1 ] && [ "$AFK_MODE" = quiet ]; then
+elif [ "$AFK_PRESENT" -eq 1 ]; then
   cat <<EOF
 Quiet mode is active. Follow $SUP_REF:
 load /quiet and ensure the daemon is running, because the daemon owns
 watcher supervision. Ordinary captain chat does not exit it; only an
 explicit /quiet off does.
-
-EOF
-elif [ "$AFK_PRESENT" -eq 1 ]; then
-  cat <<EOF
-Away mode is active. Follow $SUP_REF:
-load /afk and ensure the daemon is running, because the daemon owns watcher
-supervision.
 
 EOF
 elif [ -f "$CONFIG/x-mode.env" ]; then

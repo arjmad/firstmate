@@ -4543,15 +4543,11 @@ test_self_merge_and_poll_publish_one_outcome() {
     "merge-outcome-committed: absorbed poll published a second outcome"
   assert_poll_absent "$state" task-a
 
-  # Interleaving two: self publication lands but its marker commit fails. After
-  # that outcome is drained, the still-armed poll must publish it again rather
-  # than treating the interrupted attempt as complete and going silent.
-  # The away record keeps the self publication a wake: an attended merge the
-  # helm makes itself queues none and leaves the retry to this same poll.
+  # An interrupted self-merge leaves its poll armed to deliver the outcome.
   dir=$(make_case merge-outcome-uncommitted)
   state="$dir/home/state"
   write_task_meta "$dir" task-a
-  write_away_record "$dir" --words 'merge task-a when green'
+  write_quiet_record "$dir"
   run_check_entry "$dir" task-a "$url" >/dev/null 2>"$dir/seed.err" \
     || fail "merge-outcome-uncommitted: could not arm merge poll"
   cat >"$dir/fakebin/mv" <<'SH'
@@ -4570,14 +4566,9 @@ SH
   set -e
   [ "$rc" -eq 0 ] \
     || fail "merge-outcome-uncommitted: landed merge was reported as failed"
-  assert_grep "$url" "$state/.wake-queue" \
-    "merge-outcome-uncommitted: interrupted publication emitted no outcome"
+  assert_grep "$url" "$dir/merge.out" "merge-outcome-uncommitted: missing self-merge receipt"
   [ ! -e "$state/task-a.pr-poll-merge-notified" ] \
     || fail "merge-outcome-uncommitted: failed marker commit was treated as complete"
-  ack_watcher_cycle "$state" \
-    || fail "merge-outcome-uncommitted: could not drain the first outcome"
-  assert_no_grep "$url" "$state/.wake-queue" \
-    "merge-outcome-uncommitted: first outcome remained queued after its drain"
   rm -f "$dir/fakebin/mv" "$state/.last-check"
 
   set +e
@@ -4592,7 +4583,7 @@ SH
     *) fail "merge-outcome-uncommitted: poll retry did not re-emit the outcome" ;;
   esac
   assert_grep "$url" "$state/.wake-queue" \
-    "merge-outcome-uncommitted: drained outcome was not durably re-emitted"
+    "merge-outcome-uncommitted: retry did not durably emit the outcome"
   fm_pr_poll_merge_already_notified "$state" task-a github github.com o/r 1 \
     || fail "merge-outcome-uncommitted: successful retry did not commit the marker"
   assert_poll_absent "$state" task-a
@@ -5076,15 +5067,15 @@ test_gitlab_merged_poll_retires() {
 
 # --- poll-path merge authority ----------------------------------------------
 
-write_away_record() {  # <dir> [<fm-afk-contract.sh enter args>...]
+write_quiet_record() {  # <dir> [<fm-afk-contract.sh enter args>...]
   local dir=$1
   shift
   FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" \
-    "$ROOT/bin/fm-afk-contract.sh" enter "$@" >/dev/null \
+    FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-contract.sh" enter "$@" >/dev/null \
     || fail "could not enter an away-posture record"
 }
 
-archive_away_record() {  # <dir>
+archive_quiet_record() {  # <dir>
   FM_HOME="$1/home" FM_STATE_OVERRIDE="$1/home/state" \
     "$ROOT/bin/fm-afk-contract.sh" archive >/dev/null \
     || fail "could not archive the away-posture record"
@@ -5138,29 +5129,26 @@ test_merged_poll_row_carries_the_merge_authority() {
 
   # Both a yolo=on task and an ordinary one merge under the record's away
   # authority; the words model retired the per-task grant and the yolo tag.
-  for posture in yolo words; do
+  for posture in yolo normal; do
     dir=$(make_case "queued-merge-authority-$posture")
     state="$dir/home/state"
     write_task_meta "$dir" task-a
     if [ "$posture" = yolo ]; then
       printf 'yolo=on\n' >> "$state/task-a.meta"
-      write_away_record "$dir"
-    else
-      write_away_record "$dir" --words 'merge task-a when green'
     fi
-    expected=away
+    write_quiet_record "$dir"
     run_check_entry "$dir" task-a "$url" >/dev/null 2> "$dir/seed.err" \
       || fail "$posture: could not arm the merge poll"
     queue_merge "$dir" "$url"
-    archive_away_record "$dir"
+    archive_quiet_record "$dir"
     run_merged_poll_cycle "$dir"
-    [ "$(merged_ledger_row "$state" task-a)" = "check: merge landed: task-a $url $expected" ] \
+    [ "$(merged_ledger_row "$state" task-a)" = "check: merge landed: task-a $url" ] \
       || fail "$posture: archived posture lost persisted authority: $(merged_ledger_row "$state" task-a)"
     [ ! -e "$state/task-a.merge-authority" ] \
       || fail "$posture: published merge left its authority record behind"
   done
 
-  pass "queued merges retain their away authority after captain return"
+  pass "quiet mode does not change the approval recorded for queued merges"
 }
 
 test_merged_poll_row_names_no_authority_when_no_record_grants_one() {
@@ -5180,7 +5168,7 @@ test_merged_poll_row_names_no_authority_when_no_record_grants_one() {
   dir=$(make_case merged-poll-authority-external)
   state="$dir/home/state"
   write_poll_meta "$state" task-a "$url" yolo=on
-  write_away_record "$dir"
+  write_quiet_record "$dir"
   seed_canonical_poll "$dir" task-a "$url"
   run_merged_poll_cycle "$dir"
   [ "$(merged_ledger_row "$state" task-a)" = "check: merge landed: task-a $url external" ] \
@@ -5279,11 +5267,11 @@ test_teardown_cannot_race_authority_consumption() {
     'kind=ship' \
     'mode=no-mistakes' \
     'yolo=on'
-  write_away_record "$dir"
+  write_quiet_record "$dir"
   run_check_entry "$dir" task-a "$url" >/dev/null 2> "$dir/seed.err" \
     || fail "teardown race: could not arm the merge poll"
   queue_merge "$dir" "$url"
-  archive_away_record "$dir"
+  archive_quiet_record "$dir"
   FM_TEST_GH_STATE_STARTED="$dir/poll-started" FM_TEST_GH_STATE=MERGED \
     FM_TEST_GH_SLEEP=0.5 FM_TEST_CHECK_TIMEOUT=3 \
     run_watcher_bounded "$dir/home" "$dir/fakebin" \
@@ -5311,7 +5299,7 @@ test_teardown_cannot_race_authority_consumption() {
   rc=0
   wait "$watcher_pid" || rc=$?
   [ "$rc" -eq 0 ] || fail "teardown race: watcher failed with $rc: $(cat "$dir/watch.err")"
-  [ "$(merged_ledger_row "$state" task-a)" = "check: merge landed: task-a $url away" ] \
+  [ "$(merged_ledger_row "$state" task-a)" = "check: merge landed: task-a $url" ] \
     || fail "teardown race: concurrent cleanup downgraded the merge authority"
   pass "teardown cannot race merged-poll authority consumption"
 }

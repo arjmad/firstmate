@@ -2210,8 +2210,8 @@ test_host_handback_under_away_record_is_not_a_return() {
   expect_code 2 "$status" "a wake the host hands back must rewake main"
   assert_contains "$out" "signal: fixture.status" "the handed-back wake must carry its reason line"
   assert_contains "$out" "supervision-host: the away session could not take this wake" "the handed-back wake must say why"
-  assert_contains "$out" "not from the captain: it is not a return" "an away-posture handback must say it is not the captain's return"
-  pass "auto-arm: a wake the host hands back under the away record says it is automatic supervision, not a return"
+  assert_not_contains "$out" "away-posture" "old records must never alter handback"
+  pass "the host hands a wake back without a special posture"
 }
 
 # Quiet mode's record is a present captain (bin/fm-afk-contract.sh AWAY OR
@@ -2222,7 +2222,7 @@ test_host_handback_beside_a_quiet_record_carries_no_away_note() {
   mkdir -p "$dir/config"
   rm -f "$dir/config/supervision-host-off"
   : > "$dir/state/task.meta"
-  FM_HOME="$dir" FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-contract.sh" enter --words 'keep routine wakes off my main' >/dev/null 2>&1 \
+  FM_HOME="$dir" FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-contract.sh" enter >/dev/null 2>&1 \
     || fail "fixture: could not record quiet mode"
   write_host_fixture "$dir" handed-back
   out=$(run_autoarm "$dir" 2>/dev/null); status=$?

@@ -246,8 +246,6 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-supervision-engine-lib.sh
 . "$SCRIPT_DIR/fm-supervision-engine-lib.sh"
-# shellcheck source=bin/fm-afk-contract.sh
-. "$SCRIPT_DIR/fm-afk-contract.sh"
 # shellcheck source=bin/fm-question-lib.sh
 . "$SCRIPT_DIR/fm-question-lib.sh"
 # shellcheck source=bin/fm-backend.sh
@@ -861,49 +859,6 @@ start_detached_owner() {  # <token|--sweep> <predecessor> <log line> <failure li
 
 # The outcome store (bin/fm-branch-outcome.sh) owns and validates these rows.
 # True when the captain returned during this close's engine turn and that turn
-# recorded visible outcomes; sets RETURNED_ROWS and RETURNED_SEQS. A lookup
-# failure is distinct from a valid turn with no visible outcomes.
-TURN_RECEIPT_SEQS=
-RETURNED_ROWS=
-RETURNED_SEQS=
-RETURNED_LOOKUP_FAILED=0
-returned_during_turn() {
-  TURN_RECEIPT_SEQS=
-  RETURNED_ROWS=
-  RETURNED_SEQS=
-  RETURNED_LOOKUP_FAILED=0
-  [ -n "$LAST_TURN" ] && [ "$TURN_POSTURE" = away ] && ! fm_afk_contract_away_present "$STATE" || return 1
-  if ! TURN_RECEIPT_SEQS=$(awk -F '\t' -v turn="$LAST_TURN" \
-    '$1 == turn { printf "%s%s", sep, $2; sep = "," }' "$RECEIPTS" 2>/dev/null); then
-    RETURNED_LOOKUP_FAILED=1
-    return 1
-  fi
-  [ -n "$TURN_RECEIPT_SEQS" ] || return 1
-  if ! RETURNED_ROWS=$("$SCRIPT_DIR/fm-branch-outcome.sh" lookup --seqs "$TURN_RECEIPT_SEQS" 2>/dev/null); then
-    RETURNED_LOOKUP_FAILED=1
-    return 1
-  fi
-  if ! RETURNED_SEQS=$(printf '%s\n' "$RETURNED_ROWS" \
-    | jq -rs 'map(select(.silent != true) | .seq | tostring) | join(", ")'); then
-    RETURNED_LOOKUP_FAILED=1
-    return 1
-  fi
-  [ -n "$RETURNED_SEQS" ]
-}
-
-# One "supervision-host:" line per visible outcome selected above.
-turn_outcome_lines() {
-  [ -n "$RETURNED_ROWS" ] || return 0
-  printf '%s\n' "$RETURNED_ROWS" \
-    | jq -r 'select(.silent != true)
-        | "supervision-host: outcome \(.seq) for \(.task) [\(.verdict)]: \(.summary)"' \
-    | tr -d '\r'
-}
-
-turn_outcome_lookup_warning() {
-  printf 'supervision-host: outcome lookup failed for turn receipt rows %s; visible outcomes may require manual review' \
-    "${TURN_RECEIPT_SEQS:-unknown}"
-}
 
 stand_down() {  # <why>
   log_line "stand-down	$1"
@@ -1168,25 +1123,15 @@ health_record() {  # <engine-error 0|1> <reports>
 # when the turn failed on the engine itself. Runs in the host's own shell,
 # never a subshell, because it advances the host's grant and turn state.
 handle_wake() {  # <reason-lines>
-  local reason=$1 first scope status corrupted rows tasks unscoped rc rewait turn readback
+  local reason=$1 first scope status corrupted rows tasks unscoped rc rewait turn
   local receipts usage result errors unacked mirror
   LAST_TURN=
   ENGINE_ERROR=0
   HEALTH_NOTE=
   TURN_POSTURE=attended
-  ! fm_afk_contract_away_present "$STATE" || TURN_POSTURE=away
   first=$(printf '%s\n' "$reason" | head -n 1)
-  if [ "$TURN_POSTURE" = attended ]; then
     attended_acceptor "$first" || return 2
     scope=$ATTENDED_OFFER
-  else
-    set --
-    case "$first" in heartbeat*) set -- --heartbeat ;; esac
-    if ! scope=$(node "$SCRIPT_DIR/fm-branch-dispatch.mjs" scope "$@" --afk 2>/dev/null); then
-      HANDLE_WHY="branch eligibility could not be computed"
-      return 1
-    fi
-  fi
   status=$(printf '%s\n' "$scope" | sed -n 's/^status=//p')
   corrupted=$(printf '%s\n' "$scope" | sed -n 's/^corrupted=//p')
   rows=$(printf '%s\n' "$scope" | sed -n 's/^rows=//p')
@@ -1231,45 +1176,29 @@ handle_wake() {  # <reason-lines>
   : > "$RECEIPTS"
   printf 'turn=%s\nrows=%s\ntasks=%s\nunscoped=%s\nwake=%s\nposture=%s\n' \
     "$turn" "$rows" "$tasks" "${unscoped:-0}" "$first" "$TURN_POSTURE" > "$TURN_FILE"
-  readback=
-  if [ "$TURN_POSTURE" = away ]; then
-    readback=$(mktemp "$STATE/.supervision-host-readback.XXXXXX") || readback=
-    if [ -n "$readback" ]; then
-      FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" readback > "$readback" 2>/dev/null || : > "$readback"
-    fi
-  fi
   # The dialog mirror (bin/fm-host-mirror.sh) rides at the head of an
   # attended wake. The engine never judges without the captain's words, so a
-  # feed that cannot be read hands the wake to main. Away needs none, so an
-  # away wake never reads the mirror or moves its cursor.
   mirror=$MIRROR_FEED
   rm -f "$mirror"
-  if [ "$TURN_POSTURE" = attended ] \
-    && ! (umask 077; exec "$SCRIPT_DIR/fm-host-mirror.sh" feed "$ENGINE_SESSION" "$ENGINE_MODE" > "$mirror" 2>/dev/null); then
+  if ! (umask 077; exec "$SCRIPT_DIR/fm-host-mirror.sh" feed "$ENGINE_SESSION" "$ENGINE_MODE" > "$mirror" 2>/dev/null); then
     rm -f "$TURN_FILE" "$mirror"
     "$SCRIPT_DIR/fm-wake-grant.sh" release "$GEN" >/dev/null 2>&1 || true
     HANDLE_WHY="the dialog mirror could not be read"
     return 1
   fi
   set -- --report "the bin/fm-branch-report.sh command"
-  if [ "$TURN_POSTURE" = away ]; then
-    set -- "$@" --away ${readback:+--readback-file "$readback"}
-  else
     set -- "$@" --mirror-file "$mirror"
-  fi
   rm -f "$WAKE_FILE"
   rc=0
   printf '%s\n' "$reason" \
     | (umask 077; exec node "$SCRIPT_DIR/fm-branch-dispatch.mjs" wake-prompt "$@" > "$WAKE_FILE" 2>/dev/null) || rc=$?
   if [ "$rc" -ne 0 ]; then
-    [ -z "$readback" ] || rm -f "$readback"
     rm -f "$TURN_FILE" "$mirror"
     "$SCRIPT_DIR/fm-wake-grant.sh" release "$GEN" >/dev/null 2>&1 || true
     HANDLE_WHY="the wake prompt could not be rendered"
     [ "$rc" -ne 3 ] || HANDLE_WHY="the dialog mirror could not be read"
     return 1
   fi
-  [ -z "$readback" ] || rm -f "$readback"
   rm -f "$mirror"
   if turn_crosses_boundary; then
     rm -f "$TURN_FILE"
@@ -1435,13 +1364,12 @@ while :; do
     exit 0
   fi
   if [ -e "$STATE/.afk" ]; then
-    log_line "pass-through	the away daemon's flag exists	$(printf '%s\n' "$REASON" | head -n 1)"
+    log_line "pass-through	the quiet daemon's flag exists	$(printf '%s\n' "$REASON" | head -n 1)"
     emit
     exit 0
   fi
   # Attended: the close reaches main exactly as the plain arm delivers it,
   # unless the supervision session may take it (attended_acceptor).
-  if ! fm_afk_contract_away_present "$STATE"; then
     if ! attended_acceptor "$(printf '%s\n' "$REASON" | head -n 1)"; then
       log_line "pass-through	attended	$ATTENDED_WHY	$(printf '%s\n' "$REASON" | head -n 1)"
       if question_hold && hold_close; then
@@ -1471,23 +1399,6 @@ while :; do
       exit 0
     fi
     host_still_owner || stand_down "this session no longer owns supervision"
-  else
-    if ! host_still_owner; then
-      stand_down "this session no longer owns supervision"
-    fi
-    if ! fm_supervision_host_config "$CONFIG" "$PRIMARY"; then
-      exit_to_main "the home no longer runs the supervision host"
-    fi
-    if [ -z "$FM_SUPERVISION_ENGINE" ]; then
-      exit_to_main "no supervision engine runs here: $FM_SUPERVISION_ENGINE_PROBLEM; this wake is yours"
-    fi
-    if ! command -v node >/dev/null 2>&1; then
-      exit_to_main "node is required to compute branch eligibility; this wake is yours"
-    fi
-    if health_cooling; then
-      exit_to_main "the away session is paused after repeated engine errors until $(fm_supervision_host_clock "$HEALTH_RETRY"); this wake is yours"
-    fi
-  fi
 
   # A turn that could outlive the boundary would outlive the hook registration.
   turn_crosses_boundary && boundary_exit
@@ -1500,8 +1411,6 @@ while :; do
     fi
   fi
 
-  # The captain returned during that turn: the return brief was rendered
-  # before its visible outcomes existed, so main relays them now, handled or not.
   handle_wake "$REASON"
   HANDLE_RC=$?
   if [ "$HANDLE_RC" -eq 2 ]; then
@@ -1531,29 +1440,9 @@ while :; do
     exit 0
   fi
   if [ "$HANDLE_RC" -ne 0 ]; then
-    if returned_during_turn; then
-      exit_to_main "the away session could not take this wake: $HANDLE_WHY; this wake is yours, and the captain returned during its turn, so relay the visible outcomes it recorded (store rows $RETURNED_SEQS, listed next and in bin/fm-branch-outcome.sh list) to the captain" \
-        "$(turn_outcome_lines)${HEALTH_NOTE:+$'\n'$HEALTH_NOTE}"
-    elif [ "$RETURNED_LOOKUP_FAILED" -eq 1 ]; then
-      exit_to_main "the away session could not take this wake: $HANDLE_WHY; this wake is yours, and the captain returned during its turn, but the recorded outcomes could not be verified" \
-        "$(turn_outcome_lookup_warning)${HEALTH_NOTE:+$'\n'$HEALTH_NOTE}"
-    fi
-    if [ "$TURN_POSTURE" = away ]; then
-      exit_to_main "the away session could not take this wake: $HANDLE_WHY; this wake is yours" "$HEALTH_NOTE"
-    fi
     exit_to_main "the supervision session could not take this wake: $HANDLE_WHY; this wake is yours" "$HEALTH_NOTE"
   fi
-  if returned_during_turn; then
-    exit_to_main "the captain returned while the away session was handling this wake, which it finished after the return brief was rendered; relay its visible outcomes (store rows $RETURNED_SEQS, listed next and in bin/fm-branch-outcome.sh list) to the captain" \
-      "$(turn_outcome_lines)"
-  elif [ "$RETURNED_LOOKUP_FAILED" -eq 1 ]; then
-    exit_to_main "the captain returned while the away session was handling this wake, but the recorded outcomes could not be verified; main must review them" \
-      "$(turn_outcome_lookup_warning)"
-  fi
-  # Attended captain outcomes are main's to process; away they wait for the
-  # return, including when the captain left while this turn ran. The close
-  # itself was handled, so only the host's lines reach main.
-  if [ -n "$LAST_TURN" ] && ! fm_afk_contract_away_present "$STATE"; then
+  if [ -n "$LAST_TURN" ]; then
     CAPTAIN_SEQS=$(turn_captain_seqs "$LAST_TURN")
     if [ -n "$CAPTAIN_SEQS" ]; then
       ARM_TEXT=

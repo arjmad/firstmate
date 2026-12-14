@@ -30,7 +30,7 @@ Herdr provides the terminal session while Treehouse continues to provide task wo
 | Restore a Claude primary and monitoring after Linux boots | [Opt-in primary startup after boot](#opt-in-primary-startup-after-boot) |
 | Keeping Firstmate from starting a server a service manager owns | [Externally managed servers](#externally-managed-servers) |
 | How blocked transitions arrive and what happens without protocol 16 | [Push events and polling fallback](#push-events-and-polling-fallback) |
-| Where the away daemon runs and how it stops | [Away-mode supervisor support](#away-mode-supervisor-support) |
+| Where the quiet daemon runs and how it stops | [Away-mode supervisor support](#away-mode-supervisor-support) |
 | Stopping or deleting Herdr sessions during verification | [Destructive lab safety](#destructive-lab-safety) |
 | Known limits and the test suite | [Active limits](#active-limits) and [Regression entry points](#regression-entry-points) |
 
@@ -1000,8 +1000,7 @@ The pane-independent max-defer alert is configured in [`wedge-alarm.md`](wedge-a
 ### Where the daemon runs
 
 - Harnesses with native tracked background execution can run the daemon in their terminal.
-- Pi and pi-signed no longer launch the away daemon; their ordinary supervision session continues under the posture record.
-- A non-Pi home that runs the supervision host also skips the daemon for `/afk`; see [supervision-host.md](supervision-host.md).
+- Pi and pi-signed no longer launch the quiet daemon; their ordinary supervision session continues under the posture record.
 - For another harness without native tracked background execution, `bin/fm-afk-launch.sh` runs the daemon in a Herdr workspace, as described next.
 
 In that last case, `bin/fm-afk-launch.sh`:
@@ -1073,7 +1072,6 @@ tests/fm-herdr-session-cleanup-e2e.test.sh
 tests/fm-herdr-groups.test.sh
 tests/fm-herdr-attached-viewer-live-e2e.test.sh
 tests/fm-afk-inject-herdr-e2e.test.sh
-tests/fm-afk-pi-herdr-return-e2e.test.sh
 ```
 
 Real Herdr tests follow [destructive lab safety](#destructive-lab-safety).

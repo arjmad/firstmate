@@ -375,12 +375,6 @@ WATCH_HOME_EXISTED=0
 # (inbox_steer_check below).
 # shellcheck source=bin/fm-task-inbox-lib.sh
 . "$SCRIPT_DIR/fm-task-inbox-lib.sh"
-# The away-posture record (state/.afk-contract) is the posture in both the
-# attended and the afk session; bin/fm-afk-contract.sh owns its schema and its
-# away-or-quiet reading, which is all this watcher reads (away_record_present
-# below).
-# shellcheck source=bin/fm-afk-contract.sh
-. "$SCRIPT_DIR/fm-afk-contract.sh"
 # Persistent-secondmate endpoint liveness: the shared probe/relaunch library is
 # the same one bin/fm-bootstrap.sh's session-start sweep drives, so ordinary
 # supervision recovers a positively dead or missing mate through the identical
@@ -503,7 +497,7 @@ TURNEND_CHURN_ABSORB_SECS=${FM_TURNEND_CHURN_ABSORB_SECS:-900}  # longest a task
 # provably-working stale past the threshold, or anything unknown) is written to
 # the durable queue and exits. That wakes the LLM through the background-task
 # completion. The same classifier
-# (fm-classify-lib.sh) backs the away-mode daemon; while state/.afk exists the
+# (fm-classify-lib.sh) backs the quiet daemon; while state/.afk exists the
 # daemon owns triage, so this watcher reverts to one-shot (enqueue + exit on every
 # wake) and never double-triages - and never runs the costly provably-working read.
 STALE_ESCALATE_SECS=${FM_STALE_ESCALATE_SECS:-240}  # idle secs before a provably-working stale escalates as a possible wedge
@@ -588,23 +582,6 @@ _event_cap_fails=0
 # every wake) and let the daemon classify - never absorb here, or the daemon's
 # digest/injection layer would never see the wake.
 afk_present() { [ -e "$STATE/.afk" ]; }
-
-# away_record_present: 0 while an away record exists (the captain is away, in
-# either supervision shape); quiet mode's record is a present captain, so it
-# reads 1 (fm_afk_contract_away_present). "The away-posture record exists"
-# below means this. While it exists an item held for the captain is never
-# rechecked: there is nobody to answer it, the return brief lists it, and a
-# recheck would only churn (the 2026-09-07 away-window audit counted hourly
-# rechecks of captain-held items as pure noise). Declared external waits keep
-# their condition-aware cadence in both postures.
-away_record_present() { fm_afk_contract_away_present "$STATE"; }
-
-# captain_held_silenced <status-line>: 0 when the line declares a captain-held
-# transfer and an away record exists, so every stale path absorbs the pane
-# silently instead of rechecking it.
-captain_held_silenced() {  # <status-line>
-  status_is_captain_held "$1" && away_record_present
-}
 
 hash_pane() {
   if command -v md5 >/dev/null 2>&1; then md5 -q; else md5sum | cut -d' ' -f1; fi
@@ -1493,7 +1470,7 @@ _wedge_cap_markers_clear() {
 # drop the episode marker without dropping the cap with it.
 #
 # One first-sight route is not an episode end: the away-posture branch, where the
-# away daemon owns the one-shot per stale hash. It classifies a fresh render
+# quiet daemon owns the one-shot per stale hash. It classifies a fresh render
 # without arming or dropping any wedge timer - the first poll after the
 # away-posture record goes picks the episode it was already in back up on that
 # hash - so it releases the cap markers alone, through
@@ -2047,13 +2024,6 @@ EOF
     return 1
   fi
   key=$(window_key "$win")
-  if [ "$whom" = captain ] && away_record_present; then
-    # The backlog hold alone costs a backlog read to prove, so restart its idle
-    # timer to keep that read at one per STALE_ESCALATE_SECS instead of every poll.
-    [ "$kind" != "$WEDGE_BACKLOG_HOLD_KIND" ] || date +%s > "$since_file"
-    triage_log "absorbed $label ($kind, never rechecked while the away-posture record exists): $win"
-    return 0
-  fi
   mtime=''
   [ -n "$anchor" ] && mtime=$(stat_mtime "$anchor")
   case "$mtime" in
@@ -2811,10 +2781,6 @@ handle_paused_stale() {  # <window> <task> <hash>
     declaration="$declaration:overdue"
     min_age=0
   elif status_is_captain_held "$last"; then
-    if away_record_present; then
-      triage_log "absorbed stale (captain-held, never rechecked while the away-posture record exists): $win"
-      return 0
-    fi
     detail="captain-held, awaiting the captain"
     reason="captain-held ${age}s, awaiting the captain - verified hold transfer, rechecked on a long cadence not a wedge; answer the held decision or release the hold"
   elif until=$(status_paused_until "$last"); then
@@ -2906,11 +2872,6 @@ busy_turn_bound_check() {  # <window> <task> <hash> <since-file> <escalation-fil
       wedge_episode_end "$key"
       clear_write_tracking "$key"
       declared="declared:$(fm_wake_signal_sig "$statusf" || true)"
-      if captain_held_silenced "$(status_declared_wait_line "$statusf")"; then
-        printf '%s' "$declared" > "$STATE/.stale-$key"
-        triage_log "absorbed busy over-age pane (captain-held, never rechecked while the away-posture record exists): $win"
-        return 0
-      fi
       if [ "$(cat "$STATE/.stale-$key" 2>/dev/null || true)" != "$declared" ]; then
         fm_wake_append stale "$win" "stale: $win" || exit 1
         printf '%s' "$declared" > "$STATE/.stale-$key"
@@ -2960,7 +2921,7 @@ clear_stale_hash_tracking() {  # <window-key>
     "$STATE/.waiting-resurfaced-$key"
 }
 
-# The away daemon copies a dialog name off a self-handled stale wake into this
+# The quiet daemon copies a dialog name off a self-handled stale wake into this
 # file, keyed the same way as its persistence marker. A later poll that does
 # not show the picker removes it, so a closed picker is not named on the wedge
 # that marker still ages toward. The test for the file runs first and forks
@@ -2977,7 +2938,7 @@ clear_dialog_suffix() {  # <task>
 
 # Name a blocking dialog on a plain stale reason or the final wedge escalation,
 # the only two reasons that carry it. The name stays inside the one
-# parenthetical, after every clause already there, because the away daemon
+# parenthetical, after every clause already there, because the quiet daemon
 # matches "idle *s, possible wedge, escalation *" as a prefix. A reason with no
 # parenthetical gains one.
 stale_reason_naming_dialog() {  # <reason> [dialog-name]
@@ -3409,7 +3370,6 @@ captain_call_stale_bound() {  # <window-key> <task>
   STALE_WAIT_DECLARATION=
   task_captain_call_open "$task" || return 1
   STALE_WAIT_DECLARATION=$(captain_call_declaration "$task" "$CAPTAIN_CALL_IDENTITY")
-  away_record_present && return 0
   stale_wait_throttled "$key" "$STALE_WAIT_DECLARATION"
 }
 
@@ -3597,11 +3557,7 @@ surface_nonterminal_stale() {  # <window> <hash> [dialog-name]
     declared=0
     bounded=0
     STALE_WAIT_DECLARATION=$(stale_wait_declaration "$task")
-    if captain_held_silenced "$last"; then
-      throttled=0
-    else
       stale_wait_throttled "$key" "$STALE_WAIT_DECLARATION" && throttled=0
-    fi
   elif captain_call_stale_bound "$key" "$task"; then
     bounded=0
     throttled=0
@@ -5315,7 +5271,7 @@ $pending
 EOF
     reason="signal:$files"
     # Triage: a signal is ACTIONABLE when any of these holds (cheapest first):
-    #   - the away-mode daemon owns triage (afk) and wants every wake;
+    #   - the quiet daemon owns triage (afk) and wants every wake;
     #   - any status file gained a captain-relevant event since it was last
     #     classified (its whole new span, not merely its last line);
     #   - or it is a no-verb wake (a bare turn-end, a working: note) with no
@@ -5349,7 +5305,7 @@ EOF
     # only the per-row payload changes. Two readers branch on that payload:
     # docs/pi-supervision-branch.md's Pi-only branch dispatcher, to keep a
     # decision-owned row off the supervision branch (fm-branch-dispatch.ts,
-    # fm-primary-pi-watch.ts), and the away daemon, whose handle_durable_wakes
+    # fm-primary-pi-watch.ts), and the quiet daemon, whose handle_durable_wakes
     # passes it to handle_wake (see the comment above handle_wake in
     # bin/fm-supervise-daemon.sh).
     # shellcheck disable=SC2086  # same space-separated status-path list
@@ -5420,7 +5376,7 @@ EOF
   # signature means the crewmate finished, is waiting, or is wedged. Each distinct
   # stale hash is surfaced, absorbed, or timed toward escalation once (.stale-*
   # remembers the hash already classified, or the declaration a busy pane's
-  # crossed turn bound already handed to the away-mode daemon).
+  # crossed turn bound already handed to the quiet daemon).
   while IFS= read -r w; do
     watcher_checkpoint
     kind=$(window_kind "$w")
@@ -5446,7 +5402,7 @@ EOF
     watcher_capture "$(window_backend "$w")" "$w" 40 "$(window_label "$w")" || continue
     tail40=$WATCHER_CAPTURE
     # The matcher is already defined in this shell. It reads the capture this
-    # poll already takes, and a miss drops a name the away daemon saved.
+    # poll already takes, and a miss drops a name the quiet daemon saved.
     dialog=$(fm_composer_blocking_dialog "$tail40") || dialog=
     [ -n "$dialog" ] || clear_dialog_suffix "$task"
     h=$(printf '%s' "$tail40" | hash_pane)
@@ -5475,13 +5431,7 @@ EOF
             *)      clear_pause_tracking "$key" ;;
           esac
         elif afk_present; then
-          # Daemon owns triage: one-shot per distinct stale hash, as before,
-          # except that a captain-held pane is never handed over while the
-          # away-posture record exists (captain_held_silenced).
-          if captain_held_silenced "$last"; then
-            printf '%s' "$h" > "$sf"
-            triage_log "absorbed stale (captain-held, never rechecked while the away-posture record exists): $w"
-          elif [ "$(cat "$sf" 2>/dev/null || true)" != "$h" ]; then
+          if [ "$(cat "$sf" 2>/dev/null || true)" != "$h" ]; then
             stale_reason=$(stale_reason_naming_dialog "stale: $w" "$dialog")
             fm_wake_append stale "$w" "$stale_reason" || exit 1
             printf '%s' "$h" > "$sf"
@@ -5790,7 +5740,7 @@ EOF
     # Triage: in always-on mode a heartbeat is benign unless the cheap fleet-scan
     # turns up a captain-relevant status the per-wake path missed. Absorb the
     # no-change case (advance the schedule and back off exactly as wake() would,
-    # without exiting); the away-mode daemon, when present, owns triage and wants
+    # without exiting); the quiet daemon, when present, owns triage and wants
     # every heartbeat. An orphaned item (progress_orphans_enqueue) is never
     # absorbed and resets the backoff streak, so it re-fires every base
     # heartbeat until the item has a typed reason.

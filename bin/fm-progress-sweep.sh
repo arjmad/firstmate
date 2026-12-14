@@ -20,8 +20,7 @@
 #   - the backend's agent-state probe (fm_backend_agent_state), since a pane
 #     that still exists can hold a worker that exited to its shell;
 #   - captain holds, which are backlog holds of kind captain;
-#   - the project-capacity declaration (bin/fm-project-capacity-lib.sh), the
-#     away-posture spend cap (bin/fm-afk-contract.sh), and, only when
+#   - the project-capacity declaration (bin/fm-project-capacity-lib.sh), and when
 #     config/lane-capacity exists, the lane count and host headroom from
 #     bin/fm-capacity.sh's plain report. That report never reads the
 #     quota-provider perspective, so the sweep makes no network call;
@@ -65,7 +64,6 @@
 #                   or failed
 # A Queued row that `tasks-axi ready` lists (unblocked, unheld, no active date
 # gate) is progressing only while capacity is genuinely full:
-#   away-capacity-full     the away-posture spend cap is reached
 #   lane-capacity-full     bin/fm-capacity.sh reports free_lanes=0: the
 #                          config/lane-capacity cap is reached or a host
 #                          headroom constraint holds
@@ -291,18 +289,6 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind; do
 done < <(printf '%s\n' "$inflight_out" | listing_rows tasks 3)
 
 # --- Queued and dispatchable now ------------------------------------------------
-away_full=0
-if [ -f "$STATE/.afk-contract" ] \
-  && FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" validate >/dev/null 2>&1 \
-  && [ "$(FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" mode 2>/dev/null)" = away ]; then
-  cap=$(FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" field spend_max_concurrent_workers 2>/dev/null || true)
-  live=$(FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" live-workers 2>/dev/null || true)
-  case "$cap:$live" in
-    *[!0-9:]*|:*|*:) ;;
-    *) [ "$cap" -gt 0 ] && [ "$live" -ge "$cap" ] && away_full=1 ;;
-  esac
-fi
-
 lane_full=0
 if [ -e "$CONFIG/lane-capacity" ] \
   && cap_out=$(FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
@@ -330,7 +316,6 @@ project_full() {  # <repo>
 while IFS=$'\t' read -r id kind repo _title; do
   [ -n "$id" ] || continue
   [ "$kind" != secondmate ] || continue
-  if [ "$away_full" -eq 1 ]; then emit progressing "$id" away-capacity-full; continue; fi
   if [ "$lane_full" -eq 1 ]; then emit progressing "$id" lane-capacity-full; continue; fi
   if project_full "$repo"; then emit progressing "$id" project-capacity-full; continue; fi
   emit orphan "$id" queued-ready

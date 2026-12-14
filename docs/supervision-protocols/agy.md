@@ -1,7 +1,7 @@
 <!-- fm:supervision-protocol:v3 harness=agy -->
 Mode: Antigravity Stop-hook-owned supervision.
 
-When this session owns supervision and away mode is not active:
+When this session owns supervision and the quiet daemon is inactive:
 1. Drain first with `bin/fm-wake-drain.sh`.
    After handling all emitted wakes and reconciling open decisions, run the exact `--ack-through` command printed as `WAKE_ACK_REQUIRED`; until then the work remains durable for idempotent re-handling after interruption.
 2. Routine watcher arm and re-arm are owned by the Stop hook (`.agents/hooks.json` running `bin/fm-turnend-guard-agy.sh`), never by you.
@@ -13,7 +13,7 @@ When this session owns supervision and away mode is not active:
    Do not invent a wake from an attach-status line alone; drain and act only on real wake records, the drain's `OPEN DECISIONS` entries, or a real watcher reason line.
 4. In the default synchronous park, the hook checks its tracked child every `FM_AGY_PARK_POLL` seconds (default 2) and waits on it under the 28800-second hook timeout, so an idle cycle spends no turn.
    Only when the optional `FM_AGY_PARK_TIMEOUT` bound is set and passes without a wake does it stop the child and return `{"decision":"continue","reason":"..."}` carrying `[supervision-park]`; end the turn briefly so the next turn boundary parks again.
-   When nothing needs supervision, away mode owns it, or the park closed beside a verified healthy watcher, the hook returns `{}` and allows normal turn completion.
+   When nothing needs supervision, quiet mode owns it, or the park closed beside a verified healthy watcher, the hook returns `{}` and allows normal turn completion.
    When `.executionNum` reaches the loop ceiling (`FM_AGY_TURNEND_LOOP_CEILING`, default 180) while supervision is still needed, the hook returns one `FIRSTMATE SUPERVISION FOLLOW-UP CEILING REACHED` notice; drain and handle queued wakes yourself, and past the ceiling the hook returns `{}`.
    Only normal turn completions with `.terminationReason == "NO_TOOL_CALL"` trigger supervision; other termination reasons pass through with `{}`.
 5. The captain keeps control while the hook is parked.

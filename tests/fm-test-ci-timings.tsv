@@ -19,8 +19,6 @@ tests/fm-afk-contract.test.sh	15688
 tests/fm-afk-inject-e2e.test.sh	42068
 tests/fm-afk-inject-herdr-e2e.test.sh	59547
 tests/fm-afk-launch.test.sh	46846
-tests/fm-afk-pi-herdr-return-e2e.test.sh	144
-tests/fm-afk-return.test.sh	68081
 tests/fm-agents-md-budget.test.sh	237
 tests/fm-agy-harness.test.sh	52570
 tests/fm-agy-primary-live-e2e.test.sh	142

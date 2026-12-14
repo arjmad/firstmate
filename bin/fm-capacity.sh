@@ -92,8 +92,7 @@
 #     appended when boot_id differs from the previously published document's),
 #   watcher_beat_age_s (age of state/.last-watcher-beat, null when absent),
 #   reserve {flag not-configured|absent|present, label},
-#   captain not-configured|present|idle|away|unknown (captain-idle: away while
-#     an away record exists, else macOS HID idle time under the threshold is
+#   captain not-configured|present|idle|unknown (macOS HID idle time under the threshold is
 #     present and at or over it idle; anything unreadable is unknown),
 #   quota null | {provider, runway} (the all_models runway status from
 #     quota-axi --json --provider <p> --max-age 15m, bounded to 5 s; unknown
@@ -1278,10 +1277,7 @@ fi
 captain=not-configured
 if [ -n "$captain_idle" ]; then
   captain=unknown
-  if [ -f "$STATE/.afk-contract" ] &&
-    [ "$(FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE "$SCRIPT_DIR/fm-afk-contract.sh" mode 2>/dev/null)" = away ]; then
-    captain=away
-  elif [ "$os" = Darwin ]; then
+  if [ "$os" = Darwin ]; then
     v=$(ioreg -c IOHIDSystem 2>/dev/null | awk '/HIDIdleTime/{print int($NF / 1000000000); exit}')
     if is_uint "$v"; then
       if [ "$v" -lt "$captain_idle" ]; then captain=present; else captain=idle; fi

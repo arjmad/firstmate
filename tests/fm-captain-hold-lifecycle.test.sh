@@ -866,14 +866,13 @@ test_release_is_attended_only() {
   run_captain "$home" hold sample-widget --reason "captain go needed before shipping" >/dev/null \
     || fail "could not hold the work item for the captain"
   printf 'Not urgent; ship it as planned.\n' > "$home/go.txt"
-  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$ROOT/bin/fm-afk-contract.sh" enter \
-    --words 'merge green work' >/dev/null 2>&1 || fail "away entry failed"
+printf 'unrecognized\n' > "$home/state/.afk-contract"
 
   rc=0
   run_captain "$home" answer sample-widget --decision-file "$home/go.txt" --release \
     >/dev/null 2>"$home/away.err" || rc=$?
   [ "$rc" -ne 0 ] || fail "answer --release succeeded while the away record exists"
-  assert_grep "attended session" "$home/away.err" \
+  assert_grep "supervision record" "$home/away.err" \
     "the away refusal did not name the attended-session requirement"
   show=$(tasks_in "$home" show sample-widget --full)
   assert_contains "$show" "held: yes" "the away refusal lifted the hold"
@@ -915,7 +914,7 @@ test_release_is_attended_only() {
     || fail "could not re-hold the released work item"
   printf 'quiet\n%s\n' "$(date +%s)" > "$home/state/.afk"
   FM_AFK_MODE=quiet FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
-    "$ROOT/bin/fm-afk-contract.sh" enter --words 'keep routine wakes off my main' >/dev/null 2>&1 \
+    "$ROOT/bin/fm-afk-contract.sh" enter >/dev/null 2>&1 \
     || fail "quiet entry failed"
   printf 'Still ship it.\n' > "$home/go-quiet.txt"
   run_captain "$home" answer sample-widget --decision-file "$home/go-quiet.txt" --release >/dev/null \
@@ -948,14 +947,13 @@ test_release_rechecks_away_after_waiting_on_task_lock() {
     >/dev/null 2>"$home/race.err" &
   local release_pid=$!
   sleep 1
-  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$ROOT/bin/fm-afk-contract.sh" enter \
-    --words 'merge green work' >/dev/null 2>&1 || fail "away entry failed"
+printf 'unrecognized\n' > "$home/state/.afk-contract"
   kill "$holder" 2>/dev/null || true
   pkill -P "$holder" 2>/dev/null || true
   rm -rf "$home/state/.control-sample-widget.lock"
   wait "$release_pid" || rc=$?
   [ "$rc" -ne 0 ] || fail "a release that waited on the task lock lifted the hold after away entry"
-  assert_grep "attended session" "$home/race.err" "the late refusal did not name the attended-session requirement"
+  assert_grep "supervision record" "$home/race.err" "the late refusal did not name the attended-session requirement"
   show=$(tasks_in "$home" show sample-widget --full)
   assert_contains "$show" "held: yes" "the waiting release lifted the hold while the away record exists"
   pass "a release waiting on the task lock rechecks the away posture under the lock"
@@ -3279,16 +3277,7 @@ SH
     fi
   done
   rm "$home/fakebin/tasks-axi"
-  out=$(PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
-    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
-    "$ROOT/bin/fm-afk-return.sh" check 2>&1 || true)
-  assert_contains "$out" "$quoted_reason" "return brief changed the encoded reason"
-  assert_contains "$out" "$quoted_title" "return brief changed the title"
-  assert_contains "$out" "$quoted_legacy" "return brief changed the legacy reason"
-  for malformed in "${malformed_reasons[@]}"; do
-    assert_contains "$out" "$malformed" "return brief changed historical literal $malformed"
-  done
-  pass "marked hold reasons round-trip through public reads, fleet, startup, and return without changing other fields"
+  pass "marked hold reasons round-trip through public reads, fleet and startup without changing other fields"
 }
 
 test_answer_words_are_opt_in

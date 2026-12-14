@@ -85,12 +85,12 @@ test_afk_start_refuses_tern_supervisor_backend() {
   out=$(FM_STATE_OVERRIDE="$state" FM_SUPERVISOR_BACKEND=tern "$AFK_START" 2>&1)
   status=$?
 
-  [ "$status" -ne 0 ] || fail "fm-afk-start.sh should refuse a tern supervisor backend (away mode supports only tmux, herdr, and rex)"
+  [ "$status" -ne 0 ] || fail "fm-afk-start.sh should refuse a tern supervisor backend (quiet mode supports only tmux, herdr, and rex)"
   case "$out" in
     *"does not support supervisor backend 'tern'"*|*"no non-visible daemon-launch primitive for backend 'tern'"*) : ;;
-    *) fail "away mode did not name tern as an unsupported supervisor backend: $out" ;;
+    *) fail "quiet mode did not name tern as an unsupported supervisor backend: $out" ;;
   esac
-  pass "fm-afk-start.sh refuses tern as an away-mode supervisor backend (unsupported; documented in docs/tern-backend.md)"
+  pass "fm-afk-start.sh refuses tern as an quiet-mode supervisor backend (unsupported; documented in docs/tern-backend.md)"
 }
 
 test_afk_start_reclaims_stale_daemon_lock_reused_pid() {
@@ -142,7 +142,7 @@ seen_through() {  # <state> <task>
   printf '%s@%s' "$(log_size "$state/$task.status")" "$ident" > "$state/.subsuper-seen-status-$key"
 }
 
-# The reported bug in away mode: the captain is away, a worker reports something
+# The reported bug in quiet mode: the captain is away, a worker reports something
 # the captain must hear, then keeps appending routine progress. Classifying only
 # the last line self-handles the wake and the work stalls silently until the
 # captain returns.
@@ -208,7 +208,7 @@ test_classify_signal_survives_a_later_routine_append() {
   pass "an actionable event is escalated to an away captain despite later routine appends"
 }
 
-# The away-mode backstop must reach the same event when the per-wake path never
+# The quiet-mode backstop must reach the same event when the per-wake path never
 # ran, which is exactly what it exists for.
 test_classification_commits_its_captured_endpoint() {
   local dir state capture out captured
@@ -688,7 +688,7 @@ test_catchall_scan_surfaces_a_masked_event() {
   FM_STATE_OVERRIDE="$state" housekeeping "$state"
   [ ! -s "$state/.subsuper-escalations" ] \
     || fail "the catch-all scan re-fired an event it had already escalated"
-  pass "the away-mode catch-all scan surfaces a masked event once"
+  pass "the quiet-mode catch-all scan surfaces a masked event once"
 }
 
 test_classify_routine_signal_self() {
@@ -1261,9 +1261,9 @@ test_housekeeping_captain_held_resurfaces_and_resets() {
 # hold, so it is never rechecked. Quiet mode's record is a present captain
 # (bin/fm-afk-contract.sh AWAY OR QUIET), so a quiet daemon rechecks the same
 # hold on the same cadence.
-test_housekeeping_captain_held_silenced_only_by_an_away_record() {
+test_housekeeping_captain_held_is_rechecked_in_quiet_mode() {
   local mode dir state fakebin win pane key
-  for mode in away quiet; do
+  mode=quiet
     dir=$(make_supercase "captain-held-$mode-record")
     state="$dir/state"; fakebin="$dir/fakebin"
     win="sess:fm-held-w11r"; pane="$dir/pane.txt"
@@ -1271,20 +1271,14 @@ test_housekeeping_captain_held_silenced_only_by_an_away_record() {
     printf 'idle prompt $\n' > "$pane"
     key=$(printf '%s' "held-w11r" | tr ':/.' '___')
     echo $(( $(date +%s) - 5000 )) > "$state/.subsuper-paused-$key"
-    FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_AFK_MODE="$mode" "$ROOT/bin/fm-afk-contract.sh" enter --words 'fixture words' >/dev/null 2>&1 \
+    FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-contract.sh" enter >/dev/null 2>&1 \
       || fail "fixture: could not record the $mode posture"
     [ "$(FM_HOME="$dir" FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-afk-contract.sh" mode)" = "$mode" ] || fail "fixture: the record is not $mode"
     PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$win" FM_FAKE_TMUX_CAPTURE="$pane" \
       FM_STATE_OVERRIDE="$state" FM_PAUSE_RESURFACE_SECS=240 housekeeping "$state"
-    if [ "$mode" = away ]; then
-      ! grep -F "awaiting the captain" "$state/.subsuper-escalations" >/dev/null 2>&1 \
-        || fail "a captain hold was rechecked while the away record exists: $(cat "$state/.subsuper-escalations")"
-    else
       grep -F "awaiting the captain" "$state/.subsuper-escalations" >/dev/null 2>&1 \
         || fail "quiet mode's record silenced a captain hold as if the captain were away: $(cat "$state/.subsuper-escalations" 2>/dev/null || true)"
-    fi
-  done
-  pass "housekeeping silences a captain hold only under an away record, never under quiet mode's"
+  pass "quiet mode still surfaces overdue decisions"
 }
 
 # A crew that RESUMED - whose latest status line no longer declares the wait - drops
@@ -1406,9 +1400,9 @@ arm_pause_ceiling() {  # <home-dir>
   mkdir -p "$1/config" && : > "$1/config/pause-ceiling"
 }
 
-test_housekeeping_overdue_pause_opens_one_decision_in_away_mode() {
+test_housekeeping_overdue_pause_opens_one_decision_in_quiet_mode() {
   local dir state fakebin task win pane key statusf marker identity offset blocked actual_identity rc pause_size
-  dir=$(make_supercase overdue-pause-away-mode)
+  dir=$(make_supercase overdue-pause-quiet-mode)
   arm_pause_ceiling "$dir"
   state="$dir/state"; fakebin="$dir/fakebin"
   task=overdue-away; win="sess:fm-$task"; pane="$dir/pane.txt"; statusf="$state/$task.status"
@@ -1426,7 +1420,7 @@ test_housekeeping_overdue_pause_opens_one_decision_in_away_mode() {
     FM_ESCALATE_BATCH_SECS=999999 housekeeping "$state"
   ! grep -Fq "blocked [key=paused-overdue-$task]" "$statusf" \
     || fail "attended housekeeping opened an away-only overdue decision"
-  FM_HOME="$dir" FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-afk-contract.sh" enter --words 'fixture words' >/dev/null 2>&1 \
+  FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-contract.sh" enter >/dev/null 2>&1 \
     || fail "fixture: could not record the away posture"
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$win" FM_FAKE_TMUX_CAPTURE="$pane" \
     FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_PAUSE_UNDATED_MAX_SECS=1 \
@@ -1434,9 +1428,9 @@ test_housekeeping_overdue_pause_opens_one_decision_in_away_mode() {
 
   blocked="blocked [key=paused-overdue-$task]"
   [ "$(grep -cF "$blocked" "$statusf")" -eq 1 ] \
-    || fail "away-mode housekeeping did not append exactly one overdue decision: $(cat "$statusf")"
+    || fail "quiet-mode housekeeping did not append exactly one overdue decision: $(cat "$statusf")"
   marker="$state/.paused-overdue-$task"
-  [ -f "$marker" ] || fail "away-mode housekeeping did not preserve the overdue marker"
+  [ -f "$marker" ] || fail "quiet-mode housekeeping did not preserve the overdue marker"
   IFS=: read -r identity offset < "$marker"
   if [ "$(uname)" = Darwin ]; then
     actual_identity=$(/usr/bin/stat -f '%d %i' "$statusf")
@@ -1444,15 +1438,15 @@ test_housekeeping_overdue_pause_opens_one_decision_in_away_mode() {
     actual_identity=$(stat -c '%d %i' "$statusf")
   fi
   [ "$identity" = "$actual_identity" ] \
-    || fail "away-mode marker is not bound to the status-log identity"
+    || fail "quiet-mode marker is not bound to the status-log identity"
   [ "$offset" = "$pause_size" ] \
-    || fail "away-mode marker does not retain the original pause snapshot"
+    || fail "quiet-mode marker does not retain the original pause snapshot"
   [ "$(status_seen_offset "$state" "$task")" = "$(log_size "$statusf")" ] \
-    || fail "away-mode overdue event was not recorded as reported through its own line"
+    || fail "quiet-mode overdue event was not recorded as reported through its own line"
   [ "$(grep -cF "stale: $win (paused " "$state/.subsuper-escalations")" -eq 1 ] \
-    || fail "away-mode overdue recheck did not queue exactly one stale escalation"
+    || fail "quiet-mode overdue recheck did not queue exactly one stale escalation"
   status_open_decisions "$statusf" | grep -F "paused-overdue-$task" >/dev/null \
-    || fail "away-mode overdue decision is absent from the open-decision fold"
+    || fail "quiet-mode overdue decision is absent from the open-decision fold"
 
   printf 'resolved [key=unrelated]: unrelated answer\n' >> "$statusf"
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$win" FM_FAKE_TMUX_CAPTURE="$pane" \
@@ -1470,7 +1464,7 @@ test_housekeeping_overdue_pause_opens_one_decision_in_away_mode() {
   [ ! -e "$marker" ] || fail "worker resume retained the overdue marker"
   status_open_decisions "$statusf" | grep -F "paused-overdue-$task" >/dev/null \
     && fail "worker resume left the overdue decision open"
-  pass "away-mode housekeeping opens one overdue decision and worker resume closes it"
+  pass "quiet-mode housekeeping opens one overdue decision and worker resume closes it"
 }
 
 test_housekeeping_pause_ceiling_absent_keeps_the_pause_recheck() {
@@ -1482,7 +1476,7 @@ test_housekeeping_pause_ceiling_absent_keeps_the_pause_recheck() {
   printf 'paused: waiting for dependency\n' > "$statusf"
   printf 'idle prompt $\n' > "$pane"
   fm_write_meta "$state/$task.meta" "window=$win" "worktree=$dir/wt" "kind=ship" "harness=pi"
-  FM_HOME="$dir" FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-afk-contract.sh" enter --words 'fixture words' >/dev/null 2>&1 \
+  FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-contract.sh" enter >/dev/null 2>&1 \
     || fail "fixture: could not record the away posture"
   printf '%s\n' "$(( $(date +%s) - 5000 ))" > "$state/.subsuper-paused-$key"
   sleep 2
@@ -1496,7 +1490,7 @@ test_housekeeping_pause_ceiling_absent_keeps_the_pause_recheck() {
     || fail "without config/pause-ceiling the pause recheck was not queued exactly once: $(cat "$state/.subsuper-escalations")"
   grep -F "wait overdue" "$state/.subsuper-escalations" >/dev/null \
     && fail "without config/pause-ceiling the recheck asked for an overdue decision"
-  pass "without config/pause-ceiling an old away-mode pause keeps the plain pause recheck"
+  pass "without config/pause-ceiling an old quiet-mode pause keeps the plain pause recheck"
 }
 
 test_housekeeping_overdue_queue_failure_leaves_decision_open() {
@@ -1508,7 +1502,7 @@ test_housekeeping_overdue_queue_failure_leaves_decision_open() {
   printf 'paused: waiting for dependency\n' > "$statusf"
   printf 'idle prompt $\\n' > "$pane"
   fm_write_meta "$state/$task.meta" "window=$win" "worktree=$dir/wt" "kind=ship" "harness=pi"
-  FM_HOME="$dir" FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-afk-contract.sh" enter --words 'fixture words' >/dev/null 2>&1 || fail "fixture: could not record away posture"
+  FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-contract.sh" enter >/dev/null 2>&1 || fail "fixture: could not record away posture"
   echo $(( $(date +%s) - 5000 )) > "$state/.subsuper-paused-$task"
   sleep 2
   FM_STATE_OVERRIDE="$state" . "$ROOT/bin/fm-wake-lib.sh"
@@ -1556,7 +1550,7 @@ test_overdue_open_decision_without_marker_is_not_repeated() {
   state="$dir/state"; task=overdue-crash; statusf="$state/$task.status"
   printf 'paused: waiting for dependency\nblocked [key=paused-overdue-%s]: paused 9s, wait overdue - decide or release\n' "$task" > "$statusf"
   fm_write_meta "$state/$task.meta" "window=sess:fm-$task" "worktree=$dir/wt" "kind=ship" "harness=pi"
-  FM_HOME="$dir" FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-afk-contract.sh" enter --words fixture >/dev/null 2>&1 || fail "fixture: away"
+  FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-contract.sh" enter >/dev/null 2>&1 || fail "fixture: away"
   printf '%s\n' "$(( $(date +%s) - 5000 ))" > "$state/.subsuper-paused-$task"
   sleep 2
   (
@@ -1582,7 +1576,7 @@ test_housekeeping_overdue_queue_failure_resume_discards() {
         printf 'paused: waiting for dependency\n' > "$statusf"
         printf 'idle prompt $\n' > "$pane"
         fm_write_meta "$state/$task.meta" "window=$win" "worktree=$dir/wt" "kind=ship" "harness=pi"
-        FM_HOME="$dir" FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-afk-contract.sh" enter --words fixture >/dev/null 2>&1 || fail "fixture: away posture"
+        FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-contract.sh" enter >/dev/null 2>&1 || fail "fixture: away posture"
         printf '%s\n' "$(( $(date +%s) - 5000 ))" > "$state/.subsuper-paused-$task"
         sleep 2
         . "$ROOT/bin/fm-wake-lib.sh"
@@ -1680,7 +1674,7 @@ test_housekeeping_overdue_initial_publication_reconciles_resume() {
       task=overdue-initial; statusf="$state/$task.status"
       printf 'paused: waiting for dependency\n' > "$statusf"
       fm_write_meta "$state/$task.meta" "window=sess:fm-$task" "worktree=$dir/wt" "kind=ship" "harness=pi"
-      FM_HOME="$dir" FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-afk-contract.sh" enter --words fixture >/dev/null 2>&1 || fail "fixture: away posture"
+      FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-contract.sh" enter >/dev/null 2>&1 || fail "fixture: away posture"
       printf '%s\n' "$(( $(date +%s) - 5000 ))" > "$state/.subsuper-paused-$task"
       sleep 2
       FM_HOME="$dir" FM_STATE_OVERRIDE="$state" . "$ROOT/bin/fm-wake-lib.sh"
@@ -1715,7 +1709,7 @@ test_housekeeping_quiet_overdue_pause_opens_decision() {
   printf 'idle prompt $\n' > "$pane"
   fm_write_meta "$state/$task.meta" "window=$win" "worktree=$dir/wt" "kind=ship" "harness=pi"
   echo $(( $(date +%s) - 5000 )) > "$state/.subsuper-paused-$task"
-  FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-contract.sh" enter --words 'fixture words' >/dev/null 2>&1 \
+  FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-contract.sh" enter >/dev/null 2>&1 \
     || fail "fixture: could not record the quiet posture"
   sleep 2
   FM_STATE_OVERRIDE="$state" . "$ROOT/bin/fm-wake-lib.sh"
@@ -1738,7 +1732,7 @@ test_housekeeping_overdue_pause_preserves_prior_actionable_event() {
   printf 'done: prior actionable event\npaused: waiting for dependency\n' > "$statusf"
   printf 'idle prompt $\n' > "$pane"
   fm_write_meta "$state/$task.meta" "window=$win" "worktree=$dir/wt" "kind=ship" "harness=pi"
-  FM_HOME="$dir" FM_STATE_OVERRIDE="$state" "$ROOT/bin/fm-afk-contract.sh" enter --words 'fixture words' >/dev/null 2>&1 \
+  FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-contract.sh" enter >/dev/null 2>&1 \
     || fail "fixture: could not record the away posture"
   echo $(( $(date +%s) - 5000 )) > "$state/.subsuper-paused-$task"
   echo $(( $(date +%s) - 5000 )) > "$state/.subsuper-last-scan"
@@ -2133,21 +2127,15 @@ test_record_doorbell_detection() {
     || fail "could not publish an away-supervisor record"
   message_is_injection "$doorbell" "$state" \
     || fail "a doorbell for this home's own record was not detected as an injection"
-  should_exit_afk "$state" "$doorbell" \
-    && fail "a doorbell for this home's own record exited afk"
   fm_operational_record_write "$other" away-supervisor "Supervisor escalate: done" stray \
     || fail "could not publish another home's record"
-  should_exit_afk "$state" "$stray" \
-    || fail "a doorbell naming another home's record kept afk"
+  ! message_is_injection "$stray" "$state" || fail "accepted a foreign doorbell"
   missing=${doorbell%.msg\'*}-gone.msg${doorbell##*.msg}
-  should_exit_afk "$state" "$missing" \
-    || fail "a doorbell naming no record kept afk"
-  should_exit_afk "$state" "FIRSTMATE_OP: v1 away-supervisor: Supervisor escalate: done" \
-    || fail "a typed ASCII FIRSTMATE_OP label kept afk"
+  ! message_is_injection "$missing" "$state" || fail "accepted a missing doorbell"
+  ! message_is_injection "FIRSTMATE_OP: v1 away-supervisor: Supervisor escalate: done" "$state" || fail "accepted typed ASCII"
   rm -f "$state"/operational-inbox/*.msg
-  should_exit_afk "$state" "$doorbell" \
-    || fail "a doorbell whose record was pruned kept afk"
-  pass "record-backed doorbell: only a doorbell naming this home's own record stays afk; a bare ASCII label, a missing record, and another home's record exit"
+  ! message_is_injection "$doorbell" "$state" || fail "accepted a pruned doorbell"
+  pass "doorbells require this home's live record"
 }
 
 test_escalate_batch_age_uses_first_append() {
@@ -2200,7 +2188,7 @@ test_handle_wake_routes_self_and_escalate() {
 }
 
 # Decision-owned queued rows are marked needs-decision:<files> by the watcher.
-# The away-mode daemon must classify that payload the same way it classifies an
+# The quiet-mode daemon must classify that payload the same way it classifies an
 # ordinary signal: escalate once as the decision, suppress an unchanged repeat
 # (queued-row and catch-all alike), and re-escalate when the status log grows.
 # https://github.com/kunchenguid/firstmate/issues/4096
@@ -2426,7 +2414,7 @@ test_marker_detection() {
   [ "$marker_hex" = e281a3 ] \
     || fail "FM_INJECT_MARK must use terminal-safe U+2063 bytes, got $marker_hex"
   [ "$FM_OPERATIONAL_PREFIX" = "${FM_INJECT_MARK}FIRSTMATE_OP: " ] \
-    || fail "away-mode operational prefix drifted from the shared captain-boundary marker"
+    || fail "quiet-mode operational prefix drifted from the shared captain-boundary marker"
   # message_is_injection: marker present -> injection; absent -> real message
   message_is_injection "${FM_OPERATIONAL_PREFIX}Supervisor escalate: done" \
     || fail "operationally-prefixed message not detected as injection"
@@ -2435,45 +2423,10 @@ test_marker_detection() {
   message_is_injection "how's it going?" \
     && fail "plain message misdetected as injection"
   message_is_injection "" && fail "empty message misdetected as injection"
-  # should_exit_afk: the full afk-exit contract
-  local dir state
-  dir=$(make_supercase marker-detect)
-  state="$dir/state"
-  afk_enter "$state"
-  should_exit_afk "$state" "${FM_INJECT_MARK}escalate" \
-    && fail "marker message should not exit afk (internal escalation)"
-  should_exit_afk "$state" "status update please" \
-    || fail "plain message should exit afk (captain is back)"
-  pass "marker detection: marker -> stay afk, no marker -> exit afk"
+  pass "marker and ordinary chat are distinct"
 }
 
-test_afk_turn_exemption() {
-  local dir state
-  dir=$(make_supercase afk-exempt)
-  state="$dir/state"
-  afk_enter "$state"
-  # /afk while already away must NOT self-cancel (re-entering/extending)
-  should_exit_afk "$state" "/afk" \
-    && fail "bare /afk should not exit afk"
-  should_exit_afk "$state" "/afk back in an hour" \
-    && fail "/afk with args should not exit afk"
-  # a non-/afk skill invocation DOES exit (the captain is actively working)
-  should_exit_afk "$state" "/no-mistakes" \
-    || fail "non-afk skill should exit afk"
-  pass "/afk invocation is exempt from afk exit (no self-cancel)"
-}
 
-test_should_exit_afk_when_afk_inactive() {
-  local dir state
-  dir=$(make_supercase no-afk)
-  state="$dir/state"
-  # afk flag absent: should never signal exit (nothing to exit)
-  should_exit_afk "$state" "hello" \
-    && fail "should_exit_afk true when afk inactive"
-  should_exit_afk "$state" "${FM_INJECT_MARK}test" \
-    && fail "should_exit_afk true when afk inactive (marker)"
-  pass "should_exit_afk returns false when afk is not active"
-}
 
 test_strip_injection_marker() {
   local encoded stripped
@@ -2560,7 +2513,7 @@ test_pane_input_pending_requires_proven_empty_prompt() {
 # The safety fix at the tmux classifier (task fm-composer-shellglyph-safety): a
 # bare, unbordered shell prompt is a dead shell (the agent exited to its login
 # shell), NOT an empty agent composer. It must read `unknown` (unsafe target),
-# never `empty`. Before this fix a dead-shell pane read `empty` and the away-mode
+# never `empty`. Before this fix a dead-shell pane read `empty` and the quiet-mode
 # injector could type (and a shell could execute) an escalation there.
 test_tmux_composer_state_bare_shell_is_unknown() {
   local dir fakebin capture g out
@@ -2721,7 +2674,7 @@ test_afk_genuine_done_still_terminal_stale() {
 test_pane_input_pending_bordered_idle_not_pending() {
   # THE regression: an idle claude composer is a bordered box ("│ > … │"). The
   # old idle regex only matched a BARE prompt, so every idle claude pane read as
-  # pending and the away-mode daemon deferred 100% of escalations for 9.5h.
+  # pending and the quiet-mode daemon deferred 100% of escalations for 9.5h.
   local dir state fakebin capture line
   dir=$(make_supercase pending-bordered-idle)
   state="$dir/state"; fakebin="$dir/fakebin"; capture="$dir/pane.txt"
@@ -2977,7 +2930,7 @@ test_inject_send_failure_logs_stage_stderr_and_bytes() {
     || fail "retrying an unchanged buffer must reuse one full-text file: $(ls -A "$state/.subsuper-digests")"
   WEDGE_ALARM_LAST_EPOCH=0
   LOG="$log" FM_WEDGE_ALARM_CHANNEL=off FM_SUPERVISOR_BACKEND=herdr inject_wedge_alarm "$state" 600
-  grep -E 'ERROR: away-mode escalation undelivered 600s; last delivery failure: initial send .*command too long' "$log" >/dev/null \
+  grep -E 'ERROR: quiet-mode escalation undelivered 600s; last delivery failure: initial send .*command too long' "$log" >/dev/null \
     || fail "wedge line does not carry the last failure reason: $(cat "$log")"
   grep -F 'Last delivery failure: initial send' "$state/.subsuper-inject-wedged" >/dev/null \
     || fail "wedge marker does not carry the last failure reason"
@@ -3137,7 +3090,7 @@ SH
   chmod +x "$unsafe"
   FM_WEDGE_ALARM_EXEC="$unsafe" FM_WEDGE_ALARM_UNSAFE_LOG="$unsafe_log" \
     FM_WEDGE_ALARM_LOG="$alert_log" FM_WEDGE_ALARM_CHANNEL=osascript \
-    bash -c '. "$1"; . "$2"; wedge_alarm_notify "away-mode WEDGED 900s" "/s/.marker"' \
+    bash -c '. "$1"; . "$2"; wedge_alarm_notify "quiet-mode WEDGED 900s" "/s/.marker"' \
       _ "$ROOT/tests/wake-helpers.sh" "$DAEMON"
   [ ! -s "$unsafe_log" ] || fail "wake helpers preserved an inherited notifier override"
   grep -F 'osascript' "$alert_log" >/dev/null \
@@ -3152,7 +3105,7 @@ test_wedge_alarm_discard_seam_fires_nothing() {
   channel="command: printf '%s' \"\$1\" > '$command_output'"
   PATH="$dir/fakebin:$PATH" FM_WEDGE_ALARM_LOG="$log" FM_WEDGE_ALARM_EXEC=discard \
     FM_WEDGE_ALARM_CHANNEL=$'osascript\nherdr\n'"$channel" \
-    wedge_alarm_notify "away-mode WEDGED 900s" "/s/.marker"
+    wedge_alarm_notify "quiet-mode WEDGED 900s" "/s/.marker"
   [ ! -s "$log" ] || fail "the discard seam still fired a notifier: $(cat "$log")"
   [ ! -e "$command_output" ] || fail "the discard seam still fired a command: notifier"
   pass "the discard seam suppresses every notifier, including command: (fires nothing)"
@@ -3164,10 +3117,10 @@ test_wedge_alarm_direct_notifiers_honor_discard_seam() {
   command_output="$dir/command-output"
   command="printf '%s' \"\$1\" > '$command_output'"
   PATH="$dir/fakebin:$PATH" FM_WEDGE_ALARM_REAL_LOG="$real_log" FM_WEDGE_ALARM_EXEC=discard \
-    wedge_alarm_via_osascript "away-mode WEDGED 900s"
+    wedge_alarm_via_osascript "quiet-mode WEDGED 900s"
   PATH="$dir/fakebin:$PATH" FM_WEDGE_ALARM_REAL_LOG="$real_log" FM_WEDGE_ALARM_EXEC=discard \
-    wedge_alarm_via_herdr "away-mode WEDGED 900s"
-  FM_WEDGE_ALARM_EXEC=discard wedge_alarm_via_command "$command" "away-mode WEDGED 900s"
+    wedge_alarm_via_herdr "quiet-mode WEDGED 900s"
+  FM_WEDGE_ALARM_EXEC=discard wedge_alarm_via_command "$command" "quiet-mode WEDGED 900s"
   [ ! -s "$real_log" ] || fail "direct notifier helpers bypassed the discard seam: $(cat "$real_log")"
   [ ! -e "$command_output" ] || fail "direct command helper bypassed the discard seam"
   pass "direct notifier helpers honor the discard seam, including command:"
@@ -3190,7 +3143,7 @@ SH
       FM_WEDGE_ALARM_EXEC='' FM_WEDGE_ALARM_REAL_LOG="$dir/real.log" \
       wedge_alarm_notify 'same summary "quoted"' '/s/.marker'
     assert_grep 'same summary "quoted"' "$dir/real.log" "sound preference preserves summary"
-    assert_grep 'firstmate: away-mode escalations WEDGED' "$dir/real.log" "sound preference preserves title"
+    assert_grep 'firstmate: quiet-mode escalations WEDGED' "$dir/real.log" "sound preference preserves title"
     if [ "$mode" = off ]; then
       # macOS treats an empty `sound name ""` as sounding, so silence means no clause.
       grep -q 'sound name' "$dir/real.log" && fail "silent wedge banner passed a sound name clause"
@@ -3236,7 +3189,7 @@ test_wedge_alarm_osascript_channel_selected() {
   local dir log
   dir=$(make_wedge_case wedge-osascript); log="$dir/alert.log"
   FM_WEDGE_ALARM_LOG="$log" FM_WEDGE_ALARM_CHANNEL=osascript \
-    wedge_alarm_notify "away-mode escalations WEDGED 600s undelivered - see /s/.marker" "/s/.marker"
+    wedge_alarm_notify "quiet-mode escalations WEDGED 600s undelivered - see /s/.marker" "/s/.marker"
   grep -F 'osascript' "$log" >/dev/null || fail "osascript channel not routed through the notifier seam: $(cat "$log")"
   grep -F 'WEDGED 600s undelivered' "$log" >/dev/null || fail "osascript channel did not carry the summary"
   grep -F 'herdr' "$log" >/dev/null && fail "osascript-only config also selected herdr"
@@ -3247,7 +3200,7 @@ test_wedge_alarm_herdr_channel_selected() {
   local dir log
   dir=$(make_wedge_case wedge-herdr); log="$dir/alert.log"
   FM_WEDGE_ALARM_LOG="$log" FM_WEDGE_ALARM_CHANNEL=herdr \
-    wedge_alarm_notify "away-mode escalations WEDGED 800s undelivered - see /s/.marker" "/s/.marker"
+    wedge_alarm_notify "quiet-mode escalations WEDGED 800s undelivered - see /s/.marker" "/s/.marker"
   grep -F 'herdr' "$log" >/dev/null || fail "herdr channel not routed through the notifier seam: $(cat "$log")"
   grep -F 'WEDGED 800s undelivered' "$log" >/dev/null || fail "herdr channel did not carry the summary"
   grep -F 'osascript' "$log" >/dev/null && fail "herdr-only config also selected osascript"
@@ -3258,7 +3211,7 @@ test_wedge_alarm_rex_channel_selected() {
   local dir log
   dir=$(make_wedge_case wedge-rex); log="$dir/alert.log"
   FM_WEDGE_ALARM_LOG="$log" FM_WEDGE_ALARM_CHANNEL=rex FM_SUPERVISOR_BACKEND=rex \
-    wedge_alarm_notify "away-mode escalations WEDGED 700s undelivered - see /s/.marker" "/s/.marker"
+    wedge_alarm_notify "quiet-mode escalations WEDGED 700s undelivered - see /s/.marker" "/s/.marker"
   grep -F 'rex' "$log" >/dev/null || fail "rex channel not routed through the notifier seam: $(cat "$log")"
   grep -F 'WEDGED 700s undelivered' "$log" >/dev/null || fail "rex channel did not carry the summary"
   grep -F 'osascript' "$log" >/dev/null && fail "rex-only config also selected osascript"
@@ -3269,7 +3222,7 @@ test_wedge_alarm_auto_never_selects_rex() {
   local dir log
   dir=$(make_wedge_case wedge-auto-rex); log="$dir/alert.log"
   PATH="$dir/fakebin:$PATH" FM_WEDGE_ALARM_LOG="$log" FM_FAKE_UNAME=Darwin FM_WEDGE_ALARM_CHANNEL=auto \
-    FM_SUPERVISOR_BACKEND=rex wedge_alarm_notify "away-mode WEDGED 900s" "/s/.marker"
+    FM_SUPERVISOR_BACKEND=rex wedge_alarm_notify "quiet-mode WEDGED 900s" "/s/.marker"
   grep -F 'osascript' "$log" >/dev/null || fail "auto on Darwin did not select osascript: $(cat "$log")"
   grep -E '^rex' "$log" >/dev/null && fail "auto selected the opt-in rex channel on a Rex supervisor: $(cat "$log")"
   pass "auto never adds the opt-in rex channel, even on a Rex supervisor pane"
@@ -3281,9 +3234,9 @@ test_wedge_alarm_command_channel_receives_summary() {
   out_argv="$dir/argv.txt"; out_stdin="$dir/stdin.txt"
   chan="command: printf '%s' \"\$1\" > '$out_argv'; cat > '$out_stdin'"
   FM_WEDGE_ALARM_EXEC='' FM_WEDGE_ALARM_CHANNEL="$chan" \
-    wedge_alarm_notify "away-mode WEDGED 900s" "/s/.marker"
-  [ "$(cat "$out_argv" 2>/dev/null)" = "away-mode WEDGED 900s" ] || fail "command channel did not receive the summary on \$1"
-  grep -F 'away-mode WEDGED 900s' "$out_stdin" >/dev/null || fail "command channel did not receive the summary on stdin"
+    wedge_alarm_notify "quiet-mode WEDGED 900s" "/s/.marker"
+  [ "$(cat "$out_argv" 2>/dev/null)" = "quiet-mode WEDGED 900s" ] || fail "command channel did not receive the summary on \$1"
+  grep -F 'quiet-mode WEDGED 900s' "$out_stdin" >/dev/null || fail "command channel did not receive the summary on stdin"
   pass "command channel runs the captain command with the summary on \$1 and on stdin"
 }
 
@@ -3292,7 +3245,7 @@ test_wedge_alarm_command_failure_hides_configured_command() {
   dir=$(make_wedge_case wedge-command-redaction); daemon_log="$dir/daemon.log"
   secret="https://alerts.example.invalid/hook?token=private-wedge-token"
   LOG="$daemon_log" FM_WEDGE_ALARM_EXEC='' FM_WEDGE_ALARM_CHANNEL="command:exit 73 # $secret" \
-    wedge_alarm_notify "away-mode WEDGED 900s" "/s/.marker"
+    wedge_alarm_notify "quiet-mode WEDGED 900s" "/s/.marker"
   rc=$?
   [ "$rc" -eq 0 ] || fail "a failed command channel made wedge_alarm_notify return non-zero ($rc)"
   grep -F 'command channel exited 73 (command redacted)' "$daemon_log" >/dev/null \
@@ -3307,7 +3260,7 @@ test_wedge_alarm_unknown_channel_hides_configured_directive() {
   dir=$(make_wedge_case wedge-unknown-redaction); daemon_log="$dir/daemon.log"
   secret="https://alerts.example.invalid/hook?token=private-wedge-token"
   LOG="$daemon_log" FM_WEDGE_ALARM_CHANNEL="webhook:$secret" \
-    wedge_alarm_notify "away-mode WEDGED 900s" "/s/.marker"
+    wedge_alarm_notify "quiet-mode WEDGED 900s" "/s/.marker"
   rc=$?
   [ "$rc" -eq 0 ] || fail "an unknown channel made wedge_alarm_notify return non-zero ($rc)"
   grep -F 'unrecognized active-alert channel directive (redacted); marker still written' "$daemon_log" >/dev/null \
@@ -3323,7 +3276,7 @@ test_wedge_alarm_off_disables_active_alert_regardless_of_position() {
   for directives in $'osascript\noff' $'off\nosascript'; do
     : > "$log"
     FM_WEDGE_ALARM_LOG="$log" FM_WEDGE_ALARM_CHANNEL="$directives" \
-      wedge_alarm_notify "away-mode WEDGED 900s" "/s/.marker"
+      wedge_alarm_notify "quiet-mode WEDGED 900s" "/s/.marker"
     [ ! -s "$log" ] || fail "off did not disable a preceding or following active alert: $(cat "$log")"
   done
   pass "off disables every active alert regardless of directive position (marker and tmux flash are unaffected)"
@@ -3333,7 +3286,7 @@ test_wedge_alarm_auto_darwin_selects_osascript() {
   local dir log
   dir=$(make_wedge_case wedge-auto-darwin); log="$dir/alert.log"
   PATH="$dir/fakebin:$PATH" FM_WEDGE_ALARM_LOG="$log" FM_FAKE_UNAME=Darwin FM_WEDGE_ALARM_CHANNEL=auto \
-    wedge_alarm_notify "away-mode WEDGED 900s" "/s/.marker"
+    wedge_alarm_notify "quiet-mode WEDGED 900s" "/s/.marker"
   grep -F 'osascript' "$log" >/dev/null || fail "auto did not resolve to osascript on Darwin: $(cat "$log")"
   pass "auto resolves to the macOS osascript notifier on Darwin (default-on)"
 }
@@ -3342,7 +3295,7 @@ test_wedge_alarm_auto_non_darwin_has_no_os_channel() {
   local dir log
   dir=$(make_wedge_case wedge-auto-linux); log="$dir/alert.log"
   PATH="$dir/fakebin:$PATH" FM_WEDGE_ALARM_LOG="$log" FM_FAKE_UNAME=Linux FM_WEDGE_ALARM_CHANNEL=auto \
-    wedge_alarm_notify "away-mode WEDGED 900s" "/s/.marker"
+    wedge_alarm_notify "quiet-mode WEDGED 900s" "/s/.marker"
   [ ! -s "$log" ] || fail "auto selected a built-in OS channel on a non-macOS platform: $(cat "$log")"
   pass "auto on a non-macOS platform selects no built-in OS channel (the marker or a configured command carries it)"
 }
@@ -3353,7 +3306,7 @@ test_wedge_alarm_config_file_multi_channel() {
   cfgdir="$dir/config"; mkdir -p "$cfgdir"
   printf '# active alert channels\n\nosascript\nherdr\n' > "$cfgdir/wedge-alarm"
   FM_WEDGE_ALARM_LOG="$log" FM_CONFIG_OVERRIDE="$cfgdir" \
-    wedge_alarm_notify "away-mode WEDGED 700s" "/s/.marker"
+    wedge_alarm_notify "quiet-mode WEDGED 700s" "/s/.marker"
   grep -F 'osascript' "$log" >/dev/null || fail "config/wedge-alarm osascript line was not selected"
   grep -F 'herdr' "$log" >/dev/null || fail "config/wedge-alarm herdr line was not selected"
   pass "config/wedge-alarm selects every configured channel and skips comment and blank lines"
@@ -3364,7 +3317,7 @@ test_wedge_alarm_failing_channel_degrades_gracefully() {
   dir=$(make_wedge_case wedge-degrade); log="$dir/alert.log"
   FM_WEDGE_ALARM_LOG="$log" FM_WEDGE_ALARM_FAIL=osascript \
     FM_WEDGE_ALARM_CHANNEL=$'osascript\nherdr' \
-    wedge_alarm_notify "away-mode WEDGED 900s" "/s/.marker"
+    wedge_alarm_notify "quiet-mode WEDGED 900s" "/s/.marker"
   rc=$?
   [ "$rc" -eq 0 ] || fail "a failing channel made wedge_alarm_notify return non-zero ($rc)"
   grep -F 'osascript' "$log" >/dev/null || fail "the failing osascript channel was not even attempted"
@@ -3379,12 +3332,12 @@ test_wedge_alarm_hung_channel_times_out_and_falls_through() {
   start=$SECONDS
   LOG="$daemon_log" FM_WEDGE_ALARM_EXEC='' FM_WEDGE_ALARM_TIMEOUT_SECS=1 \
     FM_WEDGE_ALARM_CHANNEL=$'command:sleep 30\n'"$channel" \
-    wedge_alarm_notify "away-mode WEDGED 900s" "/s/.marker"
+    wedge_alarm_notify "quiet-mode WEDGED 900s" "/s/.marker"
   elapsed=$((SECONDS - start))
   [ "$elapsed" -lt 5 ] || fail "a hung wedge notifier blocked the alarm for ${elapsed}s"
   grep -F 'command notifier timed out' "$daemon_log" >/dev/null \
     || fail "a hung wedge notifier did not log its timeout: $(cat "$daemon_log" 2>/dev/null)"
-  [ "$(cat "$output" 2>/dev/null)" = "away-mode WEDGED 900s" ] \
+  [ "$(cat "$output" 2>/dev/null)" = "quiet-mode WEDGED 900s" ] \
     || fail "a timed-out command notifier prevented the next channel"
   pass "a hung notifier is bounded, logged, and falls through to the next channel"
 }
@@ -3396,7 +3349,7 @@ test_wedge_alarm_backgrounded_command_times_out_and_reaps_descendant() {
   child_file="$dir/notifier-child"
   command="sleep 30 & printf '%s' \"\$!\" > '$child_file'"
   LOG="$daemon_log" FM_WEDGE_ALARM_EXEC='' FM_WEDGE_ALARM_TIMEOUT_SECS=1 \
-    wedge_alarm_via_command "$command" "away-mode WEDGED 900s"
+    wedge_alarm_via_command "$command" "quiet-mode WEDGED 900s"
   [ -s "$child_file" ] || fail "the backgrounded notifier did not record its descendant"
   child=$(cat "$child_file")
   grep -F 'command notifier timed out' "$daemon_log" >/dev/null \
@@ -3420,7 +3373,7 @@ SH
   start=$SECONDS
   LOG="$daemon_log" FM_WEDGE_ALARM_EXEC="$blocker" FM_WEDGE_ALARM_TIMEOUT_SECS=1 \
     FM_WEDGE_ALARM_CHANNEL=$'osascript\nherdr' \
-    wedge_alarm_notify "away-mode WEDGED 900s" "/s/.marker"
+    wedge_alarm_notify "quiet-mode WEDGED 900s" "/s/.marker"
   elapsed=$((SECONDS - start))
   [ "$elapsed" -lt 6 ] || fail "a hung wedge notifier override blocked the alarm for ${elapsed}s"
   grep -F 'osascript notifier timed out' "$daemon_log" >/dev/null \
@@ -3483,7 +3436,7 @@ test_inject_wedge_alarm_throttles_when_marker_cannot_be_written() {
   [ ! -e "$state/.subsuper-inject-wedged" ] || fail "wedge marker unexpectedly persisted in an unwritable state directory"
   alerts=$(grep -c 'osascript' "$log" 2>/dev/null || true)
   [ "$alerts" -eq 1 ] || fail "unwritable marker emitted $alerts active alerts instead of one"
-  errors=$(grep -c 'ERROR: away-mode escalation undelivered' "$daemon_log" 2>/dev/null || true)
+  errors=$(grep -c 'ERROR: quiet-mode escalation undelivered' "$daemon_log" 2>/dev/null || true)
   [ "$errors" -eq 1 ] || fail "unwritable marker logged $errors wedge errors instead of one"
   pass "in-process wedge throttle prevents alert spam when the marker cannot persist"
 }
@@ -3893,7 +3846,7 @@ test_inject_msg_herdr_submits_through_backend_dispatch() {
   pass "inject_msg: dispatches busy-guard/composer-guard/submit through the herdr backend and succeeds on a confirmed empty composer"
 }
 
-# Safety-critical (task fm-composer-shellglyph-safety): the away-mode injector
+# Safety-critical (task fm-composer-shellglyph-safety): the quiet-mode injector
 # must NEVER type an escalation into a dead-shell pane. A bare shell prompt
 # classifies `unknown` (not `pending`), and inject_msg now defers on anything
 # that is not affirmatively `empty`, so a dead shell (or an unreadable pane) can
@@ -3966,10 +3919,10 @@ test_housekeeping_persistent_stale_escalates
 test_housekeeping_resumed_stale_cleared
 test_housekeeping_paused_resurfaces_and_resets
 test_housekeeping_captain_held_resurfaces_and_resets
-test_housekeeping_captain_held_silenced_only_by_an_away_record
+test_housekeeping_captain_held_is_rechecked_in_quiet_mode
 test_housekeeping_paused_resumed_cleared
 test_housekeeping_busy_declared_wait_matures_its_window
-test_housekeeping_overdue_pause_opens_one_decision_in_away_mode
+test_housekeeping_overdue_pause_opens_one_decision_in_quiet_mode
 test_housekeeping_pause_ceiling_absent_keeps_the_pause_recheck
 test_housekeeping_overdue_queue_failure_leaves_decision_open
 test_housekeeping_overdue_queue_failure_resume_discards
@@ -4003,8 +3956,6 @@ test_collapse_newlines_pure
 test_afk_absent_daemon_does_not_inject
 test_busy_guard_defers_when_supervisor_busy
 test_marker_detection
-test_afk_turn_exemption
-test_should_exit_afk_when_afk_inactive
 test_strip_injection_marker
 test_escalate_marker_preserving_primary_types_envelope
 test_record_doorbell_detection

@@ -2171,12 +2171,12 @@ write_owner() {  # <task-id> <owner> [<fresh-show-output>]
 # reading away refuses, a quiet record is a present captain, and no record is
 # attended. The check runs before any write, so a refusal leaves the hold and
 # the body untouched.
-RELEASE_AWAY_REASON='the away-posture record exists, and a captain hold is released only by the captain in an attended session; retry --release after the return archives the record'
+RELEASE_STATE_REASON='the supervision record cannot be verified. The decision stays held'
 release_attended() {
   if [ -e "$STATE/.afk" ] && [ "$(fm_afk_mode "$STATE")" = away ]; then
     return 1
   fi
-  ! fm_afk_contract_away_present "$STATE"
+  ! fm_afk_contract_present "$STATE" || fm_afk_contract_validate "$(fm_afk_contract_path "$STATE")"
 }
 
 # Add <line> to row <id>'s body unless the body already has it.
@@ -2354,13 +2354,13 @@ command_answer() {
   done
   validate_slug task-id "$id"
   if [ "$release" = 1 ] && ! release_attended; then
-    fail "task $id stays held: $RELEASE_AWAY_REASON"
+    fail "task $id stays held: $RELEASE_STATE_REASON"
   fi
   load_captain_words "$decision_file"
   acquire_task_control_lock "$id"
   if [ "$release" = 1 ]; then
-    fm_afk_contract_lock_hold "$STATE" || fail "task $id stays held: the away-posture record is locked"
-    release_attended || fail "task $id stays held: $RELEASE_AWAY_REASON"
+    fm_afk_contract_lock_hold "$STATE" || fail "task $id stays held: the supervision record is locked"
+    release_attended || fail "task $id stays held: $RELEASE_STATE_REASON"
   fi
   require_tasks_axi
   task_show "$id" || fail "captain-held task $id is absent from this home's configured backlog (data directory $DATA)"
@@ -2899,7 +2899,7 @@ command_answer_batch() {
   done
   load_captain_words "$decision_file"
   if [ "$mode" = --release ]; then
-    release_attended || fail "batch $tag stays held: $RELEASE_AWAY_REASON"
+    release_attended || fail "batch $tag stays held: $RELEASE_STATE_REASON"
     pass=(--release)
   fi
   require_tasks_axi
@@ -3133,7 +3133,7 @@ command_answers() {
         ;;
     esac
     if [ "$release_flag" = --release ] && ! release_attended; then
-      printf 'refused: %s (%s)\n' "$key" "$RELEASE_AWAY_REASON"
+      printf 'refused: %s (%s)\n' "$key" "$RELEASE_STATE_REASON"
       skipped=$((skipped + 1))
       continue
     fi

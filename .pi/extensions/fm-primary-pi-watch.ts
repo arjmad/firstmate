@@ -47,7 +47,6 @@ import { Box, Container, Text, type Component } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { registerFirstmateTool } from "./lib/fm-native-contract.ts";
 import {
-  afkPostureRecordPresent,
   branchOfferForWake,
   createBranchDispatchOffer,
   FM_BRANCH_DISPATCH_EVENT,
@@ -798,8 +797,8 @@ export default function (pi: ExtensionAPI) {
   function offerWakeToBranch(message: string): Promise<void> | null {
     // lib/fm-branch-dispatch.ts owns the offer rule for one close, shared with
     // the supervision host off Pi (bin/fm-branch-dispatch.mjs offer).
-    const { scope, heartbeat, eligible, awayOnly } = branchOfferForWake(state, message, afkPostureRecordPresent(state));
-    const offer = createBranchDispatchOffer(message, scope.projects, heartbeat, eligible, awayOnly);
+    const { scope, heartbeat, eligible } = branchOfferForWake(state, message);
+    const offer = createBranchDispatchOffer(message, scope.projects, heartbeat, eligible);
     pi.events?.emit?.(FM_BRANCH_DISPATCH_EVENT, offer);
     return offer.accepted ? offer.settlement : null;
   }

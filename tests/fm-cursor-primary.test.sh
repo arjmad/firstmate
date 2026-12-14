@@ -539,13 +539,13 @@ test_park_runs_the_supervision_host_only_when_opted_in() {
     || fail "the follow-up must carry every supervision-host line: $body"
   [ "$(printf '%s\n' "$body" | grep -c '^stale: fixture-win')" -eq 8 ] \
     || fail "the follow-up must keep the eight-line cap on wake lines: $body"
-  case "$body" in *'not from the captain: it is not a return'*) ;; *) fail "an away handback must say it is not the captain's return: $body" ;; esac
+  case "$body" in *'away-posture'*) fail "stale record changed handback" ;; esac
 
   # Quiet mode's record is a present captain (bin/fm-afk-contract.sh AWAY OR
   # QUIET), so the same handback beside it carries no away note.
   dir=$(make_primary_dir "$TMP_ROOT/park-host-quiet")
   : > "$dir/state/task1.meta"
-  FM_HOME="$dir" FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-contract.sh" enter --words 'keep routine wakes off my main' >/dev/null 2>&1 \
+  FM_HOME="$dir" FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-contract.sh" enter >/dev/null 2>&1 \
     || fail "fixture: could not record quiet mode"
   mkdir -p "$dir/config"
   : > "$dir/config/supervision-host"

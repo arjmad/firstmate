@@ -453,11 +453,11 @@ test_scenario_d() {
     || fail "Scenario D: the named record lacks the away-supervisor envelope"
   grep -F 'Supervisor escalate' "$record" >/dev/null \
     || fail "Scenario D: the named record lacks the escalation digest"
-  should_exit_afk "$STATE_DIR" "$doorbell" \
-    && fail "Scenario D: the submitted doorbell would read as the captain returning"
+  message_is_injection "$doorbell" "$STATE_DIR" \
+    || fail "Scenario D: the submitted doorbell must identify an internal escalation"
 
   stop_daemon
-  pass "Scenario D: a claude primary receives one plain doorbell whose record the away-mode return check reads as internal"
+  pass "Scenario D: a claude primary receives one plain doorbell whose record identifies the internal escalation"
 }
 
 test_scenario_a

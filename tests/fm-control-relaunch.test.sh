@@ -4041,7 +4041,7 @@ test_relaunch_moves_a_drifted_item_back_in_flight() {
   pass "relaunch heals an item that drifted out of In flight while the task stayed live"
 }
 
-test_away_branch_relaunch_accepts_existing_dispatchable_items() {
+test_quiet_branch_relaunch_accepts_existing_dispatchable_items() {
   local dir id out rc state
   command -v tasks-axi >/dev/null 2>&1 || {
     pass "skipped: tasks-axi is not installed, so the backlog transition is inert"
@@ -4057,19 +4057,18 @@ test_away_branch_relaunch_accepts_existing_dispatchable_items() {
     dir=$(new_case "away-$state" "$id")
     add_ship_task "$dir" "$id" claude
     seed_backlog "$dir" "$id" "$state"
-    FM_HOME="$dir/home" "$ROOT/bin/fm-afk-contract.sh" enter --spend 1 >/dev/null \
-      || fail "away entry failed for a $state relaunch"
+    FM_HOME="$dir/home" FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-contract.sh" enter >/dev/null || fail "quiet entry failed"
 
     rc=0
     out=$(FM_SUPERVISION_ACTOR=branch run_control "$dir" "$id" relaunch \
-      --note "continue the existing task under away supervision") || rc=$?
-    expect_code 0 "$rc" "the away branch must relaunch an existing $state item"$'\n'"$out"
+      --note "continue the existing task under quiet supervision") || rc=$?
+    expect_code 0 "$rc" "the supervision branch must relaunch an existing $state item"$'\n'"$out"
     assert_contains "$out" "relaunched $id" \
-      "the away branch did not complete the existing $state task's relaunch"
+      "the supervision branch did not complete the existing $state task's relaunch"
     [ "$(backlog_state "$dir" "$id")" = in_flight ] \
-      || fail "the away branch left a relaunched $state item at $(backlog_state "$dir" "$id")"
+      || fail "the supervision branch left a relaunched $state item at $(backlog_state "$dir" "$id")"
   done
-  pass "away supervision relaunches existing In-flight and queued items under the saturated fresh-spawn spend cap"
+  pass "quiet supervision relaunches existing In-flight and queued items"
 }
 
 test_exit_and_relaunch_remove_the_dialog_file() {
@@ -4240,4 +4239,4 @@ test_herdr_rebind_keeps_a_journal_whose_workspace_survives
 test_herdr_projected_rebind_keeps_the_endpoint_its_published_record_names
 test_relaunch_reverifies_an_already_in_flight_item_instead_of_rewriting_it
 test_relaunch_moves_a_drifted_item_back_in_flight
-test_away_branch_relaunch_accepts_existing_dispatchable_items
+test_quiet_branch_relaunch_accepts_existing_dispatchable_items

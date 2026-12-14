@@ -73,7 +73,7 @@
 # pending-reply expectation stays armed because this outcome is not a proven
 # failure); any other nonzero = the send failed and nothing may be assumed
 # delivered. Submission dispatches through the target's recorded backend; the
-# tmux adapter shares its composer/submit core with the away-mode daemon via
+# tmux adapter shares its composer/submit core with the quiet daemon via
 # bin/fm-tmux-lib.sh. Tune with FM_SEND_RETRIES (default 3; agy typed targets
 # default to 20 for agy's late busy render) / FM_SEND_SLEEP (0.4). Slash
 # commands, and codex `$...` skill invocations resolved through harness meta,
@@ -202,13 +202,8 @@
 # (a remote mate's escalations reach it through the parent-replies ingest);
 # only the answer message crosses the backend or remote transport.
 #
-# Answering a decision is the gate-answer path and is main-owned while
-# attended: when any named key is an open needs-decision or a captain-held task
-# (a blocked: key is ordinary steering and stays lease-guarded only), the Pi
-# supervision branch is refused outright, exactly as its prompt promises. While
-# the away-posture record exists main is parked and that one refusal relocates
-# to the branch (contract: bin/fm-lease-lib.sh); which findings firstmate may
-# decide at all remains ask-user-authority's judgment for either actor.
+# Only MAIN may answer open decisions or captain-held tasks under the ordinary
+# ask-user-authority policy. Resolving a blocked key is lease-guarded steering.
 #
 # Chat is also a channel that carries keyed captain answers, so the same flag
 # feeds bin/fm-captain-hold.sh's one keyed-answer intake for any key that names
@@ -237,7 +232,7 @@
 # text was accepted, but the harness needs a beat to spin up the turn before its
 # busy footer appears, so an immediate peek would otherwise see the stale idle
 # pane. The pause is typed-plane-only; the inbox plane, the shared submit core
-# (used by the away-mode daemon, which only needs "submitted"), and the --key
+# (used by the quiet daemon, which only needs "submitted"), and the --key
 # path do not pay it.
 set -eu
 
@@ -826,20 +821,14 @@ if [ -n "$RESOLVE_KEYS" ]; then
     } >&2
     exit 1
   fi
-  # The decision-answer partition (the header's "Answering a decision"
-  # contract): a key that is an open needs-decision, or already a captain-held
-  # task, is a decision, and answering one is main-owned while attended. A
-  # blocked: key is ordinary steering and takes no partition guard. Under the
-  # away-posture record the guard passes the branch instead (relocation:
-  # bin/fm-lease-lib.sh); which findings firstmate may decide at all stays
-  # ask-user-authority's judgment, for either actor.
+  # Guard decision answers separately from ordinary steering.
   RESOLVE_IS_DECISION=0
   [ -z "$RESOLVE_HOLD_KEYS" ] || RESOLVE_IS_DECISION=1
   for k in $RESOLVE_STATUS_KEYS; do
     [ "$(_fm_open_set_verb "$resolve_open_set" "$k")" = needs-decision ] && RESOLVE_IS_DECISION=1
   done
   if [ "$RESOLVE_IS_DECISION" -eq 1 ]; then
-    fm_lease_forbid_branch "decision answer (fm-send --resolve-key)" --away-relocated
+    fm_lease_forbid_branch "decision answer (fm-send --resolve-key)"
   fi
   # Refuse before send when a named status-log key cannot actually close: a
   # reserved key with an answered: note is a silent no-op in the fold.

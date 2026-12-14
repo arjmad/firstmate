@@ -330,7 +330,7 @@ case "$(cat "$FM_HOME/host-kind")" in
   boundary) printf 'supervision-host: cycle boundary - fixture\n' ;;
   handback)
     printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
-    printf 'signal: demo.status\nsupervision-host: the away session could not take this wake: fixture; this wake is yours\n'
+    printf 'signal: demo.status\nsupervision-host: the supervision session could not take this wake: fixture; this wake is yours\n'
     ;;
   stood-down) printf 'supervision-host stood down: this session no longer owns supervision\n' ;;
 esac
@@ -356,20 +356,8 @@ test_host_checkpoint_bounds_the_park_by_posture() {
   assert_contains "$(cat "$home/out.txt")" "checkpoint: no actionable wake within 5s" "the boundary must read as the ordinary quiet line"
   assert_contains "$(cat "$home/host-env")" $'args=park\nprimary=codex\npark=5\nlimit=1235' \
     "attended, the host must park for the checkpoint's own bound with the codex pin and a turn limit past it"
-  : > "$home/state/.afk-contract"
-  run_host_checkpoint "$home" boundary --seconds 5
-  expect_code 124 "$STATUS" "an away park that reached its bound is a quiet checkpoint"
-  assert_contains "$(cat "$home/out.txt")" "checkpoint: no actionable wake within 3600s" "away, the bound must be raised"
-  assert_contains "$(cat "$home/host-env")" 'park=3600' "away, the host must park for the away bound"
-  FM_CODEX_WATCH_CHECKPOINT_AWAY=900 run_host_checkpoint "$home" boundary --seconds 5
-  assert_contains "$(cat "$home/host-env")" 'park=900' "the away bound must be configurable"
-  FM_CODEX_WATCH_CHECKPOINT_AWAY=900 run_host_checkpoint "$home" boundary --seconds 1000
-  assert_contains "$(cat "$home/host-env")" 'park=1000' "the away bound must never shorten a longer checkpoint"
-  # Quiet mode's record is a present captain (bin/fm-afk-contract.sh AWAY OR
-  # QUIET), so the checkpoint keeps its attended bound beside it.
-  for f in fm-afk-contract.sh fm-classify-lib.sh fm-timeout-lib.sh; do cp "$ROOT/bin/$f" "$home/root/bin/$f"; done
   rm -f "$home/state/.afk-contract"
-  FM_HOME="$home" FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-contract.sh" enter --words 'keep routine wakes off my main' >/dev/null 2>&1 \
+  FM_HOME="$home" FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-contract.sh" enter >/dev/null 2>&1 \
     || fail "fixture: could not record quiet mode"
   run_host_checkpoint "$home" boundary --seconds 5
   expect_code 124 "$STATUS" "a park beside a quiet record that reached its bound is a quiet checkpoint"
@@ -382,7 +370,7 @@ test_host_checkpoint_passes_a_handback_and_reports_a_stand_down() {
   home=$(make_host_home host-handback)
   run_host_checkpoint "$home" handback --seconds 5
   expect_code 0 "$STATUS" "a handed-back wake is an actionable checkpoint"
-  assert_contains "$(cat "$home/out.txt")" $'signal: demo.status\nsupervision-host: the away session could not take this wake' \
+  assert_contains "$(cat "$home/out.txt")" $'signal: demo.status\nsupervision-host: the supervision session could not take this wake' \
     "the wake and its host line must pass through"
   assert_not_contains "$(cat "$home/out.txt")" "watcher: started" "the host's cycle status is not part of the wake"
   run_host_checkpoint "$home" stood-down --seconds 5

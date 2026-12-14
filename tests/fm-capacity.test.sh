@@ -509,7 +509,7 @@ SH
   assert_equals idle "$(printf '%s\n' "$doc" | jq -r .captain)" "old input must read idle"
   printf 'version: 2\nwords: |\n  gone\n' > "$home/state/.afk-contract"
   doc=$(capacity_doc "$home" "$fakebin")
-  assert_equals away "$(printf '%s\n' "$doc" | jq -r .captain)" "an away record must read away"
+  assert_equals idle "$(printf '%s\n' "$doc" | jq -r .captain)" "an obsolete record cannot change presence"
   printf '%s\n' "$doc" > "$TMP_ROOT/captain-doc.json"
   assert_no_grep 900000 "$TMP_ROOT/captain-doc.json" "raw idle time must never be published"
   assert_no_grep HIDIdleTime "$TMP_ROOT/captain-doc.json" "raw idle input must never be published"

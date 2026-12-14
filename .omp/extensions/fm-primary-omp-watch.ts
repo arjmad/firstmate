@@ -257,17 +257,6 @@ function completedActionableLine(output: string): string {
   return newline < 0 ? "" : actionableLine(output.slice(0, newline + 1));
 }
 
-// An away record, never quiet mode's (bin/fm-afk-contract.sh mode owns that
-// reading): a record whose mode cannot be read as quiet reads as away.
-function awayRecordPresent(): boolean {
-  if (!existsSync(`${state}/.afk-contract`)) return false;
-  const result = spawnSync("bash", [`${fmRoot}/bin/fm-afk-contract.sh`, "mode"], {
-    encoding: "utf8",
-    env: { ...process.env, FM_STATE_OVERRIDE: state },
-  });
-  return String(result.stdout || "").trim() !== "quiet";
-}
-
 // Whether this home runs the supervision host for an omp primary; the gate's
 // owner answers, and a query that cannot run reads as no host.
 function hostModeEnabled(): boolean {
@@ -290,9 +279,6 @@ function hostWakeMessage(output: string): string {
     return false;
   });
   if (lines.length === 0) return "";
-  if (awayRecordPresent()) {
-    lines.push("This wake comes from automatic supervision under the away-posture record, not from the captain: it is not a return, so handle it under the away posture.");
-  }
   return lines.join("\n");
 }
 

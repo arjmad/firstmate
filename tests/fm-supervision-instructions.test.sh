@@ -38,7 +38,7 @@ test_supervision_host_protocol_on_a_claude_home_unless_off() {
   assert_contains "$hosted" "- Supervision host: on;" "an opted-in claude home did not render the host state line"
   assert_contains "$hosted" "Mode: Claude Stop-hook-owned supervision." "the host protocol replaced the claude protocol instead of adding to it"
   assert_contains "$hosted" "supervision-host: cycle boundary" "the host protocol did not tell main how to handle a park boundary"
-  assert_contains "$hosted" "never run the return from it" "the host protocol did not say a handed-back wake is not the captain's return"
+  assert_not_contains "$hosted" '/afk' "retired trigger reached an ordinary wake"
   [ "$(printf '%s\n' "$hosted" | grep -vF -e '- Supervision host: on;' | head -n "$(printf '%s\n' "$plain" | wc -l)")" = "$plain" ] \
     || fail "the host protocol changed the claude block it should only append to"
   other=$(FM_HOME="$home" FM_CONFIG_OVERRIDE="$config" "$RENDER" --harness pi)
@@ -71,18 +71,14 @@ test_supervision_host_protocol_on_every_arm_owner() {
     rm -f "$config/supervision-host-off"
     : > "$config/supervision-host"
     hosted=$(FM_HOME="$home" FM_CONFIG_OVERRIDE="$config" "$RENDER" --harness "$harness")
-    assert_contains "$hosted" "- Supervision host: on; it takes away-posture wakes and, where the dialog mirror is verified, eligible attended wakes itself, and hands the rest to you (protocol at the end of this block)." \
-      "$harness: an opted-in home did not render the host state line naming both postures it takes"
+    assert_contains "$hosted" "- Supervision host: on" "$harness: the host state line is missing"
     body=$(printf '%s\n' "$hosted" | sed -n '/^Supervision host: on for this home/,$p')
     [ -n "$body" ] || fail "$harness: the host protocol is missing"
     printf '%s\n' "$body" | grep -E '^\{[a-z,]+\} ' >/dev/null && fail "$harness: a harness tag leaked into the rendered protocol: $body"
     [ "$(printf '%s\n' "$body" | grep -c 'runs the supervision host')" -eq 1 ] \
       || fail "$harness: the protocol must name exactly one arm owner: $body"
-    [ "$(printf '%s\n' "$body" | grep -c '^ *Only a wake the host hands back reaches you')" -eq 1 ] \
-      || fail "$harness: the protocol must name exactly one wake path: $body"
-    [ "$(printf '%s\n' "$body" | grep -c '^3\. ')" -eq 1 ] || fail "$harness: the protocol must say once how the park boundary arrives: $body"
-    [ "$(printf '%s\n' "$body" | grep -c '^6\. ./afk. writes only the record here')" -eq 1 ] \
-      || fail "$harness: the protocol must say once what /afk does here: $body"
+    [ "$(printf '%s\n' "$body" | grep -c '^2\. ')" -eq 1 ] || fail "$harness: the protocol must say once how the park boundary arrives: $body"
+    assert_not_contains "$body" '/afk' "$harness: retired mode leaked into the host protocol"
   done
   rm -f "$config/supervision-host"
   plain=$(FM_HOME="$home" FM_CONFIG_OVERRIDE="$config" "$RENDER" --harness grok)
@@ -98,7 +94,6 @@ test_supervision_host_protocol_on_every_arm_owner() {
   assert_contains "$(FM_HOME="$home" FM_CONFIG_OVERRIDE="$config" "$RENDER" --harness grok --repair-line)" \
     'bin/fm-supervision-host.sh park as its own Grok tracked background task' "grok's repair line must name the host"
   hosted=$(FM_HOME="$home" FM_CONFIG_OVERRIDE="$config" "$RENDER" --harness codex)
-  assert_contains "$hosted" 'FM_CODEX_WATCH_CHECKPOINT_AWAY' "codex must learn that an away checkpoint holds longer"
   assert_contains "$hosted" 'checkpoint: no actionable wake within' "codex must learn how the park boundary arrives"
   pass "renderer gives each non-Pi arm owner the host protocol in its own terms, and grok arms the host"
 }
@@ -118,7 +113,7 @@ test_conditional_stanzas() {
   mkdir -p "$home/state" "$home/config" "$config"
   out=$(FM_HOME="$home" FM_CONFIG_OVERRIDE="$config" "$RENDER" --harness codex --read-only 1 --afk 1 --x-mode 1)
   assert_contains "$out" "- Lock: read-only" "read-only stanza missing"
-  assert_contains "$out" "- Away mode: active" "afk stanza missing"
+  assert_contains "$out" "- Quiet mode: active" "quiet stanza missing"
   assert_contains "$out" "- X mode: active" "x-mode stanza missing"
   assert_contains "$out" "$config/x-mode.env" "x-mode stanza did not render the effective config path"
   assert_contains "$out" 'Mode: Codex foreground checkpoint.' "codex snippet missing"
@@ -131,24 +126,17 @@ test_quiet_mode_stanzas() {
   home="$TMP_ROOT/quiet-home"
   config="$TMP_ROOT/quiet-config"
   mkdir -p "$home/state" "$config"
-  out=$(FM_HOME="$home" FM_CONFIG_OVERRIDE="$config" "$RENDER" --harness codex --afk 1 --afk-mode quiet)
+  out=$(FM_HOME="$home" FM_CONFIG_OVERRIDE="$config" "$RENDER" --harness codex --afk 1)
   assert_contains "$out" "- Quiet mode: active" "quiet stanza missing"
   assert_contains "$out" "load /quiet" "quiet stanza did not name the /quiet skill"
   assert_contains "$out" "Ordinary captain chat does NOT exit it" "quiet stanza lost the explicit-only exit rule"
   assert_not_contains "$out" "- Away mode: active" "quiet mode incorrectly rendered as away mode"
-  out=$(FM_HOME="$home" "$RENDER" --harness codex --afk 1 --afk-mode quiet --repair-line)
+  out=$(FM_HOME="$home" "$RENDER" --harness codex --afk 1 --repair-line)
   assert_contains "$out" "Quiet mode owns watcher supervision; load /quiet" "quiet repair line did not name /quiet"
 
-  out=$(FM_HOME="$home" "$RENDER" --harness codex --afk 1)
-  assert_contains "$out" "- Away mode: active" "omitting --afk-mode did not default to away (regression)"
-  assert_not_contains "$out" "Quiet mode" "omitting --afk-mode leaked quiet-mode text"
-
-  out=$(FM_HOME="$home" "$RENDER" --harness codex --afk 1 --afk-mode not-a-real-mode)
-  assert_contains "$out" "- Away mode: active" "unrecognized --afk-mode value did not fall back to away"
-
   out=$(FM_HOME="$home" "$RENDER" --harness codex --afk 0)
-  assert_contains "$out" "- Away/quiet mode: inactive" "inactive stanza missing"
-  pass "renderer's away/quiet stanzas are mode-aware, default to away, and fall back safely on garbage input"
+  assert_contains "$out" "- Quiet mode: inactive" "inactive stanza missing"
+  pass "only the quiet daemon changes the renderer's supervision ownership"
 }
 
 test_repair_lines() {

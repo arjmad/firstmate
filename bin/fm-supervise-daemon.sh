@@ -8,14 +8,13 @@
 # captain-relevant events plus bounded declared-wait rechecks. This is the
 # token-efficient replacement for the prior always-inject daemon: routine
 # signal/stale/heartbeat wakes cost zero firstmate context; routing is owned by
-# .agents/skills/afk/SKILL.md (Classification policy).
 # Escalated events reach the LLM as one pre-read digest per
 # batch window. That digest is byte-bounded (see escalate_flush); when it cuts
 # or omits anything it names a state/.subsuper-digests/ file holding every
 # buffered event verbatim.
 #
-# PRESENCE-GATING (the /afk contract). The daemon is the away-mode engine: it
-# injects ONLY when the durable away-mode flag state/.afk is present. Invoking
+# PRESENCE-GATING (the /afk contract). The daemon is the quiet-mode engine: it
+# injects ONLY when the durable quiet-mode flag state/.afk is present. Invoking
 # the /afk skill sets that flag and starts this daemon; any real (unmarked)
 # user message clears it and firstmate resumes full responsiveness.
 # When afk is off, normal fm-watch.sh always-on triage is the active mechanism.
@@ -40,7 +39,7 @@
 # /afk.
 #
 # Reliability model (see the /afk skill):
-#   - Nothing is lost in away mode: while state/.afk exists, the watcher reverts
+#   - Nothing is lost in quiet mode: while state/.afk exists, the watcher reverts
 #     to daemon-owned one-shot behavior and enqueues every wake to
 #     state/.wake-queue BEFORE advancing its suppression markers, so a
 #     crash/restart/missed injection is recovered on the next fm-wake-drain.sh.
@@ -200,8 +199,6 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 . "$FM_DAEMON_DIR/fm-classify-lib.sh"
 # The away-posture record owner: while state/.afk-contract exists an item held
 # for the captain is never rechecked (the watcher applies the same rule).
-# shellcheck source=bin/fm-afk-contract.sh
-. "$FM_DAEMON_DIR/fm-afk-contract.sh"
 
 # Supervisor-pane discovery (FM_SUPERVISOR_TARGET_DEFAULT,
 # FM_SUPERVISOR_BACKEND_DEFAULT, discover_supervisor_target,
@@ -299,12 +296,12 @@ _hash_text() {
 }
 
 # --- presence-gating helpers (PURE-ish: side-effect-free reads of state) -----
-# afk_active: 0 if the durable away-mode flag exists, 1 otherwise.
+# afk_active: 0 if the durable quiet-mode flag exists, 1 otherwise.
 afk_active() {  # <state>
   [ -e "$1/$AFK_FLAG_NAME" ]
 }
 
-# afk_enter / afk_exit: write/clear the away-mode flag. Called by the /afk
+# afk_enter / afk_exit: write/clear the quiet-mode flag. Called by the /afk
 # skill (enter) and by firstmate on user return (exit). Durable: a plain file,
 # so recovery (§5) re-enters afk if it is present after a restart.
 afk_enter() {  # <state>
@@ -316,32 +313,6 @@ afk_exit() {  # <state>
   rm -f "$1/$AFK_FLAG_NAME"
 }
 
-# should_exit_afk: encodes firstmate's afk-exit contract as a testable function.
-#   away posture inactive   -> 1 (nothing to exit; the posture is the record
-#                              bin/fm-afk-contract.sh owns, or the legacy flag)
-#   message has marker, or is a doorbell for a record in this home
-#                           -> 1 (internal escalation; stay afk)
-#   message is /afk command -> 1 (re-entering/extending afk; stay afk)
-#   anything else           -> 0 (captain is back; exit afk)
-# Bias toward exit: only the marker, a doorbell this home's record backs, and an
-# explicit /afk invocation keep afk alive. A false exit is self-correcting (the
-# captain re-runs /afk).
-should_exit_afk() {  # <state> <message-text>
-  local state=$1 msg=$2
-  afk_active "$state" || fm_afk_contract_present "$state" || return 1
-  message_is_injection "$msg" "$state" && return 1
-  case "$msg" in
-    /afk*) return 1 ;;
-  esac
-  return 0
-}
-
-# message_is_injection: 0 if the given message text starts with the sentinel
-# marker, or is a record-backed doorbell whose record sits in <state>'s own
-# operational inbox (a daemon escalation), 1 otherwise (a real user message). Firstmate's
-# afk-exit contract uses this: a marker or backed doorbell stays afk; other
-# messages return the captain. Bias ambiguous cases toward exit (a false exit
-# is self-correcting).
 message_is_injection() {  # <message-text> [state]
   # The record resolver writes its validated kind through this output variable.
   # shellcheck disable=SC2034
@@ -517,7 +488,7 @@ classify_heartbeat() {
 
 # Anything unrecognized is escalated (fail-safe). A delivered unknown wake is
 # acknowledged by its exact distilled line in state/.subsuper-unknown-acked, so
-# that same identity does not escalate again in this away session; the away
+# that same identity does not escalate again in this quiet session; the away
 # entry and return paths clear that file. An identity still only buffered,
 # or never successfully flushed, is not acknowledged and still escalates.
 classify_unknown() {  # <reason>
@@ -741,7 +712,7 @@ mark_escalated_seen() {  # <state> <captured-endpoint-file>
 # case statement here). <backend> defaults to tmux when omitted, so every
 # existing caller/test that passes only <target> is unaffected.
 #
-# This rendered reader applies only to a supervisor pane during away-mode
+# This rendered reader applies only to a supervisor pane during quiet-mode
 # injection. It never classifies a recorded worker task. The detected primary
 # harness selects exactly one signature, so output from another harness cannot
 # make the primary read busy.
@@ -1163,7 +1134,7 @@ wedge_alarm_os_notifier_override() {  # <channel> <summary>
 # notification. Best-effort: logs and returns 1 on failure.
 wedge_alarm_via_osascript() {  # <summary>
   local summary=$1 rc sound=${WEDGE_ALARM_SOUND:-Basso}
-  local script='display notification (item 1 of argv) with title "firstmate: away-mode escalations WEDGED"'
+  local script='display notification (item 1 of argv) with title "firstmate: quiet-mode escalations WEDGED"'
   local -a args=("$summary")
   if [ "$sound" != off ]; then
     script="$script sound name (item 2 of argv)"
@@ -1196,7 +1167,7 @@ wedge_alarm_via_herdr() {  # <summary>
   esac
   command -v herdr >/dev/null 2>&1 || {
     log "wedge alarm: herdr not found; cannot post a herdr notification"; return 1; }
-  wedge_alarm_run_bounded herdr herdr notification show "firstmate: away-mode escalations WEDGED" \
+  wedge_alarm_run_bounded herdr herdr notification show "firstmate: quiet-mode escalations WEDGED" \
     --body "$summary" --sound request >/dev/null 2>&1 && return 0
   log "wedge alarm: herdr notification failed"
   return 1
@@ -1222,7 +1193,7 @@ wedge_alarm_via_rex() {  # <summary>
     log "wedge alarm: rex channel needs a Rex supervisor pane (supervisor backend is ${backend:-unset})"; return 1; }
   fm_backend_source rex >/dev/null 2>&1 || {
     log "wedge alarm: the rex adapter could not be loaded"; return 1; }
-  if wedge_alarm_run_bounded rex fm_backend_rex_alert "$target" "firstmate: away-mode escalations WEDGED" "$summary" >/dev/null 2>&1; then
+  if wedge_alarm_run_bounded rex fm_backend_rex_alert "$target" "firstmate: quiet-mode escalations WEDGED" "$summary" >/dev/null 2>&1; then
     WEDGE_ALARM_REX_RAISED=1
     return 0
   fi
@@ -1327,10 +1298,10 @@ inject_wedge_alarm() {  # <state> <age-seconds>
     notify=0
   else
     WEDGE_ALARM_LAST_EPOCH=$now
-    log "ERROR: away-mode escalation undelivered ${age}s; last delivery failure: ${INJECT_LAST_FAILURE:-not recorded}. Buffer + wake-queue preserved; alarm marker written."
+    log "ERROR: quiet-mode escalation undelivered ${age}s; last delivery failure: ${INJECT_LAST_FAILURE:-not recorded}. Buffer + wake-queue preserved; alarm marker written."
   fi
   {
-    printf 'fm away-mode inject WEDGED: %ss undelivered as of %s\n' "$age" "$(date '+%Y-%m-%dT%H:%M:%S%z')"
+    printf 'fm quiet-mode inject WEDGED: %ss undelivered as of %s\n' "$age" "$(date '+%Y-%m-%dT%H:%M:%S%z')"
     printf 'Last delivery failure: %s\n' "${INJECT_LAST_FAILURE:-not recorded}"
     printf 'The supervisor pane could not accept an escalation. Buffered items:\n'
     cat "$state/.subsuper-escalations" 2>/dev/null
@@ -1342,7 +1313,7 @@ inject_wedge_alarm() {  # <state> <age-seconds>
   # the primary, backend-independent signal, so a non-tmux backend just skips
   # this cosmetic extra rather than attempting an unsupported call.
   if [ "$backend" = tmux ]; then
-    tmux display-message -t "$target" "fm: away-mode escalations WEDGED ${age}s — see $marker" 2>/dev/null || true
+    tmux display-message -t "$target" "fm: quiet-mode escalations WEDGED ${age}s — see $marker" 2>/dev/null || true
   fi
   # Backend-independent active alert. Unlike the tmux flash above (skipped on
   # every non-tmux backend), this can reach the captain even when every endpoint and
@@ -1350,7 +1321,7 @@ inject_wedge_alarm() {  # <state> <age-seconds>
   # incident fell through. Configurable and best-effort; the marker above stays
   # the durable record whether or not any channel fires.
   if [ "$notify" -eq 1 ]; then
-    wedge_alarm_notify "away-mode escalations WEDGED ${age}s undelivered - see $marker" "$marker"
+    wedge_alarm_notify "quiet-mode escalations WEDGED ${age}s undelivered - see $marker" "$marker"
   fi
 }
 
@@ -1562,12 +1533,9 @@ housekeeping() {  # <state>
     due="$state/.subsuper-pause-until-due-$key"
     until=
     bounded_until=0
-    if status_is_captain_held "$last" && fm_afk_contract_away_present "$state"; then
-      continue
-    fi
     status_mtime=$(_stat_file_mtime "$state/$task.status" 2>/dev/null || echo "$now")
     status_age=$(status_pause_age "$last" "$(( now - status_mtime ))" "$now")
-    if fm_afk_contract_present "$state" && status_is_paused "$last" && status_pause_is_overdue "$last" "$status_age" "$now"; then
+    if [ -f "$state/.afk-contract" ] && status_is_paused "$last" && status_pause_is_overdue "$last" "$status_age" "$now"; then
       overdue_marker="$state/.paused-overdue-$task"
       if [ ! -e "$overdue_marker" ] && ! status_open_decisions "$state/$task.status" | grep -Fq "paused-overdue-$task"; then
         blocked_line="blocked [key=paused-overdue-$task]: paused ${status_age}s, wait overdue - decide or release"
@@ -1788,7 +1756,7 @@ inject_msg() {  # <message> [state] [exact] [request-id]
   fi
   #   c) A primary that strips invisible characters from submitted prompts gets
   #      the owner's record-backed doorbell instead of the typed envelope, so
-  #      the away-mode return check can still tell this escalation from the
+  #      the quiet-mode return check can still tell this escalation from the
   #      captain. The record is written only once every guard has passed.
   if [ "$exact" != exact ] && fm_operational_harness_needs_record "$(fm_daemon_primary_harness)"; then
     if ! fm_operational_record_write "$state" away-supervisor "$body" msg; then
@@ -2128,10 +2096,10 @@ fm_super_main() {
   # its watcher child exits (fm_afk_daemon_owns_supervision, read by the turn-end
   # guard). Startup continues without it - a supervising daemon must not refuse to
   # run because ps was unreadable - but say so, because the guard then keeps
-  # treating away-mode turn boundaries as unsupervised.
+  # treating quiet-mode turn boundaries as unsupervised.
   if ! fm_pid_identity "${BASHPID:-$$}" > "$LOCK/pid-identity" 2>/dev/null; then
     rm -f "$LOCK/pid-identity" 2>/dev/null || true
-    log "warn: could not record this daemon's process identity; the turn-end guard cannot recognize away-mode supervision"
+    log "warn: could not record this daemon's process identity; the turn-end guard cannot recognize quiet-mode supervision"
   fi
 
   # --- auto-discover the supervisor BACKEND (tmux, herdr, or t3code) first --
@@ -2169,7 +2137,7 @@ fm_super_main() {
   # refusal the task calls for, instead of a confusing "does not resolve to a
   # tmux pane" error.
   if ! fm_backend_capable "$BACKEND" supervisor; then
-    echo "error: away-mode daemon does not support supervisor backend '$BACKEND' yet (supported: $FM_SUPERVISOR_SUPPORTED_BACKENDS); set FM_SUPERVISOR_BACKEND=tmux|herdr|rex|t3code and FM_SUPERVISOR_TARGET to run firstmate's own pane under a supported backend" >&2
+    echo "error: quiet-mode daemon does not support supervisor backend '$BACKEND' yet (supported: $FM_SUPERVISOR_SUPPORTED_BACKENDS); set FM_SUPERVISOR_BACKEND=tmux|herdr|rex|t3code and FM_SUPERVISOR_TARGET to run firstmate's own pane under a supported backend" >&2
     log "startup failed: unsupported supervisor backend '$BACKEND' (source=$backend_source)"
     fm_lock_release "$LOCK" 2>/dev/null || true
     rm -f "$PIDFILE" 2>/dev/null || true

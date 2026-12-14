@@ -29,7 +29,6 @@ DOC_DIR="$REPO_ROOT/docs/supervision-protocols"
 HARNESS=
 READ_ONLY=0
 AFK=0
-AFK_MODE=away
 X_MODE=0
 REPAIR_LINE=0
 QUEUE_PENDING=0
@@ -38,7 +37,7 @@ POINTER_REQUIRED=0
 
 usage() {
   cat <<'EOF'
-Usage: fm-supervision-instructions.sh [--harness <name>] [--read-only 0|1] [--afk 0|1] [--afk-mode away|quiet] [--x-mode 0|1] [--repair-line] [--queue-pending 0|1] [--pointer <file> [--pointer-required 0|1]]
+Usage: fm-supervision-instructions.sh [--harness <name>] [--read-only 0|1] [--afk 0|1] [--x-mode 0|1] [--repair-line] [--queue-pending 0|1] [--pointer <file> [--pointer-required 0|1]]
 
 Print the current primary harness's supervision operating instructions.
 With --repair-line, print one concise repair instruction for guard and hook messages.
@@ -48,8 +47,6 @@ the current-state lines, the drain and WAKE_ACK rule, and a pointer to <file>.
 caller arms that gate); 0 carries the BRANCH OUTCOMES rule inline and says read
 it only for the cases the short form lists. When the
 file cannot be written, the full block prints instead.
---afk-mode only matters when --afk 1 (present); it selects the away-mode vs
-quiet-mode (kunchenguid/firstmate#2356) wording, and defaults to away.
 EOF
 }
 
@@ -75,14 +72,6 @@ while [ "$#" -gt 0 ]; do
     --afk)
       [ "$#" -gt 1 ] || { echo "error: --afk requires 0 or 1" >&2; exit 2; }
       AFK=$(bool_value "$2")
-      shift 2
-      ;;
-    --afk-mode)
-      [ "$#" -gt 1 ] || { echo "error: --afk-mode requires away or quiet" >&2; exit 2; }
-      case "$2" in
-        away|quiet) AFK_MODE=$2 ;;
-        *) AFK_MODE=away ;;
-      esac
       shift 2
       ;;
     --x-mode)
@@ -224,11 +213,7 @@ repair_line() {
     return 0
   fi
   if [ "$AFK" -eq 1 ]; then
-    if [ "$AFK_MODE" = quiet ]; then
       printf '%s\n' 'Quiet mode owns watcher supervision; load /quiet and ensure the daemon is running instead of starting normal supervision directly.'
-    else
-      printf '%s\n' 'Away mode owns watcher supervision; load /afk and ensure the daemon is running instead of starting normal supervision directly.'
-    fi
     return 0
   fi
 
@@ -344,16 +329,12 @@ render_state_lines() {
   if [ "$READ_ONLY" -eq 1 ]; then
     printf '%s\n' '- Lock: read-only; do not drain, arm, spawn, steer, merge, or repair fleet state here.'
   else
-    printf '%s\n' '- Lock: held by this session; this session owns normal supervision unless away mode says otherwise.'
+    printf '%s\n' '- Lock: held by this session; this session owns normal supervision unless quiet mode says otherwise.'
   fi
   if [ "$AFK" -eq 1 ]; then
-    if [ "$AFK_MODE" = quiet ]; then
       printf '%s\n' '- Quiet mode: active; load /quiet and keep normal harness supervision paused while the daemon owns the watcher. Ordinary captain chat does NOT exit it - only an explicit /quiet off does.'
-    else
-      printf '%s\n' '- Away mode: active; load /afk and keep normal harness supervision paused while the daemon owns the watcher.'
-    fi
   else
-    printf '%s\n' '- Away/quiet mode: inactive.'
+    printf '%s\n' '- Quiet mode: inactive.'
   fi
   if [ "$X_MODE" -eq 1 ]; then
     printf '%s%s%s\n' '- X mode: active; source ' "$x_mode_env" ' before launching any watcher process so the 30s cadence is inherited.'
@@ -361,7 +342,7 @@ render_state_lines() {
     printf '%s\n' '- X mode: inactive; use the default watcher cadence.'
   fi
   if [ -n "$HOST_SNIPPET" ]; then
-    printf '%s%s%s\n' '- Supervision host: on; it takes away-posture wakes and, where the dialog mirror is verified, eligible attended wakes itself, and hands the rest to you (protocol at the end of ' "$1" ').'
+    printf '%s%s%s\n' '- Supervision host: on; it handles eligible wakes when the dialog mirror is verified and hands the rest to you (protocol at the end of ' "$1" ').'
   fi
   ordinary_wake_line
 }
@@ -418,14 +399,14 @@ if [ -n "$POINTER_COPY" ] && write_pointer_copy; then
   printf 'are saved at %s\n' "$POINTER_COPY"
   # The saved copy is pruned with the session's other digest records, so the
   # short form also names the command that renders the same block again.
-  printf 'If that file is gone, run %s/bin/fm-supervision-instructions.sh --harness %s --afk %s --afk-mode %s --x-mode %s for the same block.\n' \
-    "$FM_ROOT" "$HARNESS" "$AFK" "$AFK_MODE" "$X_MODE"
+  printf 'If that file is gone, run %s/bin/fm-supervision-instructions.sh --harness %s --afk %s --x-mode %s for the same block.\n' \
+    "$FM_ROOT" "$HARNESS" "$AFK" "$X_MODE"
   if [ "$POINTER_REQUIRED" -eq 1 ]; then
     printf 'Read that file in full now, before acting on anything else: every other tool is refused until it is read.\n'
   else
     # A re-emit does not force the read, so it names the wakes the short form
     # does not cover; a compaction leaves none of the full rules in context.
-    printf 'Read that file before you handle anything this short form does not cover: a supervision-host: line, a watcher auto-arm failure notice, an away or quiet posture, a captain question, or a lease refusal (exit 6).\n'
+    printf 'Read that file before you handle anything this short form does not cover: a supervision-host: line, a watcher auto-arm failure notice, quiet mode, a captain question, or a lease refusal (exit 6).\n'
   fi
   printf '\n'
   exit 0

@@ -284,26 +284,6 @@ test_unplaceable_hold_leaves_no_approval_record() {
   pass "fm-pr-merge withdraws the one-way record when the captain hold cannot be placed"
 }
 
-test_one_way_approved_is_attended_only() {
-  local case_dir rc
-  case_dir=$(make_case door-away)
-  mkdir -p "$case_dir/wt"
-  add_gh_mocks "$case_dir" 7575757575757575757575757575757575757575
-  file_task_x1 "$case_dir"
-  set_pr_body "$case_dir/github-view.json" body "$(one_way_body)"
-  write_away_record "$case_dir" --words 'merge task-x1 when green'
-  set +e
-  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/75 --one-way-approved \
-    > "$case_dir/stdout" 2> "$case_dir/stderr"
-  rc=$?
-  set -e
-  expect_code 2 "$rc" "door-away: --one-way-approved must be refused while away"
-  assert_grep '--one-way-approved is attended-only' "$case_dir/stderr" \
-    "door-away: the refusal did not name attended-only"
-  assert_no_grep 'pr merge' "$case_dir/gh.log" \
-    "door-away: the forge merge ran on a one-way door while away"
-  pass "fm-pr-merge refuses --one-way-approved while the away-posture record exists"
-}
 
 # The squash-summary cases. A no-mistakes PR body: the operator intent first,
 # then the drafted summary, then the appendix and its attestation comment.
@@ -576,25 +556,6 @@ test_captain_approval_file_bad_file_refuses_before_the_forge() {
   pass "fm-pr-merge refuses a missing, empty, or binary --captain-approval-file before any forge call"
 }
 
-test_captain_approval_file_is_refused_while_away() {
-  local case_dir rc head=a409a409a409a409a409a409a409a409a409a40c
-  case_dir=$(make_case captain-approval-away)
-  mkdir -p "$case_dir/wt"
-  add_gh_mocks "$case_dir" "$head"
-  write_away_record "$case_dir" --words 'merge task-x1 when green'
-  printf 'ship it\n' > "$case_dir/approval"
-  set +e
-  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/97 \
-    --captain-approval-file "$case_dir/approval" > "$case_dir/stdout" 2> "$case_dir/stderr"
-  rc=$?
-  set -e
-  expect_code 2 "$rc" "captain-approval-away: the flag must be refused while away"
-  assert_grep '--captain-approval-file is attended-only' "$case_dir/stderr" \
-    "captain-approval-away: refusal did not name attended-only"
-  assert_no_grep 'pr comment' "$case_dir/gh.log" "captain-approval-away: a comment posted"
-  assert_no_grep 'pr merge' "$case_dir/gh.log" "captain-approval-away: the merge ran"
-  pass "fm-pr-merge refuses --captain-approval-file while away"
-}
 
 # The customer-visible sites gate (audit a4-15): an arjmad/sites PR whose
 # body's Visual review section is not `none` merges only with
@@ -815,23 +776,6 @@ test_sites_visual_review_one_way_takes_one_answer() {
   pass "fm-pr-merge brings the captain one call for a one-way, customer-visible sites PR"
 }
 
-test_sites_visual_review_waits_while_away() {
-  local case_dir rc head=a415a415a415a415a415a415a415a415a415a418
-  # Without the flag the gate refuses; the flag itself is refused while away
-  # (test_captain_approval_file_is_refused_while_away).
-  case_dir=$(visual_review_case sites-visual-away "$head" "$VISUAL_BODY")
-  write_away_record "$case_dir" --words 'merge task-x1 when green'
-  set +e
-  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 https://github.com/arjmad/sites/pull/164 \
-    > "$case_dir/stdout" 2> "$case_dir/stderr"
-  rc=$?
-  set -e
-  expect_code 1 "$rc" "sites-visual-away: a customer-visible sites PR must not merge while away: $(cat "$case_dir/stderr")"
-  assert_grep "Visual review section is not \`none\`" "$case_dir/stderr" \
-    "sites-visual-away: the refusal did not name the Visual review section"
-  assert_no_grep 'pr merge' "$case_dir/gh.log" "sites-visual-away: the merge ran"
-  pass "fm-pr-merge never merges a customer-visible sites PR while away"
-}
 
 # The effort-class gate (bin/fm-pr-class-lib.sh). class_brief writes task-x1's
 # brief from the real scaffold's direct-PR Definition of done, so the marker the
@@ -960,9 +904,7 @@ test_pr_class_applies_on_gitlab_and_forgejo() {
   pass "fm-pr-merge applies the Class gate on GitLab and Forgejo too"
 }
 
-# The away Class line (docs/fork-decisions/2026-11-28-away-class-line.md):
-# while away, --add-class appends one Class line to a body with none and the
-# merge runs on; every other PR write stays refused.
+# The caller must correct a missing Class line on the PR.
 run_class_case() {  # <case_dir> <pr-number> [args...]; sets RC
   local case_dir=$1 number=$2
   shift 2
@@ -973,149 +915,7 @@ run_class_case() {  # <case_dir> <pr-number> [args...]; sets RC
   set -e
 }
 
-test_pr_class_away_add_class_adds_the_line_then_merges() {
-  local case_dir body expected n=0 head=c1a55c1a55c1a55c1a55c1a55c1a55c1a55c1a58
-  for body in $'## Summary\n\nA fix.\n' $'## Summary\r\n\r\nA fix.' ''; do
-    n=$((n + 1))
-    case $n in
-      1) expected=$'## Summary\n\nA fix.\n\nClass: fleet\n' ;;
-      2) expected=$'## Summary\r\n\r\nA fix.\n\nClass: fleet\n' ;;
-      3) expected=$'Class: fleet\n' ;;
-    esac
-    case_dir=$(visual_review_case "class-away-add-$n" "$head" "$body")
-    class_brief "$case_dir"
-    write_away_record "$case_dir" --words 'merge task-x1 when green'
-    run_class_case "$case_dir" 174 --add-class fleet
-    expect_code 0 "$RC" "class-away-add-$n: the away merge should add the line and merge: $(cat "$case_dir/stderr")"
-    [ "$(cat "$case_dir/github-edited-body"; printf x)" = "${expected}x" ] \
-      || fail "class-away-add-$n: the edit was not the old body plus one Class line: $(cat "$case_dir/github-edited-body")"
-    [ "$(grep -c '^pr edit' "$case_dir/gh.log")" -eq 1 ] || fail "class-away-add-$n: the body was not edited exactly once"
-    assert_grep 'verified: added Class: fleet' "$case_dir/stderr" "class-away-add-$n: the write was not reported"
-    assert_grep 'carries Class: fleet' "$case_dir/stderr" "class-away-add-$n: the gate did not read the added line"
-    assert_logged_gh_merge "$case_dir" 174 example/repo --squash
-  done
 
-  # A re-run on a body that already carries the same word writes nothing.
-  case_dir=$(visual_review_case class-away-add-rerun "$head" $'## Summary\n\nA fix.\n\nClass: fleet\n')
-  class_brief "$case_dir"
-  write_away_record "$case_dir" --words 'merge task-x1 when green'
-  run_class_case "$case_dir" 175 --add-class fleet
-  expect_code 0 "$RC" "class-away-add-rerun: a body with the same word should merge: $(cat "$case_dir/stderr")"
-  assert_no_grep 'pr edit' "$case_dir/gh.log" "class-away-add-rerun: a body already carrying the line was edited"
-  assert_logged_gh_merge "$case_dir" 175 example/repo --squash
-
-  # Without the flag the away refusal names it.
-  case_dir=$(visual_review_case class-away-hint "$head" $'## Summary\n\nA fix.\n')
-  class_brief "$case_dir"
-  write_away_record "$case_dir" --words 'merge task-x1 when green'
-  run_class_case "$case_dir" 176
-  expect_code 1 "$RC" "class-away-hint: an away merge with no Class line must refuse: $(cat "$case_dir/stderr")"
-  assert_grep 'while away, re-run the merge with --add-class <word>' "$case_dir/stderr" \
-    "class-away-hint: the away refusal did not name --add-class"
-  assert_no_grep 'pr edit' "$case_dir/gh.log" "class-away-hint: the body was edited without the flag"
-  assert_no_grep 'pr merge' "$case_dir/gh.log" "class-away-hint: the merge ran"
-  pass "fm-pr-merge --add-class adds one missing Class line while away, then merges on green"
-}
-
-test_pr_class_away_add_class_refuses_every_other_write() {
-  local case_dir n=0 head=c1a55c1a55c1a55c1a55c1a55c1a55c1a55c1a59 body want
-  # A body with another word or a bad one is never changed.
-  for body in $'Class: sales\n' $'Class: marketing\n' $'Class: sales\nClass: run\n'; do
-    n=$((n + 1))
-    case_dir=$(visual_review_case "class-away-change-$n" "$head" "$body")
-    class_brief "$case_dir"
-    write_away_record "$case_dir" --words 'merge task-x1 when green'
-    run_class_case "$case_dir" 177 --add-class fleet
-    expect_code 1 "$RC" "class-away-change-$n: --add-class must not change a Class line: $(cat "$case_dir/stderr")"
-    assert_grep 'only adds a missing line, never changes one' "$case_dir/stderr" \
-      "class-away-change-$n: the refusal did not say why: $(cat "$case_dir/stderr")"
-    assert_no_grep 'pr edit' "$case_dir/gh.log" "class-away-change-$n: the body was edited"
-    assert_no_grep 'pr merge' "$case_dir/gh.log" "class-away-change-$n: the merge ran"
-  done
-
-  # A brief that asks for no line gets no write.
-  case_dir=$(visual_review_case class-away-no-brief "$head" $'## Summary\n\nA capture.\n')
-  write_away_record "$case_dir" --words 'merge task-x1 when green'
-  run_class_case "$case_dir" 178 --add-class fleet
-  expect_code 1 "$RC" "class-away-no-brief: --add-class on a task with no Class brief must refuse"
-  assert_grep 'asks for no Class line' "$case_dir/stderr" "class-away-no-brief: the refusal did not say why"
-  assert_no_grep 'pr edit' "$case_dir/gh.log" "class-away-no-brief: the body was edited"
-
-  # An unknown word is refused before any forge call.
-  case_dir=$(visual_review_case class-away-bad-word "$head" $'## Summary\n\nA fix.\n')
-  class_brief "$case_dir"
-  write_away_record "$case_dir" --words 'merge task-x1 when green'
-  run_class_case "$case_dir" 179 --add-class marketing
-  expect_code 2 "$RC" "class-away-bad-word: an unknown word must be refused"
-  assert_grep "--add-class 'marketing' is not one of" "$case_dir/stderr" "class-away-bad-word: the refusal did not name the word"
-  [ ! -s "$case_dir/gh.log" ] || fail "class-away-bad-word: a forge call ran: $(cat "$case_dir/gh.log")"
-
-  # A body that changed after the live verify is not written over.
-  case_dir=$(visual_review_case class-away-raced "$head" $'## Summary\n\nA fix.\n')
-  class_brief "$case_dir"
-  write_away_record "$case_dir" --words 'merge task-x1 when green'
-  printf '## Summary\n\nA fix, edited since.\n' > "$case_dir/github-body-before-edit"
-  run_class_case "$case_dir" 180 --add-class fleet
-  expect_code 1 "$RC" "class-away-raced: a changed body must refuse: $(cat "$case_dir/stderr")"
-  assert_grep 'its body changed after it was read' "$case_dir/stderr" "class-away-raced: the refusal did not say why"
-  assert_no_grep 'pr edit' "$case_dir/gh.log" "class-away-raced: the changed body was edited"
-  assert_no_grep 'pr merge' "$case_dir/gh.log" "class-away-raced: the merge ran"
-
-  # A forge that stores anything but the old body plus the line refuses the merge.
-  for want in edit-fails edit-stores; do
-    case_dir=$(visual_review_case "class-away-$want" "$head" $'## Summary\n\nA fix.\n')
-    class_brief "$case_dir"
-    write_away_record "$case_dir" --words 'merge task-x1 when green'
-    printf '## Summary\n\nSomething else.\n\nClass: fleet\n' > "$case_dir/github-$want"
-    run_class_case "$case_dir" 181 --add-class fleet
-    expect_code 1 "$RC" "class-away-$want: an edit that did not land as asked must refuse: $(cat "$case_dir/stderr")"
-    assert_no_grep 'pr merge' "$case_dir/gh.log" "class-away-$want: the merge ran"
-  done
-
-  # A body ending inside an open code fence would hide the line, so nothing is written.
-  case_dir=$(visual_review_case class-away-open-fence "$head" $'## Summary\n\n```text\nClass: <word>\n')
-  class_brief "$case_dir"
-  write_away_record "$case_dir" --words 'merge task-x1 when green'
-  run_class_case "$case_dir" 184 --add-class fleet
-  expect_code 1 "$RC" "class-away-open-fence: an open fence must refuse: $(cat "$case_dir/stderr")"
-  assert_grep 'would not read as Class: fleet' "$case_dir/stderr" "class-away-open-fence: the refusal did not say why"
-  assert_no_grep 'pr edit' "$case_dir/gh.log" "class-away-open-fence: the body was edited"
-
-  # A check the edit started that fails at the same head stops the merge.
-  case_dir=$(visual_review_case class-away-check-after-edit "$head" $'## Summary\n\nA fix.\n')
-  class_brief "$case_dir"
-  write_away_record "$case_dir" --words 'merge task-x1 when green'
-  printf 'FAILURE' > "$case_dir/github-check-after-edit"
-  run_class_case "$case_dir" 185 --add-class fleet
-  expect_code 1 "$RC" "class-away-check-after-edit: a check that failed after the edit must refuse: $(cat "$case_dir/stderr")"
-  assert_grep 'verified: added Class: fleet' "$case_dir/stderr" "class-away-check-after-edit: the line was not added"
-  assert_no_grep 'pr merge' "$case_dir/gh.log" "class-away-check-after-edit: the merge ran past the failed check"
-
-  # One write per run: a line removed again after the edit is never re-added.
-  case_dir=$(visual_review_case class-away-reverted "$head" $'## Summary\n\nA fix.\n')
-  class_brief "$case_dir"
-  write_away_record "$case_dir" --words 'merge task-x1 when green'
-  printf '## Summary\n\nA fix.\n' > "$case_dir/github-body-reverts"
-  run_class_case "$case_dir" 186 --add-class fleet
-  expect_code 1 "$RC" "class-away-reverted: a line removed after the edit must refuse: $(cat "$case_dir/stderr")"
-  [ "$(grep -c '^pr edit' "$case_dir/gh.log")" -eq 1 ] || fail "class-away-reverted: the body was written more than once"
-  assert_grep 'writes no more and this PR waits' "$case_dir/stderr" "class-away-reverted: the refusal did not hold for the return"
-  assert_no_grep 're-run the merge with --add-class' "$case_dir/stderr" "class-away-reverted: the refusal invited another write"
-  assert_no_grep 'pr merge' "$case_dir/gh.log" "class-away-reverted: the merge ran"
-
-  # GitLab takes no away write.
-  case_dir=$(make_gitlab_case class-away-gitlab)
-  set_pr_body "$case_dir/mr.json" description $'## Summary\n\nA fix.\n'
-  class_brief "$case_dir"
-  write_away_record "$case_dir" --words 'merge task-x1 when green'
-  set +e
-  run_pr_merge "$case_dir" task-x1 "$MR_URL" --add-class fleet > "$case_dir/stdout" 2> "$case_dir/stderr"
-  RC=$?
-  set -e
-  expect_code 2 "$RC" "class-away-gitlab: --add-class must be refused on GitLab"
-  assert_grep '--add-class applies only to GitHub' "$case_dir/stderr" "class-away-gitlab: the refusal did not say why"
-  pass "fm-pr-merge --add-class refuses every PR write but adding one missing Class line"
-}
 
 test_pr_class_add_class_is_refused_attended() {
   local case_dir head=c1a55c1a55c1a55c1a55c1a55c1a55c1a55c1a5a
@@ -1123,7 +923,7 @@ test_pr_class_add_class_is_refused_attended() {
   class_brief "$case_dir"
   run_class_case "$case_dir" 182 --add-class fleet
   expect_code 2 "$RC" "class-attended-add: --add-class must be refused attended: $(cat "$case_dir/stderr")"
-  assert_grep '--add-class is away-only' "$case_dir/stderr" "class-attended-add: the refusal did not say away-only"
+  assert_grep 'edit the Class line in the PR body' "$case_dir/stderr" "class-attended-add: the refusal did not require correcting the PR body"
   assert_no_grep 'pr edit' "$case_dir/gh.log" "class-attended-add: the body was edited"
   assert_no_grep 'pr merge' "$case_dir/gh.log" "class-attended-add: the merge ran"
 
@@ -1146,7 +946,6 @@ test_unreadable_door_is_a_one_way_door_on_every_forge
 test_one_way_approved_needs_a_recorded_hold
 test_one_way_approval_binds_to_the_head_the_captain_saw
 test_unplaceable_hold_leaves_no_approval_record
-test_one_way_approved_is_attended_only
 test_squash_summary_uses_title_and_what_changed
 test_squash_summary_reads_crlf_bodies
 test_squash_summary_falls_back_to_repository_default
@@ -1156,18 +955,14 @@ test_squash_summary_ignores_headings_inside_code_fences
 test_captain_approval_file_posts_the_approval_before_the_merge
 test_captain_approval_file_failed_post_refuses_the_merge
 test_captain_approval_file_bad_file_refuses_before_the_forge
-test_captain_approval_file_is_refused_while_away
 test_sites_visual_review_refuses_without_captain_approval
 test_sites_visual_review_refusal_holds_for_the_captain
 test_sites_visual_review_link_reads_the_none_field
 test_sites_visual_review_merges_with_captain_approval
 test_sites_visual_review_none_merges_as_before
-test_sites_visual_review_waits_while_away
 test_sites_visual_review_one_way_takes_one_answer
 test_pr_class_refuses_a_scaffold_brief_without_a_class_line
 test_pr_class_merges_a_scaffold_brief_with_a_class_line
 test_pr_class_older_brief_and_no_brief_merge_as_before
 test_pr_class_applies_on_gitlab_and_forgejo
-test_pr_class_away_add_class_adds_the_line_then_merges
-test_pr_class_away_add_class_refuses_every_other_write
 test_pr_class_add_class_is_refused_attended

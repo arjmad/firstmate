@@ -167,7 +167,6 @@ Firstmate never sends an OSC 11 query, because the answer would arrive in the wo
 ## Away mode
 
 Away and quiet supervision use the Rex block ID and its resolved session as the supervisor target.
-The away daemon runs in a dedicated Rex session, and `/afk` exit closes it by its exact recorded ID.
 Naming `rex` in `config/wedge-alarm` adds an opt-in wedge alarm on Firstmate's own pane: a blocked `id=fm-wedge` record plus a desktop notification, removed after the next delivered digest; `auto` never adds it.
 
 ## Active limits

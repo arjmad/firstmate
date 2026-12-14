@@ -103,7 +103,7 @@ After the startup digest, reconcile this home's recorded direct reports against 
 Use current state where decisions depend on it, not a status-history tail or a shared namespace scan.
 For dead ordinary reports or missing windows, load `stuck-crewmate-recovery`; preserve their worktrees and unlanded work.
 For dead secondmates, load `secondmate-provisioning`; each secondmate recovers its own children and then idles, without inventing work.
-Honor section 3's read-only lock refusal and section 8's away/quiet ownership.
+Honor section 3's read-only lock refusal and section 8's quiet-mode ownership.
 Surface actionable decisions or failures, otherwise resume supervision silently.
 
 ## 6. Project and knowledge management
@@ -194,11 +194,9 @@ Queued wakes must be presented before other action and acknowledged only after h
 The spawn assertion and generated ship brief must both enforce that project work starts in an isolated disposable worktree, never the primary checkout.
 Harness-aware turn-end guards are structural backstops, not permission to omit the live cycle.
 
-### Away-mode and quiet-mode stub
+### Quiet supervision
 
-Invoke the `/afk` skill when the captain says `/afk`, says they are going afk, `state/.afk-contract` or `state/.afk` exists, an incoming message starts with `FM_INJECT_MARK`, or any `state/.subsuper-*` marker is involved.
-Invoke the `/quiet` skill instead when the captain says `/quiet` or asks for quiet mode, or `state/.afk` already exists in quiet mode (`fm_afk_mode` in `bin/fm-wake-lib.sh`).
-Load `away-quiet-supervision` whenever either mode is invoked, either record exists, or a marked away-supervisor message arrives.
+Load `/quiet` on a quiet-mode request or while the quiet daemon owns supervision (`state/.afk`).
 
 ## 9. Escalation and captain etiquette
 

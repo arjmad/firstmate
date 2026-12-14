@@ -17,51 +17,6 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/supervision-host-helpers.sh"
 
 
-test_latch_trips_after_two_engine_errors_then_probes_and_recovers() {
-  local home
-  home=$(make_home away-latch away)
-  trip_latch "$home"
-
-  park_again "$home"
-  append_status "$home" 'inside the cooldown'
-  wait_until_deadline 60 host_exited "$home" || fail "latch: a close inside the cooldown did not reach main"
-  assert_re '^signal: .*demo.status' "$home/host.out" "a close inside the cooldown must reach main"
-  assert_re '^supervision-host: the away session is paused after repeated engine errors until .*; this wake is yours$' \
-    "$home/host.out" "a close inside the cooldown must say why main has it"
-  [ "$(engine_calls "$home")" -eq 2 ] || fail "the engine ran inside the cooldown"
-  assert_grep 'demo.status' "$home/state/.wake-queue" "a close inside the cooldown must stay durable for main"
-  main_drain_and_ack "$home"
-
-  end_cooldown "$home"
-  park_again "$home"
-  append_status "$home" 'the probe fails'
-  wait_until_deadline 60 host_exited "$home" || fail "latch: the failed probe did not hand the wake back"
-  [ "$(engine_calls "$home")" -eq 3 ] || fail "the cooldown's end did not let one wake probe the engine"
-  assert_no_re 'paused' "$home/host.out" "a failed probe must not repeat the trip line"
-  assert_grep 'cooldown=600' "$home/state/.supervision-host-health" "a failed probe must double the cooldown"
-  main_drain_and_ack "$home"
-
-  end_cooldown "$home" 2400
-  park_again "$home"
-  append_status "$home" 'a later probe fails'
-  wait_until_deadline 60 host_exited "$home" || fail "latch: the later failed probe did not hand the wake back"
-  [ "$(engine_calls "$home")" -eq 4 ] || fail "the grown cooldown's end did not let one wake probe the engine"
-  assert_grep 'cooldown=3600' "$home/state/.supervision-host-health" "the doubled cooldown must stop at one hour"
-  main_drain_and_ack "$home"
-
-  end_cooldown "$home"
-  echo handle > "$home/stub-mode"
-  park_again "$home"
-  append_status "$home" 'the probe succeeds'
-  wait_until 250 handled_at_least "$home" 1 || fail "latch: the successful probe was not handled: $(cat "$home/host.out")"
-  [ "$(engine_calls "$home")" -eq 5 ] || fail "the cooldown's end did not let the recovering wake probe the engine"
-  host_exited "$home" && fail "an away recovery must not reach main: $(cat "$home/host.out")"
-  assert_re '	recovered	after a successful probe' "$home/state/.supervision-host.log" "the ledger must record the recovery"
-  assert_grep 'cooldown=0' "$home/state/.supervision-host-health" "a successful probe must clear the latch"
-  assert_grep 'errors=0' "$home/state/.supervision-host-health" "a successful probe must clear the error streak"
-  watcher_live "$home" || fail "the recovered host is not parked on a live successor cycle"
-  pass "host: two engine errors latch the session, main keeps every away wake in the cooldown, a failed probe doubles it up to its cap, and a report recovers it silently"
-}
 
 
 # The latch lives only in the opted-in host's away path: an attended close in a
@@ -70,11 +25,10 @@ test_latch_trips_after_two_engine_errors_then_probes_and_recovers() {
 
 test_latch_keeps_attended_closes_on_main_and_skips_unopted_homes() {
   local home health
-  home=$(make_home latch-scope away)
+  home=$(make_home latch-scope attended)
   trip_latch "$home"
   health=$(cat "$home/state/.supervision-host-health")
 
-  FM_HOME="$home" "$CONTRACT" archive >/dev/null 2>&1 || fail "fixture: could not archive the away posture"
   park_again "$home"
   append_status "$home" 'attended while latched'
   wait_until_deadline 60 host_exited "$home" || fail "latch scope: the attended close did not reach main"
@@ -84,8 +38,6 @@ test_latch_keeps_attended_closes_on_main_and_skips_unopted_homes() {
   main_drain_and_ack "$home"
 
   : > "$home/config/supervision-host-off"
-  FM_HOME="$home" "$CONTRACT" enter --words 'watch the fleet; merge nothing' >/dev/null 2>&1 \
-    || fail "fixture: could not record the away posture again"
   park_again "$home"
   append_status "$home" 'away after opting out'
   wait_until_deadline 60 host_exited "$home" || fail "latch scope: the close after the opt-out did not reach main"
@@ -161,7 +113,7 @@ test_attended_latch_keeps_closes_on_main_and_records_recovery_off_main() {
 
 test_engine_turn_is_bounded_and_its_descendants_reaped() {
   local home orphan
-  home=$(make_home away-hang away)
+  home=$(make_home away-hang attended)
   echo hang > "$home/stub-mode"
   FM_SUPERVISION_HOST_TURN_TIMEOUT=3 FM_SUPERVISION_ENGINE_GRACE=1 start_host "$home"
   wait_until 150 watcher_live "$home" || fail "hang: the host never started a watcher cycle"
@@ -176,7 +128,7 @@ test_engine_turn_is_bounded_and_its_descendants_reaped() {
 
 test_restarted_host_stops_what_a_killed_predecessor_left() {
   local home first_host arm watcher
-  home=$(make_home away-crash away)
+  home=$(make_home away-crash attended)
   start_host "$home"
   wait_until 150 watcher_live "$home" || fail "crash: the host never started a watcher cycle"
   first_host=$(awk -F '\t' '$1 == "host" { print $2 }' "$home/state/.supervision-host")
@@ -300,7 +252,7 @@ test_park_boundary_holds_under_back_to_back_closes() {
   # The turn bound is the one wall-clock bound left: it must cover the stub's
   # report work after release, so the product never kills the held turn.
   local home park=300 turn=19 grace=1
-  home=$(make_home boundary-busy away)
+  home=$(make_home boundary-busy attended)
   echo held > "$home/stub-mode"
   mkfifo "$home/stub-release"
   echo 0 > "$home/park-clock"
@@ -342,7 +294,7 @@ test_park_boundary_holds_under_back_to_back_closes() {
 
 test_park_boundary_rechecked_just_before_the_engine_turn() {
   local home real_node pid park=120 turn=3 grace=1
-  home=$(make_home boundary-late away)
+  home=$(make_home boundary-late attended)
   real_node=$(command -v node)
   mkfifo "$home/render-release"
   echo 0 > "$home/park-clock"
@@ -387,13 +339,13 @@ SH
 
 test_park_test_clock_requires_the_marker() {
   local home
-  home=$(make_home clock-armed away)
+  home=$(make_home clock-armed attended)
   echo 99999 > "$home/park-clock"
   FM_TEST_SUPERVISION_HOST_CLOCK="$home/park-clock" start_host "$home"
   wait_until 150 host_exited "$home" || fail "clock-armed: the marked test clock did not end the park"
   assert_re '^supervision-host: cycle boundary - ' "$home/host.out" "the marked test clock must drive the boundary"
 
-  home=$(make_home clock-unmarked away)
+  home=$(make_home clock-unmarked attended)
   echo 99999 > "$home/park-clock"
   FM_TEST_SEAM='' FM_TEST_SUPERVISION_HOST_CLOCK="$home/park-clock" start_host "$home"
   wait_until 150 watcher_live "$home" || fail "clock-unmarked: the host never started a watcher cycle: $(cat "$home/host.out")"
@@ -424,7 +376,7 @@ test_park_limit_lets_a_turn_outlive_the_boundary() {
   cases='limit-later:28000:handled limit-earlier:50:boundary limit-registration:28800:boundary limit-absent::boundary'
   for c in $cases; do
     name=${c%%:*}; limit=${c#*:}; want=${limit#*:}; limit=${limit%%:*}
-    home=$(make_home "$name" away)
+    home=$(make_home "$name" attended)
     FM_SUPERVISION_HOST_PARK_SECONDS=100 FM_SUPERVISION_HOST_PARK_LIMIT=$limit FM_SUPERVISION_HOST_TURN_TIMEOUT=200 \
       FM_SUPERVISION_ENGINE_GRACE=10 start_host "$home"
     wait_until 150 watcher_live "$home" || fail "$name: the host never started a watcher cycle"
@@ -511,7 +463,7 @@ test_first_cycle_status_streams_and_owner_options_reach_it() {
 
 test_unchanged_held_outcome_reaches_the_captain_once_until_a_new_event() {
   local home cycle old pid watcher
-  home=$(make_home away-held-once away)
+  home=$(make_home away-held-once attended)
   echo captain > "$home/stub-mode"
   mkdir -p "$home/projects/held"
   git -C "$home/projects/held" init -q
@@ -566,9 +518,9 @@ test_unchanged_held_outcome_reaches_the_captain_once_until_a_new_event() {
   pass "host: an unchanged held outcome reaches the captain once across cadences, and a later decision on the task still does"
 }
 
-test_unverified_engine_hands_every_away_wake_to_main() {
+test_unverified_engine_hands_every_wake_to_main() {
   local home
-  home=$(make_home no-engine away 'pi')
+  home=$(make_home no-engine attended 'pi')
   start_host "$home"
   wait_until 150 watcher_live "$home" || fail "no engine: the host never started a watcher cycle"
   append_status "$home" 'anything'
@@ -576,7 +528,7 @@ test_unverified_engine_hands_every_away_wake_to_main() {
   assert_re "^supervision-host: no supervision engine runs here: config/supervision-host names 'pi', which is not a verified supervision engine" \
     "$home/host.out" "an unverified engine must be named on the wake it hands to main"
   ! ls "$home"/engine-call.* >/dev/null 2>&1 || fail "no engine: an engine ran"
-  pass "host: a home naming an unverified engine hands every away wake to main with the reason"
+  pass "host: a home naming an unverified engine hands every wake to main with the reason"
 }
 
 test_host_outside_the_lock_owner_stands_down() {
@@ -596,7 +548,7 @@ test_host_outside_the_lock_owner_stands_down() {
 
 test_tagged_lock_holder_reaches_the_engine_whole() {
   local home first
-  home=$(make_home tagged-holder away)
+  home=$(make_home tagged-holder attended)
   echo hold-lease > "$home/stub-mode"
   # A Windows/Git Bash home: uname reports MINGW and ps -W lists the session
   # harness the lock names as win:7204; every other ps question is the real one.
@@ -633,7 +585,7 @@ SH
 
 test_superseded_host_leaves_the_owner_untouched() {
   local home owner watcher lock_pid
-  home=$(make_home superseded away)
+  home=$(make_home superseded attended)
   # One fake harness runs the owner host, then, on a signal file, a second host
   # under an auto-arm generation the ledger has already superseded.
   FM_HOME="$home" FM_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh" PATH="$home/fakebin:$PATH" \
@@ -671,7 +623,6 @@ test_superseded_host_leaves_the_owner_untouched() {
 }
 
 fm_test_run \
-  test_latch_trips_after_two_engine_errors_then_probes_and_recovers \
   test_latch_keeps_attended_closes_on_main_and_skips_unopted_homes \
   test_attended_latch_keeps_closes_on_main_and_records_recovery_off_main \
   test_engine_turn_is_bounded_and_its_descendants_reaped \
@@ -687,7 +638,7 @@ fm_test_run \
   test_park_limit_lets_a_turn_outlive_the_boundary \
   test_first_cycle_status_streams_and_owner_options_reach_it \
   test_unchanged_held_outcome_reaches_the_captain_once_until_a_new_event \
-  test_unverified_engine_hands_every_away_wake_to_main \
+  test_unverified_engine_hands_every_wake_to_main \
   test_host_outside_the_lock_owner_stands_down \
   test_tagged_lock_holder_reaches_the_engine_whole \
   test_superseded_host_leaves_the_owner_untouched

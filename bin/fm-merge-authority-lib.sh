@@ -1,31 +1,21 @@
 #!/usr/bin/env bash
 # Durable ownership of the authority under which a task's merge was accepted.
 #
-# The away-posture record (state/.afk-contract) is resolved only at the merge
-# gate. After a forge accepts the merge, bin/fm-pr-merge.sh persists that answer
-# as:
+# After the forge accepts a merge, bin/fm-pr-merge.sh records its authority.
 #   state/<task-id>.merge-authority
 #   fm-merge-authority-v1
 #   <provider>
 #   <host>
 #   <path>
 #   <number>
-#   <authority>                 away | attended | branch
-# While an away record exists every merge runs under away authority (the
-# record's presence is the whole mechanical fact; which merge the captain's
-# away words meant is the supervision session's reading); without one, or while
-# the record is quiet mode's (bin/fm-afk-contract.sh mode: the captain is
-# present), the merge is attended, or branch when bin/fm-pr-merge.sh accepted
-# it as an attended supervision branch standing merge. The retired values yolo and away-grant are
-# still accepted when an existing record is read, so a merge persisted before
-# the words model landed is still consumed, but they are never written again.
+#   <authority>                 attended | branch
+# Old authority values are readable only for already published records.
 # The identity comes from the merge run's immutable canonical URL parse;
 # persistence revalidates the task's current pr= metadata under its metadata
 # and lifecycle locks and refuses a mismatch. The file is atomically published,
 # mode 0600, single-link, and on the state filesystem. A poll consumes it only
 # when all identity fields match its own validated snapshot. Missing, malformed,
-# or mismatched state means external; it is never resolved again from a later
-# away-posture record.
+# or mismatched state means external.
 #
 # Resolution authorizes nothing by itself. bin/fm-pr-merge.sh owns the merge
 # gate and persists only after a forge command succeeds, before releasing the
@@ -67,14 +57,9 @@ fm_merge_authority_resolve() {  # <home> <state> <meta> <task-id>
     FM_MERGE_AUTHORITY_REASON='record-unreadable'
     return 1
   fi
-  if ! fm_afk_contract_away_present "$state"; then
-    FM_MERGE_AUTHORITY='attended'
-    FM_MERGE_AUTHORITY_REASON='attended'
-    return 0
-  fi
-  FM_MERGE_AUTHORITY='away'
-  # shellcheck disable=SC2034 # Public results consumed by sourcing callers.
-  FM_MERGE_AUTHORITY_REASON='away'
+  FM_MERGE_AUTHORITY='attended'
+  # shellcheck disable=SC2034 # Public result consumed by sourcing callers.
+  FM_MERGE_AUTHORITY_REASON='attended'
   return 0
 }
 
@@ -107,7 +92,7 @@ fm_merge_authority_persist() {  # <state> <task-id> <meta> <provider> <host> <pa
   local state=$1 id=$2 meta=$3 provider=$4 host=$5 path=$6 number=$7 authority=$8
   local record tmp='' state_device lock status=0
   fm_pr_task_id_valid "$id" || return 1
-  case "$authority" in away|attended|branch) ;; *) return 1 ;; esac
+  case "$authority" in attended|branch) ;; *) return 1 ;; esac
   [ -d "$state" ] && [ ! -L "$state" ] || return 1
   state_device=$(fm_pr_file_device "$state") || return 1
   fm_pr_metadata_identity_parse "$meta" || return 1
