@@ -2984,26 +2984,10 @@ With the hint dropped from the server, a foreground process whose kernel name is
 So the live-duplicate fixtures in `tests/fm-backend-herdr-presentation-e2e.test.sh`, `tests/fm-backend-herdr-smoke.test.sh`, and `tests/fm-backend-herdr-respawn-idem-e2e.test.sh` report `claude` and assert the registration took.
 `tests/fm-backend-herdr-presentation-e2e.test.sh` refreshes this record: it exports the hint, asserts the restored pane stays agent-free across the detection window, and proves a live `claude` process in that pane still refuses the reclaim.
 
-### Away-mode transport
+### Quiet supervision
 
-The away daemon is no longer launched on Pi; the away posture there is the record `bin/fm-afk-contract.sh` owns.
-The Pi/Herdr away posture and return transport was verified on 2026-09-08 against a real Pi primary in an isolated Herdr lab session, Herdr 0.9.0 and Pi 0.82.0:
-
-```sh
-FM_AFK_PI_HERDR_E2E=1 HERDR_LAB_HELPER=bin/fm-herdr-lab.sh \
-```
-
-Relevant transport output:
-
-```text
-ok - real Pi primary: the away posture is recorded with no daemon launched
-ok - real Pi/Herdr: nothing injects into the captain pane under the away posture
-evidence: herdr=herdr 0.9.0 pi=0.82.0 target=fm-lab-fm-afk-pi-return-37189-7133:w1:p1 archived-records=2
-```
-
-Observed guarantees: `fm-afk-launch.sh start` refused on the Pi primary and the posture was recorded with no daemon pid, flag, or terminal; a pending real Pi draft was left untouched with nothing submitted into the captain pane; the unmarked return request was recognized as the return, rendered the brief health first, and opened the catch-up gate on the live blocker; resolving the blocker cleared the gate, and a clean re-entry and return left exactly one archived record per away window.
-The fixture captures submitted input through Pi's `input` extension hook, so the lab agent directory needs no provider credentials.
-The daemon injection transport into a live composer keeps its coverage in `tests/fm-afk-inject-herdr-e2e.test.sh` for the harnesses that still run the daemon, and the dedicated Herdr daemon workspace topology is covered by `tests/fm-afk-launch.test.sh` and preserves the captain tab's pane count.
+`tests/fm-afk-inject-herdr-e2e.test.sh` checks delivery to a live composer on harnesses that run the quiet daemon.
+`tests/fm-afk-launch.test.sh` checks the separate Herdr workspace and verifies that the captain tab keeps its pane count.
 
 ## Zellij
 
