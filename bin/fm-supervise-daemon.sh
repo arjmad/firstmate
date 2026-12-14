@@ -1736,9 +1736,8 @@ inject_msg() {  # <message> [state] [exact] [request-id]
     return 1
   fi
   #   c) A primary that strips invisible characters from submitted prompts gets
-  #      the owner's record-backed doorbell instead of the typed envelope, so
-  #      the quiet-mode return check can still tell this escalation from the
-  #      captain. The record is written only once every guard has passed.
+  #      a reference to the original record so the receiver can identify the
+  #      escalation. Write the record only after every guard has passed.
   if [ "$exact" != exact ] && fm_operational_harness_needs_record "$(fm_daemon_primary_harness)"; then
     if ! fm_operational_record_write "$state" away-supervisor "$body" msg; then
       INJECT_LAST_FAILURE="could not publish the away-supervisor record under $state"
