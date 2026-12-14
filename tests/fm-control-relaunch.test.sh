@@ -1483,7 +1483,8 @@ test_claude_advisor_follows_the_relaunch() {
   dir=$(new_case claude-advisor "$id")
   add_ship_task "$dir" "$id" claude
   meta="$dir/home/state/$id.meta"
-  sed -i 's/^model=default$/model=claude-opus-5-5/' "$meta"
+  sed -i.bak 's/^model=default$/model=claude-opus-5-5/' "$meta" || fail "could not set the advisor fixture model"
+  rm -f "$meta.bak"
   printf 'advisor=fable\n' >> "$meta"
   out=$(run_control "$dir" "$id" relaunch --note "keep advisor"); rc=$?
   expect_code 0 "$rc" "a Claude relaunch with a recorded advisor should succeed"$'\n'"$out"
@@ -3263,7 +3264,9 @@ test_herdr_relaunch_resumes_only_the_registered_pi_session() {
     }
     dir=$HERDR_CASE_DIR
     rm -f "$dir/fake/herdr-stopped"
-    sed -i 's/^harness=claude$/harness=pi/' "$dir/home/state/resume-$registered.meta"
+    sed -i.bak 's/^harness=claude$/harness=pi/' "$dir/home/state/resume-$registered.meta" \
+      || fail "could not set the resume fixture harness"
+    rm -f "$dir/home/state/resume-$registered.meta.bak"
     # Keep the pane's status authority registered to an existing Pi session,
     # while process-info proves that its previous agent has exited.
     printf '{"result":{"agent":{"agent":"%s","agent_status":"idle","agent_session":{"kind":"path","value":"/tmp/pi-bound-session.jsonl"}}}}\n' \
@@ -4053,8 +4056,8 @@ test_quiet_branch_relaunch_accepts_existing_dispatchable_items() {
   }
 
   for state in in_flight queued; do
-    id="rl-away-$state"
-    dir=$(new_case "away-$state" "$id")
+    id="rl-quiet-$state"
+    dir=$(new_case "quiet-$state" "$id")
     add_ship_task "$dir" "$id" claude
     seed_backlog "$dir" "$id" "$state"
     FM_HOME="$dir/home" FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-contract.sh" enter >/dev/null || fail "quiet entry failed"
