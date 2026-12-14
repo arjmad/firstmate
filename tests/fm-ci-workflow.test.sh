@@ -195,7 +195,7 @@ def simulated_context(workflow_name, overrides)
   o = {
     "event" => "pull_request", "action" => "synchronize", "label" => "",
     "labels" => "", "association" => "NONE", "head" => "contributor/firstmate",
-    "number" => "108", "run_id" => "900001", "skip_push" => "", "skip_macos" => "",
+    "number" => "108", "run_id" => "900001", "skip_push" => "", "skip_macos" => "", "protected_suite" => "",
     "draft" => "false", "needs" => "success", "outcome" => "success",
   }
   if overrides.any? { |pair| pair == "event=push" }
@@ -220,6 +220,7 @@ def simulated_context(workflow_name, overrides)
     "github.run_id" => o["run_id"],
     "vars.FM_CI_SKIP_PUSH" => o["skip_push"],
     "vars.FM_CI_SKIP_MACOS" => o["skip_macos"],
+    "vars.FM_CI_FULL_SUITE_REQUIRED" => o["protected_suite"],
     "needs.status" => o["needs"],
     "needs.*.result" => [o["needs"]],
     "simulated.outcome" => o["outcome"],
@@ -1050,6 +1051,28 @@ RUBY
   pass "CI keeps the fork's packing layout, 30-minute caps, lint cache, and warning-only budget check"
 }
 
+test_protected_drafts_preserve_both_required_names() {
+  local checks after outcome
+  checks=$(published_checks protected_suite=1 draft=true) || fail "cannot read protected draft"
+  printf '%s\n' "$checks" | grep -qx $'Not run for draft - Ready for review\tskipped' \
+    || fail "a protected draft should skip the hold under a separate name"
+  if printf '%s\n' "$checks" | grep -Eq $'^(Ready for review|Full suite)\t'; then
+    fail "a draft reported a check under a required name"
+  fi
+  [ "$(run_conclusion protected_suite=1 draft=true outcome=failure)" = failure ] \
+    || fail "a protected draft hid a quick check failure"
+  for outcome in success failure; do
+    after=$(checks_after_runs "head=kunchenguid/firstmate protected_suite=1 action=ready_for_review outcome=$outcome" \
+      "head=kunchenguid/firstmate protected_suite=1 draft=true") || fail "cannot combine late draft with ready checks"
+    printf '%s\n' "$after" | grep -qx $'Full suite\t'"$outcome" || fail "late draft replaced the suite $outcome"
+    printf '%s\n' "$after" | grep -qx $'Ready for review\t'"$outcome" || fail "late draft replaced the ready verdict"
+  done
+  checks=$(published_checks protected_suite=typo draft=true) || fail "cannot read unprotected draft"
+  printf '%s\n' "$checks" | grep -qx $'Ready for review\tfailure' || fail "invalid setting disabled the hold"
+  pass "protected drafts leave both required names to the ready run even after a late event"
+}
+
+test_protected_drafts_preserve_both_required_names
 test_ci_matrices_match_executable_partitions
 test_label_events_run_all_or_nothing_under_prefixed_names
 test_plan_consumers_gate_every_later_step
