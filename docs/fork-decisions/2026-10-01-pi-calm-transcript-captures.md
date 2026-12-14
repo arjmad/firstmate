@@ -2,4 +2,4 @@ PR: #44
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| Preserve Pi calm transcript captures with Pi 1.0 | `harness-adapters` Pi reference | same file | carried | 5091e530 |
+| Preserve Pi calm transcript captures with Pi 1.0 | `harness-adapters` Pi reference | same file | carried | 35a1b8e6 |
