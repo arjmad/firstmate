@@ -163,6 +163,16 @@ class Expression
       status = @context.fetch("needs.status", "success")
       return value == "always()" || value == "#{status}()"
     end
+    # The two non-PR verdict names format a single numeric run ID.
+    if value == "format" && take?("(")
+      template = parse_or
+      raise "expected a single placeholder" unless template.scan(/{[^}]*}/) == ["{0}"]
+      raise "missing run id" unless take?(",")
+      number = parse_or.to_s
+      raise "expected numeric id" unless number.match?(/\A[0-9]+\z/)
+      raise "missing closing parenthesis" unless take?(")")
+      return template.sub("{0}", number)
+    end
     if value == "contains" && take?("(")
       haystack = parse_or
       raise "contains() takes two arguments" unless take?(",")
@@ -653,7 +663,7 @@ test_a_draft_run_mails_no_failure_but_keeps_its_red_check() {
     # shellcheck disable=SC2086  # each context is a deliberate word list
     checks=$(job_results $context) || fail "could not resolve the run's jobs ($context)"
     local prefix=''
-    case "$context" in event=*) prefix='Non-PR - ' ;; esac
+    case "$context" in event=*) prefix='Non-PR 900001 - ' ;; esac
     printf '%s\n' "$checks" | grep -qx "$prefix"$'Ready for review\tsuccess\tfalse' \
       || fail "off a draft ($context) Ready for review must pass with no failure allowance, got:"$'\n'"$checks"
   done
@@ -920,7 +930,7 @@ YAML.load_file(ARGV[0]).fetch("jobs").each do |id, job|
   on_draft = draft_runs.include?(id) ? "" : "Not run for draft - "
   [["labeled", "docs", nil, "Not run for label - "], ["labeled", "full-ci", nil, ""], ["synchronize", "", nil, ""],
    ["synchronize", "", false, ""], ["synchronize", "", true, on_draft], ["labeled", "docs", true, "Not run for label - "]].each do |action, label, draft, want|
-    got = Expression.evaluate(prefix, {"github.event_name" => "pull_request", "github.event.action" => action, "github.event.label.name" => label,
+    got = Expression.evaluate(prefix, {"github.event_name" => "pull_request", "github.run_id" => "900001", "github.event.action" => action, "github.event.label.name" => label,
       "github.event.pull_request.draft" => draft}).to_s
     raise "#{id} prefix under #{action} #{label.inspect} draft=#{draft.inspect} is #{got.inspect}, wanted #{want.inspect}" unless got == want
   end
@@ -1058,7 +1068,7 @@ test_protected_drafts_preserve_both_required_names() {
   for event in push workflow_dispatch; do
     checks=$(published_checks event="$event" action= association= head= number= protected_suite=1) || fail "cannot simulate $event"
     for verdict in "Ready for review" "Full suite"; do
-      printf '%s\n' "$checks" | grep -qx "Non-PR - $verdict"$'\tsuccess' || fail "$event could supply $verdict"
+      printf '%s\n' "$checks" | grep -qx "Non-PR 900001 - $verdict"$'\tsuccess' || fail "$event could supply $verdict"
     done
   done
   checks=$(published_checks protected_suite=1 draft=true) || fail "cannot read protected draft"
@@ -1077,9 +1087,14 @@ test_protected_drafts_preserve_both_required_names() {
   done
   # A PR result must not erase a failure against a different dispatch base.
   after=$(checks_after_runs "event=workflow_dispatch action= association= head= number= outcome=failure" \
+    "event=workflow_dispatch action= association= head= number= run_id=900002 outcome=success" \
     "head=kunchenguid/firstmate protected_suite=1 action=ready_for_review") || fail "cannot combine manual and PR results"
-  printf '%s\n' "$after" | grep -qx $'Non-PR - Full suite\tfailure' || fail "PR hid a failed manual comparison"
+  printf '%s\n' "$after" | grep -qx $'Non-PR 900001 - Full suite\tfailure' || fail "PR hid a failed manual comparison"
   printf '%s\n' "$after" | grep -qx $'Full suite\tsuccess' || fail "required PR verdict missing"
+  printf '%s\n' "$after" | grep -qx $'Non-PR 900002 - Full suite\tsuccess' || fail "second manual run missing"
+  after=$(checks_after_runs "event=workflow_dispatch action= association= head= number= outcome=failure" \
+    "event=workflow_dispatch action= association= head= number= outcome=success") || fail "cannot simulate retry"
+  printf '%s\n' "$after" | grep -qx $'Non-PR 900001 - Full suite\tsuccess' || fail "same-run retry did not clear failure"
   checks=$(published_checks protected_suite=typo draft=true) || fail "cannot read unprotected draft"
   printf '%s\n' "$checks" | grep -qx $'Ready for review\tfailure' || fail "invalid setting disabled the hold"
   pass "protected drafts leave both required names to the ready run even after a late event"
