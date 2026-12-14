@@ -2280,7 +2280,9 @@ run_accounts true
 acct_quota "$ACCT_HOME/.claude" claude 3 -2.1
 acct_quota "$SECOND_CLAUDE" claude 98 1.67
 QUOTA_AXI_FIXTURE="$ACCT_QUOTA" HOME="$ACCT_HOME" TYPESAFE_API_KEY=$KEY run code out err "$BRIEF" --project pager
-assert_equals "1" "$(grep -c '^--json$' "$LOG/quota-axi.calls")" "the ambient snapshot is still read once"
+# The fork's ambient read (bin/fm-quota-snapshot.sh) appends its agy-free
+# --provider list after --json; the per-account reads never open with --json.
+assert_equals "1" "$(grep -c '^--json\( \|$\)' "$LOG/quota-axi.calls")" "the ambient snapshot is still read once"
 assert_equals "2" "$(grep -c -- '--provider claude --profile-only --json' "$LOG/quota-axi.calls")" "each declared account is read exactly once"
 assert_contains "$(cat "$LOG/quota-axi.roots")" "$ACCT_HOME/.claude --provider claude" "ordinary is read from ~/.claude"
 assert_contains "$(cat "$LOG/quota-axi.roots")" "$SECOND_CLAUDE --provider claude" "the second account is read from its own root"
@@ -2359,7 +2361,7 @@ run_accounts true
 QUOTA_AXI_FIXTURE="$ACCT_QUOTA" HOME="$ACCT_HOME" TYPESAFE_API_KEY=$KEY run code out err "$BRIEF" --project pager
 expect_code 0 "$code" "no account list exits 0"
 assert_not_contains "$out" 'account' "no account list prints no account wording"
-assert_equals '--json' "$(cat "$LOG/quota-axi.calls")" "no account list makes the one ambient read only"
+assert_equals '--json --provider claude,codex,cursor,kimi' "$(cat "$LOG/quota-axi.calls")" "no account list makes the one ambient read only"
 assert_equals "0" "$(grep -c . "$LOG/quota-axi.roots" 2>/dev/null || echo 0)" "no account list reads no account root"
 assert_equals "  candidate: claude:sonnet  provider=claude  scope=all_models  remaining=3%  spendPriority=-  runway=projected_exhaustion  -> not eligible: profile floor all_models below 25%" \
   "$(printf '%s\n' "$out" | grep '^  candidate: claude:')" "the Claude candidate line is the ambient-row line, unchanged"
