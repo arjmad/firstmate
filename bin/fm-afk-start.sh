@@ -52,13 +52,31 @@ FM_AFK_DAEMON="$FM_AFK_START_DIR/fm-supervise-daemon.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$FM_AFK_START_DIR/fm-wake-lib.sh"
 
+# The first event after a frozen submission has its own clock. Otherwise
+# only the last append time is known. Never age the new batch from the
+# published prefix, or from the time a later retry happens to run.
+fm_afk_remainder_since() {  # <original buffer> <published digest>
+  local buf=$1 digest=$2 tmp since=''
+  if [ -s "$buf.next-since" ] && [ -f "$buf.frozen" ] && tail -n +3 "$buf.frozen" | cmp -s - "$digest"; then
+    since=$(cat "$buf.next-since") || return 1
+  fi
+  [[ "$since" =~ ^[1-9][0-9]{0,14}$ ]] || since=$(fm_path_mtime "$buf") || return 1
+  tmp=$(mktemp "$buf.since.XXXXXX") || return 1
+  if ! printf '%s\n' "$since" > "$tmp" || ! _fm_atomic_replace "$tmp" "$buf.since"; then
+    rm -f "$tmp"
+    return 1
+  fi
+}
+
 # Stop and restart both consume the same publication receipt before any new
 # events can arrive. The caller holds the wake lock, as does wake acknowledgement.
 fm_afk_retire_published_locked() {  # <state-dir>
   local buf="$1/.subsuper-escalations" dir="$1/.subsuper-digests" name digest bytes rest
+  local source="$buf.handoff.source"
+  [ ! -L "$buf" ] && [ ! -L "$source" ] || return 1
   if [ ! -s "$buf" ]; then
-    # Stop may have truncated the buffer just before an interruption.
-    rm -f "$buf.handoff" "$buf.handoff.published" "$buf.since" "$buf.frozen" "$buf.frozen-msg" "$buf.next-since"
+    rm -f "$buf.handoff" "$buf.handoff.published" || return 1
+    rm -f "$source" "$buf.since" "$buf.frozen" "$buf.frozen-msg" "$buf.next-since"
     return
   fi
   fm_wake_note_quiet_publication_locked || return 1
@@ -66,20 +84,28 @@ fm_afk_retire_published_locked() {  # <state-dir>
     name=$(cat "$buf.handoff.published") || return 1
     [[ "$name" =~ ^quiet\.[a-zA-Z0-9]{6}$ ]] || return 1
     digest="$dir/$name"
-    # A published prefix can have new events behind it. Never discard a
-    # replacement buffer or include the already published events again.
+    # An older receipt may predate the link. Pin the original file before
+    # changing it. After the atomic replacement even an identical first line
+    # belongs to the next batch, regardless of when the receipt is removed.
+    [ -e "$source" ] || ln "$buf" "$source" || return 1
     bytes=$(wc -c < "$digest") || return 1
-    if head -c "$bytes" "$buf" | cmp -s - "$digest"; then
+    if [ "$buf" -ef "$source" ] && head -c "$bytes" "$buf" | cmp -s - "$digest"; then
       rest=$(mktemp "$buf.remaining.XXXXXX") || return 1
-      if ! tail -c "+$((bytes + 1))" "$buf" > "$rest" || ! _fm_atomic_replace "$rest" "$buf"; then
+      if ! tail -c "+$((bytes + 1))" "$buf" > "$rest" \
+        || { [ -s "$rest" ] && ! fm_afk_remainder_since "$buf" "$digest"; } \
+        || ! _fm_atomic_replace "$rest" "$buf"; then
         rm -f "$rest"
         return 1
       fi
       printf 'Check the session for prior delivery. Already handed off pending quiet updates at %s\n' "$digest" >&2
-      rm -f "$buf.since" "$buf.frozen" "$buf.frozen-msg" "$buf.next-since" || return 1
+    fi
+    if [ ! "$buf" -ef "$source" ]; then
+      rm -f "$buf.frozen" "$buf.frozen-msg" "$buf.next-since" || return 1
+      [ -s "$buf" ] || rm -f "$buf.since" || return 1
     fi
     rm -f "$buf.handoff.published" || return 1
   fi
+  rm -f "$source"
 }
 
 # Call only before a fresh daemon can produce state, never on a live refresh:
@@ -91,7 +117,7 @@ fm_afk_clear_stale_artifacts() (  # <state-dir>
   # A crashed daemon may have acknowledged the original wakes already.
   # Keep undelivered events and any unconfirmed T3 request together for retry.
   local buf="$state/.subsuper-escalations"
-  if [ -e "$buf.handoff" ] || [ -e "$buf.handoff.published" ]; then
+  if [ -e "$buf.handoff" ] || [ -e "$buf.handoff.published" ] || [ -e "$buf.handoff.source" ]; then
     fm_lock_acquire_wait_bounded "$FM_WAKE_QUEUE_LOCK" 2 || return 1
     trap 'fm_lock_release "$FM_WAKE_QUEUE_LOCK"' EXIT
     fm_afk_retire_published_locked "$state" || return 1

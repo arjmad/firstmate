@@ -577,12 +577,17 @@ quiet_interrupt_after_append() {
   # Exit after the actual queue write and before the buffer is retired.
   bash -c '
     . "$1"
+    race=$2
     fm_wake_append_locked() {
       ( . "$FM_AFK_LAUNCH_DIR/fm-wake-lib.sh"; fm_wake_append_locked "$@" ) || return 1
+      if [ "$race" = append ]; then
+        printf "check: newer\n" >> "$FM_AFK_LAUNCH_STATE/.subsuper-escalations"
+        return
+      fi
       exit 77
     }
     ! fm_afk_launch_main stop
-  ' _ "$LAUNCH" >/dev/null 2>&1
+  ' _ "$LAUNCH" "${1:-}" >/dev/null 2>&1
 }
 
 unit_stop_retries_queue_handoff() {
@@ -637,7 +642,7 @@ unit_stop_retries_queue_handoff() {
 
 unit_stop_retry_after_ack() {
   local st change
-  for change in unchanged appended replaced; do
+  for change in unchanged append appended replaced; do
     st=$(mktemp -d "${TMPDIR:-/tmp}/fm-quiet-acked.XXXXXX")
     local -x FM_HOME="$st" FM_STATE_OVERRIDE="$st/state"
     if (
@@ -645,7 +650,7 @@ unit_stop_retry_after_ack() {
       mkdir -p "$st/state"
       enter_posture "$st" && "$LAUNCH" start-native || exit 1
       printf 'check: first\n' > "$buf"
-      quiet_interrupt_after_append && quiet_ack_one "$st" || exit 1
+      quiet_interrupt_after_append "$change" && quiet_ack_one "$st" || exit 1
       [ -s "$buf" ] && [ ! -s "$queue" ] && [ -s "$buf.handoff.published" ] || exit 1
       case "$change" in
         appended) printf 'check: newer\n' >> "$buf" ;;
@@ -699,6 +704,96 @@ unit_interrupted_stop_before_restart() {
       pass "quiet restart: retires only the first delivery ($how)"
     else
       fail "quiet restart lost or duplicated an event ($how)"
+    fi
+    rm -rf "$st"
+  done
+}
+
+quiet_interrupt_during_restart() {  # <before|after> the buffer replacement
+  bash -c '
+    . "$1"
+    when=$2
+    _fm_atomic_replace() {
+      if [ "$2" = "$FM_AFK_LAUNCH_STATE/.subsuper-escalations" ]; then
+        if [ "$when" = after ]; then mv -f -- "$1" "$2" || return 1; fi
+        : > "$FM_HOME/interrupted"
+        exit 77
+      fi
+      mv -f -- "$1" "$2"
+    }
+    # A crash never gets as far as the launcher rollback that calls stop.
+    fm_afk_launch_quiet_rollback() { return "$1"; }
+    ! fm_afk_launch_main start-native && [ -f "$FM_HOME/interrupted" ]
+  ' _ "$LAUNCH" "$1" >/dev/null 2>&1
+}
+
+unit_restart_keeps_new_quiet_batch() {
+  local st when
+  for when in before after replaced; do
+    st=$(mktemp -d "${TMPDIR:-/tmp}/fm-quiet-batch.XXXXXX")
+    local -x FM_HOME="$st" FM_STATE_OVERRIDE="$st/state"
+    if (
+      local state="$st/state" buf="$st/state/.subsuper-escalations" line='check: service down' fresh digest expected
+      expected=$line
+      enter_posture "$st" && "$LAUNCH" start-native || exit 1
+      printf '%s\n' "$line" > "$buf"
+      printf '100\n' > "$buf.since"
+      if [ "$when" = before ]; then
+        printf 'since=100\nid=original\n%s\n' "$line" > "$buf.frozen"
+        printf 'sent' > "$buf.frozen-msg"
+      fi
+      quiet_interrupt_after_append || exit 1
+      if [ "$when" != before ]; then quiet_ack_one "$st" || exit 1; fi
+      if [ "$when" = replaced ]; then
+        printf '%s\n' "$line" > "$st/new"
+        mv "$st/new" "$buf" || exit 1
+        fresh=$(date +%s)
+        printf '%s\n' "$fresh" > "$buf.since"
+      else
+        printf '%s\n' "$line" >> "$buf"
+        if [ "$when" = before ]; then
+          fresh=$(( $(date +%s) - 11 ))
+          printf '%s\n' "$fresh" > "$buf.next-since"
+        else
+          fresh=$(bash -c '. "$1"; fm_path_mtime "$2"' _ "$START" "$buf")
+        fi
+        quiet_interrupt_during_restart "$when" || exit 1
+        if [ "$when" = before ]; then
+          quiet_ack_one "$st" || exit 1
+          # Another event arrived after staging the suffix. Retry must read
+          # the current file and keep the original next-batch clock.
+          printf 'check: network down\n' >> "$buf"
+          expected+=$'\ncheck: network down'
+        fi
+      fi
+      "$LAUNCH" start-native && "$LAUNCH" start-native || exit 1
+      [ "$(cat "$buf")" = "$expected" ] && [ "$(cat "$buf.since")" = "$fresh" ] || exit 1
+      [ ! -e "$buf.handoff.published" ] && [ ! -e "$buf.handoff.source" ] || exit 1
+      [ ! -e "$buf.frozen" ] && [ ! -e "$buf.frozen-msg" ] && [ ! -e "$buf.next-since" ] || exit 1
+      # A busy destination must wait for the ordinary batch window, then
+      # reach the alarm only after the normal maximum delay.
+      FM_ESCALATE_BATCH_SECS=30 FM_MAX_DEFER_SECS=60 bash -c '
+        . "$1"
+        clock=$3
+        _now() { echo "$clock"; }
+        escalate_flush() { echo tried >> "$FM_HOME/attempts"; return 1; }
+        inject_wedge_alarm() { echo alarm >> "$FM_HOME/alarms"; }
+        housekeeping "$2"
+        [ ! -e "$FM_HOME/attempts" ] && [ ! -e "$FM_HOME/alarms" ] || exit 1
+        clock=$((clock + 30))
+        housekeeping "$2"
+        [ "$(cat "$FM_HOME/attempts")" = tried ] && [ ! -e "$FM_HOME/alarms" ] || exit 1
+        clock=$((clock + 30))
+        housekeeping "$2"
+        [ "$(cat "$FM_HOME/alarms")" = alarm ]
+      ' _ "$ROOT/bin/fm-supervise-daemon.sh" "$state" "$fresh" || exit 1
+      "$LAUNCH" stop >/dev/null 2>&1 || exit 1
+      digest=$(sed -n 's/.*pending quiet updates at //p' "$state/.wake-queue")
+      [ "$(cat "$digest")" = "$expected" ] && [ "$(cat "$state/.wake-queue.seq")" = 2 ]
+    ); then
+      pass "quiet restart: identical new event keeps its delivery clock ($when)"
+    else
+      fail "quiet restart: identical new event lost or aged incorrectly ($when)"
     fi
     rm -rf "$st"
   done
@@ -1806,6 +1901,7 @@ unit_stop_hands_off_pending_once
 unit_stop_retries_queue_handoff
 unit_stop_retry_after_ack
 unit_interrupted_stop_before_restart
+unit_restart_keeps_new_quiet_batch
 unit_orphan_recovery_requires_inactive_state
 unit_stop_rejects_reused_pid
 unit_failed_start_rolls_back_state

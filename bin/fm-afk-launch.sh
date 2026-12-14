@@ -747,7 +747,7 @@ fm_afk_launch_start_native() {
 fm_afk_launch_handoff_pending() (
   local buf="$FM_AFK_LAUNCH_STATE/.subsuper-escalations" dir digest name key note
   [ ! -L "$buf" ] || return 1
-  [ -s "$buf" ] || [ -e "$buf.handoff" ] || [ -e "$buf.handoff.published" ] || return 0
+  [ -s "$buf" ] || [ -e "$buf.handoff" ] || [ -e "$buf.handoff.published" ] || [ -e "$buf.handoff.source" ] || return 0
   if [ -s "$buf" ]; then
     [ -f "$buf" ] && [ -r "$buf" ] && [ -w "$buf" ] || return 1
   fi
@@ -781,11 +781,17 @@ fm_afk_launch_handoff_pending() (
   if [ -s "$buf.frozen" ]; then
     note="T3 delivery unconfirmed through line $(awk 'END {print NR-2}' "$buf.frozen"). $note"
   fi
+  # Keep the published file's identity through restart and acknowledgement.
+  # An unlink or replacement must distinguish even byte-identical updates.
+  ln "$buf" "$buf.handoff.source" || return 1
   fm_wake_append_locked --marker-wait 2 check "$key" \
     "check: $note Read pending quiet updates at $digest" || return 1
-  : > "$buf" || return 1
+  # If work arrived during publication, let retry retire just the prefix.
+  [ "$buf" -ef "$buf.handoff.source" ] && cmp -s "$buf" "$digest" || return 1
+  rm -f "$buf" || return 1
   fm_afk_launch_log "$note Read pending quiet updates via bin/fm-wake-drain.sh at $digest"
-  rm -f "$buf" "$buf.since" "$buf.frozen" "$buf.frozen-msg" "$buf.next-since" "$buf.handoff"
+  rm -f "$buf.handoff" || return 1
+  rm -f "$buf.handoff.source" "$buf.since" "$buf.frozen" "$buf.frozen-msg" "$buf.next-since"
 )
 
 # Locked startup can outlive an old return that cleared the record before
