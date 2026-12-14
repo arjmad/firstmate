@@ -4,7 +4,7 @@ The default draft hold stays unchanged. Dispatch and push verdicts have distinct
 Once GitHub requires both verdicts from Actions, a draft can omit the required names.
 That preserves a late ready result and avoids reporting an intentional hold as a failure.
 A skipped check under a required name would be unsafe.
-Keep the setting off until both requirements have been verified.
+Keep the setting off until both requirements and the provenance of outstanding checks have been verified. A failed manual comparison still requires a fix or a successful retry of that comparison.
 This is a fork-specific rollout.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |

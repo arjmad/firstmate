@@ -1075,6 +1075,11 @@ test_protected_drafts_preserve_both_required_names() {
     printf '%s\n' "$after" | grep -qx $'Full suite\t'"$outcome" || fail "late draft replaced the suite $outcome"
     printf '%s\n' "$after" | grep -qx $'Ready for review\t'"$outcome" || fail "late draft replaced the ready verdict"
   done
+  # A PR result must not erase a failure against a different dispatch base.
+  after=$(checks_after_runs "event=workflow_dispatch action= association= head= number= outcome=failure" \
+    "head=kunchenguid/firstmate protected_suite=1 action=ready_for_review") || fail "cannot combine manual and PR results"
+  printf '%s\n' "$after" | grep -qx $'Non-PR - Full suite\tfailure' || fail "PR hid a failed manual comparison"
+  printf '%s\n' "$after" | grep -qx $'Full suite\tsuccess' || fail "required PR verdict missing"
   checks=$(published_checks protected_suite=typo draft=true) || fail "cannot read unprotected draft"
   printf '%s\n' "$checks" | grep -qx $'Ready for review\tfailure' || fail "invalid setting disabled the hold"
   pass "protected drafts leave both required names to the ready run even after a late event"
