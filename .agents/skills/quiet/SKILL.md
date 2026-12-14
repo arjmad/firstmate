@@ -34,8 +34,8 @@ Ordinary chat continues as usual. Quiet mode never holds work for later.
 
 Only an explicit `/quiet off` or request to resume normal updates ends quiet.
 If no daemon was needed, leave the ordinary supervision cycle running.
-Otherwise run `bin/fm-afk-launch.sh stop`, which flushes pending escalations
-before clearing the flag. If shutdown fails, report it and check ownership
-before starting another watcher. Reconcile any buffered or undelivered
-escalations, then follow section 8 of `AGENTS.md` to drain pending work,
-acknowledge handled wakes and resume the harness's supervision protocol.
+Otherwise run `bin/fm-afk-launch.sh stop`. If it fails, fix the reported
+problem and retry before starting another watcher. Run `bin/fm-wake-drain.sh`
+and read any pending quiet digest at the path it prints. Check unconfirmed
+deliveries against the session before acting. Handle outstanding items once,
+acknowledge the drain and resume supervision under section 8 of `AGENTS.md`.

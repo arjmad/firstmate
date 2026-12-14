@@ -58,9 +58,13 @@ FM_AFK_DAEMON="$FM_AFK_START_DIR/fm-supervise-daemon.sh"
 # replay and catch-all reconciliation by bin/fm-supervise-daemon.sh.
 fm_afk_clear_stale_artifacts() {  # <state-dir>
   local state=$1
-  rm -f "$state/.subsuper-escalations" \
-        "$state/.subsuper-escalations.since" \
-        "$state/.subsuper-inject-wedged" \
+  # A crashed daemon may have acknowledged the original wakes already.
+  # Keep undelivered events and any unconfirmed T3 request together for retry.
+  local buf="$state/.subsuper-escalations"
+  if [ ! -s "$buf" ]; then
+    rm -f "$buf" "$buf.since" "$buf.frozen" "$buf.frozen-msg" "$buf.next-since" || return 1
+  fi
+  rm -f "$state/.subsuper-inject-wedged" \
         "$state/.subsuper-unknown-acked" \
         "$state"/.subsuper-stale-* \
         "$state"/.subsuper-reported-stale-* \

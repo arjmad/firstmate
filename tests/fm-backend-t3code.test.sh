@@ -884,7 +884,7 @@ test_stale_classifier_resolves_t3_thread() {
 }
 
 test_native_restart_rearms_undelivered_stale_warning() {
-  local session state home marker first out
+  local session state home marker first out digest
   for session in completed failed; do
     t3_case "restart-unknown-$session" "$session"
     t3_unknown "$session"
@@ -909,31 +909,32 @@ test_native_restart_rearms_undelivered_stale_warning() {
         housekeeping "$1"
       ' "$state" || exit 1
       [ -s "$state/.subsuper-escalations" ] || exit 1
-      # The native daemon has stopped without delivering its buffer. Stop keeps
-      # the delivery buffer for the catch-up path but ends the session's
-      # per-task episode state: the stale clock and its report marker are gone.
+      # The native daemon stopped without delivering its buffer. Its full
+      # warning belongs to the normal drain while the stale clock restarts.
+      first=$(cat "$state/.subsuper-escalations")
       "$ROOT/bin/fm-afk-launch.sh" stop || exit 1
-      [ -s "$state/.subsuper-escalations" ] || exit 1
+      digest=$(sed -n 's/.*pending quiet updates at //p' "$state/.wake-queue")
+      [ "$(cat "$digest")" = "$first" ] || exit 1
       [ ! -e "$state/.subsuper-reported-stale-worker" ] || exit 1
       [ ! -e "$marker" ] || exit 1
       # A warning already delivered for another condition is the same
       # session-scoped episode state; the next entry clears it too.
       printf 900 > "$state/.subsuper-reported-stale-delivered"
       FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-launch.sh" enter >/dev/null || exit 1
-      first=$(cat "$state/.subsuper-escalations")
       # A failed quiet startup preserves pending delivery but retires the failed session.
       bash -c '
         . "$0/bin/fm-afk-launch.sh"
         fm_afk_launch_record_write() { return 1; }
         ! fm_afk_launch_main start-native
       ' "$ROOT" || exit 1
-      [ "$(cat "$state/.subsuper-escalations")" = "$first" ] || exit 1
+      [ "$(cat "$digest")" = "$first" ] || exit 1
       [ ! -e "$state/.subsuper-reported-stale-delivered" ] || exit 1
       [ ! -e "$state/.afk-contract" ] || exit 1
       FM_AFK_MODE=quiet "$ROOT/bin/fm-afk-launch.sh" enter >/dev/null || exit 1
       "$ROOT/bin/fm-afk-launch.sh" start-native || exit 1
-      assert_absent "$state/.subsuper-escalations" "fresh startup must discard the old queue"
-      assert_absent "$state/.subsuper-reported-stale-worker" "discarding an undelivered warning must re-arm reporting"
+      assert_absent "$state/.subsuper-escalations" "a handed-off warning must not be delivered twice"
+      [ "$(grep -Fc "$digest" "$state/.wake-queue")" = 1 ] || exit 1
+      assert_absent "$state/.subsuper-reported-stale-worker" "the new session must re-arm reporting"
       assert_absent "$state/.subsuper-reported-stale-delivered" "startup must drop the prior session's suppression markers"
       [ ! -e "$marker" ] || fail "restart must drop the prior session's stale clock"
       out=$(t3_run 'fm_backend_t3code_busy_state thread-live')

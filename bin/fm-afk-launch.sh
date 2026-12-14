@@ -479,11 +479,11 @@ fm_afk_launch_reconcile() {
   fi
 }
 
+# The delivery buffer is durable work. A daemon may have appended to it or
+# delivered it before a launch failure, so never restore a stale snapshot.
 fm_afk_launch_restore_backup() {  # <backup> <had-afk>
   local backup=$1 had_afk=$2 artifact result=0
   rm -f "$FM_AFK_LAUNCH_STATE/.afk" \
-    "$FM_AFK_LAUNCH_STATE/.subsuper-escalations" \
-    "$FM_AFK_LAUNCH_STATE/.subsuper-escalations.since" \
     "$FM_AFK_LAUNCH_STATE/.subsuper-inject-wedged" \
     "$FM_AFK_LAUNCH_STATE/.subsuper-unknown-acked" \
     "$FM_AFK_LAUNCH_STATE"/.subsuper-stale-* \
@@ -494,7 +494,7 @@ fm_afk_launch_restore_backup() {  # <backup> <had-afk>
   if [ "$had_afk" -eq 1 ]; then
     cp "$backup/.afk" "$FM_AFK_LAUNCH_STATE/.afk" || result=1
   fi
-  for artifact in .subsuper-escalations .subsuper-escalations.since .subsuper-inject-wedged .subsuper-unknown-acked "$backup"/.subsuper-stale-* "$backup"/.subsuper-reported-stale-* "$backup"/.subsuper-dialog-* "$backup"/.subsuper-paused-* "$backup"/.subsuper-pause-until-due-*; do
+  for artifact in .subsuper-inject-wedged .subsuper-unknown-acked "$backup"/.subsuper-stale-* "$backup"/.subsuper-reported-stale-* "$backup"/.subsuper-dialog-* "$backup"/.subsuper-paused-* "$backup"/.subsuper-pause-until-due-*; do
     artifact=${artifact##*/}
     if [ -e "$backup/$artifact" ]; then
       cp -p "$backup/$artifact" "$FM_AFK_LAUNCH_STATE/$artifact" || result=1
@@ -655,7 +655,7 @@ fm_afk_launch_start() {
     had_afk=1
     cp "$FM_AFK_LAUNCH_STATE/.afk" "$backup/.afk" || { rm -rf "$backup"; return 1; }
   fi
-  for artifact in .subsuper-escalations .subsuper-escalations.since .subsuper-inject-wedged .subsuper-unknown-acked "$FM_AFK_LAUNCH_STATE"/.subsuper-stale-* "$FM_AFK_LAUNCH_STATE"/.subsuper-reported-stale-* "$FM_AFK_LAUNCH_STATE"/.subsuper-dialog-* "$FM_AFK_LAUNCH_STATE"/.subsuper-paused-* "$FM_AFK_LAUNCH_STATE"/.subsuper-pause-until-due-*; do
+  for artifact in .subsuper-inject-wedged .subsuper-unknown-acked "$FM_AFK_LAUNCH_STATE"/.subsuper-stale-* "$FM_AFK_LAUNCH_STATE"/.subsuper-reported-stale-* "$FM_AFK_LAUNCH_STATE"/.subsuper-dialog-* "$FM_AFK_LAUNCH_STATE"/.subsuper-paused-* "$FM_AFK_LAUNCH_STATE"/.subsuper-pause-until-due-*; do
     artifact=${artifact##*/}
     if [ -e "$FM_AFK_LAUNCH_STATE/$artifact" ]; then
       cp -p "$FM_AFK_LAUNCH_STATE/$artifact" "$backup/$artifact" || { rm -rf "$backup"; return 1; }
@@ -713,7 +713,7 @@ fm_afk_launch_start_native() {
     had_afk=1
     cp "$FM_AFK_LAUNCH_STATE/.afk" "$backup/.afk" || { rm -rf "$backup"; return 1; }
   fi
-  for artifact in .subsuper-escalations .subsuper-escalations.since .subsuper-inject-wedged .subsuper-unknown-acked "$FM_AFK_LAUNCH_STATE"/.subsuper-stale-* "$FM_AFK_LAUNCH_STATE"/.subsuper-reported-stale-* "$FM_AFK_LAUNCH_STATE"/.subsuper-dialog-* "$FM_AFK_LAUNCH_STATE"/.subsuper-paused-* "$FM_AFK_LAUNCH_STATE"/.subsuper-pause-until-due-*; do
+  for artifact in .subsuper-inject-wedged .subsuper-unknown-acked "$FM_AFK_LAUNCH_STATE"/.subsuper-stale-* "$FM_AFK_LAUNCH_STATE"/.subsuper-reported-stale-* "$FM_AFK_LAUNCH_STATE"/.subsuper-dialog-* "$FM_AFK_LAUNCH_STATE"/.subsuper-paused-* "$FM_AFK_LAUNCH_STATE"/.subsuper-pause-until-due-*; do
     artifact=${artifact##*/}
     if [ -e "$FM_AFK_LAUNCH_STATE/$artifact" ]; then
       cp -p "$FM_AFK_LAUNCH_STATE/$artifact" "$backup/$artifact" || { rm -rf "$backup"; return 1; }
@@ -737,6 +737,29 @@ fm_afk_launch_start_native() {
     rm -rf "$backup" || result=1
   fi
   return "$result"
+}
+
+# A successful daemon exit does not mean the last injection succeeded.
+# Its original wakes may already be acknowledged. Give the normal drain
+# one durable reference to the full buffer before ending the session.
+fm_afk_launch_handoff_pending() {
+  local buf="$FM_AFK_LAUNCH_STATE/.subsuper-escalations" dir digest note=''
+  [ -s "$buf" ] || return 0
+  [ -f "$buf" ] && [ -r "$buf" ] && [ -w "$buf" ] || return 1
+  dir="$FM_AFK_LAUNCH_STATE/.subsuper-digests"
+  mkdir -p "$dir" || return 1
+  digest=$(mktemp "$dir/quiet.XXXXXX") || return 1
+  if [ -s "$buf.frozen" ]; then
+    note=" (T3 delivery unconfirmed through line $(awk 'END {print NR-2}' "$buf.frozen"), check the session first)"
+  fi
+  if ! cat "$buf" > "$digest" ||
+     ! fm_wake_append check "quiet-stop:$(basename "$digest")" "check: read pending quiet updates$note at $digest"; then
+    rm -f "$digest"
+    return 1
+  fi
+  : > "$buf" || return 1
+  fm_afk_launch_log "pending quiet updates queued for bin/fm-wake-drain.sh$note at $digest"
+  rm -f "$buf" "$buf.since" "$buf.frozen" "$buf.frozen-msg" "$buf.next-since"
 }
 
 fm_afk_launch_stop() {
@@ -785,6 +808,10 @@ fm_afk_launch_stop() {
     fi
     fm_afk_launch_close_recorded || result=1
     [ "$result" -eq 0 ] || closed_daemon_terminal=0
+  fi
+  if ! fm_afk_launch_handoff_pending; then
+    fm_afk_launch_log "could not hand off $FM_AFK_LAUNCH_STATE/.subsuper-escalations, retry stop before resuming"
+    return 1
   fi
   # (3) Clear the quiet-mode flag, then (4) archive the quiet record LAST so the
   # posture ends only once every daemon-side artifact is down.

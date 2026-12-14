@@ -518,6 +518,50 @@ unit_stop_ordering() {
   rm -rf "$st"
 }
 
+unit_stop_hands_off_pending_once() {
+  local st
+  st=$(mktemp -d "${TMPDIR:-/tmp}/fm-quiet-handoff.XXXXXX")
+  if (
+    export FM_HOME="$st" FM_STATE_OVERRIDE="$st/state"
+    local buf="$st/state/.subsuper-escalations" drain="$ROOT/bin/fm-wake-drain.sh" digest gen
+    mkdir -p "$st/state"
+    enter_posture "$st" && "$LAUNCH" start-native || exit 1
+    printf 'check: needs review\ncheck: new decision\n' > "$st/expected"
+    cp "$st/expected" "$buf"
+    printf '100\n' > "$buf.since"
+    printf 'since=100\nid=client-id\ncheck: needs review\n' > "$buf.frozen"
+    printf 'submitted once' > "$buf.frozen-msg"
+    printf '101\n' > "$buf.next-since"
+    # A busy session defers the frozen submission even on its last flush.
+    bash -c '
+      . "$1/bin/fm-supervise-daemon.sh"
+      inject_msg() { INJECT_LAST_VERDICT=deferred; return 1; }
+      ! escalate_flush "$2"
+    ' _ "$ROOT" "$st/state" || exit 1
+    # Failure to publish must leave the entire pending generation recoverable.
+    FM_WAKE_QUEUE="$st/state" "$LAUNCH" stop > "$st/failed" 2>&1 && exit 1
+    cmp -s "$buf" "$st/expected" && [ -e "$st/state/.afk" ] || exit 1
+    "$LAUNCH" start-native || exit 1
+    cmp -s "$buf" "$st/expected" && [ -s "$buf.frozen-msg" ] && [ -s "$buf.next-since" ] || exit 1
+    "$LAUNCH" stop > "$st/stop" 2>&1 && "$LAUNCH" stop >/dev/null 2>&1 || exit 1
+    [ ! -s "$buf" ] && [ ! -e "$buf.frozen" ] && [ ! -e "$buf.frozen-msg" ] || exit 1
+    enter_posture "$st" && "$LAUNCH" start-native && "$LAUNCH" stop >/dev/null 2>&1 || exit 1
+    "$drain" > "$st/rows" 2> "$st/ack" || exit 1
+    [ "$(grep -c 'quiet-stop:' "$st/rows")" = 1 ] || exit 1
+    grep -Fq 'unconfirmed through line 1' "$st/rows" || exit 1
+    digest=$(sed -n 's/.* at \(.*\/.subsuper-digests\/quiet\..*\)$/\1/p' "$st/rows")
+    grep -Fq "$digest" "$st/stop" && cmp -s "$digest" "$st/expected" || exit 1
+    gen=$(sed -n 's/^WAKE_ACK_REQUIRED:.*--recovery-generation //p' "$st/ack")
+    "$drain" --ack-through "$(cut -f2 "$st/rows")" --recovery-generation "$gen" >/dev/null 2>&1 || exit 1
+    "$drain" > "$st/again" 2>/dev/null && ! grep -Fq 'quiet-stop:' "$st/again"
+  ); then
+    pass "quiet stop: one readable wake survives deferred delivery, failed publication and restart until acknowledged"
+  else
+    fail "quiet stop: pending updates lost or duplicated during handoff"
+  fi
+  rm -rf "$st"
+}
+
 unit_stop_rejects_reused_pid() {
   local st lock sleeper_pid
   st=$(mktemp -d "${TMPDIR:-/tmp}/fm-afk-pid-reuse.XXXXXX")
@@ -552,9 +596,9 @@ unit_failed_start_rolls_back_state() {
     FM_SUPERVISOR_BACKEND=unsupported "$LAUNCH" start >/dev/null 2>&1; then
     fail "failed start: unsupported backend unexpectedly succeeded"
   elif [ ! -e "$st/state/.afk" ] \
-    && [ "$(cat "$st/state/.subsuper-escalations")" = pending ] \
+    && [ "$(cat "$st/state"/.subsuper-digests/quiet.*)" = pending ] \
     && [ "$(cat "$st/state/.subsuper-inject-wedged")" = wedged ]; then
-    pass "failed start: away flag and delivery artifacts roll back"
+    pass "failed start: rolls back the flag and hands pending updates to the drain"
   else
     fail "failed start: left false away state or discarded delivery artifacts"
   fi
@@ -1585,6 +1629,7 @@ unit_mode_explicit_write
 unit_mode_refresh_preserves_quiet
 unit_mode_garbage_and_legacy_content_reads_away
 unit_stop_ordering
+unit_stop_hands_off_pending_once
 unit_stop_rejects_reused_pid
 unit_failed_start_rolls_back_state
 unit_concurrent_start_serialized
