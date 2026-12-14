@@ -233,7 +233,7 @@ Declared external-wait rechecks also survive native uncertainty; the worker's de
 `stale_window_is_busy` and `housekeeping` in `bin/fm-supervise-daemon.sh` own stale tracking; `fm_afk_clear_stale_artifacts` in `bin/fm-afk-start.sh` and the launcher in `bin/fm-afk-launch.sh` own queue discard and startup rollback.
 `tests/fm-backend-t3code.test.sh` covers retention, deduplication, and re-arming across native restart.
 For quiet supervision, follow the [quiet skill](../.agents/skills/quiet/SKILL.md).
-On Claude or Grok, `bin/fm-afk-launch.sh start-native` prepares the state. Run `FM_AFK_STATE_PREPARED=1 bin/fm-afk-start.sh` in the harness's tracked background tool to launch the daemon.
+Only Claude can start quiet supervision in a T3 thread. `bin/fm-afk-launch.sh start-native` prepares the state. Run `FM_AFK_STATE_PREPARED=1 bin/fm-afk-start.sh` in Claude's tracked background tool to launch the daemon.
 T3 has no separate terminal for `start`.
 A secondmate spawned on this backend carries its supervisor identity in its environment, so its own daemon needs no discovery.
 

@@ -3477,6 +3477,41 @@ EOF
   pass "next step delegates watcher ownership to the daemon in quiet mode, distinctly from away mode"
 }
 
+test_startup_streams_routine_outcomes_before_acknowledgement() {
+  local rec root home fakebin script
+  local -x FM_TEST_HARNESS=claude
+  rec=$(new_world startup-routine)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  : > "$home/config/supervision-host-off"
+  : > "$home/state/.afk-legacy-outcomes"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append --task update --verdict routine \
+    --summary "merged the docs fix" >/dev/null || fail "cannot seed a routine outcome"
+
+  # Snapshot the caller's output just as the real drain exits, before startup
+  # can do anything else. Interruption here must not lose a read outcome.
+  mkdir "$home/tools" "$home/docs"
+  cp -R "$ROOT/docs/supervision-protocols" "$home/docs/"
+  for script in "$ROOT"/bin/*; do
+    [ "${script##*/}" = fm-wake-drain.sh ] || ln -s "$script" "$home/tools/"
+  done
+  cat > "$home/tools/fm-wake-drain.sh" <<'EOF'
+#!/usr/bin/env bash
+"$REAL_DRAIN" "$@" || exit 1
+cp "$FM_HOME/transcript" "$FM_HOME/at-drain-exit"
+EOF
+  chmod +x "$home/tools/fm-wake-drain.sh"
+  REAL_DRAIN="$ROOT/bin/fm-wake-drain.sh" SESSION_START="$home/tools/fm-session-start.sh" \
+    FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$BASE_PATH" > "$home/transcript"
+  [ -s "$home/state/.branch-outcomes-cursor" ] || fail "the drain did not record presentation"
+  assert_contains "$(cat "$home/at-drain-exit")" "merged the docs fix" "startup hid a read outcome"
+  assert_not_contains "$(FM_HOME="$home" "$ROOT/bin/fm-wake-drain.sh" 2>&1)" "merged the docs fix" "routine outcome repeated"
+  pass "startup streams routine outcomes before the drain returns"
+}
+
 test_supervision_record_upgrade() {
   local rec root home fakebin out record
   local -x FM_TEST_HARNESS=claude
@@ -3906,6 +3941,7 @@ test_fleet_digest_empty_fleet
 test_next_step_sources_x_mode_cadence
 test_next_step_quiet_mode_delegates_to_daemon
 test_supervision_record_upgrade
+test_startup_streams_routine_outcomes_before_acknowledgement
 test_legacy_flag_without_record
 test_interrupted_return_without_record
 test_quiet_record_digest_holds_nothing_for_a_return

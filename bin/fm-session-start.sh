@@ -1283,12 +1283,9 @@ else
       printf '%s\n' "$BRANCH_REPLAY_OUT"
     fi
   fi
-  DRAIN_OUT=$("$SCRIPT_DIR/fm-wake-drain.sh" 2>&1)
-  if [ -n "$DRAIN_OUT" ]; then
-    printf '%s\n' "$DRAIN_OUT"
-  else
-    printf '(no queued wakes)\n'
-  fi
+  # The drain advances the routine outcome cursor after printing. Give it
+  # the digest's output directly so an interruption cannot lose that text.
+  "$SCRIPT_DIR/fm-wake-drain.sh" 2>&1
 fi
 
 # --- 4. supervision operating instructions ----------------------------------
