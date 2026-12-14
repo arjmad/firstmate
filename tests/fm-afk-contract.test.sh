@@ -115,18 +115,21 @@ rm "$record"
 pass "corrupt, partial, foreign and linked records stay blocked for inspection"
 
 write_legacy "$home" 2
-for artifact in .afk .afk-daemon-terminal .supervise-daemon.pid .subsuper-escalations; do
+for artifact in .afk .afk-daemon-terminal .subsuper-escalations; do
   printf '%s\n' "$$" > "$home/state/$artifact"
   if contract "$home" retire-legacy >/dev/null 2>&1; then fail "retired despite $artifact"; fi
   cmp "$record" "$home/original-2" && [ -s "$home/state/$artifact" ] || fail "lost $artifact"
   rm "$home/state/$artifact"
 done
+# A crash may leave this advisory PID in use by a different process.
+printf '%s\n' "$$" > "$home/state/.supervise-daemon.pid"
 mkdir "$home/state/.supervise-daemon.lock"
 printf '%s\n' "$$" > "$home/state/.supervise-daemon.lock/pid"
 if contract "$home" archive >/dev/null 2>&1; then fail "archived under a live daemon"; fi
 rm "$home/state/.supervise-daemon.lock/pid"
 rmdir "$home/state/.supervise-daemon.lock"
-archive=$(contract "$home" archive) || fail "archive could not finish a legacy shutdown"
+archive=$(contract "$home" retire-legacy) || fail "a reused PID prevented retirement"
+[ "$(cat "$home/state/.supervise-daemon.pid")" = "$$" ] || fail "retirement rewrote the stale PID"
 cmp "$home/original-2" "$archive" || fail "shutdown changed the old record"
 pass "shutdown must finish and recover outstanding escalations before the archive"
 
@@ -145,4 +148,4 @@ printf '1789600000\n' > "$home/state/.afk"
   fm_merge_authority_resolve "$home" "$home/state" "$home/state/task.meta" task || fail "merge gate stayed blocked"
   [ "$FM_MERGE_AUTHORITY" = attended ] || fail "migration granted special merge authority"
 )
-pass "launcher shutdown retires a prior daemon record and restores ordinary merge authority"
+pass "a stale PID blocks neither startup nor launcher shutdown, and ordinary merge authority returns"

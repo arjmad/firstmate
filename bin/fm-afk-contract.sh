@@ -197,7 +197,7 @@ fm_afk_contract_archive_record() {  # <validated record>, under the contract loc
 }
 
 fm_afk_contract_retire_inactive() (
-  local record=$1 STATE=$FM_AFK_CONTRACT_STATE lock pid
+  local record=$1 STATE=$FM_AFK_CONTRACT_STATE lock
   lock="$STATE/.supervise-daemon.lock"
   # Never orphan a daemon, race its startup, or lose work it acknowledged.
   # Only the launcher can stop it and recover the escalation buffer.
@@ -206,9 +206,10 @@ fm_afk_contract_retire_inactive() (
     return 1
   fi
   trap 'fm_lock_release "$lock"' EXIT
-  pid=$(cat "$STATE/.supervise-daemon.pid" 2>/dev/null || true)
+  # The daemon holds this lock for its lifetime. Its PID file can outlive
+  # a crash and the OS can assign that number to an unrelated process.
   if [ -e "$STATE/.afk" ] || [ -e "$STATE/.afk-daemon-terminal" ] ||
-    [ -s "$STATE/.subsuper-escalations" ] || fm_pid_alive "$pid"; then
+    [ -s "$STATE/.subsuper-escalations" ]; then
     fm_afk_contract_log "daemon state remains; run bin/fm-afk-launch.sh stop before retrying"
     return 1
   fi
