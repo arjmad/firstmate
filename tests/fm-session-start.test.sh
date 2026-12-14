@@ -265,6 +265,7 @@ for argument in "$@"; do
   previous=$argument
 done
 case "$*" in
+  *"lstart="*) exec /bin/ps "$@" ;; # The launcher verifies its own lock identity on macOS.
   *"comm="*)
     if [ -z "${FM_FAKE_HARNESS_PID:-}" ] || [ "$pid" = "$FM_FAKE_HARNESS_PID" ] \
       || [ "$pid" = "${FM_FAKE_LIVE_HOLDER_PID:-}" ]; then
@@ -948,6 +949,7 @@ EOF
   mkdir -p "$home/other-secondmate/state"
   fm_write_secondmate_meta "$home/state/sm-x.meta" "$home/other-secondmate" "firstmate:fm-sm-x" alpha
   append_wake "$home/state" signal sm-x "done: surfaced before refusal" || fail "seed wake failed"
+  printf 'check: retained\n' > "$home/state/.subsuper-escalations"
   git -C "$root" checkout -q -B fm/read-only-tangle
 
   sleep 300 &
@@ -961,6 +963,10 @@ EOF
 
   expect_code 0 "$status" "fm-session-start.sh must exit 0 even on a lock refusal"
   assert_contains "$out" "READ-ONLY SESSION" "read-only banner missing on lock refusal"
+  assert_contains "$out" "state/.subsuper-escalations" "read-only session hid a pending return"
+  if [ ! -s "$home/state/.subsuper-escalations" ] || grep -q 'quiet-stop:' "$home/state/.wake-queue"; then
+    fail "read-only session published a pending return"
+  fi
   assert_contains "$out" "another live firstmate session holds the lock" "read-only banner did not surface fm-lock.sh's own error text"
   assert_contains "$out" "Skipping every mutating step" "read-only banner did not explain what was skipped"
   assert_contains "$out" "skipped (read-only session)" "wake-queue section did not report itself skipped"
@@ -3307,7 +3313,7 @@ EOF
     "a re-emit's NEXT STEP does not name the copy only for the listed cases"
   assert_not_contains "$out" "- BRANCH OUTCOMES: process each entry" "a full start's short form gained the re-emit's inline BRANCH OUTCOMES rule"
   # Quiet supervision is one of the listed cases, so its NEXT STEP still names the copy.
-  : > "$home/state/.afk"
+  printf 'quiet\n%s\n' "$(date '+%s')" > "$home/state/.afk"
   reemit=$(FM_SESSION_START_SUPERVISION_COPY="$copy" FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ \
     PATH="$fakebin:$BASE_PATH" env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
     "$SESSION_START" --reemit)
@@ -3391,7 +3397,7 @@ EOF
   # Content brings each section back as it was.
   rm -f "$fakebin/node"
   FM_HOME="$home" "$ROOT/bin/fm-inbox.sh" note "FOLD-NOTE-TEXT" >/dev/null
-  : > "$home/state/.afk"
+  printf 'quiet\n%s\n' "$(date '+%s')" > "$home/state/.afk"
   printf 'SHARED-RULE-LINE\n' > "$home/data/captain-shared.md"
   out=$(FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$(fm_test_base_path_sans "$BASE_PATH" node)")
   rm -f "$home/state/.afk"
@@ -3473,6 +3479,7 @@ EOF
 
 test_supervision_record_upgrade() {
   local rec root home fakebin out record
+  local -x FM_TEST_HARNESS=claude
   rec=$(new_world supervision-upgrade)
   IFS='|' read -r root home fakebin <<EOF
 $rec
@@ -3494,6 +3501,9 @@ words: |-
   PRIVATE_LEGACY_WORDS
 EOF
   cp "$record" "$home/original"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append --task update --verdict captain \
+    --wake 'check: update failed' --summary 'a check still needs attention' >/dev/null || fail "cannot seed an old outcome"
+  : > "$home/config/supervision-host-off"
   printf 'needs-decision [key=approval]: pending decision\n' > "$home/state/job.status"
   cp "$home/state/job.status" "$home/decision"
 
@@ -3503,6 +3513,7 @@ EOF
   cmp "$record" "$home/original" || fail "re-emit archived the old record"
   assert_contains "$out" "retire-legacy" "re-emit did not show how to recover"
   assert_not_contains "$out" "PRIVATE_LEGACY_WORDS" "re-emit leaked old instructions"
+  assert_absent "$home/state/.branch-outcomes-cursor" "re-emit read the retired session's outcome"
 
   out=$(FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
   assert_contains "$out" "Archived retired supervision record unchanged" "no migration notice"
@@ -3512,12 +3523,55 @@ EOF
   cmp "$home/original" "$home/state/afk-contracts/1789600000.afk-contract" \
     || fail "full locked startup failed to archive the prior record"
   cmp "$home/decision" "$home/state/job.status" || fail "migration modified a pending decision"
+  assert_contains "$out" "update: a check still needs attention" "opting out lost an old check"
+  out=$(FM_TEST_HARNESS=pi FM_HOME="$home" "$ROOT/bin/fm-wake-drain.sh" 2>&1)
+  assert_not_contains "$out" "update: a check still needs attention" "Pi duplicated its branch extension"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-wake-drain.sh" 2>&1)
+  assert_contains "$out" "mark-processed --through 1" "old outcome vanished before acknowledgement"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" mark-processed --through 1 || fail "cannot acknowledge the check"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-wake-drain.sh" 2>&1)
+  assert_not_contains "$out" "update: a check still needs attention" "acknowledged outcome repeated"
+  assert_absent "$home/state/.afk-legacy-outcomes" "outcome recovery remained enabled after acknowledgement"
   printf 'version: 2\nwords: -\n' > "$record"
   out=$(FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
   assert_contains "$out" "Supervision upgrade blocked" "startup silently ignored a malformed record"
   assert_contains "$out" "retire-legacy" "no retry path after a failed archive"
   [ -e "$record" ] || fail "startup removed the damaged record"
   pass "only a locked startup retires a complete old record, keeping decisions and reporting damage"
+}
+
+test_legacy_flag_without_record() {
+  local rec root home fakebin out
+  rec=$(new_world legacy-flag)
+  IFS='|' read -r root home fakebin <<< "$rec"
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  printf '1789600000\n' > "$home/state/.afk"
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ PATH="$fakebin:$BASE_PATH" \
+    "$SESSION_START" --reemit)
+  [ -s "$home/state/.afk" ] || fail "a re-emit removed the old flag"
+  assert_not_contains "$out" "load /quiet" "re-emit treated a timestamp as quiet"
+  out=$(FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_not_contains "$out" "load /quiet" "startup treated a timestamp as quiet"
+  assert_absent "$home/state/.afk" "a stale flag still blocks normal supervision"
+  pass "a timestamp alone cannot start quiet supervision"
+}
+
+test_interrupted_return_without_record() {
+  local rec root home fakebin out buf digest
+  rec=$(new_world interrupted-return)
+  IFS='|' read -r root home fakebin <<< "$rec"
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  buf="$home/state/.subsuper-escalations"
+  printf 'check: worker failed\n' > "$buf"
+  out=$(FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_contains "$out" "quiet-stop:" "startup failed to surface an abandoned update"
+  digest=$(sed -n 's/.*pending quiet updates at //p' "$home/state/.wake-queue")
+  [ "$(cat "$digest")" = 'check: worker failed' ] && [ ! -s "$buf" ] || fail "pending update lost"
+  out=$(FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  [ "$(grep -c 'quiet-stop:' "$home/state/.wake-queue")" = 1 ] || fail "duplicate recovery"
+  pass "an interrupted return leaves one durable update for the ordinary wake drain"
 }
 
 test_quiet_record_digest_holds_nothing_for_a_return() {
@@ -3852,6 +3906,8 @@ test_fleet_digest_empty_fleet
 test_next_step_sources_x_mode_cadence
 test_next_step_quiet_mode_delegates_to_daemon
 test_supervision_record_upgrade
+test_legacy_flag_without_record
+test_interrupted_return_without_record
 test_quiet_record_digest_holds_nothing_for_a_return
 test_supervision_block_exactly_one_and_pi_diagnostic
 test_pi_signed_primary_uses_pi_extensions_without_identity_normalization

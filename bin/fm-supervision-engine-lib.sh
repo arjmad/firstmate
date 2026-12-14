@@ -168,15 +168,14 @@ fm_supervision_host_attended_ready() {
   [ -z "$FM_SUPERVISION_HOST_UNREADY" ]
 }
 
-# fm_supervision_host_outcomes_drained <config-dir>: 0 when main processes the
-# supervision session's outcomes through the drain's BRANCH OUTCOMES section
-# (bin/fm-wake-drain.sh): the home runs the host and its primary is not Pi,
-# whose branch extension owns that path.
+# fm_supervision_host_outcomes_drained <config-dir> <state-dir>: the main
+# drain presents host outcomes and any unfinished legacy return. On Pi the
+# branch extension owns both, even when the home has opted out of the host.
 fm_supervision_host_outcomes_drained() {
   local primary
   primary=$(fm_supervision_host_primary)
   case "$primary" in pi|pi-signed) return 1 ;; esac
-  fm_supervision_host_enabled "$1" "$primary"
+  fm_supervision_host_enabled "$1" "$primary" || [ -f "$2/.afk-legacy-outcomes" ]
 }
 
 # fm_supervision_host_main_key <state-dir>: print the key of the current main

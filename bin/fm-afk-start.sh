@@ -52,15 +52,50 @@ FM_AFK_DAEMON="$FM_AFK_START_DIR/fm-supervise-daemon.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$FM_AFK_START_DIR/fm-wake-lib.sh"
 
+# Stop and restart both consume the same publication receipt before any new
+# events can arrive. The caller holds the wake lock, as does wake acknowledgement.
+fm_afk_retire_published_locked() {  # <state-dir>
+  local buf="$1/.subsuper-escalations" dir="$1/.subsuper-digests" name digest bytes rest
+  if [ ! -s "$buf" ]; then
+    # Stop may have truncated the buffer just before an interruption.
+    rm -f "$buf.handoff" "$buf.handoff.published" "$buf.since" "$buf.frozen" "$buf.frozen-msg" "$buf.next-since"
+    return
+  fi
+  fm_wake_note_quiet_publication_locked || return 1
+  if [ -f "$buf.handoff.published" ]; then
+    name=$(cat "$buf.handoff.published") || return 1
+    [[ "$name" =~ ^quiet\.[a-zA-Z0-9]{6}$ ]] || return 1
+    digest="$dir/$name"
+    # A published prefix can have new events behind it. Never discard a
+    # replacement buffer or include the already published events again.
+    bytes=$(wc -c < "$digest") || return 1
+    if head -c "$bytes" "$buf" | cmp -s - "$digest"; then
+      rest=$(mktemp "$buf.remaining.XXXXXX") || return 1
+      if ! tail -c "+$((bytes + 1))" "$buf" > "$rest" || ! _fm_atomic_replace "$rest" "$buf"; then
+        rm -f "$rest"
+        return 1
+      fi
+      printf 'Check the session for prior delivery. Already handed off pending quiet updates at %s\n' "$digest" >&2
+      rm -f "$buf.since" "$buf.frozen" "$buf.frozen-msg" "$buf.next-since" || return 1
+    fi
+    rm -f "$buf.handoff.published" || return 1
+  fi
+}
+
 # Call only before a fresh daemon can produce state, never on a live refresh:
 # timing is what proves these caches and episode clocks belong to a prior session.
 # Durable wake-queue rows and classification positions must remain intact for
 # replay and catch-all reconciliation by bin/fm-supervise-daemon.sh.
-fm_afk_clear_stale_artifacts() {  # <state-dir>
+fm_afk_clear_stale_artifacts() (  # <state-dir>
   local state=$1
   # A crashed daemon may have acknowledged the original wakes already.
   # Keep undelivered events and any unconfirmed T3 request together for retry.
   local buf="$state/.subsuper-escalations"
+  if [ -e "$buf.handoff" ] || [ -e "$buf.handoff.published" ]; then
+    fm_lock_acquire_wait_bounded "$FM_WAKE_QUEUE_LOCK" 2 || return 1
+    trap 'fm_lock_release "$FM_WAKE_QUEUE_LOCK"' EXIT
+    fm_afk_retire_published_locked "$state" || return 1
+  fi
   if [ ! -s "$buf" ]; then
     rm -f "$buf" "$buf.since" "$buf.frozen" "$buf.frozen-msg" "$buf.next-since" || return 1
   fi
@@ -71,7 +106,7 @@ fm_afk_clear_stale_artifacts() {  # <state-dir>
         "$state"/.subsuper-dialog-* \
         "$state"/.subsuper-paused-* \
         "$state"/.subsuper-pause-until-due-* 2>/dev/null
-}
+)
 
 daemon_lock_owner() {
   local owner

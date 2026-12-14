@@ -9,6 +9,8 @@
 #     Create a supported terminal or prepare the harness's own tracked job.
 #   fm-afk-launch.sh stop | reconcile
 #     Flush the daemon before removing the flag, or recover a stale terminal.
+#   fm-afk-launch.sh recover-orphans
+#     Recover an interrupted return when no record, terminal or daemon remains.
 # Supported backends: see bin/fm-supervisor-target-lib.sh.
 set -u
 
@@ -743,9 +745,12 @@ fm_afk_launch_start_native() {
 # Its original wakes may already be acknowledged. Give the normal drain
 # one durable reference to the full buffer before ending the session.
 fm_afk_launch_handoff_pending() (
-  local buf="$FM_AFK_LAUNCH_STATE/.subsuper-escalations" dir digest name key note bytes rest
-  [ -s "$buf" ] || return 0
-  [ -f "$buf" ] && [ -r "$buf" ] && [ -w "$buf" ] || return 1
+  local buf="$FM_AFK_LAUNCH_STATE/.subsuper-escalations" dir digest name key note
+  [ ! -L "$buf" ] || return 1
+  [ -s "$buf" ] || [ -e "$buf.handoff" ] || [ -e "$buf.handoff.published" ] || return 0
+  if [ -s "$buf" ]; then
+    [ -f "$buf" ] && [ -r "$buf" ] && [ -w "$buf" ] || return 1
+  fi
   # Stop owns the launcher lock. Never hold it behind a stalled drain.
   if ! fm_lock_acquire_wait_bounded "$FM_WAKE_QUEUE_LOCK" 2; then
     fm_afk_launch_log "could not acquire the wake queue lock, pending updates preserved"
@@ -756,28 +761,11 @@ fm_afk_launch_handoff_pending() (
   # Persist the digest name before publishing. A stop interrupted after append
   # can finish retiring this buffer under the same lock without another wake.
   dir="$FM_AFK_LAUNCH_STATE/.subsuper-digests"
+  [ ! -L "$dir" ] || return 1
   mkdir -p "$dir" || return 1
   note="Check the session for prior delivery before acting."
-  fm_wake_note_quiet_publication_locked || return 1
-  if [ -f "$buf.handoff.published" ]; then
-    name=$(cat "$buf.handoff.published") || return 1
-    [[ "$name" =~ ^quiet\.[a-zA-Z0-9]{6}$ ]] || return 1
-    digest="$dir/$name"
-    # A published prefix can have new events behind it. Never discard a
-    # replacement buffer or include the already published events again.
-    bytes=$(wc -c < "$digest") || return 1
-    if head -c "$bytes" "$buf" | cmp -s - "$digest"; then
-      rest=$(mktemp "$buf.remaining.XXXXXX") || return 1
-      if ! tail -c "+$((bytes + 1))" "$buf" > "$rest" || ! _fm_atomic_replace "$rest" "$buf"; then
-        rm -f "$rest"
-        return 1
-      fi
-      fm_afk_launch_log "$note Already handed off pending quiet updates at $digest"
-      rm -f "$buf.since" "$buf.frozen" "$buf.frozen-msg" "$buf.next-since" || return 1
-    fi
-    rm -f "$buf.handoff.published" || return 1
-    [ -s "$buf" ] || { rm -f "$buf"; return; }
-  fi
+  fm_afk_retire_published_locked "$FM_AFK_LAUNCH_STATE" || return 1
+  [ -s "$buf" ] || { rm -f "$buf"; return; }
   name=$(cat "$buf.handoff" 2>/dev/null || true)
   if ! [[ "$name" =~ ^quiet\.[a-zA-Z0-9]{6}$ ]] || ! cmp -s "$buf" "$dir/$name"; then
     digest=$(mktemp "$dir/quiet.XXXXXX") || return 1
@@ -798,6 +786,32 @@ fm_afk_launch_handoff_pending() (
   : > "$buf" || return 1
   fm_afk_launch_log "$note Read pending quiet updates via bin/fm-wake-drain.sh at $digest"
   rm -f "$buf" "$buf.since" "$buf.frozen" "$buf.frozen-msg" "$buf.next-since" "$buf.handoff"
+)
+
+# Locked startup can outlive an old return that cleared the record before
+# reporting the buffer. Never stop a daemon or consume a new quiet request.
+fm_afk_launch_recover_orphans() (
+  local state=$FM_AFK_LAUNCH_STATE flag="$FM_AFK_LAUNCH_STATE/.afk"
+  fm_afk_contract_lock_hold "$state" 1 || return 1
+  trap 'fm_afk_contract_lock_release' EXIT
+  if fm_afk_contract_present "$state" || [ -e "$FM_AFK_LAUNCH_RECORD" ] || [ -L "$FM_AFK_LAUNCH_RECORD" ]; then
+    return 1
+  fi
+  fm_lock_try_acquire "$FM_AFK_LOCK" || return 1
+  trap 'fm_lock_release "$FM_AFK_LOCK"; fm_afk_contract_lock_release' EXIT
+  fm_lock_try_acquire "$state/.cursor-park-owner.lock" || return 1
+  trap 'fm_lock_release "$state/.cursor-park-owner.lock"; fm_lock_release "$FM_AFK_LOCK"; fm_afk_contract_lock_release' EXIT
+  if [ -e "$flag" ] || [ -L "$flag" ]; then
+    [ -f "$flag" ] && [ ! -L "$flag" ] || return 1
+    # Only known old flags (empty, timestamp, or away with a timestamp).
+    LC_ALL=C awk '
+      NR == 1 && /^away$/ { away=1; next }
+      NR == 1+away && /^[0-9]+$/ { next }
+      { exit 1 }
+    ' "$flag" || return 1
+  fi
+  fm_afk_launch_handoff_pending || return 1
+  rm -f "$flag"
 )
 
 fm_afk_launch_stop() {
@@ -917,6 +931,7 @@ fm_afk_launch_main() {
     start) fm_afk_launch_start || fm_afk_launch_quiet_rollback $? ;;
     start-native) fm_afk_launch_start_native || fm_afk_launch_quiet_rollback $? ;;
     stop) fm_afk_launch_stop ;;
+    recover-orphans) fm_afk_launch_recover_orphans ;;
     reconcile) fm_afk_launch_reconcile ;;
     quiet-check) fm_afk_launch_quiet_check ;;
     -h|--help|help) fm_afk_launch_usage ;;

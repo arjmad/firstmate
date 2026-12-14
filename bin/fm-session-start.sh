@@ -1170,6 +1170,23 @@ if [ -e "$STATE/.afk-contract" ] || [ -L "$STATE/.afk-contract" ]; then
   fi
 fi
 
+quiet_flag_present() {
+  [ -f "$STATE/.afk" ] && [ ! -L "$STATE/.afk" ] && [ "$(fm_afk_mode "$STATE")" = quiet ]
+}
+
+# A legacy return could remove its record and flag before delivering a
+# buffered update. Recover it before the ordinary wake drain runs.
+if ! quiet_flag_present && { [ -e "$STATE/.afk" ] || [ -L "$STATE/.afk" ] ||
+  { [ ! -e "$STATE/.afk-contract" ] && [ -s "$STATE/.subsuper-escalations" ]; }; }; then
+  if [ "$RECORD_BLOCKED" -eq 0 ] && [ "$READ_ONLY" -eq 0 ] && [ "$REEMIT" -eq 0 ] &&
+    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-launch.sh" recover-orphans >/dev/null 2>&1; then
+    printf 'Recovered retired supervision state. Pending updates use the ordinary wake queue.\n'
+  else
+    RECORD_BLOCKED=1
+    printf 'Check state/.afk and state/.subsuper-escalations. Preserve unknown data. The lock owner can retry a full startup after resolving any daemon or record.\n'
+  fi
+fi
+
 if [ "$READ_ONLY" -eq 0 ]; then
   if [ "$REEMIT" -eq 0 ]; then
     rm -f "$COMPLETION_FILE" 2>/dev/null || true
@@ -1277,7 +1294,7 @@ fi
 # --- 4. supervision operating instructions ----------------------------------
 stage supervision-instructions
 AFK_PRESENT=0
-[ "$RECORD_BLOCKED" -eq 0 ] && [ -e "$STATE/.afk" ] && AFK_PRESENT=1
+[ "$RECORD_BLOCKED" -eq 0 ] && quiet_flag_present && AFK_PRESENT=1
 X_MODE_PRESENT=0
 [ -f "$CONFIG/x-mode.env" ] && X_MODE_PRESENT=1
 

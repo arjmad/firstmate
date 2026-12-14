@@ -5,7 +5,7 @@
 # informational status lines, latest captain-facing statuses not covered by a
 # newer branch outcome, OPEN DECISIONS, captain-call record divergence, items
 # urgent enough to tell the captain now (NOTICED), and on
-# a supervision-host home the supervision session's new and unprocessed
+# a supervision-host home or during a legacy return the session's pending
 # outcomes (BRANCH OUTCOMES), then assert liveness.
 #
 # Keep sequence-bound row consumption independent from generation-bound episode
@@ -720,17 +720,26 @@ print_branch_outcomes_section() {
   local -a captain_tasks=() captain_lines=() captain_line_bytes=()
   [ "$ACTOR" = main ] || return 0
   config=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
-  fm_supervision_host_outcomes_drained "$config" || return 0
+  fm_supervision_host_outcomes_drained "$config" "$STATE" || return 0
   [ -s "$STATE/branch-outcomes.jsonl" ] || return 0
   if ! command -v jq >/dev/null 2>&1; then
     printf 'BRANCH OUTCOMES SKIPPED: jq is not installed, so the outcome store cannot be presented; nothing was marked read, and these outcomes are presented once jq is back.\n' >&2
     return 1
   fi
-  if ! rows=$("$SCRIPT_DIR/fm-branch-outcome.sh" present 2>/dev/null); then
+  local -a outcome_cmd=("$SCRIPT_DIR/fm-branch-outcome.sh")
+  if [ -f "$STATE/.afk-legacy-outcomes" ]; then
+    outcome_cmd=(fm_run_timed "$PRESENTATION_LOCK_TIMEOUT" "${outcome_cmd[@]}")
+  fi
+  if ! rows=$("${outcome_cmd[@]}" present 2>/dev/null); then
     printf 'BRANCH OUTCOMES SKIPPED: the outcome store could not be read safely; repair it before relying on this section.\n' >&2
     return 1
   fi
-  [ -n "$rows" ] || return 0
+  if [ -z "$rows" ]; then
+    # Only a successful empty presentation proves that no captain row is
+    # waiting for acknowledgement. Leave the marker through errors and retries.
+    fm_rm_present "$STATE/.afk-legacy-outcomes"
+    return
+  fi
   if ! through=$(printf '%s\n' "$rows" | jq -s 'map(select(.unread) | .seq) | max // 0' 2>/dev/null) \
     || ! captain=$(printf '%s\n' "$rows" | jq -rs '
       map(select(.verdict == "captain")) | sort_by(.seq)
@@ -824,7 +833,7 @@ ROWS
     printf '%s' "$text" || return 1
   fi
   [ "$through" -gt 0 ] || return 0
-  if ! "$SCRIPT_DIR/fm-branch-outcome.sh" mark-read --through "$through" >/dev/null 2>&1; then
+  if ! "${outcome_cmd[@]}" mark-read --through "$through" >/dev/null 2>&1; then
     printf 'BRANCH OUTCOMES: the store could not record this presentation, so these outcomes are presented again on the next drain and an acknowledgement above is refused until then.\n' >&2
     return 1
   fi

@@ -213,6 +213,11 @@ fm_afk_contract_retire_inactive() (
     fm_afk_contract_log "daemon state remains; run bin/fm-afk-launch.sh stop before retrying"
     return 1
   fi
+  # The former host may already have acknowledged the wakes. Keep its
+  # outcomes visible across an opt-out, even if startup stops after archive.
+  if [ -s "$STATE/branch-outcomes.jsonl" ]; then
+    fm_afk_contract_write_atomic "$STATE/.afk-legacy-outcomes" </dev/null || return 1
+  fi
   fm_afk_contract_archive_record "$record"
 )
 

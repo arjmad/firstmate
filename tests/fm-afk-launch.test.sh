@@ -668,6 +668,77 @@ unit_stop_retry_after_ack() {
   done
 }
 
+unit_interrupted_stop_before_restart() {
+  local st how
+  for how in truncated acknowledged queued; do
+    st=$(mktemp -d "${TMPDIR:-/tmp}/fm-quiet-resume.XXXXXX")
+    local -x FM_HOME="$st" FM_STATE_OVERRIDE="$st/state"
+    if (
+      local buf="$st/state/.subsuper-escalations" queue="$st/state/.wake-queue" digest
+      enter_posture "$st" && "$LAUNCH" start-native || exit 1
+      printf 'check: service down\n' > "$buf"
+      quiet_interrupt_after_append || exit 1
+      if [ "$how" = truncated ]; then
+        : > "$buf"
+        quiet_ack_one "$st" && "$LAUNCH" stop || exit 1
+        [ ! -e "$buf.handoff.published" ] && enter_posture "$st" || exit 1
+        "$LAUNCH" start-native || exit 1
+        # A later failure can have exactly the same description.
+        printf 'check: service down\n' > "$buf"
+      else
+        if [ "$how" = acknowledged ]; then quiet_ack_one "$st" || exit 1; fi
+        printf 'check: service down\n' >> "$buf"
+        "$LAUNCH" start-native || exit 1
+        [ "$(cat "$buf")" = 'check: service down' ] && [ ! -e "$buf.handoff.published" ] || exit 1
+        if [ "$how" = queued ]; then quiet_ack_one "$st" || exit 1; fi
+      fi
+      "$LAUNCH" stop || exit 1
+      digest=$(sed -n 's/.*pending quiet updates at //p' "$queue")
+      [ "$(cat "$digest")" = 'check: service down' ] && [ "$(cat "$queue.seq")" = 2 ]
+    ); then
+      pass "quiet restart: retires only the first delivery ($how)"
+    else
+      fail "quiet restart lost or duplicated an event ($how)"
+    fi
+    rm -rf "$st"
+  done
+}
+
+unit_orphan_recovery_requires_inactive_state() {
+  local st
+  st=$(mktemp -d "${TMPDIR:-/tmp}/fm-quiet-orphans.XXXXXX")
+  local -x FM_HOME="$st" FM_STATE_OVERRIDE="$st/state"
+  if (
+    local state="$st/state" buf="$st/state/.subsuper-escalations" lock
+    mkdir -p "$state"
+    printf 'check: worker failed\n' > "$buf"
+    printf '1789600000\n' > "$state/.afk"
+    for lock in .supervise-daemon.lock .cursor-park-owner.lock; do
+      mkdir "$state/$lock"
+      printf '%s\n' "$$" > "$state/$lock/pid"
+      quiet_test_pid_identity "$$" > "$state/$lock/pid-identity" || exit 1
+      "$LAUNCH" recover-orphans && exit 1
+      [ -s "$state/$lock/pid" ] && [ -s "$state/.afk" ] || exit 1
+      rm -rf "${state:?}/$lock"
+    done
+    for lock in .afk-daemon-terminal .afk-contract; do
+      : > "$state/$lock"
+      "$LAUNCH" recover-orphans && exit 1
+      rm "$state/$lock" || exit 1
+    done
+    printf 'quiet\n1789600000\n' > "$state/.afk"
+    "$LAUNCH" recover-orphans && exit 1
+    printf 'unrecognized\n' > "$state/.afk"
+    "$LAUNCH" recover-orphans && exit 1
+    [ -s "$state/.afk" ] && [ -s "$buf" ] && [ ! -s "$state/.wake-queue" ]
+  ); then
+    pass "startup leaves live, quiet and unrecognized supervision state untouched"
+  else
+    fail "startup changed a supervised or unrecognized buffer"
+  fi
+  rm -rf "$st"
+}
+
 unit_stop_rejects_reused_pid() {
   local st lock sleeper_pid
   st=$(mktemp -d "${TMPDIR:-/tmp}/fm-afk-pid-reuse.XXXXXX")
@@ -1734,6 +1805,8 @@ unit_stop_ordering
 unit_stop_hands_off_pending_once
 unit_stop_retries_queue_handoff
 unit_stop_retry_after_ack
+unit_interrupted_stop_before_restart
+unit_orphan_recovery_requires_inactive_state
 unit_stop_rejects_reused_pid
 unit_failed_start_rolls_back_state
 unit_concurrent_start_serialized
