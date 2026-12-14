@@ -134,12 +134,12 @@ test_direct_session_merges_through_every_gate() {
   expect_code 0 "$RC" "direct-linked: a linked fm-pr-merge.sh should merge: $(cat "$case_dir/stderr")"
   assert_logged_gh_merge "$case_dir" 42 example/repo --squash
 
-  # Infinitary's inf/ pull request publishes an exempt success and merges unreviewed.
+  # A branch prefix alone cannot supply a review.
   case_dir=$(make_direct_case direct-inf "$head")
   printf 'false\tinf/pi-7\n' > "$case_dir/github-head-ref"
   run_direct_merge "$case_dir" https://github.com/example/repo/pull/43
-  expect_code 0 "$RC" "direct-inf: an inf/ PR should merge without a record: $(cat "$case_dir/stderr")"
-  assert_grep 'state=success context=review' "$case_dir/github-statuses.log" "direct-inf: no exempt success was published"
+  expect_code 1 "$RC" "direct-inf: this PR needs a review"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "direct-inf: merge ran without a review"
   pass "fm-pr-merge merges from a direct session, through a link too, publishing the review status first and touching no task"
 }
 

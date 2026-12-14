@@ -7,7 +7,7 @@ A path the table does not name is high, and so is every failure to read the tier
 A pull request that edits its own gate files, as the gate self-edit check finds them, is high whatever the table says, in every gate self-edit mode, and so is one whose gate files cannot be listed.
 `review` reads the tier at the head it then checks out, and a head that moved in between fails the review.
 A repository's own `risk-tiers.toml` decides nothing here; business's records-only rule (Arjun, 2026-11-27, audit a3-48) moved into the fleet's table as low.
-This supersedes the "no tier exempts a pull request" line of [2026-12-06-one-merge-path.md](2026-12-06-one-merge-path.md) and the per-repository table of [2026-10-19-risk-tiered-review.md](2026-10-19-risk-tiered-review.md); the `inf/` exemption is unchanged.
+This supersedes the "no tier exempts a pull request" line of [2026-12-06-one-merge-path.md](2026-12-06-one-merge-path.md) and the per-repository table of [2026-10-19-risk-tiered-review.md](2026-10-19-risk-tiered-review.md).
 Not enforced yet: `record` does not check that a high pull request's newest run had both families; enforcement is the redesign's phase 5.
 Why: a review spent on a docs or one-machine change finds nothing a revert would not fix, a money, gate or secrets change deserves a second model family, and one table the fleet reviews keeps the tiers in one place.
 No upstream proposal: the review script is this fork's own.

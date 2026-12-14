@@ -50,7 +50,7 @@ case "\$1" in
     case \$state in
       reviewed) echo "reviewed: diff $DIFF_ID of \$2 carries a code review record"; exit 0 ;;
       unreadable) echo "error: could not read \$2" >&2; exit 2 ;;
-      *) echo "unreviewed: diff $DIFF_ID of \$2 is not an Infinitary pull request, so it is reviewed whatever it changes, and carries no code review record for it"; exit 1 ;;
+      *) echo "unreviewed: diff $DIFF_ID of \$2 is standard tier for review and carries no code review record for it"; exit 1 ;;
     esac ;;
   review)
     cat '$c/review-out' 2>/dev/null || echo "posted: 0 inline, 0 file and 0 general comments for 0 findings on \$2"

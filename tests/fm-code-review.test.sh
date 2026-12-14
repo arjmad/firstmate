@@ -1309,12 +1309,6 @@ test_record_posts_once_for_the_current_diff() {
   assert_contains "$ERR" 'cannot pose as a record marker' "record-forged-note: the refusal did not say why"
   [ "$(jq length "$dir/comments.json")" -eq 0 ] || fail "record-forged-note: a refused note was posted"
 
-  dir=$(make_case record-exempt bin/tool.sh)
-  printf 'false\tinf/x\n' > "$dir/head-ref"
-  run_case "$dir" record "$URL"
-  expect_code 0 "$RC" "record-exempt: an exempt PR needs no record"
-  assert_no_grep 'pr comment' "$dir/gh.log" "record-exempt: a record was posted for an exempt PR"
-
   dir=$(make_case record-expected-head bin/tool.sh)
   run_case "$dir" record "$URL" --expected-head 2222222222222222222222222222222222222222
   expect_code 1 "$RC" "record-expected-head: a head other than the reviewed one should refuse"
@@ -1475,42 +1469,18 @@ test_unreadable_table_refuses_only_a_carry() {
   pass "an unreadable risk-tiers.toml refuses only a carry, never status or a full record"
 }
 
-# Infinitary's own pull requests get no fleet review (Arjun, 2026-12-02), and
-# only a same-repository head branch named inf/<something> is one.
-test_status_exempts_only_a_same_repository_inf_branch() {
-  local dir ref
-  dir=$(make_case inf bin/tool.sh)
-  printf 'false\tinf/pi-5-thing\n' > "$dir/head-ref"
-  run_case "$dir" status "$URL"
-  expect_code 0 "$RC" "inf: an inf/ pull request should be exempt: $ERR"
-  [ "$OUT" = "exempt: $URL is an Infinitary pull request (a same-repository inf/ head branch), which gets no fleet review" ] \
-    || fail "inf: got '$OUT'"
-  assert_no_grep 'pr diff' "$dir/gh.log" "inf: an Infinitary pull request needs no diff read"
-
+# A previous branch-prefix exception must never bypass the gate check.
+test_status_checks_gate_edits_on_every_branch() {
+  local dir
   dir=$(make_case inf-table hosts/thor/a.nix check.sh)
   gate_mode "$dir" enforce
   write_table "$dir"
   make_remote "$dir" hosts/thor/a.nix check.sh
   printf 'false\tinf/edit-gate\n' > "$dir/head-ref"
   run_case "$dir" status "$URL"
-  expect_code 0 "$RC" "inf-table: an inf/ pull request is exempt under a table and a gate edit too: $ERR"
-
-  for ref in 'true\tinf/from-a-fork' 'false\tfm/inf/x' 'false\tinf/' 'false\tinfo/x' 'false\tINF/x'; do
-    dir=$(make_case "inf-not-$(printf '%s' "$ref" | tr -c 'a-z0-9' -)" bin/tool.sh)
-    # shellcheck disable=SC2059  # the fixture's \t is the printf escape
-    printf "$ref\\n" > "$dir/head-ref"
-    run_case "$dir" status "$URL"
-    expect_code 1 "$RC" "inf-not: head '$ref' must not be exempt"
-  done
-  dir=$(make_case inf-unreadable bin/tool.sh)
-  printf 'false\tinf/x\n' > "$dir/head-ref"
-  : > "$dir/head-ref-fail"
-  run_case "$dir" status "$URL"
-  expect_code 2 "$RC" "inf-unreadable: a head branch that cannot be read must read as unreadable"
-  run_case "$dir" publish "$URL"
-  expect_code 2 "$RC" "inf-unreadable: publish must post nothing when the head branch cannot be read"
-  [ ! -s "$dir/statuses.log" ] || fail "inf-unreadable: a status was posted for an unreadable head branch"
-  pass "fm-code-review status exempts only a same-repository inf/ head branch"
+  expect_code 1 "$RC" "gate edit requires review on every branch: $ERR"
+  assert_contains "$OUT" "high tier" "a gate edit must get a high review tier"
+  pass "branch names cannot bypass gate review"
 }
 
 # The `review` commit status branch protection can require: posted at the head
@@ -1560,8 +1530,8 @@ test_publish_posts_the_review_status_at_the_head() {
   dir=$(make_case publish-inf bin/tool.sh)
   printf 'false\tinf/x\n' > "$dir/head-ref"
   run_case "$dir" publish "$URL"
-  expect_code 0 "$RC" "publish-inf: an Infinitary pull request should exit 0"
-  assert_grep 'state=success context=review description=exempt: an Infinitary inf/ pull request' "$dir/statuses.log" "publish-inf: no Infinitary exempt"
+  expect_code 1 "$RC" "publish: branch prefix bypassed review"
+  [ ! -s "$dir/statuses.log" ] || fail "unreviewed branch posted success"
 
   dir=$(make_case publish-moved bin/tool.sh)
   jq -nc --arg b "<!-- fm-code-review v1 diff=$(diff_id "$dir") head=$HEAD_SHA -->" \
@@ -1798,19 +1768,6 @@ test_gate_self_edit_observe_keeps_verdicts_and_notes_would_block() {
   case "$OUT" in
     "unreviewed: "*$'\n'"gate-observe: $URL edits its own gate files (REVIEW.md) "*) ;;
     *) fail "gate-observe-prose: got '$OUT'" ;;
-  esac
-
-  # No statement posts on an exempt Infinitary diff: a record there would
-  # pose as a full review that later carries measure from.
-  dir=$(make_case gate-observe-exempt REVIEW.md)
-  printf 'false\tinf/x\n' > "$dir/head-ref"
-  run_case "$dir" record "$URL" --gate 'Nothing loosened: the rules only gain an item'
-  expect_code 0 "$RC" "gate-observe-exempt: record --gate stays a no-op on an exempt diff"
-  assert_contains "$ERR" 'needs no gate statement at this diff' "gate-observe-exempt: record did not say the statement was not posted"
-  [ "$(jq length "$dir/comments.json")" = 0 ] || fail "gate-observe-exempt: record --gate posted on an exempt diff"
-  case "$OUT" in
-    "exempt: "*) ;;
-    *) fail "gate-observe-exempt: after record --gate got '$OUT'" ;;
   esac
 
   # A diff its carry covers gets a statement-only record: it neither poses
@@ -2198,8 +2155,8 @@ test_review_loop_publication() {
   assert_no_grep '/compare/' "$dir/gh.log" "loop: exemption required a live comparison"
   printf 'standard: code\n' > "$dir/tier"
   printf 'false\tinf/test\n' > "$dir/head-ref"
-  run_case "$dir" plan "$URL"
-  assert_contains "$OUT" '"action":"checks"' "loop: inf plan"
+  run_case "$dir" plan "$URL" --author codex
+  assert_contains "$OUT" '"action":"full"' "loop: branch prefix must not skip review"
   rm "$dir/head-ref"
   printf '\140\140\140json\n[{"file":"bin/tool.sh","line":1,"severity":"blocking","summary":"lost","failure_scenario":"caller"}]\n\140\140\140\n' > "$dir/claude-out"
   touch "$dir/run-fails"
@@ -2386,7 +2343,7 @@ export FM_REVIEW_LOOP=off
 test_status_reviews_every_path
 test_status_reads_the_review_tier
 test_unreadable_table_refuses_only_a_carry
-test_status_exempts_only_a_same_repository_inf_branch
+test_status_checks_gate_edits_on_every_branch
 test_publish_posts_the_review_status_at_the_head
 test_status_reads_unreviewed_and_reviewed
 test_status_handles_github_limits
