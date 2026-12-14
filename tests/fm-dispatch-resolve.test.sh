@@ -2242,6 +2242,19 @@ printf '%s\n' "$out" | grep "account=$SECOND_CLAUDE" | grep -q 'remaining=98%  s
 printf '%s\n' "$out" | grep "account=$SECOND_CLAUDE" | grep -q -- '-> eligible$' || fail "the second account is eligible"
 pass "each declared Claude account is its own candidate, measured on its own row, and the clear profile names the account"
 
+# The fork's profile advisor rides an expanded account candidate: one clear
+# profile line names both, the advisor before the account.
+jq '.rules[3].use[0].advisor = "fable"' "$ACCT_RULES" > "$RULES"
+run_accounts true
+acct_quota "$ACCT_HOME/.claude" claude 3 -2.1
+acct_quota "$SECOND_CLAUDE" claude 98 1.67
+QUOTA_AXI_FIXTURE="$ACCT_QUOTA" HOME="$ACCT_HOME" TYPESAFE_API_KEY=$KEY run code out err "$BRIEF" --project pager
+expect_code 0 "$code" "an advisor profile with declared accounts exits 0"
+assert_contains "$out" "  profile: --harness 'claude' --model 'sonnet' --effort 'high' --advisor 'fable' --account '$SECOND_CLAUDE'" \
+  "the clear profile line carries the profile's advisor and the chosen account"
+cp "$ACCT_RULES" "$RULES"
+pass "a profile advisor and a declared account share the clear profile line"
+
 # Every account below the floor: the Claude candidates are all ineligible.
 run_accounts true
 acct_quota "$ACCT_HOME/.claude" claude 3 -2.1
