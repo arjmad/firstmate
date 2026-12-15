@@ -2146,7 +2146,7 @@ test_review_base_update() {
 # A tier change below the cap runs a fresh full review by the new tier's
 # reviewers, which spends a round and keeps the earlier open blockers.
 test_review_loop_tier_change() {
-  local dir id head
+  local dir id head prompt
   dir=$(make_case loop-tier bin/tool.sh)
   make_claude "$dir"
   make_codex "$dir"
@@ -2164,7 +2164,10 @@ test_review_loop_tier_change() {
   expect_code 0 "$RC" "loop-tier: the raised tier did not run $ERR"
   assert_contains "$OUT" '"action":"full"' "loop-tier: the raised tier was not a full review"
   assert_no_grep 'Follow-up. Only the changes since' "$dir/claude.prompt" "loop-tier: the full review was limited to a delta"
-  assert_grep '+echo new' "$dir/claude.prompt" "loop-tier: the full review lacks the whole change"
+  for prompt in claude codex; do
+    assert_grep '+echo new' "$dir/$prompt.prompt" "loop-tier: the $prompt full review lacks the whole change"
+    assert_grep "$id" "$dir/$prompt.prompt" "loop-tier: the $prompt full review was not shown the open blocker"
+  done
   [ "$(jq -r '[.[].body | select(startswith("<!-- fm-code-review-run v1 ")) | capture("reviewer=(?<r>[a-z]+) .* tier=(?<t>[a-z]+)") | .r + ":" + .t] | join(" ")' "$dir/comments.json")" = 'claude:standard claude:high codex:high' ] \
     || fail "loop-tier: the raised tier did not get both reviewers: $(cat "$dir/comments.json")"
   run_case "$dir" record "$URL" --author codex --expected-head "$head"
@@ -2179,6 +2182,7 @@ test_review_loop_tier_change() {
   run_review "$dir" "$URL" --author codex
   expect_code 0 "$RC" "loop-tier: the lowered tier did not run $ERR"
   assert_contains "$OUT" '"rounds":2' "loop-tier: the raised tier did not spend a round"
+  assert_no_grep 'Check the previous failures below' "$dir/claude.prompt" "loop-tier: an answered blocker reached the next prompt"
   run_case "$dir" record "$URL" --author codex
   expect_code 0 "$RC" "loop-tier: the lowered tier was not recordable $ERR"
 
