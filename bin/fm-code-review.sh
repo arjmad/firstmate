@@ -651,7 +651,7 @@ code_review_remote_merge() {  # <head>
 }
 
 code_review_loop_plan() {  # <head> <diff> [<merge-base>]
-  local python review_url= author=${CODE_REVIEW_AUTHOR:-recorded} update_from='' parents old first second extra
+  local python review_url='' author=${CODE_REVIEW_AUTHOR:-recorded} update_from='' parents old first second extra
   case "$CODE_REVIEW_AUTHOR_SOURCE" in
     default:*) echo "error: unknown author family, specify --author" >&2; return 1 ;;
   esac
