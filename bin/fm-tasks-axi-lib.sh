@@ -49,7 +49,7 @@
 # `evidence-close` command that closes a captain call on recorded evidence
 # (bin/fm-captain-hold.sh fleet_tasks_evidence_close), only for a
 # home that resolves fleet-tasks, so it never changes the compatibility
-# verdict above. The fleet-tasks-v1 to -v8 releases all say 0.2.6, so
+# verdict above. The fleet-tasks-v1 to -v9 releases all say 0.2.6, so
 # FM_TASKS_AXI_MIN cannot tell them apart; only v2 and later have `answer`,
 # only v3 and later have --words-file on `done`, only v4 and later have
 # `renew`, and only v6 and later scope a home (their `show --help` lists
@@ -57,7 +57,9 @@
 # TASKS_AXI_FLEET_TASKS_HOME and reads and writes every home's rows), and only
 # v7 and later have `evidence-close`. Probe those commands and flags.
 # v8 files scoped blockers with the task and keeps a transfer receipt.
-# Its help is identical to v7, so verify the installed release by checksum. Only v5 and later
+# v9 keeps the noticed queue's intake hold in the inbox lane, in one edit that
+# needs a server accepting `expected_lane` (apps PR 156). The help of v8 and v9
+# is identical to v7, so verify the installed release by checksum. Only v5 and later
 # bring a deferred captain call back before its date (an undated `hold --kind
 # captain`); it shows no help-text marker, so nothing probes it: an older build
 # refuses that hold, and bin/fm-captain-hold.sh fails without changing the call.
@@ -92,7 +94,7 @@
 
 FM_TASKS_AXI_MIN=0.2.6
 # shellcheck disable=SC2034  # read by bin/fm-bootstrap.sh, which sources this file
-FM_TASKS_AXI_PACKAGE=https://github.com/arjmad/tasks-axi/releases/download/fleet-tasks-v8/tasks-axi-0.2.6.tgz
+FM_TASKS_AXI_PACKAGE=https://github.com/arjmad/tasks-axi/releases/download/fleet-tasks-v9/tasks-axi-0.2.6.tgz
 
 FM_TASKS_AXI_COMPATIBLE_MEMO=${FM_TASKS_AXI_COMPATIBLE:-}
 unset FM_TASKS_AXI_COMPATIBLE
