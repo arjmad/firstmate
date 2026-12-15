@@ -91,9 +91,47 @@ class ReviewLoop(unittest.TestCase):
         self.assertEqual(decide(comment(), head=NEXT)["action"], "delta")
         self.assertEqual(decide(comment(), diff=NEXT)["action"], "escalate")
         self.assertEqual(decide(comment(), base="release")["action"], "escalate")
-        self.assertEqual(decide(comment(), tier="high")["action"], "escalate")
+        self.assertEqual(decide(comment(), tier="high")["action"], "full")
         self.assertEqual(decide(comment(), head=NEXT, diff=NEXT)["action"], "delta")
         self.assertEqual(decide(comment(), head=NEXT, diff=NEXT, merge=NEXT)["action"], "escalate")
+
+    def test_tier_change_below_the_cap_gets_a_fresh_full_review(self):
+        pair = [comment(family=f, tier="high") for f in ("codex", "claude")]
+        for rows, tier, reviewers in (([comment()], "high", ["claude", "codex"]),
+                                      (pair, "standard", ["claude"])):
+            # The same patch, a later commit and a rebase all start over.
+            for target in ({}, {"head": NEXT, "diff": NEXT},
+                           {"head": NEXT, "diff": NEXT, "merge": NEXT}):
+                with self.subTest(tier=tier, target=target):
+                    result = decide(*rows, tier=tier, **target)
+                    self.assertEqual((result["action"], result["rounds"], result["reviewers"]),
+                                     ("full", 1, reviewers))
+                    self.assertNotIn("previous", result)
+                    self.assertFalse(result["recorded"])
+            self.assertEqual(decide(*rows, tier=tier, base="release")["action"], "escalate")
+            self.assertEqual(plan(history(rows), "claude", tier, "main", HEAD, DIFF, BASE)["action"],
+                             "escalate")
+
+    def test_open_blocker_survives_a_tier_change(self):
+        first = comment()
+        result = decide(first, tier="high")
+        self.assertEqual((result["action"], list(result["open"])), ("full", ["1-1-claude-1"]))
+        pair = [comment("2-2", family=f, tier="high") for f in ("codex", "claude")]
+        result = decide(first, *pair, tier="high")
+        self.assertEqual((result["action"], result["rounds"]), ("covered", 2))
+        self.assertEqual(set(result["open"]), {"1-1-claude-1", "2-2-codex-1", "2-2-claude-1"})
+        answers = [f"Answered {key}: tested" for key in result["open"]]
+        self.assertFalse(decide(first, *pair, record("2-2", "\n".join(answers[1:])), tier="high")["recorded"])
+        self.assertTrue(decide(first, *pair, record("2-2", "\n".join(answers)), tier="high")["recorded"])
+
+    def test_tier_changes_spend_the_same_round_budget(self):
+        pair = [comment("2-2", family=f, tier="high") for f in ("codex", "claude")]
+        two = [comment(), *pair]
+        self.assertEqual(decide(*two)["action"], "full")
+        three = [*two, comment("3-3")]
+        self.assertEqual((decide(*three)["action"], decide(*three)["rounds"]), ("covered", 3))
+        result = decide(*three, tier="high")
+        self.assertEqual((result["action"], result["reason"]), ("escalate", "three review rounds used"))
 
     def test_only_the_current_run_and_each_named_answer_count(self):
         first = comment()
