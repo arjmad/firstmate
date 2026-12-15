@@ -5,7 +5,8 @@ Each covers the lowercased canonical GitHub URL, author family, tier, target bra
 Only the usual incremental review can run, and only a complete matching review can support a record.
 A different head needs a new decision.
 For these two revisions only, export `GH_HOST=github.com` before planning and keep it set for review, recording, status, publication and merge.
-An unset or different host disables the exception even if the URL names github.com.
+If the host is missing or different for a pinned target, the planner reports a configuration error and publication stops without replacing an existing status.
+Retry with the explicit host in the current shell.
 The host setting alone grants no extra rounds.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |

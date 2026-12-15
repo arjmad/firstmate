@@ -189,11 +189,6 @@ class ReviewLoop(unittest.TestCase):
         self.assertEqual(check(rows)["action"], "escalate")
         with patch("fm_review_loop.FOURTH_ROUND", {digest}):
             mixed = url.replace("example/project", "Example/PROJECT")
-            with patch.dict(os.environ):
-                del os.environ["GH_HOST"]
-                self.assertEqual(check(rows)["action"], "escalate")
-                os.environ["GH_HOST"] = "company.ghe.com"
-                self.assertEqual(check(rows)["action"], "escalate")
             self.assertEqual(check(rows, url=mixed)["action"], "delta")
             delta = check(rows)
             self.assertEqual((delta["action"], delta["previous"]), ("delta", heads[-1]))
@@ -213,8 +208,17 @@ class ReviewLoop(unittest.TestCase):
             answers = "\n".join(f"Answered {key}: tested" for key in covered["open"])
             recorded = final + [record("4-1", answers)]
             self.assertTrue(check(recorded, author="recorded", url=mixed)["recorded"])
-            with patch.dict(os.environ, GH_HOST="company.ghe.com"):
-                self.assertEqual(check(recorded, author="recorded")["action"], "escalate")
+            for host in (None, "", "company.ghe.com"):
+                with self.subTest(host=host), patch.dict(os.environ):
+                    if host is None:
+                        del os.environ["GH_HOST"]
+                    else:
+                        os.environ["GH_HOST"] = host
+                    for evidence in (rows, recorded):
+                        with self.assertRaisesRegex(ValueError, "explicit GH_HOST=github.com"):
+                            check(evidence, author="recorded")
+                    self.assertEqual(check(rows, url=url+"1")["action"], "escalate")
+            self.assertTrue(check(recorded, author="recorded")["recorded"])
             self.assertEqual(check(recorded, head=NEXT)["action"], "escalate")
             self.assertEqual(check(final, diff=NEXT)["action"], "escalate")
             self.assertEqual(check(rows + pair(4, NEXT))["action"], "escalate")
