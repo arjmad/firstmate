@@ -13,7 +13,7 @@ If the branch and task metadata cannot establish the author, supply it explicitl
 The preview does not call models or post to the pull request.
 
 - `checks` — Follow the existing exemption and checks procedure.
-- `full` — Run `bin/fm-code-review.sh review "$url" --author codex` on the first revision, and again on the whole change after its tier changes.
+- `full` — Run `bin/fm-code-review.sh review "$url" --author codex` on the first revision, and again on the whole change after its tier changes to standard or high.
 - `delta` — Use the same command to check fixes, affected callers and new failures since the last reviewed head.
 - `covered` — Answer open findings and record the reviewed patch once.
 - `escalate` — Stop for an owner decision. A limit or an unsafe comparison cannot approve a change.
@@ -52,8 +52,9 @@ A changed patch requires a descendant of the reviewed head at the same merge bas
 A merge-style base update also needs a new review, even if the patch ID stays unchanged.
 A delta is safe when the only parents are the previous head and the new merge base, their unique common base is the previous merge base, and the patch ID is unchanged.
 The reviewer examines everything added since the previous head. This consumes a round.
-A changed tier below the round limit needs a fresh full review by every reviewer the new tier requires, because a delta cannot answer for reviewers who never saw the whole change (the owner, 2026-12-15).
+A change to the standard or high tier below the round limit needs one fresh full review by every reviewer the new tier requires, in place of a delta, because a delta cannot answer for reviewers who never saw the whole change (the owner, 2026-12-15).
 That review consumes a round and leaves earlier blockers open.
+A change to the low tier needs no review, but an open blocker still requires owner attention.
 Unproven ancestry at an unchanged tier, a changed author or target branch, incomplete published runs and exhausted rounds require owner attention.
 Status, publish and merge recognize bounded evidence without the original environment.
 For ordinary PRs a plain record retry can republish an existing legacy review.

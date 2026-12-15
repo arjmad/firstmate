@@ -38,7 +38,7 @@ This step applies to a code-changing GitHub PR, before the done report; a PR on 
    If the current head is already covered, go to step 3.
    For other errors, including a command that cannot run here, append `blocked:` naming its error instead of done; that includes Codex not signed in or out of quota, because the gate never falls back to your own family.
 3. Fix real defects, verify your changes and answer each finding in its PR thread with evidence.
-   After a push, return to step 1. Follow-up reviews check only the new diff and its effects, unless the PR's tier changed, which plans a `full` review.
+   After a push, return to step 1. Follow-up reviews check only the new diff and its effects, except a planned `full`, which checks the whole change again.
    If no push is needed after a successful review, run the step 2 plan again to read the published evidence and open IDs.
    Confirm the current head still matches the plan’s `reviewed_head`. If it changed, return to step 1.
    Once the plan reports `covered`, run `<review script> record <pr-url> --author <family> --expected-head <current-head>` with one `--answer ID 'reason and verification'` for every open blocker in the plan.
