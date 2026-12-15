@@ -49,7 +49,7 @@ EOF
 
 scorecard() {  # <home>
   FM_HOME="$1" FM_STATE_OVERRIDE="$1/state" FM_DATA_OVERRIDE="$1/data" FM_CONFIG_OVERRIDE="$1/config" \
-    FM_SCORECARD_NOW=2026-12-07 "$SCORECARD"
+    FM_SCORECARD_NOW=2026-12-07 FM_SNAPSHOT_NOW=2026-12-07T00:00:00Z "$SCORECARD"
 }
 
 test_scorecard_reads_backlog_sightings_and_the_newest_board() {
