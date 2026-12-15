@@ -203,6 +203,10 @@ def plan(runs, author, tier, base, head, diff, merge=None, update_from=""):
                     reviewed_head=first["head"], clean=clean and not pending)
     if rounds == CAP:
         return dict(result, action="escalate", reason="three review rounds used")
+    # A delta cannot answer for another tier's reviewers, so start over on
+    # the whole change. The earlier rounds and open blockers still count.
+    if first["tier"] != tier and first["author"] == author and first["base"] == base:
+        return dict(result, action="full")
     # An update-branch merge may receive a new delta review, never a
     # carried record. Require the original patch and both historical refs.
     base_update = (first["diff"] == diff and diff != head

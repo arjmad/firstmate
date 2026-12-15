@@ -121,8 +121,8 @@ The ship worker runs it on its own PR before its ready report, naming its own fa
 The author-side `tstack-sol-loop` before the gate ended with the switch on 2026-12-11, and [`crewmate-delivery-protocol`](../.agents/skills/crewmate-delivery-protocol/SKILL.md) "Code review" owns the steps and when the review escalates to firstmate.
 A high-tier PR gets both families from the same command, each with its own run comment.
 The [bounded review](fork-decisions/2026-12-12-bounded-review.md) counts both reviewers together and allows at most three rounds per PR.
-A new patch needs an incremental review and a reason for each open blocker before recording.
-Escalate when the new diff cannot be isolated or another round would exceed the limit.
+A new patch needs an incremental review, or a full one when the PR's tier changed, and a reason for each open blocker before recording.
+Escalate when the new diff cannot be isolated at an unchanged tier or another round would exceed the limit.
 Only legacy mode permits `record --carry`.
 The review also reads the repository's `REVIEW.md`, with the files it includes, from the PR's base branch, never the PR's copy (fork patch, `docs/fork-decisions/2026-11-17-review-md-layering.md`).
 A PR that edits its own gate needs its record to state what that gate change loosens or tightens, under the home's [`config/gate-self-edit`](configuration.md#gate-self-edit-mode-configgate-self-edit) mode (fork patch, `docs/fork-decisions/2026-11-17-gate-self-edit.md`).
