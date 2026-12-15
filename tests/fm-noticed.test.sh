@@ -1477,11 +1477,38 @@ class Handler(BaseHTTPRequestHandler):
             fh.write(json.dumps({"path": self.path, "body": json.loads(raw or "{}")}) + "\n")
         parts = urlparse(self.path).path.split("/")
         data = load()
+        body = json.loads(raw or "{}")
+        if urlparse(self.path).path == "/api/tasks":
+            kind = body.get("kind") or "task"
+            row = {
+                "id": body.get("id") or "ft-new",
+                "legacy_id": None,
+                "title": body.get("title") or "",
+                "body": body.get("body") or "",
+                "lane": "inbox" if kind in ("idea", "noticed") else (body.get("lane") or "ready"),
+                "kind": kind,
+                "repo": body.get("repo"),
+                "domain": body.get("domain") or "fleet",
+                "priority": body.get("priority") or "p2",
+                "owner": body.get("owner") or "fleet",
+                "options_json": body.get("options_json"),
+                "proof_json": None,
+                "created_by": "operator",
+                "created_at": "2026-10-27T12:00:00.000Z",
+                "updated_at": "2026-10-27T12:00:00.000Z",
+                "wake_at": None,
+                "due_at": None,
+                "claim": None,
+            }
+            data["tasks"].append(row)
+            with open(TASKS, "w", encoding="utf-8") as fh:
+                json.dump(data, fh)
+            self.reply(201, {"task": row, "claim": None, "deduped": False})
+            return
         row = next((t for t in data["tasks"] if len(parts) == 5 and t["id"] == parts[3]), None)
         if row is None:
             self.reply(404, {"error": "not_found", "message": "task not found"})
             return
-        body = json.loads(raw or "{}")
         words_needed = {"error": "captain_words_required", "message": "captain_words required"}
         idea = row["kind"] == "idea"
         if parts[4] == "edit":
@@ -1593,9 +1620,49 @@ test_a_fleet_tasks_answer_carries_his_words() {
   pass "on a fleet-tasks home his skip, drop and build reach the store with his words"
 }
 
+test_a_fleet_tasks_idea_stays_in_inbox() {
+  local home stub dir i=0 out url
+  if ! command -v python3 >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1 \
+    || ! tasks-axi show --help 2>&1 | grep -q -- --any-home; then
+    echo "skip: fleet-tasks inbox test needs python3, jq and a home-scoped tasks-axi"
+    return 0
+  fi
+  home="$TMP_ROOT/ft-inbox"
+  mkdir -p "$home/data" "$home/state" "$home/config" "$home/projects"
+  printf 'backend = "fleet-tasks"\n' > "$home/.tasks.toml"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+  fm_fake_exit0 "$(fm_fakebin "$home")" tmux treehouse no-mistakes gh gh-axi
+  dir="$TMP_ROOT/ft-inbox-stub"
+  mkdir -p "$dir"
+  printf '{"tasks": []}\n' > "$dir/tasks.json"
+  : > "$dir/requests.log"
+  stub="$dir/stub.py"
+  write_fleet_tasks_stub "$stub"
+  python3 -I "$stub" "$dir/tasks.json" "$dir/port" "$dir/requests.log" &
+  FT_STUB_PID=$!
+  while [ ! -s "$dir/port" ] && [ "$i" -lt 100 ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  [ -s "$dir/port" ] || fail "the Fleet Tasks stub did not start"
+  url="http://127.0.0.1:$(cat "$dir/port")"
+  out=$(TASKS_AXI_FLEET_TASKS_URL="$url" FLEET_TASKS_TOKEN=test-operator-token \
+    TASKS_AXI_FLEET_TASKS_SESSION=fm-noticed-test \
+    noticed "$home" file idea keep-in-inbox --title "Keep ideas in inbox" --why "So Launchpad intake sees them" --from t1 2>&1) \
+    || fail "filing an idea on a fleet-tasks home failed: $out"
+  stop_fleet_tasks_stub
+  assert_equals "filed: idea-keep-in-inbox" "$out" "idea filing output differed"
+  assert_equals "inbox" "$(jq -r '.tasks[] | select(.id == "idea-keep-in-inbox") | .lane' "$dir/tasks.json")" \
+    "idea landed outside inbox on a fleet-tasks home"
+  assert_contains "$(jq -r '.tasks[] | select(.id == "idea-keep-in-inbox") | .options_json.note' "$dir/tasks.json")" \
+    "intake: waits for the Monday triage" "intake hold note was lost"
+  pass "on a fleet-tasks home a newly filed idea stays in inbox with its intake metadata"
+}
+
 test_a_call_item_waits_in_intake_and_never_dispatches
 test_intake_is_no_captain_call
 test_a_fleet_tasks_answer_carries_his_words
+test_a_fleet_tasks_idea_stays_in_inbox
 test_snooze_and_answer_follow_his_word
 test_a_new_row_naming_a_known_path_gets_a_similar_hint
 test_a_new_row_naming_a_known_case_closed_or_mate_row_gets_a_similar_hint

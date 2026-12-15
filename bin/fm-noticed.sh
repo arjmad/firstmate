@@ -751,13 +751,41 @@ similar_hint() {
 
 # intake_hold <id> [<call>]: put a row in intake, the undated external hold
 # bin/fm-backlog-row-lib.sh names, and record the fleet as its owner, so it
-# never dispatches and is no captain call. Fails only when the hold did not
-# land; an owner that could not be written warns.
+# never dispatches and is no captain call. On a fleet-tasks home, tasks-axi's
+# undated external hold moves the row to parked; move it back to inbox so
+# Launchpad's Intake view and snooze rules still see it while preserving its
+# options_json hold metadata. Fails only when the hold did not land; an owner
+# or inbox-restore that could not be written warns.
 intake_hold() {
-  FM_TASKS_AXI_CALLER=fm-noticed "$TASKS" hold "$1" --kind external --reason "$(fm_backlog_intake_reason "${2:-}")" >/dev/null \
+  local reason backend ft_url ft_token ft_actor ft_session
+  local -a curl_args
+  reason=$(fm_backlog_intake_reason "${2:-}")
+  FM_TASKS_AXI_CALLER=fm-noticed "$TASKS" hold "$1" --kind external --reason "$reason" >/dev/null \
     || return 1
   "$TASKS" owner "$1" fleet >/dev/null \
     || echo "fm-noticed: $1 is in intake, but its owner could not be set to the fleet; run bin/fm-tasks-axi.sh owner $1 fleet" >&2
+  backend=$(backlog_backend 2>/dev/null || true)
+  if [ "$backend" = fleet-tasks ]; then
+    ft_url=${TASKS_AXI_FLEET_TASKS_URL:-${FLEET_TASKS_URL:-http://127.0.0.1:3109}}
+    ft_token=${TASKS_AXI_FLEET_TASKS_TOKEN:-${FLEET_TASKS_TOKEN:-}}
+    if [ -z "$ft_token" ]; then
+      fm_backlog_fleet_tasks_token >/dev/null 2>&1 || true
+      ft_token=${TASKS_AXI_FLEET_TASKS_TOKEN:-}
+    fi
+    ft_actor=${TASKS_AXI_FLEET_TASKS_ACTOR:-firstmate}
+    ft_session=${TASKS_AXI_FLEET_TASKS_SESSION:-firstmate:fm-noticed}
+    curl_args=(
+      -fsS -X POST "${ft_url%/}/api/tasks/$1/lane"
+      -H "Content-Type: application/json"
+      -H "x-fleet-actor: $ft_actor"
+      -H "x-fleet-harness: firstmate"
+      -H "x-fleet-session: $ft_session"
+      -d '{"lane":"inbox","reason":"intake hold stays in inbox"}'
+    )
+    [ -z "$ft_token" ] || curl_args+=(-H "Authorization: Bearer $ft_token")
+    curl "${curl_args[@]}" >/dev/null 2>&1 \
+      || echo "fm-noticed: $1 is held for intake, but returning it to inbox failed" >&2
+  fi
   return 0
 }
 
