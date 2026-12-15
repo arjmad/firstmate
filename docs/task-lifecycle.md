@@ -120,7 +120,8 @@ Both families run one shared prompt with firstmate's merge-gate focus (fork patc
 The ship worker runs it on its own PR before its ready report, naming its own family with `--author`, fixes each finding it agrees is real, answers the rest in the PR, and records it once after its last push, as its Definition of done (`bin/fm-dod-lib.sh`) says.
 The author-side `tstack-sol-loop` before the gate ended with the switch on 2026-12-11, and [`crewmate-delivery-protocol`](../.agents/skills/crewmate-delivery-protocol/SKILL.md) "Code review" owns the steps and when the review escalates to firstmate.
 A high-tier PR gets both families from the same command, each with its own run comment.
-The [bounded review](fork-decisions/2026-12-12-bounded-review.md) counts both reviewers together and allows at most three rounds per PR.
+The [bounded review](fork-decisions/2026-12-12-bounded-review.md) counts both reviewers together and normally limits a PR to three rounds.
+For the [two owner-approved final revisions](fork-decisions/2026-12-14-two-final-reviews.md), set the host as documented there and follow the planner’s decision on a fourth round.
 A new patch needs an incremental review and a reason for each open blocker before recording.
 Escalate when the new diff cannot be isolated or another round would exceed the limit.
 Only legacy mode permits `record --carry`.

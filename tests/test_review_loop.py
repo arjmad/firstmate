@@ -1,6 +1,7 @@
 """python3 -B tests/test_review_loop.py"""
 import hashlib
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -166,6 +167,7 @@ class ReviewLoop(unittest.TestCase):
         ok = record(answers="Answered 1-1-claude-1: tested")
         self.assertFalse(decide(comment(), ok, head=NEXT)["recorded"])
 
+    @patch.dict(os.environ, GH_HOST="github.com")
     def test_owner_exception_limits_review_to_one_pinned_delta(self):
         url = "https://github.com/example/project/pull/42"
         heads = [c * 40 for c in "123"]
@@ -186,12 +188,20 @@ class ReviewLoop(unittest.TestCase):
 
         self.assertEqual(check(rows)["action"], "escalate")
         with patch("fm_review_loop.FOURTH_ROUND", {digest}):
+            mixed = url.replace("example/project", "Example/PROJECT")
+            with patch.dict(os.environ):
+                del os.environ["GH_HOST"]
+                self.assertEqual(check(rows)["action"], "escalate")
+                os.environ["GH_HOST"] = "company.ghe.com"
+                self.assertEqual(check(rows)["action"], "escalate")
+            self.assertEqual(check(rows, url=mixed)["action"], "delta")
             delta = check(rows)
             self.assertEqual((delta["action"], delta["previous"]), ("delta", heads[-1]))
             self.assertEqual(delta["reviewers"], ["claude", "codex"])
             self.assertEqual(delta["blockers"], 6)
             for change in (dict(url=""), dict(url=url+"1"), dict(head=NEXT),
-                           dict(base="dev"), dict(merge=NEXT), dict(author="claude"),
+                           dict(base="Main"), dict(url=url.replace("github.com", "example.ghe.com")),
+                           dict(merge=NEXT), dict(author="claude"),
                            dict(tier="standard"), dict(url=url.replace("example", "other"))):
                 self.assertEqual(check(rows, **change)["action"], "escalate", change)
             self.assertEqual(check(pair(1, NEXT) + rows[2:])["action"], "escalate")
@@ -202,7 +212,9 @@ class ReviewLoop(unittest.TestCase):
             self.assertFalse(covered["recorded"])
             answers = "\n".join(f"Answered {key}: tested" for key in covered["open"])
             recorded = final + [record("4-1", answers)]
-            self.assertTrue(check(recorded, author="recorded")["recorded"])
+            self.assertTrue(check(recorded, author="recorded", url=mixed)["recorded"])
+            with patch.dict(os.environ, GH_HOST="company.ghe.com"):
+                self.assertEqual(check(recorded, author="recorded")["action"], "escalate")
             self.assertEqual(check(recorded, head=NEXT)["action"], "escalate")
             self.assertEqual(check(final, diff=NEXT)["action"], "escalate")
             self.assertEqual(check(rows + pair(4, NEXT))["action"], "escalate")

@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import os
 import re
 import sys
 from itertools import groupby
@@ -172,12 +173,18 @@ FOURTH_ROUND = frozenset({
 
 
 def fourth_round_allowed(url, revisions, author, tier, base, merge, head):
+    # Without an explicit host, gh may select its only Enterprise login.
+    # Require the same environment as the gh child processes for every step.
+    if os.environ.get("GH_HOST") != "github.com":
+        return False
     if CAP != 3 or not url or len(revisions) not in (3, 4):
         return False
     if any(rev[1:5] != (author, tier, base, merge) for rev in revisions):
         return False
     prior = [rev[0] for rev in revisions[:3]]
-    scope = [url, author, tier, base, merge, prior, head]
+    # The launcher accepts only canonical ASCII URLs. GitHub owner and
+    # repository names ignore case, but target branches do not.
+    scope = [url.lower(), author, tier, base, merge, prior, head]
     key = hashlib.sha256(json.dumps(scope, separators=(",", ":")).encode()).hexdigest()
     return key in FOURTH_ROUND
 
