@@ -2143,6 +2143,52 @@ test_review_base_update() {
   pass "a verified base merge needs a delta review on the updated head"
 }
 
+# A tier change below the cap runs a fresh full review by the new tier's
+# reviewers, which spends a round and keeps the earlier open blockers.
+test_review_loop_tier_change() {
+  local dir id head
+  dir=$(make_case loop-tier bin/tool.sh)
+  make_claude "$dir"
+  make_codex "$dir"
+  git -C "$dir/remote-work" diff HEAD~1 HEAD > "$dir/diff"
+  head=$(cat "$dir/head")
+  printf '\140\140\140json\n[{"file":"bin/tool.sh","line":1,"severity":"blocking","summary":"contract requires old","failure_scenario":"caller sees new"}]\n\140\140\140\n' > "$dir/claude-out"
+  run_review "$dir" "$URL" --author codex
+  expect_code 0 "$RC" "loop-tier: standard review failed $ERR"
+  id=$(jq -r '.[0].body | capture("^\\[(?<id>[0-9-]+claude-1)\\]").id' "$dir/inline.json")
+  printf '\140\140\140json\n[]\n\140\140\140\n' > "$dir/claude-out"
+  cp "$dir/claude-out" "$dir/codex-out"
+
+  printf 'high: changed policy\n' > "$dir/tier"
+  CODEX_HOME="$dir/codex-login" run_review "$dir" "$URL" --author codex
+  expect_code 0 "$RC" "loop-tier: the raised tier did not run $ERR"
+  assert_contains "$OUT" '"action":"full"' "loop-tier: the raised tier was not a full review"
+  assert_no_grep 'Follow-up. Only the changes since' "$dir/claude.prompt" "loop-tier: the full review was limited to a delta"
+  assert_grep '+echo new' "$dir/claude.prompt" "loop-tier: the full review lacks the whole change"
+  [ "$(jq -r '[.[].body | select(startswith("<!-- fm-code-review-run v1 ")) | capture("reviewer=(?<r>[a-z]+) .* tier=(?<t>[a-z]+)") | .r + ":" + .t] | join(" ")' "$dir/comments.json")" = 'claude:standard claude:high codex:high' ] \
+    || fail "loop-tier: the raised tier did not get both reviewers: $(cat "$dir/comments.json")"
+  run_case "$dir" record "$URL" --author codex --expected-head "$head"
+  expect_code 1 "$RC" "loop-tier: the tier change dropped an open blocker"
+  assert_contains "$ERR" "$id" "loop-tier: the open blocker was not named"
+  run_case "$dir" record "$URL" --author codex --expected-head "$head" --answer "$id" "test verifies the caller accepts new"
+  expect_code 0 "$RC" "loop-tier: the full review was not recordable $ERR"
+
+  printf 'standard: policy restored\n' > "$dir/tier"
+  run_case "$dir" status "$URL"
+  expect_code 1 "$RC" "loop-tier: a lowered tier reused the high record"
+  run_review "$dir" "$URL" --author codex
+  expect_code 0 "$RC" "loop-tier: the lowered tier did not run $ERR"
+  assert_contains "$OUT" '"rounds":2' "loop-tier: the raised tier did not spend a round"
+  run_case "$dir" record "$URL" --author codex
+  expect_code 0 "$RC" "loop-tier: the lowered tier was not recordable $ERR"
+
+  printf 'high: changed policy\n' > "$dir/tier"
+  CODEX_HOME="$dir/codex-login" run_review "$dir" "$URL" --author codex
+  expect_code 1 "$RC" "loop-tier: a tier change extended the round budget"
+  assert_contains "$ERR" 'three review rounds used, owner decision required' "loop-tier: the cap was not explained"
+  pass "a tier change below the cap gets a counted full review and keeps open blockers"
+}
+
 test_review_loop_publication() {
   local dir id
   dir=$(make_case loop-publish bin/tool.sh)
@@ -2334,6 +2380,7 @@ unset FM_REVIEW_LOOP
 python3 -B "$ROOT/tests/test_review_loop.py" || fail "review evidence tests failed"
 test_review_loop_pilot
 test_review_loop_safety
+test_review_loop_tier_change
 test_review_loop_publication
 test_review_base_update
 test_review_pair_cancel
