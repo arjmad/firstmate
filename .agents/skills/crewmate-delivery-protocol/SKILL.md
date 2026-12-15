@@ -46,7 +46,7 @@ This step applies to a code-changing GitHub PR, before the done report; a PR on 
 4. When `status` or `record` says the PR edits its own gate files, also pass `--gate '<what the change loosens or tightens against the base branch gate, or nothing loosened>'` to that `record`, with no apostrophe in it.
    Run it even on `reviewed` until `status` no longer says the PR edits its own gate files; an `exempt` PR needs no statement.
 5. Stop on `escalate`. Append `needs-decision [at=<epoch>]: {reason, remaining blockers and options}`.
-   The launcher counts both reviewers together and normally permits three rounds per PR, including fixes.
+   By default, the launcher counts both reviewers together and permits at most three rounds per PR, including fixes.
    For the [two owner-approved final revisions](../../../docs/fork-decisions/2026-12-14-two-final-reviews.md), follow the host instruction there from step 1 and run a fourth round only when the plan returns `delta`.
    Do not override the reviewer selection, restart the budget or record an uncovered change.
 
