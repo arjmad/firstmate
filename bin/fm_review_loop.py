@@ -1,5 +1,6 @@
 """Read trusted, chronological run comments. No forge or model calls here."""
 import base64
+import hashlib
 import json
 import re
 import sys
@@ -162,7 +163,26 @@ def history(comments):
     return list(runs.values())
 
 
-def plan(runs, author, tier, base, head, diff, merge=None, update_from=""):
+# Owner decision 2026-12-14. Keep private pull request identities out of this
+# public fork. These pin the original three heads and one final head per PR.
+FOURTH_ROUND = frozenset({
+    "18790d35464fb3437b6f4d9e8b08ffa16e5865ecaa88e2149789ebbe890ed0ad",
+    "c4cbe151b42503d277b3f327d1e85019e1d96c5f04cb54f3ce2df65145ec0240",
+})
+
+
+def fourth_round_allowed(url, revisions, author, tier, base, merge, head):
+    if CAP != 3 or not url or len(revisions) not in (3, 4):
+        return False
+    if any(rev[1:5] != (author, tier, base, merge) for rev in revisions):
+        return False
+    prior = [rev[0] for rev in revisions[:3]]
+    scope = [url, author, tier, base, merge, prior, head]
+    key = hashlib.sha256(json.dumps(scope, separators=(",", ":")).encode()).hexdigest()
+    return key in FOURTH_ROUND
+
+
+def plan(runs, author, tier, base, head, diff, merge=None, update_from="", url=""):
     first = runs[-1][0] if runs else {}
     # Status and publish have no author flag. Read the same explicit author
     # attested by the run instead of guessing from a generic T3 branch.
@@ -174,13 +194,16 @@ def plan(runs, author, tier, base, head, diff, merge=None, update_from=""):
     # Two hosts can finish on the same revision before seeing each other.
     # Charge one round for consecutive identical targets. Keep every report
     # for blocker accounting and never splice partial pairs into one run.
-    rounds = sum(1 for _ in groupby(runs, key=lambda rows: revision(rows[0])))
+    revisions = [key for key, _ in groupby(runs, key=lambda rows: revision(rows[0]))]
+    rounds = len(revisions)
     result = dict(rounds=rounds, author=author, reviewers=reviewers, recorded=False,
                   open=pending, blockers=None if unknown else len(pending),
                   supplemental=author if author in reviewers else None)
     if first.get("publishing"):
         return dict(result, action="escalate", reason="interrupted publication, inspect the PR threads")
-    if rounds > CAP:
+    extra = fourth_round_allowed(url, revisions, author, tier, base, merge, head)
+    # A fourth report may only cover that exact revision, never start a fifth.
+    if rounds > CAP and (not extra or revisions[-1] != (head, author, tier, base, merge, diff)):
         return dict(result, action="escalate", reason="round limit exceeded")
     if unknown:
         return dict(result, action="escalate", reason="legacy runs lack revision and blocker evidence")
@@ -201,7 +224,7 @@ def plan(runs, author, tier, base, head, diff, merge=None, update_from=""):
                     recorded=bool(first.get("recorded")),
                     by=" ".join(r["family"] + ":" + r["model"] for r in runs[-1]),
                     reviewed_head=first["head"], clean=clean and not pending)
-    if rounds == CAP:
+    if rounds >= CAP and not extra:
         return dict(result, action="escalate", reason="three review rounds used")
     # An update-branch merge may receive a new delta review, never a
     # carried record. Require the original patch and both historical refs.

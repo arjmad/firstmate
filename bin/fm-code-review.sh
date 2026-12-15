@@ -651,7 +651,7 @@ code_review_remote_merge() {  # <head>
 }
 
 code_review_loop_plan() {  # <head> <diff> [<merge-base>]
-  local python author=${CODE_REVIEW_AUTHOR:-recorded} update_from='' parents old first second extra
+  local python review_url= author=${CODE_REVIEW_AUTHOR:-recorded} update_from='' parents old first second extra
   case "$CODE_REVIEW_AUTHOR_SOURCE" in
     default:*) echo "error: unknown author family, specify --author" >&2; return 1 ;;
   esac
@@ -671,9 +671,13 @@ code_review_loop_plan() {  # <head> <diff> [<merge-base>]
     fi
   fi
   python=$(code_review_tomllib_python) || return 1
+  # A github.com URL must not confer an extra round on another API host.
+  if [ "$FM_PR_HOST" = github.com ] && [ "${GH_HOST:-github.com}" = github.com ]; then
+    review_url=$FM_PR_URL
+  fi
   CODE_REVIEW_LOOP_PLAN=$(set -o pipefail
     gh api --paginate "repos/$FM_PR_OWNER/$FM_PR_REPO/issues/$FM_PR_NUMBER/comments" --jq '.[] | {author_association,body} | @json' |
-      "$python" "$SCRIPT_DIR/fm_review_loop.py" "$author" "$CODE_REVIEW_TIER" "$CODE_REVIEW_BASE" "$1" "$2" "$CODE_REVIEW_MERGE_BASE" "$update_from"
+      "$python" "$SCRIPT_DIR/fm_review_loop.py" "$author" "$CODE_REVIEW_TIER" "$CODE_REVIEW_BASE" "$1" "$2" "$CODE_REVIEW_MERGE_BASE" "$update_from" "$review_url"
   ) || { echo "error: could not establish review history" >&2; return 1; }
 }
 

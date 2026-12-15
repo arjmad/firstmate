@@ -1,7 +1,10 @@
 """python3 -B tests/test_review_loop.py"""
+import hashlib
+import json
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bin'))
 from fm_review_loop import FAMILIES, history, plan, proof, route
@@ -162,6 +165,48 @@ class ReviewLoop(unittest.TestCase):
     def test_matching_patch_on_another_head_is_not_recorded(self):
         ok = record(answers="Answered 1-1-claude-1: tested")
         self.assertFalse(decide(comment(), ok, head=NEXT)["recorded"])
+
+    def test_owner_exception_limits_review_to_one_pinned_delta(self):
+        url = "https://github.com/example/project/pull/42"
+        heads = [c * 40 for c in "123"]
+        scope = [url, "codex", "high", "main", BASE, heads, HEAD]
+        digest = hashlib.sha256(json.dumps(scope, separators=(",", ":")).encode()).hexdigest()
+
+        def pair(i, head):
+            rows = [comment(f"{i}-1", f, "high") for f in ("claude", "codex")]
+            for row in rows:
+                row["body"] = row["body"].replace(HEAD, head)
+            return rows
+
+        rows = [row for i, h in enumerate(heads, 1) for row in pair(i, h)]
+        def check(comments, **changes):
+            args = dict(author="codex", tier="high", base="main", merge=BASE,
+                        head=HEAD, diff=DIFF, url=url)
+            return plan(history(comments), **dict(args, **changes))
+
+        self.assertEqual(check(rows)["action"], "escalate")
+        with patch("fm_review_loop.FOURTH_ROUND", {digest}):
+            delta = check(rows)
+            self.assertEqual((delta["action"], delta["previous"]), ("delta", heads[-1]))
+            self.assertEqual(delta["reviewers"], ["claude", "codex"])
+            self.assertEqual(delta["blockers"], 6)
+            for change in (dict(url=""), dict(url=url+"1"), dict(head=NEXT),
+                           dict(base="dev"), dict(merge=NEXT), dict(author="claude"),
+                           dict(tier="standard"), dict(url=url.replace("example", "other"))):
+                self.assertEqual(check(rows, **change)["action"], "escalate", change)
+            self.assertEqual(check(pair(1, NEXT) + rows[2:])["action"], "escalate")
+            final = rows + pair(4, HEAD)
+            self.assertEqual(check(final[:-1])["action"], "escalate")
+            covered = check(final, author="recorded")
+            self.assertEqual((covered["action"], covered["blockers"]), ("covered", 8))
+            self.assertFalse(covered["recorded"])
+            answers = "\n".join(f"Answered {key}: tested" for key in covered["open"])
+            recorded = final + [record("4-1", answers)]
+            self.assertTrue(check(recorded, author="recorded")["recorded"])
+            self.assertEqual(check(recorded, head=NEXT)["action"], "escalate")
+            self.assertEqual(check(final, diff=NEXT)["action"], "escalate")
+            self.assertEqual(check(rows + pair(4, NEXT))["action"], "escalate")
+            self.assertEqual(check(final + pair(5, NEXT))["action"], "escalate")
 
     def test_cap_requires_resolution(self):
         rounds = [comment(f"{i}-2") for i in range(1, 5)]
