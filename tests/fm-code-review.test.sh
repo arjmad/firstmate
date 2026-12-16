@@ -2220,6 +2220,59 @@ test_review_round_extension() {
   pass "one owner decision grants one pull request exactly one more round"
 }
 
+test_review_changed_base() {
+  local dir work id current base unrelated replacement
+  dir=$(make_case loop-changed-base bin/tool.sh)
+  make_claude "$dir"
+  work=$dir/remote-work
+  git -C "$work" diff HEAD~1 HEAD > "$dir/diff"
+  printf '\140\140\140json\n[{"file":"bin/tool.sh","line":1,"severity":"blocking","summary":"old contract","failure_scenario":"caller sees new"}]\n\140\140\140\n' > "$dir/claude-out"
+  run_review "$dir" "$URL"
+  expect_code 0 "$RC" "changed base: initial review failed $ERR"
+  id=$(jq -r '.[0].body | capture("^\\[(?<id>[0-9-]+claude-1)\\]").id' "$dir/inline.json")
+  git -C "$work" checkout -qb upstream HEAD~1
+  echo upstream > "$work/other"
+  git -C "$work" add other
+  git -C "$work" -c user.name=t -c user.email=t@example.com commit -qm upstream
+  base=$(git -C "$work" rev-parse HEAD)
+  git -C "$work" checkout -q main
+  echo 'echo fix' >> "$work/bin/tool.sh"
+  git -C "$work" -c user.name=t -c user.email=t@example.com commit -qam fix
+  git -C "$work" -c user.name=t -c user.email=t@example.com merge -q --no-edit upstream
+  current=$(git -C "$work" rev-parse HEAD)
+  git -C "$work" diff upstream HEAD > "$dir/diff"
+
+  # The same tree and old merge base alone cannot prove the PR's history.
+  unrelated=$(git -C "$work" -c user.name=t -c user.email=t@example.com commit-tree 'HEAD^1^{tree}' -p upstream^ -m unrelated)
+  replacement=$(git -C "$work" -c user.name=t -c user.email=t@example.com commit-tree 'HEAD^{tree}' -p "$unrelated" -p upstream -m replacement)
+  git -C "$work" push -q -f "$dir/remote.git" upstream:refs/heads/main "$replacement:refs/pull/12/head"
+  echo "$replacement" > "$dir/head"
+  run_case "$dir" plan "$URL" --author codex
+  expect_code 0 "$RC" "changed base: planning failed $ERR"
+  assert_contains "$OUT" '"action":"escalate"' "changed base: missing ancestor accepted"
+
+  git -C "$work" push -q -f "$dir/remote.git" HEAD:refs/pull/12/head
+  echo "$current" > "$dir/head"
+  run_case "$dir" record "$URL" --answer "$id" tested
+  expect_code 1 "$RC" "changed base: old review authorized the updated head"
+  printf '\140\140\140json\n[]\n\140\140\140\n' > "$dir/claude-out"
+  run_review "$dir" "$URL"
+  expect_code 0 "$RC" "changed base: full review failed $ERR"
+  assert_contains "$OUT" '"action":"full"' "changed base: expected full review"
+  assert_grep "git diff $base $current" "$dir/claude.prompt" "changed base: wrong comparison"
+  assert_grep '+echo new' "$dir/claude.prompt" "changed base: original change missing"
+  assert_grep '+echo fix' "$dir/claude.prompt" "changed base: fix missing"
+  assert_no_grep '+upstream' "$dir/claude.prompt" "changed base: unrelated change included"
+  assert_grep "$id" "$dir/claude.prompt" "changed base: blocker missing from prompt"
+  run_case "$dir" plan "$URL" --author codex
+  assert_contains "$OUT" '"rounds":2' "changed base: review count lost"
+  run_case "$dir" record "$URL" --expected-head "$current"
+  expect_code 1 "$RC" "changed base: prior blocker was ignored"
+  run_case "$dir" record "$URL" --expected-head "$current" --answer "$id" tested
+  expect_code 0 "$RC" "changed base: fresh review and answer refused $ERR"
+  pass "a changed base merge keeps ancestry, round count and findings through full review"
+}
+
 test_review_base_update() {
   local dir work previous current
   dir=$(make_case loop-update bin/tool.sh)
@@ -2498,6 +2551,7 @@ test_review_loop_safety
 test_review_loop_tier_change
 test_review_loop_publication
 test_review_base_update
+test_review_changed_base
 test_review_pair_cancel
 test_review_pair_timeout
 # Compatibility suite for the pre-rollout commands and old forge records.

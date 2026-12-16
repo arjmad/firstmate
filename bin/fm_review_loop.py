@@ -304,6 +304,12 @@ def plan(runs, author, tier, base, head, diff, merge=None, update_from="", extra
                    and update_from == first["head"] + ":" + first["merge"])
     if same and merge and (first["merge"] == merge or base_update) and first["head"] != head:
         return dict(result, action="delta", previous=first["head"])
+    # A conflict resolution or intervening fixes can change the patch.
+    # The clone proves a two-parent update against the same historical
+    # merge base. Require it to verify the PR side's ancestry as well.
+    if (same and merge and merge != first["merge"] and head != first["head"]
+            and re.fullmatch(rf"{SHA}:{first['merge']}", update_from)):
+        return dict(result, action="full", verify_ancestor=first["head"])
     return dict(result, action="escalate", reason="cannot safely limit follow-up to the new diff")
 
 

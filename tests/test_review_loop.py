@@ -129,6 +129,38 @@ class ReviewLoop(unittest.TestCase):
         self.assertEqual(decide(comment(), head=NEXT, diff=NEXT)["action"], "delta")
         self.assertEqual(decide(comment(), head=NEXT, diff=NEXT, merge=NEXT)["action"], "escalate")
 
+    def test_verified_base_update_falls_back_to_full_without_resetting_history(self):
+        first = [comment(family=f, tier="high") for f in ("codex", "claude")]
+        prior = history(first)
+        target = ("codex", "high", "main", "e" * 40, "f" * 40, NEXT)
+        for parent in (HEAD, "1" * 40):
+            result = plan(prior, *target, update_from=f"{parent}:{BASE}")
+            self.assertEqual((result["action"], result["rounds"], result["limit"]), ("full", 1, CAP))
+            self.assertEqual(result["verify_ancestor"], HEAD)
+            self.assertNotIn("previous", result)
+            self.assertFalse(result["recorded"])
+            self.assertEqual(set(result["reviewers"]), {"claude", "codex"})
+            self.assertEqual(set(result["open"]), {"1-1-claude-1", "1-1-codex-1"})
+        # The original unchanged update is still incremental.
+        same = plan(prior, "codex", "high", "main", "e" * 40, DIFF, NEXT, f"{HEAD}:{BASE}")
+        self.assertEqual((same["action"], same["previous"]), ("delta", HEAD))
+
+    def test_full_base_review_requires_proof_and_budget(self):
+        rows = spent(CAP)
+        target = ("codex", "standard", "main", HEAD, DIFF, NEXT)
+        proof = f"{at(CAP - 1)['head']}:{BASE}"
+        result = plan(history(rows[:-1]), *target, update_from=proof)
+        self.assertEqual((result["action"], result["rounds"], len(result["open"])),
+                         ("full", CAP - 1, CAP - 1))
+        self.assertIn("step_back", result)
+        self.assertEqual(plan(history(rows), *target, update_from=f"{at(CAP)['head']}:{BASE}")["reason"], SPENT)
+        for invalid in ("", f"{HEAD}:{NEXT}", f":{BASE}", proof + "\n" + NEXT):
+            self.assertEqual(plan(history(rows[:-1]), *target, update_from=invalid)["action"], "escalate")
+        for i, value in ((0, "claude"), (2, "other"), (5, "")):
+            changed = list(target)
+            changed[i] = value
+            self.assertEqual(plan(history(rows[:-1]), *changed, update_from=proof)["action"], "escalate")
+
     def test_tier_change_below_the_cap_gets_a_fresh_full_review(self):
         pair = [comment(family=f, tier="high") for f in ("codex", "claude")]
         for rows, tier, reviewers in (([comment()], "high", ["claude", "codex"]),
