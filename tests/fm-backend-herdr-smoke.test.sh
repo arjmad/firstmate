@@ -288,10 +288,9 @@ fm_backend_herdr_kill "$SESSION:$SM_PANE_ID"
 # --- send_text_line (atomic run) ---------------------------------------------
 
 # Captures the pane into $out until it matches the glob <pattern>, and returns
-# 1 with the last capture when ten seconds pass first. A fixed wait is a race
-# on a busy runner, above all right after the restart above.
-wait_capture() {  # <glob pattern> <failure message>
-  local end=$((SECONDS + 10))
+# 1 with the last capture when <seconds>, by default ten, pass first.
+wait_capture() {  # <glob pattern> <failure message> [<seconds>]
+  local end=$((SECONDS + ${3:-10}))
   while :; do
     out=$(fm_backend_herdr_capture "$TARGET" 20) || fail "$2"
     # shellcheck disable=SC2053  # the caller's pattern is a glob
@@ -301,10 +300,17 @@ wait_capture() {  # <glob pattern> <failure message>
   done
 }
 
-# Type only once the restarted pane's shell has drawn its prompt. The typed
-# quotes keep each marker out of the input line, so only output matches.
-wait_capture '*[![:space:]]*' "capture failed while the restarted shell came up" \
-  || fail "real herdr: the restarted pane's shell drew no prompt"
+# After the restart above, Herdr 0.7.4 can show a prompt and still drop a line
+# typed at once, so a prompt proves nothing. Only a probe whose output comes
+# back shows that the new shell reads its input. The sends under test below get
+# one attempt each. The typed quotes keep each marker out of the input line, so
+# only output matches.
+ready=0
+for _ in 1 2 3 4 5; do
+  fm_backend_herdr_send_text_line "$TARGET" "echo shell-'is'-ready" || fail "the readiness probe failed to send"
+  if wait_capture '*shell-is-ready*' "capture failed while the restarted shell came up" 2; then ready=1; break; fi
+done
+[ "$ready" = 1 ] || fail "real herdr: the restarted pane's shell never ran a command"$'\n'"$out"
 fm_backend_herdr_send_text_line "$TARGET" "echo captain-on-'deck'-line" \
   || fail "send_text_line failed"
 wait_capture '*captain-on-deck-line*' "capture failed after send_text_line" || true
