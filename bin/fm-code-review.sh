@@ -729,6 +729,13 @@ code_review_extend() {  # <decision row id>
   echo "extended: $FM_PR_URL may use one more review round, by decision $1"
 }
 
+# Render the proof and reviewer input alike, independent of the operator's
+# display preferences. Keep the clone's normal transport and credentials.
+CODE_REVIEW_DIFF_FLAGS=(
+  --diff-algorithm=myers --no-color --no-ext-diff --no-textconv --find-renames
+  --src-prefix=a/ --dst-prefix=b/ --unified=3 --inter-hunk-context=0 --indent-heuristic -O/dev/null
+)
+
 # Patch IDs ignore hunk locations. Check the served comparison directly,
 # and keep a byte fingerprint to recheck before publishing findings.
 CODE_REVIEW_PATCH_HASH=
@@ -737,7 +744,7 @@ code_review_patch_matches() {  # <merge-base> <head>
   [ -s "$file" ] || return 1
   python=$(code_review_tomllib_python) || return 1
   (set -o pipefail
-    code_review_clone_git diff --full-index "$1" "$2" |
+    code_review_clone_git diff "$1" "$2" "${CODE_REVIEW_DIFF_FLAGS[@]}" --full-index |
       "$python" "$SCRIPT_DIR/fm_review_loop.py" --same-patch "$file"
   ) || return 1
   CODE_REVIEW_PATCH_HASH=$(git hash-object "$file") || return 1
@@ -891,8 +898,8 @@ code_review_local_target() {  # <oversized 0|1>
   pieces=$CODE_REVIEW_CHECKOUT/.git/fm-code-review-diff
   if ! code_review_clone_git checkout -q --detach "$head" \
     || ! code_review_clone_git checkout -q --detach "refs/remotes/origin/$CODE_REVIEW_BASE" \
-    || ! code_review_clone_git diff "$merge_base" "$head" > "$pieces.full" \
-    || ! files=$(set -o pipefail; code_review_clone_git diff --name-only "$merge_base" "$head" | wc -l | tr -d ' ') \
+    || ! code_review_clone_git diff "$merge_base" "$head" "${CODE_REVIEW_DIFF_FLAGS[@]}" > "$pieces.full" \
+    || ! files=$(set -o pipefail; code_review_clone_git diff "$merge_base" "$head" "${CODE_REVIEW_DIFF_FLAGS[@]}" --name-only | wc -l | tr -d ' ') \
     || [ "$files" -eq 0 ]; then
     echo "error: could not read the whole diff of $FM_PR_URL in its throwaway clone, so no review ran" >&2
     return 1
@@ -901,7 +908,7 @@ code_review_local_target() {  # <oversized 0|1>
   bytes=$(wc -c < "$pieces.full" | tr -d ' ')
   CODE_REVIEW_LOCAL_HEAD=$head
   if [ "$1" = 0 ] && [ "$bytes" -le "$CODE_REVIEW_INLINE_BYTES" ]; then
-    CODE_REVIEW_TARGET="The change: the whole of what git diff $merge_base $head prints in this repository, $files files and $lines lines, is quoted below between the lines <<<diff and diff>>>.
+    CODE_REVIEW_TARGET="The change: the whole of what git diff $merge_base $head ${CODE_REVIEW_DIFF_FLAGS[*]} prints in this repository, $files files and $lines lines, is quoted below between the lines <<<diff and diff>>>.
 <<<diff
 $(cat "$pieces.full")
 diff>>>"
@@ -928,7 +935,7 @@ diff>>>"
   CODE_REVIEW_LOCAL_KEYS=$keys
   why="It is too large to quote here"
   [ "$1" = 0 ] || why="GitHub refuses to serve it for its size"
-  CODE_REVIEW_TARGET="The change: $why, so its whole diff is what the command git diff $merge_base $head prints in this repository, $files files and $lines lines, and that replaces every other diff command. Every line of it is in scope: the same diff is already split, in order, into $count files $(printf %04d 1) to $(printf %04d "$count") in $pieces, each short enough for one cat (a diff line over 4000 bytes continues on the next line), and the review reads all $count of them in full, each with its own cat, vendored, generated and test files included, before it reports; a search, a summary, or an excerpt does not count as reading. Give each subagent this same target and the pieces it must read. Each piece ends in a line giving its key, as 0001: and six characters. The whole reply is two things and nothing else: first one line starting Whole diff read: with the key of every piece you read in full, in order, separated by spaces and copied exactly, then the findings as one fenced json block, the empty list when there are none. Write no text before, between or after them, no summary, caveat or second block; what you have to say belongs in a finding. Note each key as you read its piece, and leave out the key of any piece you did not read in full. Each field of a finding, its name included, but a file field with no whitespace is read in these steps: it is lowercased and cut into words at each run of spaces, tabs or line breaks; in each word, the letters differ or difficult and the letters right after them are taken out; then everything in the word but letters is taken out; and no word, alone or joined to the next, may then hold the letters diff or piece. So send_if_failed, valid iff, diff**erent**, difDifferent_f, .git/fm-code-review-diff/0003 and dif f are all refused: write around them. Nor may it hold the character sequences ][ or ]( or [^, or an ampersand, then a letter or #, then zero or more letters or digits, then a semicolon, such as &amp;, &#62; or &#x3e;, or a < followed by a letter, /, ! or ? right after a letter, digit, *, _ or ~, even in quoted code: describe the code instead, or put a space before the <. A reply missing a key, or in any other shape, reviews nothing and the run is repeated."
+  CODE_REVIEW_TARGET="The change: $why, so its whole diff is what the command git diff $merge_base $head ${CODE_REVIEW_DIFF_FLAGS[*]} prints in this repository, $files files and $lines lines, and that replaces every other diff command. Every line of it is in scope: the same diff is already split, in order, into $count files $(printf %04d 1) to $(printf %04d "$count") in $pieces, each short enough for one cat (a diff line over 4000 bytes continues on the next line), and the review reads all $count of them in full, each with its own cat, vendored, generated and test files included, before it reports; a search, a summary, or an excerpt does not count as reading. Give each subagent this same target and the pieces it must read. Each piece ends in a line giving its key, as 0001: and six characters. The whole reply is two things and nothing else: first one line starting Whole diff read: with the key of every piece you read in full, in order, separated by spaces and copied exactly, then the findings as one fenced json block, the empty list when there are none. Write no text before, between or after them, no summary, caveat or second block; what you have to say belongs in a finding. Note each key as you read its piece, and leave out the key of any piece you did not read in full. Each field of a finding, its name included, but a file field with no whitespace is read in these steps: it is lowercased and cut into words at each run of spaces, tabs or line breaks; in each word, the letters differ or difficult and the letters right after them are taken out; then everything in the word but letters is taken out; and no word, alone or joined to the next, may then hold the letters diff or piece. So send_if_failed, valid iff, diff**erent**, difDifferent_f, .git/fm-code-review-diff/0003 and dif f are all refused: write around them. Nor may it hold the character sequences ][ or ]( or [^, or an ampersand, then a letter or #, then zero or more letters or digits, then a semicolon, such as &amp;, &#62; or &#x3e;, or a < followed by a letter, /, ! or ? right after a letter, digit, *, _ or ~, even in quoted code: describe the code instead, or put a space before the <. A reply missing a key, or in any other shape, reviews nothing and the run is repeated."
 }
 
 # Says on stderr why a run over a diff read from the clone does not count.

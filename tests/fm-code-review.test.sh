@@ -803,11 +803,12 @@ test_review_reads_an_oversized_diff_from_its_clone() {
     cat > "$dir/fakebin/claude" <<'SH'
 #!/usr/bin/env bash
 cat > "$FM_TEST_DIR/claude.prompt"
-target=$(sed -n 's#.*the command git diff \([0-9a-f]*\) \([0-9a-f]*\) prints.*#\1..\2#p' "$FM_TEST_DIR/claude.prompt" | sed -n 1p)
+read -r -a target <<< "$(sed -n 's#.*the command git diff \([0-9a-f]* [0-9a-f]* --diff-algorithm=myers .*\) prints.*#\1#p' "$FM_TEST_DIR/claude.prompt" | sed -n 1p)"
+[ "${#target[@]}" -gt 2 ] || exit 4
 git rev-parse HEAD > "$FM_TEST_DIR/claude.head"
 # A file the script did not fetch must not be fetched lazily here.
 git remote set-url origin /nonexistent
-git diff "${target%%..*}" "${target##*..}" > "$FM_TEST_DIR/claude.diff" || exit 4
+git diff "${target[@]}" > "$FM_TEST_DIR/claude.diff" || exit 4
 pieces=$(grep -o '[^ ]*/fm-code-review-diff' "$FM_TEST_DIR/claude.prompt" | sed -n 1p)
 for piece in "$pieces"/[0-9]*; do
   [ "$(wc -c < "$piece")" -le 28100 ] || exit 5
@@ -2305,8 +2306,12 @@ test_review_changed_base() {
   run_case "$dir" record "$URL" --answer "$id" tested
   expect_code 1 "$RC" "changed base: old review authorized the updated head"
   printf '\140\140\140json\n[]\n\140\140\140\n' > "$dir/claude-out"
-  run_review "$dir" "$URL"
+  # Local display preferences must not change the proof or review prompt.
+  git config --file "$dir/preferences" diff.algorithm histogram
+  git config --file "$dir/preferences" diff.noprefix true
+  GIT_CONFIG_GLOBAL="$dir/preferences" run_review "$dir" "$URL"
   expect_code 0 "$RC" "changed base: full review failed $ERR"
+  assert_grep 'diff --git a/bin/tool.sh b/bin/tool.sh' "$dir/claude.prompt" "changed base: local diff preferences leaked"
   assert_contains "$OUT" '"action":"full"' "changed base: expected full review"
   assert_grep "git diff $base $current" "$dir/claude.prompt" "changed base: wrong comparison"
   assert_grep '+echo new' "$dir/claude.prompt" "changed base: original change missing"
