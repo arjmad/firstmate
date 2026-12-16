@@ -173,6 +173,7 @@ test_review_that_does_not_pass_keeps_the_record_and_merges_nothing() {
   echo "posted: 2 inline, 0 file and 0 general comments for 2 findings on $URL" > "$c/review-out"
   land "$c" "$URL"
   assert_equals 1 "$RC" "a review with findings does not land"
+  assert_contains "$OUT" "on $URL; first run fm-code-review.sh plan $URL --author capture, escalate if it says so and follow its step_back; then answer" "capture recovery must plan before a fix"
   assert_contains "$OUT" "after a push run fm-code-review.sh review $URL --author capture" "capture fix must be reviewed"
   assert_contains "$OUT" "--answer ID" "capture recovery must explain blocker answers"
   assert_contains "$(printf '%s\n' "$OUT" | tail -n 1)" "not landed: code review posted 2 finding(s) on $URL" \

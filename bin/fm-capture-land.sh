@@ -153,7 +153,7 @@ review_why() {  # <exit>
 }
 review_capture() {
   local line rc=0 n
-  local recovery="answer each finding in its thread; after a push run fm-code-review.sh review $URL --author capture; refresh fm-code-review.sh plan $URL --author capture, escalate if required, and only when covered run fm-code-review.sh record $URL --author capture --expected-head <reviewed-head> with --answer ID 'reason and verification' for each open blocker"
+  local recovery="first run fm-code-review.sh plan $URL --author capture, escalate if it says so and follow its step_back; then answer each finding in its thread; after a push run fm-code-review.sh review $URL --author capture and plan again; only when covered run fm-code-review.sh record $URL --author capture --expected-head <reviewed-head> with --answer ID 'reason and verification' for each open blocker"
   REVIEW_ERR=$(mktemp "${TMPDIR:-/tmp}/fm-capture-land-review.XXXXXX") || not_landed "could not make a scratch file"
   review_cli status "$URL" || rc=$?
   case "$rc" in
