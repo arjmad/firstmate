@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bin'))
-from fm_review_loop import CAP, FAMILIES, STEP_BACK, approval, extensions, grantable, history, plan, proof, route
+from fm_review_loop import CAP, FAMILIES, STEP_BACK, approval, extensions, grantable, history, plan, proof, route, same_patch
 
 HEAD, DIFF, BASE, NEXT = [c * 40 for c in "abcd"]
 PR = "https://github.com/example/repo/pull/12"
@@ -62,6 +62,20 @@ def decision(words="Approve one extra round for PR 12. Keep all checks and hold 
 
 
 class ReviewLoop(unittest.TestCase):
+    def test_patch_comparison_preserves_positions_modes_and_binary_identity(self):
+        local = [b"index " + b"a" * 40 + b".." + b"b" * 40 + b" 100644\n",
+                 b"Binary files a/p and b/p differ\n"]
+        served = [b"index aaaaaaa..bbbbbbbb 100644\n", local[1]]
+        self.assertTrue(same_patch(local, served))
+        for old, new in ((b"aaaaaaa", b"aaaaaac"), (b"100644", b"100755")):
+            self.assertFalse(same_patch(local, [served[0].replace(old, new), local[1]]))
+        self.assertFalse(same_patch(local, served[:1]))
+        hunk = [b"@@ -1 +1 @@ heading\n", b"-one\n", b"+two\n"]
+        self.assertTrue(same_patch(hunk, [b"@@ -1 +1 @@\n", *hunk[1:]]))
+        self.assertFalse(same_patch(hunk, [b"@@ -9 +9 @@\n", *hunk[1:]]))
+        self.assertFalse(same_patch(hunk, [*hunk[:2], b"+two \n"]))
+
+
     def test_report_bounds_encoded_evidence_without_dropping_ids(self):
         row = comment()
         marker = row["body"].splitlines()[0].replace("findings=1", "findings=60")

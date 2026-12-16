@@ -3,7 +3,7 @@ import base64
 import json
 import re
 import sys
-from itertools import groupby
+from itertools import groupby, zip_longest
 
 CAP = 10
 # From this round on an unresolved plan also tells the author to stop patching.
@@ -250,6 +250,28 @@ def used(runs):
     return sum(1 for _ in groupby(finished, key=lambda rows: revision(rows[0])))
 
 
+def same_patch(local, served):
+    """Compare git diff --full-index with the PR, including hunk positions."""
+    index = re.compile(rb"index ([0-9a-f]{7,64})\.\.([0-9a-f]{7,64})( [0-7]+)?\n")
+    for a, b in zip_longest(local, served):
+        if a is None or b is None:
+            return False
+        if a == b:
+            continue
+        # Git's language driver supplies an optional heading after the
+        # coordinates. No line of actual hunk content starts with '@@'.
+        if a.startswith(b"@@ "):
+            coordinates, marker, _ = a.partition(b" @@")
+            if marker and b.startswith(coordinates + marker):
+                continue
+        left, right = index.fullmatch(a), index.fullmatch(b)
+        if not left or not right or left[3] != right[3]:
+            return False
+        if not all(left[i].startswith(right[i]) for i in (1, 2)):
+            return False
+    return True
+
+
 def plan(runs, author, tier, base, head, diff, merge=None, update_from="", extra=0):
     first = runs[-1][0] if runs else {}
     # Status and publish have no author flag. Read the same explicit author
@@ -315,6 +337,9 @@ def plan(runs, author, tier, base, head, diff, merge=None, update_from="", extra
 
 if __name__ == "__main__":
     try:
+        if sys.argv[1] == "--same-patch":
+            with open(sys.argv[2], "rb") as served:
+                sys.exit(0 if same_patch(sys.stdin.buffer, served) else 1)
         if sys.argv[1] == "--proof":
             print(proof(json.load(sys.stdin), *sys.argv[2:]))
             sys.exit(0)

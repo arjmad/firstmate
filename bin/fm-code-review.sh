@@ -729,16 +729,18 @@ code_review_extend() {  # <decision row id>
   echo "extended: $FM_PR_URL may use one more review round, by decision $1"
 }
 
-# The compare API selects a base but the review record fingerprints the
-# PR diff. Bind them with the same patch ID. An oversized PR's head alone
-# cannot prove that a newly selected comparison covers the served patch.
+# Patch IDs ignore hunk locations. Check the served comparison directly,
+# and keep a byte fingerprint to recheck before publishing findings.
+CODE_REVIEW_PATCH_HASH=
 code_review_patch_matches() {  # <merge-base> <head>
-  local id
-  [ -n "$CODE_REVIEW_LOOP_DIFF" ] && [ "$CODE_REVIEW_LOOP_DIFF" != "$2" ] || return 1
-  id=$(set -o pipefail
-    code_review_clone_git diff "$1" "$2" | git patch-id --verbatim | awk '{print $1}'
+  local python file=$CODE_REVIEW_RUN/planned.diff
+  [ -s "$file" ] || return 1
+  python=$(code_review_tomllib_python) || return 1
+  (set -o pipefail
+    code_review_clone_git diff --full-index "$1" "$2" |
+      "$python" "$SCRIPT_DIR/fm_review_loop.py" --same-patch "$file"
   ) || return 1
-  [ "$id" = "$CODE_REVIEW_LOOP_DIFF" ]
+  CODE_REVIEW_PATCH_HASH=$(git hash-object "$file") || return 1
 }
 
 code_review_loop_target() {  # <head> <merge-base> <tier-head> <local-bases>
@@ -870,7 +872,7 @@ code_review_local_target() {  # <oversized 0|1>
   # Only accept the forge comparison if our clone can reproduce it.
   merge_base=$bases
   if [ "$CODE_REVIEW_LOOP" = pilot ] || [[ "$bases" == *$'\n'* ]]; then
-    CODE_REVIEW_LOOP_DIFF=$(code_review_diff_id) || return 1
+    CODE_REVIEW_LOOP_DIFF=$(code_review_diff_id "$CODE_REVIEW_RUN/planned.diff") || return 1
   fi
   if [[ "$bases" == *$'\n'* ]]; then
     if ! merge_base=$(code_review_remote_merge "$head") || ! grep -qxF "$merge_base" <<< "$bases" ||
@@ -1591,14 +1593,16 @@ $CODE_REVIEW_TARGET"
   done
   # Validate both replies and recheck history before posting either one.
   # A second host can have completed a round while these models ran.
+  initial_plan=$CODE_REVIEW_LOOP_PLAN
   if [ "$CODE_REVIEW_LOOP" = pilot ]; then
-    initial_plan=$CODE_REVIEW_LOOP_PLAN
     code_review_loop_plan "$tier_head" "$CODE_REVIEW_LOOP_DIFF" "$CODE_REVIEW_MERGE_BASE" || return 1
-    if [ "$initial_plan" != "$CODE_REVIEW_LOOP_PLAN" ] ||
-      ! code_review_revision_matches "$tier_head" "$CODE_REVIEW_LOOP_DIFF"; then
-      echo "error: revision or review history changed, no findings posted" >&2
-      return 1
-    fi
+  fi
+  if [ -n "$CODE_REVIEW_LOOP_DIFF" ] && {
+    [ "$initial_plan" != "$CODE_REVIEW_LOOP_PLAN" ] ||
+      ! code_review_revision_matches "$tier_head" "$CODE_REVIEW_LOOP_DIFF"
+  }; then
+    echo "error: revision or review history changed, no findings posted" >&2
+    return 1
   fi
   # A failed inline or final publication must leave evidence before a retry.
   # Do not create a marker on model failures or when no findings will post.
@@ -1859,6 +1863,9 @@ code_review_diff_id() {
     3) diff= ;;
     *) return 1 ;;
   esac
+  if [ -n "${1:-}" ] && [ -n "$diff" ]; then
+    printf '%s\n' "$diff" > "$1" || return 1
+  fi
   if [ -z "$diff" ]; then
     head=$(code_review_head) && fm_pr_head_valid "$head" || return 1
     printf '%s\n' "$head"
@@ -2232,10 +2239,14 @@ code_review_post_warning() {
 }
 
 code_review_revision_matches() {  # <head> <diff or empty>
-  local actual
+  local actual snapshot=
   if [ -n "$2" ]; then
+    if [ -n "$CODE_REVIEW_PATCH_HASH" ]; then snapshot=$CODE_REVIEW_RUN/current.diff; fi
     [ "$(code_review_remote_merge "$1")" = "$CODE_REVIEW_MERGE_BASE" ] &&
-      [ "$(code_review_diff_id)" = "$2" ] || return 1
+      [ "$(code_review_diff_id "$snapshot")" = "$2" ] || return 1
+    if [ -n "$snapshot" ]; then
+      [ "$(git hash-object "$snapshot")" = "$CODE_REVIEW_PATCH_HASH" ] || return 1
+    fi
   fi
   # Read both mutable refs in one response after the slower comparisons.
   actual=$(gh pr view "$FM_PR_NUMBER" --repo "$FM_PR_OWNER/$FM_PR_REPO" \

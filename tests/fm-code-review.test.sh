@@ -436,6 +436,7 @@ printf '%s\n' "$@" > "$FM_TEST_DIR/claude.log"
 cat > "$FM_TEST_DIR/claude.prompt"
 pwd -P > "$FM_TEST_DIR/claude.pwd"
 git checkout -q -b reviewer-checkout 2>/dev/null || true
+if [ -f "$FM_TEST_DIR/move-review-diff" ]; then mv "$FM_TEST_DIR/move-review-diff" "$FM_TEST_DIR/diff"; fi
 sed "s|@PWD@|$(pwd -P)|g" "$FM_TEST_DIR/claude-out"
 exit "$(cat "$FM_TEST_DIR/claude-rc" 2>/dev/null || echo 0)"
 SH
@@ -2271,6 +2272,16 @@ test_review_changed_base() {
   expect_code 1 "$RC" "changed base: branch comparison differed from PR patch"
   FM_REVIEW_LOOP=off run_review "$dir" "$URL"
   expect_code 1 "$RC" "changed base: legacy accepted different PR patch"
+  git -C "$work" diff "$other_base" HEAD > "$dir/diff"
+  # Move the hunk without changing its patch ID, while the model runs.
+  sed 's/^@@ -[0-9]/@@ -9/' "$dir/diff" > "$dir/move-review-diff"
+  cmp -s "$dir/move-review-diff" "$dir/diff" && fail "changed base: no hunk moved"
+  cp "$dir/inline.json" "$dir/before"
+  FM_REVIEW_LOOP=off run_review "$dir" "$URL"
+  expect_code 1 "$RC" "changed base: accepted a different hunk after review"
+  cmp -s "$dir/before" "$dir/inline.json" || fail "changed base: posted stale legacy findings"
+  run_case "$dir" plan "$URL" --author codex
+  expect_code 1 "$RC" "changed base: accepted a different hunk with the same patch ID"
   git -C "$work" diff "$other_base" HEAD > "$dir/diff"
   FM_REVIEW_LOOP=off run_review "$dir" "$URL"
   expect_code 0 "$RC" "changed base: valid forge comparison refused $ERR"
