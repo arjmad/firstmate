@@ -135,6 +135,16 @@ class ReviewLoop(unittest.TestCase):
             result = decide(*rows, tier="high")
             self.assertEqual((result["action"], result["rounds"], result["patch"]), ("covered", 1, NEXT))
 
+    def test_latest_verified_report_supplies_the_exact_comparison(self):
+        # The served diff may change its display without moving the head.
+        a, b = comment("1-1"), comment("2-2")
+        a["body"] += f"\n<!-- fm-patch v1 {BASE} -->"
+        b["body"] += f"\n<!-- fm-patch v1 {NEXT} -->"
+        for older, newer, patch in ((a, b, NEXT), (b, a, BASE)):
+            result = decide(older, newer)
+            self.assertEqual((result["action"], result["rounds"], result["patch"]), ("covered", 1, patch))
+            self.assertEqual(len(result["open"]), 2)
+
     def test_no_unproven_coverage(self):
         self.assertEqual(decide(comment(author_association="NONE"))["action"], "full")
         for c in (comment(proof=False), comment(family="codex")):

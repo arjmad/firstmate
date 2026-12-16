@@ -2266,6 +2266,10 @@ Gate change: $gate"
 code_review_finish_record() {
   local rc=0
   code_review_post_status "$1" 0 || rc=$?
+  if [ "$rc" = 1 ]; then
+    code_review_print_status
+    return 1
+  fi
   if [ "$rc" != 0 ]; then
     # Only a failed status write leaves a valid verdict intact.
     [ "$rc" = 3 ] || return "$rc"
@@ -2294,8 +2298,8 @@ code_review_revision_matches() {  # <head> <diff or empty>
   [ "$actual" = "$1"$'\t'"$CODE_REVIEW_BASE" ]
 }
 
-# Post the verdict at the head read before status. Return 3 for a failed
-# write and 2 for invalid evidence, so record cannot mask a stale verdict.
+# Return 1 if a late patch mismatch replaced success with an unreviewed
+# verdict, 2 for invalid evidence or 3 for a failed write.
 code_review_post_status() {  # <head> <rc>
   local head=$1 rc=$2 now state desc existing
   case $rc in
@@ -2324,6 +2328,7 @@ code_review_post_status() {  # <head> <rc>
       if [ "$verify_rc" = 4 ]; then
         CODE_REVIEW_LINE="unreviewed: served patch changed before publication"
         code_review_post_status "$head" 1 || return 2
+        return 1
       fi
       echo "error: revision changed before publication, refusing success" >&2
       return 2
@@ -2407,7 +2412,10 @@ case "$cmd" in
     rc=0
     code_review_status || rc=$?
     [ "$rc" -le 1 ] || exit "$rc"
-    code_review_post_status "$head" "$rc" || exit 2
+    post_rc=0
+    code_review_post_status "$head" "$rc" || post_rc=$?
+    [ "$post_rc" -le 1 ] || exit 2
+    if [ "$post_rc" = 1 ]; then rc=1; fi
     code_review_print_status
     exit "$rc"
     ;;

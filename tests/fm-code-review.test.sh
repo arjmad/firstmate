@@ -117,7 +117,9 @@ case "$1 $2" in
       exit 1
     fi
     cat "$FM_TEST_DIR/diff"
-    if [ -f "$FM_TEST_DIR/move-patch" ]; then
+    if [ -f "$FM_TEST_DIR/move-final-patch" ]; then
+      mv "$FM_TEST_DIR/move-final-patch" "$FM_TEST_DIR/move-patch"
+    elif [ -f "$FM_TEST_DIR/move-patch" ]; then
       mv "$FM_TEST_DIR/move-patch" "$FM_TEST_DIR/diff"
     fi
     ;;
@@ -2343,6 +2345,15 @@ test_review_changed_base() {
   run_case "$dir" publish "$URL"
   expect_code 1 "$RC" "changed base: published a moved hunk"
   assert_contains "$ERR" 'published: review pending' "changed base: stale review success survived"
+  cp "$dir/diff" "$dir/moved"
+  cp "$dir/verified" "$dir/diff"
+  run_case "$dir" publish "$URL"
+  expect_code 0 "$RC" "changed base: matching patch refused"
+  mv "$dir/moved" "$dir/move-final-patch"
+  run_case "$dir" publish "$URL"
+  expect_code 1 "$RC" "changed base: late change reported as failed publication"
+  assert_contains "$ERR" 'published: review pending' "changed base: late change left success"
+  assert_contains "$OUT" 'unreviewed:' "changed base: merge cannot read the late verdict"
   pass "a changed base merge keeps ancestry, round count and findings through full review"
 }
 

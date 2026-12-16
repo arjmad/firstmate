@@ -318,16 +318,20 @@ def plan(runs, author, tier, base, head, diff, merge=None, update_from="", extra
         # this revision is clean, including nonblocking findings.
         clean = all(int(r["count"]) == 0 for rows in reversed(runs)
                     if revision(rows[0]) == revision(first) for r in rows)
-        # Concurrent hosts can have different evidence for one revision.
-        # Keep the strongest proof without charging a second round.
-        patches = {rows[0]["patch"] for rows in runs
-                   if revision(rows[0]) == revision(first) and "patch" in rows[0]}
-        if len(patches) > 1:
-            return dict(result, action="escalate", reason="conflicting exact patch evidence")
+        # Only consecutive reports for this revision share a round. The
+        # newest verified comparison must match the live patch, even when
+        # another host posted a report without the optional fingerprint.
+        patch = None
+        for rows in reversed(runs):
+            if revision(rows[0]) != revision(first):
+                break
+            if "patch" in rows[0]:
+                patch = rows[0]["patch"]
+                break
         return dict(result, action="covered", run=first["run"],
                     recorded=bool(first.get("recorded")),
                     by=" ".join(r["family"] + ":" + r["model"] for r in runs[-1]),
-                    reviewed_head=first["head"], patch=next(iter(patches), None), clean=clean and not pending)
+                    reviewed_head=first["head"], patch=patch, clean=clean and not pending)
     if rounds == limit:
         return dict(result, action="escalate", reason=f"all {limit} review rounds used, {extra} of them by owner extension"
                     if extra else f"all {CAP} review rounds used")
