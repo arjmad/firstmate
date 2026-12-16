@@ -287,10 +287,25 @@ fm_backend_herdr_kill "$SESSION:$SM_PANE_ID"
 
 # --- send_text_line (atomic run) ---------------------------------------------
 
+# Captures the pane into $out until it matches the glob <pattern>, for at most
+# ten seconds, and leaves the last capture for the caller to judge. A fixed
+# wait is a race on a busy runner, above all right after the restart above.
+wait_capture() {  # <glob pattern> <failure message>
+  local tries=0
+  while :; do
+    out=$(fm_backend_herdr_capture "$TARGET" 20) || fail "$2"
+    # shellcheck disable=SC2053  # the caller's pattern is a glob
+    if [[ $out == $1 ]] || [ "$tries" -ge 100 ]; then return 0; fi
+    tries=$((tries + 1))
+    sleep 0.1
+  done
+}
+
+# Type only once the restarted pane's shell has drawn its prompt.
+wait_capture '*[![:space:]]*' "capture failed while the restarted shell came up"
 fm_backend_herdr_send_text_line "$TARGET" "echo captain-on-deck-line" \
   || fail "send_text_line failed"
-sleep 0.5
-out=$(fm_backend_herdr_capture "$TARGET" 20) || fail "capture failed after send_text_line"
+wait_capture '*captain-on-deck-line*' "capture failed after send_text_line"
 case "$out" in
   *captain-on-deck-line*) : ;;
   *) fail "real herdr: send_text_line did not run and echo the line"$'\n'"$out" ;;
@@ -303,8 +318,7 @@ fm_backend_herdr_send_literal "$TARGET" 'echo literal-then-key-captain' \
   || fail "send_literal failed"
 sleep 0.2
 fm_backend_herdr_send_key "$TARGET" Enter || fail "send_key Enter failed"
-sleep 0.5
-out=$(fm_backend_herdr_capture "$TARGET" 20) || fail "capture failed after send_literal+send_key"
+wait_capture '*literal-then-key-captain*' "capture failed after send_literal+send_key"
 case "$out" in
   *literal-then-key-captain*) : ;;
   *) fail "real herdr: send_literal + send_key(Enter) did not submit and echo the line"$'\n'"$out" ;;
@@ -314,8 +328,11 @@ pass "real herdr: send_literal + send_key Enter submit as two separate steps (ve
 # --- current_path -------------------------------------------------------------
 
 fm_backend_herdr_send_text_line "$TARGET" "cd /tmp"
-sleep 0.3
-p=$(fm_backend_herdr_current_path "$TARGET") || fail "current_path failed"
+for _ in $(seq 1 50); do
+  p=$(fm_backend_herdr_current_path "$TARGET") || fail "current_path failed"
+  case "$p" in */tmp) break ;; esac
+  sleep 0.1
+done
 case "$p" in
   */tmp) : ;;
   *) fail "real herdr: current_path did not report the pane's cwd after cd /tmp, got '$p'" ;;
