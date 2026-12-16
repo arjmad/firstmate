@@ -664,7 +664,7 @@ code_review_remote_merge() {  # <head>
 }
 
 code_review_loop_plan() {  # <head> <diff> [<merge-base>]
-  local python author=${CODE_REVIEW_AUTHOR:-recorded} update_from='' parents old first second extra merged tree
+  local python author=${CODE_REVIEW_AUTHOR:-recorded} update_from='' parents old first second extra merged tree rc=0
   case "$CODE_REVIEW_AUTHOR_SOURCE" in
     default:*) echo "error: unknown author family, specify --author" >&2; return 1 ;;
   esac
@@ -684,10 +684,15 @@ code_review_loop_plan() {  # <head> <diff> [<merge-base>]
       # itself is a plain update. A conflict exits nonzero, and an author's
       # resolution or extra edit gives another tree.
       tree=$(code_review_clone_git rev-parse "$1^{tree}") || return 1
-      if merged=$(code_review_clone_git merge-tree --write-tree "$first" "$second" 2>/dev/null) &&
-        [ "$merged" = "$tree" ]; then
-        update_from="$first:$old"
+      # It may fetch old blobs, so a stalled remote ends in an error, as does
+      # any failure but a conflict (exit 1), never in a guess.
+      merged=$(code_review_clone_git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=60 \
+        merge-tree --write-tree "$first" "$second") || rc=$?
+      if [ "$rc" -gt 1 ]; then
+        echo "error: could not check the base merge at $1 (git merge-tree exit $rc); run it again" >&2
+        return 1
       fi
+      [ "$rc" != 0 ] || [ "$merged" != "$tree" ] || update_from="$first:$old"
     fi
   fi
   python=$(code_review_tomllib_python) || return 1

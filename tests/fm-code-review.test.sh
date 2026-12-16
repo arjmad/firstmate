@@ -2307,6 +2307,17 @@ test_review_base_update() {
   git -C "$work" diff upstream HEAD > "$dir/diff"
   [ "$(git -C "$work" patch-id --verbatim < "$dir/diff" | cut -d' ' -f1)" = "$previous" ] \
     || fail "base update: the twin resolution changed the patch id, so it proves nothing"
+  # A merge git cannot check is an error, not a conflict.
+  cat > "$dir/fakebin/git" <<SH
+#!/usr/bin/env bash
+case " \$* " in *" merge-tree "*) exit 128 ;; esac
+exec "$(command -v git)" "\$@"
+SH
+  chmod +x "$dir/fakebin/git"
+  run_review "$dir" "$URL"
+  expect_code 1 "$RC" "base update: an unreadable merge was guessed"
+  assert_contains "$ERR" 'could not check the base merge' "base update: the unreadable merge was not explained"
+  rm "$dir/fakebin/git"
   run_review "$dir" "$URL"
   expect_code 0 "$RC" "base update: the hand resolution did not run $ERR"
   assert_contains "$OUT" '"action":"full"' "base update: a hand resolution passed as a plain base update"

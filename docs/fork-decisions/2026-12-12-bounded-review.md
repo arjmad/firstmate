@@ -51,7 +51,7 @@ A trusted operator attests to the answers and still judges their substance.
 The record must reference the latest complete run for the current tier, author, target branch and patch fingerprint.
 A bounded record requires the exact current head, since identical patch IDs can affect different locations.
 After a rebase onto a newer base, plan again: the whole change gets a fresh full review.
-History rewritten at the same merge base escalates when the previous head is no longer an ancestor.
+History rewritten at an unchanged tier and merge base escalates when the previous head is no longer an ancestor.
 Oversized patches fall back to the head commit. All bounded coverage still requires the same merge base.
 Before posting success, recheck the target branch, merge base, diff and head.
 A refused merge can retry only on the same branch and head after checking review coverage again.
