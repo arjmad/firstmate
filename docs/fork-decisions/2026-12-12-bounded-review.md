@@ -58,6 +58,7 @@ A changed patch requires a descendant of the reviewed head at the same merge bas
 A merge-style base update also needs a new review, even if the patch ID stays unchanged.
 A delta is safe when the only parents are the previous head and the new merge base, their unique common base is the previous merge base, and the patch ID is unchanged.
 The reviewer examines everything added since the previous head. This consumes a round.
+With multiple best merge bases, the launcher uses the GitHub comparison only if the local clone confirms it is one of them. The full base-update fallback still requires a unique base.
 When a merge from the target branch changes the patch or follows intervening fixes, review the whole PR from its new merge base (owner decision, 2026-12-16).
 Require two parents, the unique new merge base as second parent, the reviewed head in the first parent's history and the previous merge base as the parents' unique common base.
 The author, tier and target branch must match. Keep the same round budget, open findings and required reviewers. Only a completed review of the new head can authorize a record.

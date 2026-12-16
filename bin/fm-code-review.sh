@@ -729,8 +729,8 @@ code_review_extend() {  # <decision row id>
   echo "extended: $FM_PR_URL may use one more review round, by decision $1"
 }
 
-code_review_loop_target() {  # <head> <merge-base> <tier-head>
-  local action previous bases
+code_review_loop_target() {  # <head> <merge-base> <tier-head> <local-bases>
+  local action previous
   CODE_REVIEW_LOOP_DIFF=$(code_review_diff_id) || return 1
   code_review_loop_plan "$1" "$CODE_REVIEW_LOOP_DIFF" "$2" || return 1
   if [ "$(code_review_head)" != "$1" ] || [ "$1" != "$3" ]; then
@@ -751,8 +751,7 @@ code_review_loop_target() {  # <head> <merge-base> <tier-head>
     # A base merge must retain the reviewed work on its first parent.
     # The full review uses the actual merge base, never the old head.
     previous=$(jq -r .verify_ancestor <<< "$CODE_REVIEW_LOOP_PLAN") || return 1
-    bases=$(code_review_clone_git merge-base --all "refs/remotes/origin/$CODE_REVIEW_BASE" "$1") || return 1
-    if [ "$bases" != "$2" ] || ! code_review_clone_git merge-base --is-ancestor "$previous" "$1^1"; then
+    if [ "$4" != "$2" ] || ! code_review_clone_git merge-base --is-ancestor "$previous" "$1^1"; then
       action=escalate
       CODE_REVIEW_LOOP_PLAN=$(jq '.reason="ambiguous merge base or unverified first-parent ancestry after base update"' <<< "$CODE_REVIEW_LOOP_PLAN") || return 1
     fi
@@ -841,7 +840,7 @@ CODE_REVIEW_INLINE_BYTES=60000
 # and the review counts only when its reply carries every key, so quoting the
 # prompt proves nothing.
 code_review_local_target() {  # <oversized 0|1>
-  local head fetched merge_base files lines pieces keys count bytes why
+  local head fetched bases merge_base files lines pieces keys count bytes why
   if ! head=$(code_review_head) || ! fm_pr_head_valid "$head"; then
     echo "error: could not read the head commit of $FM_PR_URL, so no review ran" >&2
     return 1
@@ -851,13 +850,22 @@ code_review_local_target() {  # <oversized 0|1>
     echo "error: the pull request ref of $FM_PR_URL names ${fetched:-nothing}, not its head $head yet, so no review ran; run the review again" >&2
     return 1
   fi
-  if ! merge_base=$(code_review_clone_git merge-base "refs/remotes/origin/$CODE_REVIEW_BASE" "$head"); then
+  if ! bases=$(code_review_clone_git merge-base --all "refs/remotes/origin/$CODE_REVIEW_BASE" "$head"); then
     echo "error: $FM_PR_URL shares no commit with its base branch $CODE_REVIEW_BASE, so no review ran" >&2
     return 1
   fi
+  # With multiple best bases Git and GitHub can select different patches.
+  # Only accept the forge comparison if our clone can reproduce it.
+  merge_base=$bases
+  if [[ "$bases" == *$'\n'* ]]; then
+    if ! merge_base=$(code_review_remote_merge "$head") || ! grep -qxF "$merge_base" <<< "$bases"; then
+      echo "error: could not verify the comparison for $FM_PR_URL among multiple merge bases, so no review ran" >&2
+      return 1
+    fi
+  fi
   CODE_REVIEW_MERGE_BASE=$merge_base
   if [ "$CODE_REVIEW_LOOP" = pilot ]; then
-    code_review_loop_target "$head" "$merge_base" "$tier_head" || return 1
+    code_review_loop_target "$head" "$merge_base" "$tier_head" "$bases" || return 1
     [ "$CODE_REVIEW_RESUMED" = 0 ] || return 0
     [ "$cmd" != plan ] || return 0
     merge_base=${CODE_REVIEW_LOOP_SCOPE:-$merge_base}

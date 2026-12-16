@@ -2221,7 +2221,7 @@ test_review_round_extension() {
 }
 
 test_review_changed_base() {
-  local dir work id current base unrelated replacement crossed
+  local dir work id current base unrelated replacement crossed other_base
   dir=$(make_case loop-changed-base bin/tool.sh)
   make_claude "$dir"
   work=$dir/remote-work
@@ -2262,6 +2262,16 @@ test_review_changed_base() {
   run_case "$dir" plan "$URL" --author codex
   expect_code 0 "$RC" "changed base: initial plan refused $ERR"
   assert_contains "$OUT" '"action":"full"' "changed base: initial plan blocked"
+  # Make the forge choose the other valid comparison, then a non-base.
+  other_base=$(git -C "$work" merge-base --all "$crossed" HEAD | grep -vxF "$(git -C "$work" merge-base "$crossed" HEAD)")
+  echo "$other_base" > "$dir/live-merge"
+  FM_REVIEW_LOOP=off run_review "$dir" "$URL"
+  expect_code 0 "$RC" "changed base: valid forge comparison refused $ERR"
+  assert_grep "git diff $other_base $current" "$dir/claude.prompt" "changed base: legacy review used local guess"
+  git -C "$work" rev-parse upstream^ > "$dir/live-merge"
+  run_case "$dir" plan "$URL" --author codex
+  expect_code 1 "$RC" "changed base: forge comparison outside local bases accepted"
+  rm "$dir/live-merge"
   mv "$dir/history" "$dir/comments.json"
   run_case "$dir" plan "$URL" --author codex
   expect_code 0 "$RC" "changed base: ambiguous plan failed $ERR"
