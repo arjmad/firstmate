@@ -111,6 +111,15 @@ class ReviewLoop(unittest.TestCase):
         with self.assertRaises(ValueError):
             decide(a, dict(b, body=b["body"].replace(HEAD, NEXT)), tier="high")
 
+    def test_exact_patch_must_agree_across_reviewers(self):
+        a, b = [comment(family=f, tier="high") for f in ("codex", "claude")]
+        for row in (a, b):
+            row["body"] = row["body"].replace(" blockers=", f" patch={NEXT} blockers=")
+        self.assertEqual(decide(a, b, tier="high")["patch"], NEXT)
+        for replacement in ("", f" patch={BASE}"):
+            with self.assertRaises(ValueError):
+                decide(a, dict(b, body=b["body"].replace(f" patch={NEXT}", replacement)), tier="high")
+
     def test_no_unproven_coverage(self):
         self.assertEqual(decide(comment(author_association="NONE"))["action"], "full")
         for c in (comment(proof=False), comment(family="codex")):

@@ -20,7 +20,7 @@ RUN = re.compile(
 )
 PROOF = re.compile(
     rf"<!-- fm-loop v1 base=(?P<base>[A-Za-z0-9._/-]+) merge=(?P<merge>{SHA}) "
-    rf"diff=(?P<diff>{SHA}) blockers=(?P<blockers>[0-9]+) -->"
+    rf"diff=(?P<diff>{SHA})(?: patch=(?P<patch>{SHA}))? blockers=(?P<blockers>[0-9]+) -->"
 )
 
 
@@ -130,13 +130,14 @@ def approval(row, pr, decision):
     return words
 
 
-def proof(findings, base, merge, diff):
+def proof(findings, base, merge, diff, patch=""):
     """Keep all IDs, shortening the excerpts together to fit one report."""
     items = [f"{r.get('file')}:{r.get('line')} {r.get('summary')} — {r.get('failure_scenario')}"[:1000]
              for r in findings if r.get("severity") != "nit"]
     if len(items) > 10000:
         raise ValueError("too many blockers to publish")
-    marker = f"<!-- fm-loop v1 base={base} merge={merge} diff={diff} blockers={len(items)} -->"
+    exact = f" patch={patch}" if patch else ""
+    marker = f"<!-- fm-loop v1 base={base} merge={merge} diff={diff}{exact} blockers={len(items)} -->"
     width = 1000
     while width:
         data = json.dumps([s[:width] for s in items], ensure_ascii=False, separators=(",", ":"))
@@ -169,7 +170,7 @@ def revision(row):
         return ("publishing", row["run"])
     if "diff" not in row:
         return (row["run"], row["head"], row["author"], row["tier"])
-    return tuple(row[k] for k in ("head", "author", "tier", "base", "merge", "diff"))
+    return tuple(row[k] for k in ("head", "author", "tier", "base", "merge", "diff")) + (row.get("patch"),)
 
 
 def complete(rows):
@@ -312,7 +313,7 @@ def plan(runs, author, tier, base, head, diff, merge=None, update_from="", extra
         return dict(result, action="covered", run=first["run"],
                     recorded=bool(first.get("recorded")),
                     by=" ".join(r["family"] + ":" + r["model"] for r in runs[-1]),
-                    reviewed_head=first["head"], clean=clean and not pending)
+                    reviewed_head=first["head"], patch=first.get("patch"), clean=clean and not pending)
     if rounds == limit:
         return dict(result, action="escalate", reason=f"all {limit} review rounds used, {extra} of them by owner extension"
                     if extra else f"all {CAP} review rounds used")

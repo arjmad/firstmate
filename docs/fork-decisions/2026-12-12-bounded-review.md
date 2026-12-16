@@ -59,9 +59,10 @@ A changed patch requires a descendant of the reviewed head at the same merge bas
 A merge-style base update also needs a new review, even if the patch ID stays unchanged.
 A delta is safe when the only parents are the previous head and the new merge base, their unique common base is the previous merge base, the patch ID is unchanged, and the head's tree is the one git makes by merging those parents itself.
 The reviewer examines everything added since the previous head. This consumes a round.
-With multiple best merge bases, verify GitHub’s selection against the local candidates and the PR diff before starting a review. A full review after a base update requires a unique base.
-For either comparison, check the served PR diff against the local one, including hunk positions. Blob ID abbreviations and optional hunk headings may differ. Recheck the served diff before posting findings.
-If GitHub withholds an oversized diff, the existing whole-clone review still works at a unique base.
+When the clone finds several best merge bases, verify GitHub’s selected base against those candidates and its PR diff. This applies to every review tier.
+Also check the PR diff when the planner selects a full review because the merge base changed.
+Compare hunk positions and content. Blob ID abbreviations and optional hunk headings may differ. The selected base and patch must still match before publication. Bounded reports for these comparisons also bind the served patch through record and merge.
+A failed comparison or an empty response stops the run for a retry. An explicit size refusal still allows whole-clone review when the clone found just one base.
 A change to the standard or high tier below the round limit needs one fresh full review by every reviewer the new tier requires, in place of a delta, because a delta cannot answer for reviewers who never saw the whole change (the owner, 2026-12-15).
 That review consumes a round and leaves earlier blockers open.
 A moved head with a new merge base gets the same full review when it is not the safe base update above, such as a fix pushed together with a merge of the base, a conflict resolved in that merge, or a rebase (the owner, 2026-12-16: "Yes, review it all again").

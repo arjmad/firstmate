@@ -664,7 +664,7 @@ code_review_remote_merge() {  # <head>
 }
 
 code_review_loop_plan() {  # <head> <diff> [<merge-base>]
-  local python author=${CODE_REVIEW_AUTHOR:-recorded} update_from='' parents old first second extra merged tree rc=0
+  local python author=${CODE_REVIEW_AUTHOR:-recorded} update_from='' parents old first second extra merged tree rc=0 patch
   case "$CODE_REVIEW_AUTHOR_SOURCE" in
     default:*) echo "error: unknown author family, specify --author" >&2; return 1 ;;
   esac
@@ -700,6 +700,13 @@ code_review_loop_plan() {  # <head> <diff> [<merge-base>]
     gh api --paginate "repos/$FM_PR_OWNER/$FM_PR_REPO/issues/$FM_PR_NUMBER/comments" --jq '.[] | {author_association,body} | @json' |
       "$python" "$SCRIPT_DIR/fm_review_loop.py" "$author" "$CODE_REVIEW_TIER" "$CODE_REVIEW_BASE" "$1" "$2" "$CODE_REVIEW_MERGE_BASE" "$update_from" "$FM_PR_URL"
   ) || { echo "error: could not establish review history" >&2; return 1; }
+  # Reports from verified comparisons bind the exact served patch as
+  # well as the patch ID. Record, status and publish use this same plan.
+  patch=$(jq -r '.patch // empty' <<< "$CODE_REVIEW_LOOP_PLAN") || return 1
+  if [ -n "$patch" ]; then
+    CODE_REVIEW_PATCH_HASH=$patch
+    [ "$(code_review_diff_id)" = "$2" ] || return 1
+  fi
 }
 
 # Runs one of the planner's extension modes over the pull request's comments:
@@ -762,7 +769,7 @@ code_review_patch_matches() {  # <merge-base> <head>
   CODE_REVIEW_PATCH_HASH=$(git hash-object "$file") || return 1
 }
 
-code_review_loop_target() {  # <head> <merge-base> <tier-head> <local-bases>
+code_review_loop_target() {  # <head> <merge-base> <tier-head>
   local action previous
   code_review_loop_plan "$1" "$CODE_REVIEW_LOOP_DIFF" "$2" || return 1
   if [ "$(code_review_head)" != "$1" ] || [ "$1" != "$3" ]; then
@@ -780,11 +787,12 @@ code_review_loop_target() {  # <head> <merge-base> <tier-head> <local-bases>
       CODE_REVIEW_LOOP_PLAN=$(jq '.reason="unverified ancestry or empty delta"' <<< "$CODE_REVIEW_LOOP_PLAN") || return 1
     fi
   elif [ "$action" = full ] && jq -e '.base_changed' <<< "$CODE_REVIEW_LOOP_PLAN" >/dev/null; then
-    # A full review can cover a rebase. Compare the current PR, never the
-    # old head. Oversized changes still use the whole clone at a unique base.
-    if [ "$4" != "$2" ] || { [ "$CODE_REVIEW_LOOP_DIFF" != "$1" ] && ! code_review_patch_matches "$2" "$1"; }; then
-      action=escalate
-      CODE_REVIEW_LOOP_PLAN=$(jq '.reason="unverified merge base or PR patch after base update"' <<< "$CODE_REVIEW_LOOP_PLAN") || return 1
+    # Multiple bases already required a verified comparison. A size
+    # refusal with one local base still permits the whole-clone path.
+    if [ -z "$CODE_REVIEW_PATCH_HASH" ] && [ "$CODE_REVIEW_LOOP_DIFF" != "$1" ] &&
+      ! code_review_patch_matches "$2" "$1"; then
+      echo "error: could not verify the updated PR patch, no review ran; retry the comparison" >&2
+      return 1
     fi
   fi
   echo "review plan: $(jq -c --arg action "$action" '.action=$action | if $action=="delta" then . else del(.previous) end' <<< "$CODE_REVIEW_LOOP_PLAN")"
@@ -900,7 +908,7 @@ code_review_local_target() {  # <oversized 0|1>
   fi
   CODE_REVIEW_MERGE_BASE=$merge_base
   if [ "$CODE_REVIEW_LOOP" = pilot ]; then
-    code_review_loop_target "$head" "$merge_base" "$tier_head" "$bases" || return 1
+    code_review_loop_target "$head" "$merge_base" "$tier_head" || return 1
     [ "$CODE_REVIEW_RESUMED" = 0 ] || return 0
     [ "$cmd" != plan ] || return 0
     merge_base=${CODE_REVIEW_LOOP_SCOPE:-$merge_base}
@@ -1597,7 +1605,7 @@ $CODE_REVIEW_TARGET"
       # review. A rejected report would otherwise leave a partial run.
       python=$(code_review_tomllib_python) || return 1
       CODE_REVIEW_LOOP_PROOF=$("$python" "$SCRIPT_DIR/fm_review_loop.py" --proof \
-        "$CODE_REVIEW_BASE" "$CODE_REVIEW_MERGE_BASE" "$CODE_REVIEW_LOOP_DIFF" < "$findings") || return 1
+        "$CODE_REVIEW_BASE" "$CODE_REVIEW_MERGE_BASE" "$CODE_REVIEW_LOOP_DIFF" "$CODE_REVIEW_PATCH_HASH" < "$findings") || return 1
       CODE_REVIEW_LOOP_PROOF+=$'\n'
       n=$(jq length "$findings") || return 1
       code_review_render_run "$family" "$model" "$n" "$tier" > "$CODE_REVIEW_RUN/$family.report" || return 1
@@ -1880,13 +1888,22 @@ code_review_diff_id() {
     3) diff= ;;
     *) return 1 ;;
   esac
-  if [ -n "${1:-}" ] && [ -n "$diff" ]; then
-    printf '%s\n' "$diff" > "$1" || return 1
+  if [ -n "$CODE_REVIEW_PATCH_HASH" ] &&
+    [ "$(printf '%s\n' "$diff" | git hash-object --stdin)" != "$CODE_REVIEW_PATCH_HASH" ]; then
+    echo "error: served PR patch changed since review" >&2
+    return 1
   fi
-  if [ -z "$diff" ]; then
+  if [ "$rc" = 3 ]; then
     head=$(code_review_head) && fm_pr_head_valid "$head" || return 1
     printf '%s\n' "$head"
     return 0
+  fi
+  if [ -z "$diff" ]; then
+    echo "error: empty PR diff without a size refusal, retry the comparison" >&2
+    return 1
+  fi
+  if [ -n "${1:-}" ]; then
+    printf '%s\n' "$diff" > "$1" || return 1
   fi
   id=$(printf '%s\n' "$diff" | git patch-id --verbatim | awk 'NR == 1 { print $1 }')
   [ -n "$id" ] || id=$(printf '%s\n' "$diff" | git hash-object --stdin)
@@ -2256,14 +2273,10 @@ code_review_post_warning() {
 }
 
 code_review_revision_matches() {  # <head> <diff or empty>
-  local actual snapshot=
+  local actual
   if [ -n "$2" ]; then
-    if [ -n "$CODE_REVIEW_PATCH_HASH" ]; then snapshot=$CODE_REVIEW_RUN/current.diff; fi
     [ "$(code_review_remote_merge "$1")" = "$CODE_REVIEW_MERGE_BASE" ] &&
-      [ "$(code_review_diff_id "$snapshot")" = "$2" ] || return 1
-    if [ -n "$snapshot" ]; then
-      [ "$(git hash-object "$snapshot")" = "$CODE_REVIEW_PATCH_HASH" ] || return 1
-    fi
+      [ "$(code_review_diff_id)" = "$2" ] || return 1
   fi
   # Read both mutable refs in one response after the slower comparisons.
   actual=$(gh pr view "$FM_PR_NUMBER" --repo "$FM_PR_OWNER/$FM_PR_REPO" \

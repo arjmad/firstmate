@@ -2256,8 +2256,8 @@ test_review_changed_base() {
 
   git -C "$work" push -q -f "$dir/remote.git" HEAD:refs/pull/12/head
   echo "$current" > "$dir/head"
-  # Two best common ancestors still permit an initial review. They
-  # cannot prove the single comparison required by the fallback.
+  # Both first and follow-up reviews can use a verified comparison,
+  # even when two best common ancestors exist.
   crossed=$(git -C "$work" -c user.name=t -c user.email=t@example.com commit-tree 'upstream^{tree}' -p upstream -p HEAD^1^ -m crossed)
   git -C "$work" push -q "$dir/remote.git" "$crossed:refs/heads/main"
   chosen=$(git -C "$work" merge-base "$crossed" HEAD)
@@ -2296,12 +2296,14 @@ test_review_changed_base() {
   mv "$dir/history" "$dir/comments.json"
   run_case "$dir" plan "$URL" --author codex
   expect_code 0 "$RC" "changed base: ambiguous plan failed $ERR"
-  assert_contains "$OUT" '"action":"escalate"' "changed base: ambiguous comparison accepted"
+  assert_contains "$OUT" '"action":"full"' "changed base: verified comparison refused"
   git -C "$work" push -q -f "$dir/remote.git" upstream:refs/heads/main
   git -C "$work" diff HEAD^1^ HEAD > "$dir/diff"
   run_case "$dir" plan "$URL" --author codex
-  expect_code 0 "$RC" "changed base: could not plan mismatched fallback $ERR"
-  assert_contains "$OUT" '"action":"escalate"' "changed base: fallback accepted different PR patch"
+  expect_code 1 "$RC" "changed base: fallback accepted different PR patch"
+  : > "$dir/diff"
+  run_case "$dir" plan "$URL" --author codex
+  expect_code 1 "$RC" "changed base: empty response mistaken for size refusal"
   git -C "$work" diff upstream HEAD > "$dir/diff"
   echo 'HTTP 406: too_large' > "$dir/diff-fail"
   run_case "$dir" plan "$URL" --author codex
@@ -2328,8 +2330,16 @@ test_review_changed_base() {
   assert_contains "$OUT" '"rounds":2' "changed base: review count lost"
   run_case "$dir" record "$URL" --expected-head "$current"
   expect_code 1 "$RC" "changed base: prior blocker was ignored"
+  cp "$dir/diff" "$dir/verified"
+  sed 's/^@@ -[0-9]/@@ -9/' "$dir/verified" > "$dir/diff"
+  run_case "$dir" record "$URL" --expected-head "$current" --answer "$id" tested
+  [ "$RC" != 0 ] || fail "changed base: recorded a moved hunk"
+  cp "$dir/verified" "$dir/diff"
   run_case "$dir" record "$URL" --expected-head "$current" --answer "$id" tested
   expect_code 0 "$RC" "changed base: fresh review and answer refused $ERR"
+  sed 's/^@@ -[0-9]/@@ -9/' "$dir/verified" > "$dir/diff"
+  run_case "$dir" status "$URL"
+  [ "$RC" != 0 ] || fail "changed base: accepted a moved hunk after recording"
   pass "a changed base merge keeps ancestry, round count and findings through full review"
 }
 
