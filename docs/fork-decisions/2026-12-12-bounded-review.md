@@ -57,13 +57,13 @@ Before posting success, recheck the target branch, merge base, diff and head.
 A refused merge can retry only on the same branch and head after checking review coverage again.
 A changed patch requires a descendant of the reviewed head at the same merge base for incremental review.
 A merge-style base update also needs a new review, even if the patch ID stays unchanged.
-A delta is safe when the only parents are the previous head and the new merge base, their unique common base is the previous merge base, and the patch ID is unchanged.
+A delta is safe when the only parents are the previous head and the new merge base, their unique common base is the previous merge base, the patch ID is unchanged, and the head's tree is the one git makes by merging those parents itself.
 The reviewer examines everything added since the previous head. This consumes a round.
 A change to the standard or high tier below the round limit needs one fresh full review by every reviewer the new tier requires, in place of a delta, because a delta cannot answer for reviewers who never saw the whole change (the owner, 2026-12-15).
 That review consumes a round and leaves earlier blockers open.
 A moved head with a new merge base gets the same full review when it is not the safe base update above, such as a fix pushed together with a merge of the base, a conflict resolved in that merge, or a rebase (the owner, 2026-12-16: "Yes, review it all again").
 A change to the low tier needs no review, but an open blocker still requires owner attention.
-Unproven ancestry at an unchanged merge base, a changed author or target branch, incomplete published runs and exhausted rounds require owner attention.
+Unproven ancestry at an unchanged tier and merge base, a changed author or target branch, incomplete published runs and exhausted rounds require owner attention.
 Status, publish and merge recognize bounded evidence without the original environment.
 For ordinary PRs a plain record retry can republish an existing legacy review.
 If the only missing item is the gate statement, add it before planning.
