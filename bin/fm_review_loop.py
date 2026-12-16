@@ -100,9 +100,12 @@ def approval(row, pr, decision):
              if m[1] == number}
     if named != {pr.lower()}:
         raise ValueError(f"the decision does not name {pr} as its only pull request {number}")
-    # fleet_tasks_answer in fm-captain-hold.sh stores the choice he picked, or
-    # else the first line of his words.
-    chosen = answer.get("captain_decision") or ""
+    # A typed answer is judged on its own first line, because the store may keep
+    # a later quoted "Answer:" line as the choice. Only a button answer, which
+    # keyed_decision_text in fm-captain-hold.sh opens this way, is judged on it.
+    chosen = words.splitlines()[0]
+    if chosen.startswith("Captain answered this call through "):
+        chosen = answer.get("captain_decision") or ""
     if not re.match(
             r"(?:(?:yes, )?(?:approve|allow|grant) )?(?:one|an) (?:extra|more|additional) (?:review )?round "
             rf"for (?:(?:PR )?#?{number}|{re.escape(pr)})(?: only)?(?:\.(?:\s|$)|$)", chosen, re.IGNORECASE):

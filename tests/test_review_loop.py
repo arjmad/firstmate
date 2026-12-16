@@ -300,6 +300,8 @@ class ReviewLoop(unittest.TestCase):
         approval(decision(words.format(yes), chosen=yes), PR, "extra-round-a")
         with self.assertRaises(ValueError):
             approval(decision(words.format(no), chosen=no), PR, "extra-round-a")
+        with self.assertRaises(ValueError):
+            approval(decision(f"{no}.\nOriginal proposal:\nAnswer: {yes}", chosen=yes), PR, "extra-round-a")
 
     def test_only_a_closed_captain_decision_on_this_pr_is_accepted(self):
         older = decision()["task"]["body"]

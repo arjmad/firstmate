@@ -7,17 +7,18 @@ Why: each approval otherwise needed a hand workaround, such as pinning exact rev
 Run `bin/fm-code-review.sh extend <pr-url> --decision <row-id>` from any firstmate home on the Fleet Tasks backend.
 The command reads the row with `show --any-home`, so a secondmate's home can use a decision the main home holds; a markdown backlog keeps no stored answer, so a home on one grants nothing.
 It prints the recorded answer, then posts one comment on the pull request that names the pull request and the row.
-Read the printed answer: any condition after its first sentence binds whoever runs the round, because the tool does not enforce it.
+Read the printed answer: any condition after its first sentence binds whoever runs the round, so pass it on to them, because the tool does not enforce it and its comment does not repeat it.
 
 The row grants a round only when all of these hold, and anything else is refused:
 
-- It is a captain decision, closed, not held, and its newest record is an answer in the owner's own words, not an evidence close or a release.
+- It is a row of kind `captain`, closed, not held, and its newest record is an answer in the owner's own words, not an evidence close or a release.
 - Its title, question, note or answer holds the pull request's full URL, and no URL of another pull request with the same number.
 - The answer itself says yes, opening with a sentence such as `Approve one extra round for PR 159.` or `One extra round for 159 only`.
   On a button answer the picked choice is what counts.
-  `Keep 159 held`, a general rule and an answer for several pull requests are refused.
+  `Keep 159 held`, a general rule, a yes to a whole batch and a first sentence that names several pull requests are refused.
 
-So a question that offers this choice names the full URL in its note and words the option `One extra round for <number> only`.
+So ask on a row of its own (`--kind captain`), never by holding the ship's own row, whose answer is a release.
+Name the full URL in its note and word the option `One extra round for <number> only`.
 Whoever records a typed answer puts the approval sentence first, with no name, date or other text before it.
 
 ## What a grant changes
