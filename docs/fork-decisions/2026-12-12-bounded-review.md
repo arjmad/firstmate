@@ -3,7 +3,8 @@ The owner chose a limit in the December 10 review redesign to keep checking fixe
 The owner raised it to ten on 2026-12-16 ("Keep going, stop at 10"), because the three-round limit stopped reviews that were still finding defects: of 111 pull requests reviewed under it, 62 reached round three and 8 of those were clean there.
 Fixing and reviewing again up to the limit needs no approval, and a pull request that is still blocked after round ten goes to the owner.
 Every other `escalate` below still stops at any round.
-From round three, a plan with open blockers carries `step_back`, and `review` prints it as a `step back:` line when it ends, which tells the author to fix the shared cause, simplify the change or split the pull request before the next push.
+From round three, a plan with open blockers carries `step_back`, which tells the author to fix the shared cause, simplify the change or split the pull request before the next push.
+A review's own plan predates its findings, so the author plans again after each review and before any fix.
 This updates [the cross-family gate](2026-12-11-cross-family-gate.md) and the record checks in [review tiers](2026-12-11-review-tiers.md).
 A clean review can finish after one round.
 Both high-tier reviewers count as one round.

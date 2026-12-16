@@ -1049,7 +1049,9 @@ test_pr_based_dod_carries_the_code_review_step() {
     assert_grep '`<review script> review <pr-url> --model <model> --author <family>`' "$proto" "$mode: the protocol does not have the worker name its own family"
     assert_grep 'counts both reviewers together and permits at most ten rounds per PR, including fixes' "$proto" "$mode: missing per-PR review cap"
     # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
-    assert_grep 'When the plan carries `step_back` or the review ends with a `step back:` line, do what it says before you push again' "$proto" "$mode: missing the step back"
+    assert_grep 'After every review, run the step 2 plan again before you fix anything' "$proto" "$mode: missing the plan before a fix"
+    # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
+    assert_grep 'When that plan carries `step_back`, do what it says before you push again' "$proto" "$mode: missing the step back"
     # shellcheck disable=SC2016
     assert_grep 'Stop on `escalate`. Append `needs-decision' "$proto" "$mode: missing owner decision on escalation"
     assert_grep 'Do not override the reviewer selection, restart the budget or record an uncovered change' "$proto" "$mode: missing coverage safeguard"

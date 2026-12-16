@@ -215,13 +215,6 @@ case "$1 $2" in
     esac
     jq -c --arg b "$body" '. + [{author_association: "OWNER", body: $b}]' "$FM_TEST_DIR/comments.json" \
       > "$FM_TEST_DIR/comments.next" && mv "$FM_TEST_DIR/comments.next" "$FM_TEST_DIR/comments.json"
-    # Another host's publication marker that lands right after a run comment.
-    if [ -f "$FM_TEST_DIR/late-marker" ] && [[ $body = '<!-- fm-code-review-run '* ]]; then
-      jq -c --rawfile b "$FM_TEST_DIR/late-marker" '. + [{author_association: "OWNER", body: $b}]' "$FM_TEST_DIR/comments.json" \
-        > "$FM_TEST_DIR/comments.next" && mv "$FM_TEST_DIR/comments.next" "$FM_TEST_DIR/comments.json"
-      rm "$FM_TEST_DIR/late-marker"
-      [ ! -f "$FM_TEST_DIR/late-head" ] || mv "$FM_TEST_DIR/late-head" "$FM_TEST_DIR/head"
-    fi
     ;;
   *) exit 1 ;;
 esac
@@ -2090,22 +2083,6 @@ test_review_loop_pilot() {
     expect_code 0 "$RC" "loop: matching review was refused $ERR"
     assert_contains "$(cat "$dir/comments.json")" 'fm-loop-record run=' "loop: record missing run"
   done
-  dir=$(make_case loop-late bin/tool.sh)
-  make_claude "$dir"
-  printf '\140\140\140json\n[]\n\140\140\140\n' > "$dir/claude-out"
-  printf '<!-- fm-code-review-publishing v1 run=9-9 -->\n' > "$dir/late-marker"
-  run_review "$dir" "$URL" --author codex
-  expect_code 1 "$RC" "loop: the review passed over another host's interrupted publication"
-  assert_contains "$ERR" 'interrupted publication, inspect the PR threads, owner decision required' "loop: the late escalation was not explained"
-  # The same history read for a head the pull request has left is no verdict.
-  dir=$(make_case loop-left bin/tool.sh)
-  make_claude "$dir"
-  printf '\140\140\140json\n[]\n\140\140\140\n' > "$dir/claude-out"
-  printf '<!-- fm-code-review-publishing v1 run=9-9 -->\n' > "$dir/late-marker"
-  git -C "$dir/remote-work" rev-parse HEAD~1 > "$dir/late-head"
-  run_review "$dir" "$URL" --author codex
-  expect_code 0 "$RC" "loop: a plan for a head the pull request left escalated $ERR"
-  assert_contains "$ERR" 'run plan before you fix its findings' "loop: the moved head was not reported"
   dir=$(make_case loop-high bin/tool.sh)
   make_claude "$dir"
   make_codex "$dir"
@@ -2201,9 +2178,19 @@ test_review_round_extension() {
       break
     fi
     expect_code 0 "$RC" "extend: round $i failed $ERR"
+    assert_contains "$OUT" 'next: run plan again before you fix' "extend: round $i did not send the author back to plan"
     case $i in
-      2 | 10) assert_not_contains "$OUT" 'step back: ' "extend: round $i told the author to step back" ;;
-      3) assert_contains "$OUT" 'step back: ' "extend: round three ended without the step back" ;;
+      2 | 3 | 10)
+        count=$OUT
+        run_case "$dir" plan "$URL" --author codex
+        assert_contains "$OUT" '"action":"covered"' "extend: round $i does not read back as covered"
+        if [ "$i" = 3 ]; then
+          assert_contains "$OUT" '"step_back":' "extend: the plan after round three does not say to step back"
+        else
+          assert_not_contains "$OUT" '"step_back":' "extend: the plan after round $i says to step back"
+        fi
+        OUT=$count
+        ;;
       4)
         FM_HOME="$dir/home" run_case "$dir" extend "$URL" --decision yes
         expect_code 1 "$RC" "extend: a round was granted below the cap"
