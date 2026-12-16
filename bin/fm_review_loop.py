@@ -5,7 +5,11 @@ import re
 import sys
 from itertools import groupby
 
-CAP = 3
+CAP = 10
+# From this round on an unresolved plan also tells the author to stop patching.
+STEP_BACK = 3
+STEP_BACK_ADVICE = ("Reviews are not converging. Before the next push, read every open finding together and fix "
+                    "their shared cause everywhere it occurs, simplify the change or split the pull request.")
 FAMILIES = ("codex", "claude", "gemini")
 SHA = r"(?:[a-f0-9]{40}|[a-f0-9]{64})"
 RUN = re.compile(
@@ -53,9 +57,13 @@ TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
 
 
 def extensions(comments, pr):
-    """The distinct owner decisions that each grant this PR one more round."""
-    granted = set()
-    for comment in comments:
+    """Each owner decision posted for this PR, and whether it adds a round.
+
+    Only a grant first posted at the cap does. One spent under the lower cap
+    before 2026-12-16 stays used and never adds to the present one.
+    """
+    granted = {}
+    for i, comment in enumerate(comments):
         first = (comment.get("body") or "").partition("\n")[0].rstrip("\r")
         if (comment.get("author_association") not in TRUSTED
                 or not first.startswith("<!-- fm-code-review-extension ")):
@@ -65,8 +73,17 @@ def extensions(comments, pr):
             raise ValueError("malformed extension marker")
         # GitHub names are case-insensitive, so one PR has several spellings.
         if marker[1].lower() == pr.lower():
-            granted.add(marker[2])
+            granted.setdefault(marker[2], used(history(comments[:i])) >= CAP)
     return granted
+
+
+def grantable(comments, pr, decision):
+    """Refuse a grant that would add nothing, before its marker is posted."""
+    if decision in extensions(comments, pr):
+        raise ValueError(f"decision {decision} already granted {pr} its one extra round; another round needs a new decision")
+    rounds = used(history(comments))
+    if rounds < CAP:
+        raise ValueError(f"{pr} has used {rounds} of {CAP} review rounds, so it needs no extra round yet")
 
 
 def approval(row, pr, decision):
@@ -225,6 +242,14 @@ def history(comments):
     return list(runs.values())
 
 
+def used(runs):
+    """Rounds spent. Two hosts can finish on the same revision before seeing
+    each other, so charge one round for consecutive identical targets. A
+    run missing any required report spends none, and plan escalates it."""
+    finished = [rows for rows in runs if complete(rows)]
+    return sum(1 for _ in groupby(finished, key=lambda rows: revision(rows[0])))
+
+
 def plan(runs, author, tier, base, head, diff, merge=None, update_from="", extra=0):
     first = runs[-1][0] if runs else {}
     # Status and publish have no author flag. Read the same explicit author
@@ -234,14 +259,15 @@ def plan(runs, author, tier, base, head, diff, merge=None, update_from="", extra
     reviewers = route(author, tier)
     pending = first.get("open", {})
     unknown = any("diff" not in row for rows in runs for row in rows)
-    # Two hosts can finish on the same revision before seeing each other.
-    # Charge one round for consecutive identical targets. Keep every report
-    # for blocker accounting and never splice partial pairs into one run.
-    rounds = sum(1 for _ in groupby(runs, key=lambda rows: revision(rows[0])))
+    # Keep every report for blocker accounting and never splice partial pairs
+    # into one run.
+    rounds = used(runs)
     limit = CAP + extra
     result = dict(rounds=rounds, limit=limit, author=author, reviewers=reviewers, recorded=False,
                   open=pending, blockers=None if unknown else len(pending),
                   supplemental=author if author in reviewers else None)
+    if pending and STEP_BACK <= rounds < limit:
+        result["step_back"] = STEP_BACK_ADVICE
     if first.get("publishing"):
         return dict(result, action="escalate", reason="interrupted publication, inspect the PR threads")
     if rounds > limit:
@@ -267,7 +293,7 @@ def plan(runs, author, tier, base, head, diff, merge=None, update_from="", extra
                     reviewed_head=first["head"], clean=clean and not pending)
     if rounds == limit:
         return dict(result, action="escalate", reason=f"all {limit} review rounds used, {extra} of them by owner extension"
-                    if extra else "three review rounds used")
+                    if extra else f"all {CAP} review rounds used")
     # A delta cannot answer for another tier's reviewers, so start over on
     # the whole change. The earlier rounds and open blockers still count.
     if first["tier"] != tier and first["author"] == author and first["base"] == base:
@@ -293,9 +319,12 @@ if __name__ == "__main__":
         if sys.argv[1] == "--extensions":
             print("\n".join(sorted(extensions(comments, sys.argv[2]))))
             sys.exit(0)
+        if sys.argv[1] == "--grantable":
+            grantable(comments, *sys.argv[2:])
+            sys.exit(0)
         *target, pr = sys.argv[1:]
-        result = plan(history(comments), *target, extra=len(extensions(comments, pr)))
+        result = plan(history(comments), *target, extra=sum(extensions(comments, pr).values()))
         print(json.dumps(result, separators=(",", ":")))
     except (ValueError, KeyError, TypeError, AttributeError) as error:
-        doing = "accept the decision" if sys.argv[1:2] == ["--approval"] else "plan review"
+        doing = "accept the decision" if sys.argv[1:2] in (["--approval"], ["--grantable"]) else "plan review"
         sys.exit(f"error: cannot {doing}: {error}")

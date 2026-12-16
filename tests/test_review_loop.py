@@ -4,10 +4,11 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bin'))
-from fm_review_loop import FAMILIES, approval, extensions, history, plan, proof, route
+from fm_review_loop import CAP, FAMILIES, STEP_BACK, approval, extensions, grantable, history, plan, proof, route
 
 HEAD, DIFF, BASE, NEXT = [c * 40 for c in "abcd"]
 PR = "https://github.com/example/repo/pull/12"
+SPENT = f"all {CAP} review rounds used"
 
 
 def comment(run="1-1", family="claude", tier="standard", *, proof=True, **overrides):
@@ -26,7 +27,7 @@ def record(run="1-1", answers="", diff=DIFF):
 
 def decide(*comments, tier="standard", head=HEAD, diff=DIFF, merge=BASE, base="main"):
     return plan(history(comments), "codex", tier, base, head, diff, merge,
-                extra=len(extensions(comments, PR)))
+                extra=sum(extensions(comments, PR).values()))
 
 
 def extension(decision="extra-round-a", pr=PR, **overrides):
@@ -37,13 +38,18 @@ def extension(decision="extra-round-a", pr=PR, **overrides):
 def spent(count, tier="standard"):
     """Rounds on different revisions, each leaving one blocker open."""
     rows = [comment(f"{i}-2", tier=tier) for i in range(1, count + 1)]
-    for row, rev, patch in zip(rows, "ef01", "2345"):
-        row["body"] = row["body"].replace(HEAD, rev * 40).replace(DIFF, patch * 40)
+    for i, row in enumerate(rows, 1):
+        row["body"] = row["body"].replace(HEAD, at(i)["head"]).replace(DIFF, at(i)["diff"])
     return rows
 
 
+def at(i):
+    """The revision that round i of spent() reviewed."""
+    return {"head": f"{i:02x}" * 20, "diff": f"{i + 128:02x}" * 20}
+
+
 def decision(words="Approve one extra round for PR 12. Keep all checks and hold deployment until they pass.",
-             mode="answered", note=f"The app PR {PR} used all three review rounds.", chosen=None, **overrides):
+             mode="answered", note=f"The app PR {PR} used all its review rounds.", chosen=None, **overrides):
     body = ("Resolution recorded by fm-captain-hold.\nDecision digest: 0\n"
             f"Resolution mode: {mode}\nResolved at: 2026-12-16T03:14:02Z\n\n"
             f"Captain decision:\n{words}\n\nOwner: arjun\n")
@@ -158,8 +164,9 @@ class ReviewLoop(unittest.TestCase):
         self.assertEqual(decide(*two)["action"], "full")
         three = [*two, comment("3-3")]
         self.assertEqual((decide(*three)["action"], decide(*three)["rounds"]), ("covered", 3))
-        result = decide(*three, tier="high")
-        self.assertEqual((result["action"], result["reason"]), ("escalate", "three review rounds used"))
+        self.assertEqual(decide(*spent(CAP - 1), tier="high")["action"], "full")
+        result = decide(*spent(CAP), tier="high")
+        self.assertEqual((result["action"], result["reason"]), ("escalate", SPENT))
 
     def test_only_the_current_run_and_each_named_answer_count(self):
         first = comment()
@@ -230,56 +237,95 @@ class ReviewLoop(unittest.TestCase):
         self.assertFalse(decide(comment(), ok, head=NEXT)["recorded"])
 
     def test_cap_requires_resolution(self):
-        rounds = [comment(f"{i}-2") for i in range(1, 5)]
-        for row, rev, patch in zip(rounds, "efa1", "23b4"):
-            row["body"] = row["body"].replace(HEAD, rev * 40).replace(DIFF, patch * 40)
-        self.assertEqual(decide(*rounds[:3])["action"], "covered")
-        self.assertEqual(decide(*rounds[:3], diff=NEXT)["action"], "escalate")
-        self.assertEqual(decide(*rounds)["action"], "escalate")
+        rounds = spent(CAP + 1)
+        self.assertEqual(CAP, 10)
+        self.assertEqual(decide(*rounds[:CAP - 1])["action"], "delta")
+        self.assertEqual(decide(*rounds[:CAP], **at(CAP))["action"], "covered")
+        self.assertEqual(decide(*rounds[:CAP])["reason"], SPENT)
+        self.assertEqual(decide(*rounds, **at(CAP + 1))["reason"], "round limit exceeded")
+
+    def test_unresolved_rounds_tell_the_author_to_step_back(self):
+        for count in range(1, CAP + 1):
+            with self.subTest(rounds=count):
+                for target in ({}, at(count)):
+                    self.assertEqual("step_back" in decide(*spent(count), **target), STEP_BACK <= count < CAP)
+        answers = "\n".join(f"Answered {i}-2-claude-1: tested" for i in range(1, STEP_BACK + 1))
+        ok = record(f"{STEP_BACK}-2", answers, diff=at(STEP_BACK)["diff"])
+        ok["body"] = ok["body"].replace(HEAD, at(STEP_BACK)["head"])
+        result = decide(*spent(STEP_BACK), ok, **at(STEP_BACK))
+        self.assertTrue(result["recorded"])
+        self.assertNotIn("step_back", result)
 
     def test_an_extension_adds_exactly_one_round_for_its_own_pr(self):
-        rounds = spent(4)
-        third, fourth = {"head": "0" * 40, "diff": "4" * 40}, {"head": "1" * 40, "diff": "5" * 40}
-        self.assertEqual(decide(*rounds[:3])["reason"], "three review rounds used")
-        result = decide(*rounds[:3], extension())
+        rounds = spent(CAP + 1)
+        capped, last = rounds[:CAP], rounds[CAP]
+        self.assertEqual(decide(*capped)["reason"], SPENT)
+        result = decide(*capped, extension())
         self.assertEqual((result["action"], result["rounds"], result["limit"], len(result["open"])),
-                         ("delta", 3, 4, 3))
-        self.assertEqual(decide(*rounds[:3], extension(), **third)["action"], "covered")
-        result = decide(*rounds[:3], extension(), rounds[3], **fourth)
-        self.assertEqual((result["action"], result["rounds"], len(result["open"])), ("covered", 4, 4))
+                         ("delta", CAP, CAP + 1, CAP))
+        self.assertEqual(decide(*capped, extension(), **at(CAP))["action"], "covered")
+        result = decide(*capped, extension(), last, **at(CAP + 1))
+        self.assertEqual((result["action"], result["rounds"], len(result["open"])), ("covered", CAP + 1, CAP + 1))
         # A repeated grant, such as one from a second host, is the same decision.
         for grants in ([extension()], [extension(), extension()],
                        [extension(), extension(pr=PR.replace("example/repo", "Example/Repo"))]):
             self.assertEqual(decide(*rounds, *grants)["reason"],
-                             "all 4 review rounds used, 1 of them by owner extension")
+                             f"all {CAP + 1} review rounds used, 1 of them by owner extension")
         self.assertEqual(decide(*rounds, extension(), extension("extra-round-b"))["action"], "delta")
         for other in (extension(pr=PR + "0"), extension(pr=PR.replace("repo", "other")),
                       extension(author_association="NONE")):
-            self.assertEqual(decide(*rounds[:3], other)["reason"], "three review rounds used")
+            self.assertEqual(decide(*capped, other)["reason"], SPENT)
         with self.assertRaises(ValueError):
-            decide(*rounds[:3], extension(body="<!-- fm-code-review-extension v1 decision=x -->"))
+            decide(*capped, extension(body="<!-- fm-code-review-extension v1 decision=x -->"))
+
+    def test_a_grant_spent_under_the_old_cap_adds_no_round(self):
+        rounds = spent(CAP + 1)
+        old = [*rounds[:3], extension(), *rounds[3:CAP]]
+        self.assertEqual(decide(*old)["reason"], SPENT)
+        self.assertEqual(decide(*old, extension())["reason"], SPENT)
+        self.assertEqual(decide(*old, extension("extra-round-b"))["action"], "delta")
+        for comments, why in ((old, "already granted"), (rounds[:CAP - 1], f"used {CAP - 1} of {CAP}")):
+            with self.assertRaisesRegex(ValueError, why):
+                grantable(comments, PR, "extra-round-a")
+        grantable(old, PR, "extra-round-b")
+        # A second host's unfinished publication is not a tenth round.
+        marker = comment(body="<!-- fm-code-review-publishing v1 run=99-1 -->")
+        self.assertEqual(decide(*rounds[:CAP - 1], marker)["action"], "escalate")
+        with self.assertRaisesRegex(ValueError, f"used {CAP - 1} of {CAP}"):
+            grantable([*rounds[:CAP - 1], marker], PR, "extra-round-b")
+        self.assertFalse(any(extensions([*rounds[:CAP - 1], marker, extension()], PR).values()))
+        # Nor is a high-tier run with one of its two reports.
+        nine = [comment(f"{i}-2", family=f, tier="high") for i in range(1, CAP) for f in ("codex", "claude")]
+        for i, row in enumerate(nine):
+            row["body"] = row["body"].replace(HEAD, at(i // 2 + 1)["head"]).replace(DIFF, at(i // 2 + 1)["diff"])
+        half = comment("99-1", family="codex", tier="high")
+        self.assertEqual(decide(*nine, tier="high")["rounds"], CAP - 1)
+        self.assertEqual(decide(*nine, half, tier="high")["action"], "escalate")
+        with self.assertRaisesRegex(ValueError, f"used {CAP - 1} of {CAP}"):
+            grantable([*nine, half], PR, "extra-round-b")
+        grantable([*nine, half, comment("99-1", family="claude", tier="high")], PR, "extra-round-b")
 
     def test_an_extended_round_still_needs_every_answer_and_reviewer(self):
-        rounds = spent(4)
-        target = {"head": "1" * 40, "diff": "5" * 40}
-        answers = [f"Answered {i}-2-claude-1: tested" for i in range(1, 5)]
+        rounds = spent(CAP + 1)
+        capped, last, target = rounds[:CAP], rounds[CAP], at(CAP + 1)
+        answers = [f"Answered {i}-2-claude-1: tested" for i in range(1, CAP + 2)]
 
         def recorded(lines):
-            row = record("4-2", "\n".join(lines), diff="5" * 40)
-            row["body"] = row["body"].replace(HEAD, "1" * 40)
-            return decide(*rounds[:3], extension(), rounds[3], row, **target)["recorded"]
+            row = record(f"{CAP + 1}-2", "\n".join(lines), diff=target["diff"])
+            row["body"] = row["body"].replace(HEAD, target["head"])
+            return decide(*capped, extension(), last, row, **target)["recorded"]
 
-        self.assertFalse(recorded(answers[:3]))
+        self.assertFalse(recorded(answers[:CAP]))
         self.assertFalse(recorded(answers[1:]))
         self.assertTrue(recorded(answers))
-        half = spent(4, tier="high")[3]
-        self.assertEqual(decide(*rounds[:3], extension(), half, tier="high", **target)["action"], "escalate")
+        half = spent(CAP + 1, tier="high")[CAP]
+        self.assertEqual(decide(*capped, extension(), half, tier="high", **target)["action"], "escalate")
 
     def test_an_extension_covers_a_tier_change_at_the_cap(self):
-        self.assertEqual(decide(*spent(3), tier="high")["action"], "escalate")
-        result = decide(*spent(3), extension(), tier="high")
+        self.assertEqual(decide(*spent(CAP), tier="high")["action"], "escalate")
+        result = decide(*spent(CAP), extension(), tier="high")
         self.assertEqual((result["action"], result["reviewers"], len(result["open"])),
-                         ("full", ["claude", "codex"], 3))
+                         ("full", ["claude", "codex"], CAP))
 
     def test_only_an_answer_that_approves_the_round_is_accepted(self):
         for words in ("Approve one extra round for PR 12. Keep all checks and hold deployment until they pass.",

@@ -1,5 +1,5 @@
 2026-12-15: Arjun approved one extra review round for one capped pull request ("Approve one extra round for PR 159. Keep all checks and hold deployment until they pass."), and the review tool had no way to accept that approval.
-Decision: a recorded captain decision can grant one named pull request one review round past the three-round cap of the [bounded review](2026-12-12-bounded-review.md); without one, the cap is unchanged and a capped pull request with blockers stays parked.
+Decision: a recorded captain decision can grant one named pull request one review round past the round cap of the [bounded review](2026-12-12-bounded-review.md); without one, the cap is unchanged and a capped pull request with blockers stays parked.
 Why: each approval otherwise needed a hand workaround, such as pinning exact revisions in the planner.
 
 ## Granting a round
@@ -23,10 +23,15 @@ Whoever records a typed answer puts the approval sentence first, with no name, d
 
 ## What a grant changes
 
-`bin/fm_review_loop.py` allows three rounds plus one for each different decision whose comment names this pull request, so repeated grants of one decision, from one host or two, count once.
+`bin/fm_review_loop.py` allows the capped rounds plus one for each different decision whose comment names this pull request, so repeated grants of one decision, from one host or two, count once.
+A grant counts only when the pull request had used every capped round before its comment, so one spent under the earlier three-round cap adds nothing to the present one, and `extend` refuses below the cap.
 The row is the decision, so a second extra round needs a second answered row, and answering the first row again adds nothing.
 Plan, review, record, status, publish and merge all use that planner, and they read the comment, never the row, so every host reaches the same verdict.
-A host still running an older firstmate reads the fourth round as over the limit and refuses it, so update every host that reviews or merges first.
+A host still running an older firstmate has a lower limit and refuses a round past it, so update every host that reviews or merges first.
+After a host takes a higher cap, plan again each pull request parked at the old one, because its worker does not notice the change on its own.
+Tell the worker to resume only when that plan is not `escalate`; any other escalation it shows still goes to the owner.
+Use `--resolve-key` for that message only while the worker's own status log still holds the `needs-decision`; once the question moved to a captain row, send it without the flag, because a keyed reply there is recorded as the captain's answer.
+That captain row is moot by then, and the `captain-hold-lifecycle` skill owns how a moot call closes.
 The comment is trusted as the other review markers are, from owners, members and collaborators.
 Nothing else is waived: every reviewer the tier needs, every check, every earlier finding and a reason for each open blocker are still required.
 A tier change at the cap gets its full review from the granted round.
