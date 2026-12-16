@@ -2221,7 +2221,7 @@ test_review_round_extension() {
 }
 
 test_review_changed_base() {
-  local dir work id current base unrelated replacement
+  local dir work id current base unrelated replacement crossed
   dir=$(make_case loop-changed-base bin/tool.sh)
   make_claude "$dir"
   work=$dir/remote-work
@@ -2253,6 +2253,21 @@ test_review_changed_base() {
 
   git -C "$work" push -q -f "$dir/remote.git" HEAD:refs/pull/12/head
   echo "$current" > "$dir/head"
+  # Two best common ancestors still permit an initial review. They
+  # cannot prove the single comparison required by the fallback.
+  crossed=$(git -C "$work" -c user.name=t -c user.email=t@example.com commit-tree 'upstream^{tree}' -p upstream -p HEAD^1^ -m crossed)
+  git -C "$work" push -q "$dir/remote.git" "$crossed:refs/heads/main"
+  mv "$dir/comments.json" "$dir/history"
+  echo '[]' > "$dir/comments.json"
+  run_case "$dir" plan "$URL" --author codex
+  expect_code 0 "$RC" "changed base: initial plan refused $ERR"
+  assert_contains "$OUT" '"action":"full"' "changed base: initial plan blocked"
+  mv "$dir/history" "$dir/comments.json"
+  run_case "$dir" plan "$URL" --author codex
+  expect_code 0 "$RC" "changed base: ambiguous plan failed $ERR"
+  assert_contains "$OUT" '"action":"escalate"' "changed base: ambiguous comparison accepted"
+  git -C "$work" push -q -f "$dir/remote.git" upstream:refs/heads/main
+
   run_case "$dir" record "$URL" --answer "$id" tested
   expect_code 1 "$RC" "changed base: old review authorized the updated head"
   printf '\140\140\140json\n[]\n\140\140\140\n' > "$dir/claude-out"

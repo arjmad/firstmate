@@ -730,7 +730,7 @@ code_review_extend() {  # <decision row id>
 }
 
 code_review_loop_target() {  # <head> <merge-base> <tier-head>
-  local action previous
+  local action previous bases
   CODE_REVIEW_LOOP_DIFF=$(code_review_diff_id) || return 1
   code_review_loop_plan "$1" "$CODE_REVIEW_LOOP_DIFF" "$2" || return 1
   if [ "$(code_review_head)" != "$1" ] || [ "$1" != "$3" ]; then
@@ -751,9 +751,10 @@ code_review_loop_target() {  # <head> <merge-base> <tier-head>
     # A base merge must retain the reviewed work on its first parent.
     # The full review uses the actual merge base, never the old head.
     previous=$(jq -r .verify_ancestor <<< "$CODE_REVIEW_LOOP_PLAN") || return 1
-    if ! code_review_clone_git merge-base --is-ancestor "$previous" "$1^1"; then
+    bases=$(code_review_clone_git merge-base --all "refs/remotes/origin/$CODE_REVIEW_BASE" "$1") || return 1
+    if [ "$bases" != "$2" ] || ! code_review_clone_git merge-base --is-ancestor "$previous" "$1^1"; then
       action=escalate
-      CODE_REVIEW_LOOP_PLAN=$(jq '.reason="unverified first-parent ancestry after base update"' <<< "$CODE_REVIEW_LOOP_PLAN") || return 1
+      CODE_REVIEW_LOOP_PLAN=$(jq '.reason="ambiguous merge base or unverified first-parent ancestry after base update"' <<< "$CODE_REVIEW_LOOP_PLAN") || return 1
     fi
   fi
   echo "review plan: $(jq -c --arg action "$action" '.action=$action | if $action=="delta" then . else del(.previous) end' <<< "$CODE_REVIEW_LOOP_PLAN")"
@@ -850,12 +851,8 @@ code_review_local_target() {  # <oversized 0|1>
     echo "error: the pull request ref of $FM_PR_URL names ${fetched:-nothing}, not its head $head yet, so no review ran; run the review again" >&2
     return 1
   fi
-  if ! merge_base=$(code_review_clone_git merge-base --all "refs/remotes/origin/$CODE_REVIEW_BASE" "$head"); then
+  if ! merge_base=$(code_review_clone_git merge-base "refs/remotes/origin/$CODE_REVIEW_BASE" "$head"); then
     echo "error: $FM_PR_URL shares no commit with its base branch $CODE_REVIEW_BASE, so no review ran" >&2
-    return 1
-  fi
-  if ! fm_pr_head_valid "$merge_base"; then
-    echo "error: $FM_PR_URL has no unique merge base, so no review ran" >&2
     return 1
   fi
   CODE_REVIEW_MERGE_BASE=$merge_base

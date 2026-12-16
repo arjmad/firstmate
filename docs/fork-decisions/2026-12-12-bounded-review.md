@@ -13,13 +13,13 @@ A recorded owner decision can add one round for one pull request, as the [extens
 
 ## Direct use
 
-Run `bin/fm-code-review.sh plan "$url" --author codex` for a read-only preview in a temporary clone.
-Use the actual author family, one of `codex`, `claude` or `gemini`.
+Set `author` to the actual author family (`codex`, `claude` or `gemini`) and keep it the same across rounds.
+Run `bin/fm-code-review.sh plan "$url" --author "$author"` for a read-only preview in a temporary clone.
 If the branch and task metadata cannot establish the author, supply it explicitly.
 The preview does not call models or post to the pull request.
 
 - `checks` — Follow the existing exemption and checks procedure.
-- `full` — Run `bin/fm-code-review.sh review "$url" --author codex` on the first revision, after a change to standard or high risk, or after the verified base update described below.
+- `full` — Run `bin/fm-code-review.sh review "$url" --author "$author"` on the first revision, after a change to standard or high risk, or after the verified base update described below.
 - `delta` — Use the same command to check fixes, affected callers and new failures since the last reviewed head.
 - `covered` — Answer open findings and record the reviewed patch once.
 - `escalate` — Stop for an owner decision. A limit or an unsafe comparison cannot approve a change.
@@ -59,7 +59,7 @@ A merge-style base update also needs a new review, even if the patch ID stays un
 A delta is safe when the only parents are the previous head and the new merge base, their unique common base is the previous merge base, and the patch ID is unchanged.
 The reviewer examines everything added since the previous head. This consumes a round.
 When a merge from the target branch changes the patch or follows intervening fixes, review the whole PR from its new merge base (owner decision, 2026-12-16).
-Require two parents, the new merge base as second parent, the reviewed head in the first parent's history and the previous merge base as the parents' unique common base.
+Require two parents, the unique new merge base as second parent, the reviewed head in the first parent's history and the previous merge base as the parents' unique common base.
 The author, tier and target branch must match. Keep the same round budget, open findings and required reviewers. Only a completed review of the new head can authorize a record.
 A change to the standard or high tier below the round limit needs one fresh full review by every reviewer the new tier requires, in place of a delta, because a delta cannot answer for reviewers who never saw the whole change (the owner, 2026-12-15).
 That review consumes a round and leaves earlier blockers open.
