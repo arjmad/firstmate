@@ -3167,23 +3167,42 @@ EOF
           # update; any other commit there is work the base lacks.
           for (c in seen) if (!(c in first) && (split(parents[c], q, " ") == 1 || !(q[1] in listed))) { found = 1; break }
           split("", first)
-          if (found) {
-            merges[++count] = sha[m]; tips[count] = p[j]
-            # Repeated imports of one branch need proof at its latest tip.
-            # Follow only first parents. Other merged lines need their own proof.
-            c = p[j]
-            while (split(parents[c], q, " ") && (q[1] in listed) && !(q[1] in covered)) {
-              c = q[1]; covered[c] = 1
-            }
+          if (found) needs_proof[p[j]] = 1
+          # Keep even a merge-only refresh. It can carry resolutions absent
+          # from the earlier tip, so that earlier landing cannot vouch for it.
+          merges[++count] = sha[m]; tips[count] = p[j]
+          c = p[j]
+          while (split(parents[c], q, " ") && (q[1] in listed) && !(q[1] in covered)) {
+            c = q[1]; covered[c] = 1
           }
         }
       }
-      for (i = 1; i <= count; i++) if (!(tips[i] in covered)) print merges[i], tips[i]
+      # Follow first parents only. Other merged lines need their own proof.
+      for (i = 1; i <= count; i++) {
+        if (tips[i] in covered) continue
+        for (c = tips[i]; c in listed; c = q[1]) {
+          if (c in needs_proof) { print merges[i], tips[i]; break }
+          split(parents[c], q, " ")
+        }
+      }
     }') || return 1
+  [ -n "$candidates" ] || return 0
+  if [ -n "$FM_PR_GITHUB_CALLER_METHOD" ] && ! github_caller_method_is squash; then
+    printf '%s\n' "$candidates"
+    return 0
+  fi
+  # GitHub uses the queue method even when the caller asks for a squash.
+  github_read_queue_method
+  case "$FM_PR_GITHUB_QUEUE_STATUS:$FM_PR_GITHUB_QUEUE_METHOD" in
+    none:|single:SQUASH) ;;
+    *)
+      printf 'note: cannot verify a squash for %s (queue: %s %s)\n' \
+        "$base" "$FM_PR_GITHUB_QUEUE_STATUS" "$FM_PR_GITHUB_QUEUE_METHODS" >&2
+      printf '%s\n' "$candidates"
+      return 0 ;;
+  esac
   while read -r merge parent; do
-    [ -n "$parent" ] || continue
-    if { [ -z "$FM_PR_GITHUB_CALLER_METHOD" ] || github_caller_method_is squash; } &&
-       github_verified_squash "$repo" "$base" "$pinned" "$parent"; then
+    if github_verified_squash "$repo" "$base" "$pinned" "$parent"; then
       continue
     fi
     printf '%s %s\n' "$merge" "$parent"

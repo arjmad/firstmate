@@ -1168,8 +1168,18 @@ add_revert_repo() {
       git -C "$repo" checkout -q pr
       revert_merge 2026-01-04T02:00:00Z 'Import draft' feature
       git -C "$repo" checkout -q feature
-      printf 'final\n' > "$repo/notes/feature.md"
-      revert_commit 2026-01-04T03:00:00Z 'Finish'
+      case "$variant" in
+        stack-refresh|stack-resolution)
+          git -C "$repo" checkout -q main
+          git -C "$repo" commit -q --allow-empty -m 'Advance base'
+          git -C "$repo" checkout -q feature
+          git -C "$repo" merge -q --no-ff --no-commit main
+          printf 'resolved\n' > "$repo/notes/resolution.md"
+          revert_commit 2026-01-04T03:00:00Z 'Merge main with a resolution' ;;
+        *)
+          printf 'final\n' > "$repo/notes/feature.md"
+          revert_commit 2026-01-04T03:00:00Z 'Finish' ;;
+      esac
       git -C "$repo" checkout -q pr
       revert_merge 2026-01-04T04:00:00Z 'Import final' feature
       if [ "$variant" = stack-extra ]; then
@@ -1180,7 +1190,13 @@ add_revert_repo() {
         revert_merge 2026-01-04T06:00:00Z 'Import other work' independent
       fi
       git -C "$repo" checkout -q main
-      git -C "$repo" checkout -q feature -- notes
+      if [ "$variant" = stack-resolution ]; then
+        # Only the draft landed. Its proof must not cover the resolution.
+        git -C "$repo" branch -f feature feature^1
+        git -C "$repo" checkout -q feature -- notes/feature.md
+      else
+        git -C "$repo" checkout -q feature -- notes
+      fi
       [ "$variant" != stack-different ] || printf 'extra\n' > "$repo/notes/extra.md"
       revert_commit 2026-01-05T00:00:00Z 'Feature (#89)'
       jq -nc --arg tip "$(git -C "$repo" rev-parse feature)" --arg landed "$(git -C "$repo" rev-parse main)" \
@@ -1438,17 +1454,22 @@ test_allow_revert_is_an_attended_github_waiver() {
 
 test_stacked_squash_needs_identical_landing() {
   local case_dir variant
-  for variant in exact later different detached fork target open extra failure rebase; do
+  for variant in exact later refresh resolution different detached fork target open extra failure rebase queue-rebase queue-squash queue-unknown; do
     case_dir=$(make_case "stack-$variant")
     mkdir -p "$case_dir/wt"
     add_revert_repo "$case_dir" "stack-$variant"
+    case "$variant" in
+      queue-rebase) printf 'merge_method=REBASE\n' > "$case_dir/github-rules" ;;
+      queue-squash) printf 'merge_method=SQUASH\n' > "$case_dir/github-rules" ;;
+      queue-unknown) : > "$case_dir/github-rules-fail" ;;
+    esac
     case "$variant" in
       later) run_revert_merge "$case_dir" -- --squash ;;
       rebase) run_revert_merge "$case_dir" -- --rebase ;;
       *) run_revert_merge "$case_dir" ;;
     esac
     case "$variant" in
-      exact|later)
+      exact|later|refresh|queue-squash)
         expect_code 0 "$RC" "stack-$variant: identical landing should allow squash"$'\n'"$(cat "$case_dir/stderr")"
         assert_grep 'landed unchanged as' "$case_dir/stderr" "stack-$variant: missing proof"
         assert_logged_gh_merge "$case_dir" 90 example/repo --squash ;;
