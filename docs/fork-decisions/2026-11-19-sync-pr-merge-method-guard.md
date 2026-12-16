@@ -10,7 +10,7 @@ On 2026-12-16 Arjun approved one narrow exception for dependent pull requests af
 For a squash, `github_verified_squash` checks each imported branch against a merged pull request in the same repository targeting the same base branch.
 Its exact head must have the same full Git tree as the single-parent commit that landed on the pinned base or in its history.
 Verify the latest imported tip even when it only merged a base update, since that merge can carry conflict resolutions. Its proof covers earlier imports along its first-parent history. Other branches need separate proof.
-If a merge queue applies, it must specify squash. Missing or ambiguous evidence still blocks the squash. Rebase and upstream sync rules stay in force.
+Check each distinct tip once, even if two branches imported it. If a merge queue applies, the exception needs a squash queue. Only offer or accept a merge commit for imported work when there is no queue or the queue preserves merge commits. Missing or ambiguous evidence still blocks the squash. Rebase and upstream sync rules stay in force.
 No upstream proposal: the guard serves this fork's sync workflow.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |

@@ -477,14 +477,14 @@
 # imported tips github_verified_squash proves already landed unchanged on
 # that base (2026-12-16). Otherwise a squash or rebase, the implicit --squash
 # default included, is refused before any captain hold or forge write, and the
-# refusal names -- --merge. github_side_merges owns the rule: among the commits
+# refusal names -- --merge when the queue permits it. github_side_merges owns the rule: among the commits
 # of compare/BASE...HEAD, a merge commit one of whose parents after the first is
 # also in that list and brings in a commit its first parent does not hold,
 # other than a merge whose own first parent is listed. A merge of the base into
 # the branch, this script's own behind-base update included, has only its first
 # parent there and keeps squashing, and so does a pull of such an update, which
 # brings in only that kind of merge. A commit list that cannot be read whole refuses too, and
-# --merge needs no read. GitLab and Forgejo are not checked: this script
+# --merge skips the commit read when the queue permits it. GitLab and Forgejo are not checked: this script
 # imposes no squash there, and the fork lives on GitHub.
 # Behind base (fork patch, docs/fork-decisions.md 2026-11-03): GitHub refuses
 # to merge a pull request whose base branch requires it up to date while
@@ -3079,7 +3079,7 @@ github_verified_squash() (
 )
 
 # The merge commits of the verified head that merged in a lineage its base
-# lacks, one "<merge sha> <merged-in parent sha>" line each on stdout: a listed
+# lacks, one "<merge sha> <merged-in parent sha> <pinned base>" line per tip: a listed
 # later parent counts only when it brings in a listed commit the merge's first
 # parent does not reach, other than a merge continuing a listed first parent,
 # so a pulled base update passes. Read
@@ -3088,7 +3088,7 @@ github_verified_squash() (
 # completely. Args: owner/repo base-branch head
 github_side_merges() {
   local repo=$1 base=$2 head=$3 page=1 pages=1 total='' pinned='' out first rows=''
-  local kind page_total page_base sha parents parent count candidates merge
+  local kind page_total page_base sha parents parent count
   while [ "$page" -le "$pages" ]; do
     if ! out=$(gh api "repos/$repo/compare/${pinned:-$base}...$head?per_page=100&page=$page" \
       --jq '"t\t\(.total_commits)\t\(.base_commit.sha // "")", (.commits[]? | "c\t\(.sha)\t\(if (.parents | type) == "array" then [.parents[].sha] | join(" ") else "-" end)")' \
@@ -3139,7 +3139,7 @@ EOF
     printf 'the commits between %s and %s do not include that head' "$base" "$head"
     return 1
   fi
-  candidates=$(printf '%s' "$rows" | awk -F '\t' '
+  printf '%s' "$rows" | awk -F '\t' -v pinned="$pinned" '
     $1 == "c" { listed[$2] = 1; sha[++n] = $2; parents[$2] = $3 }
     # Marks in seen[] every listed commit reachable from start through listed
     # parents, start included, tagged with mark.
@@ -3179,65 +3179,66 @@ EOF
       }
       # Follow first parents only. Other merged lines need their own proof.
       for (i = 1; i <= count; i++) {
-        if (tips[i] in covered) continue
+        if (tips[i] in covered || emitted[tips[i]]++) continue
         for (c = tips[i]; c in listed; c = q[1]) {
-          if (c in needs_proof) { print merges[i], tips[i]; break }
+          if (c in needs_proof) { print merges[i], tips[i], pinned; break }
           split(parents[c], q, " ")
         }
       }
-    }') || return 1
-  [ -n "$candidates" ] || return 0
-  if [ -n "$FM_PR_GITHUB_CALLER_METHOD" ] && ! github_caller_method_is squash; then
-    printf '%s\n' "$candidates"
-    return 0
-  fi
-  # GitHub uses the queue method even when the caller asks for a squash.
-  github_read_queue_method
-  case "$FM_PR_GITHUB_QUEUE_STATUS:$FM_PR_GITHUB_QUEUE_METHOD" in
-    none:|single:SQUASH) ;;
-    *)
-      printf 'note: cannot verify a squash for %s (queue: %s %s)\n' \
-        "$base" "$FM_PR_GITHUB_QUEUE_STATUS" "$FM_PR_GITHUB_QUEUE_METHODS" >&2
-      printf '%s\n' "$candidates"
-      return 0 ;;
-  esac
-  while read -r merge parent; do
-    if github_verified_squash "$repo" "$base" "$pinned" "$parent"; then
-      continue
-    fi
-    printf '%s %s\n' "$merge" "$parent"
-  done <<EOF
-$candidates
-EOF
+    }'
 }
 
-# The upstream-sync gate (see the header) at the verified head. A merge commit
-# keeps every ancestry, so it needs no read.
+# A queue controls how GitHub lands the change, including a --merge retry.
+# Read its rules only for a requested merge commit or an imported branch.
 github_verify_sync_method() {
-  local method found merge parent shown=0
-  github_caller_method_is merge && return 0
+  local method found merge parent pinned shown=0 requested_merge=false
   method=${FM_PR_GITHUB_CALLER_METHOD:-squash (the default)}
+  if github_caller_method_is merge; then
+    requested_merge=true
+    github_read_queue_method
+    case "$FM_PR_GITHUB_QUEUE_STATUS:$FM_PR_GITHUB_QUEUE_METHOD" in
+      none:|single:MERGE) return 0 ;;
+    esac
+  fi
   if ! found=$(github_side_merges "$PR_OWNER/$PR_REPO" "$FM_PR_GITHUB_BASE" "$FM_PR_MERGE_HEAD"); then
     printf 'error: refusing to merge %s with %s\n  - whether head %s merges in a lineage %s does not hold could not be read: %s\n' \
       "$URL" "$method" "$FM_PR_MERGE_HEAD" "$FM_PR_GITHUB_BASE" "$found" >&2
-    echo "error: retry the merge; when the pull request is an upstream sync, re-run the same command ending in: -- --merge" >&2
+    github_read_queue_method
+    case "$FM_PR_GITHUB_QUEUE_STATUS:$FM_PR_GITHUB_QUEUE_METHOD" in
+      none:|single:MERGE) echo "error: retry the merge; when the pull request is an upstream sync, re-run the same command ending in: -- --merge" >&2 ;;
+    esac
     return 1
   fi
   if [ -z "$found" ]; then
     printf 'verified: head %s merges in no unverified lineage outside %s\n' "$FM_PR_MERGE_HEAD" "$FM_PR_GITHUB_BASE" >&2
     return 0
   fi
-  printf 'error: refusing to merge %s with %s\n' "$URL" "$method" >&2
-  while read -r merge parent; do
+  [ "$requested_merge" = true ] || github_read_queue_method
+  while read -r merge parent pinned; do
+    case "$FM_PR_GITHUB_QUEUE_STATUS:$FM_PR_GITHUB_QUEUE_METHOD" in
+      none:|single:SQUASH)
+        if { [ -z "$FM_PR_GITHUB_CALLER_METHOD" ] || github_caller_method_is squash; } &&
+           github_verified_squash "$PR_OWNER/$PR_REPO" "$FM_PR_GITHUB_BASE" "$pinned" "$parent"; then
+          continue
+        fi ;;
+    esac
     shown=$((shown + 1))
+    [ "$shown" -ne 1 ] || printf 'error: refusing to merge %s with %s\n' "$URL" "$method" >&2
     [ "$shown" -le 3 ] || continue
     printf '  - head %s merges in commits %s does not hold (an upstream sync, another unlanded branch, or a branch that landed by squash): merge commit %s brings in %s\n' \
       "$FM_PR_MERGE_HEAD" "$FM_PR_GITHUB_BASE" "${merge:0:12}" "${parent:0:12}" >&2
   done <<EOF
 $found
 EOF
+  [ "$shown" -gt 0 ] || return 0
   [ "$shown" -le 3 ] || printf '  - and %s more such merge commits\n' "$((shown - 3))" >&2
-  echo "error: a squash or rebase drops that ancestry, so the next upstream sync merges against an old base and fleet-updates counts the fork behind; re-run the same command ending in: -- --merge" >&2
+  case "$FM_PR_GITHUB_QUEUE_STATUS:$FM_PR_GITHUB_QUEUE_METHOD" in
+    none:|single:MERGE)
+      echo "error: a squash or rebase drops that ancestry, so the next upstream sync merges against an old base and fleet-updates counts the fork behind; re-run the same command ending in: -- --merge" >&2 ;;
+    *)
+      printf 'error: cannot confirm a merge commit on %s (queue: %s %s). Check the branch rules before retrying.\n' \
+        "$FM_PR_GITHUB_BASE" "$FM_PR_GITHUB_QUEUE_STATUS" "$FM_PR_GITHUB_QUEUE_METHODS" >&2 ;;
+  esac
   echo "error: when this is not an upstream sync, rebase the branch onto $FM_PR_GITHUB_BASE without the other branch's commits" >&2
   return 1
 }

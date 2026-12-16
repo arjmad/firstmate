@@ -1169,7 +1169,7 @@ add_revert_repo() {
       revert_merge 2026-01-04T02:00:00Z 'Import draft' feature
       git -C "$repo" checkout -q feature
       case "$variant" in
-        stack-refresh|stack-resolution)
+        stack-refresh|stack-resolution|stack-parallel)
           git -C "$repo" checkout -q main
           git -C "$repo" commit -q --allow-empty -m 'Advance base'
           git -C "$repo" checkout -q feature
@@ -1182,6 +1182,14 @@ add_revert_repo() {
       esac
       git -C "$repo" checkout -q pr
       revert_merge 2026-01-04T04:00:00Z 'Import final' feature
+      if [ "$variant" = stack-parallel ]; then
+        # The second copy imported the final tip directly. Neither copy
+        # introduced any other work, and both need the same single proof.
+        git -C "$repo" checkout -q -b copy pr~2
+        revert_merge 2026-01-04T05:00:00Z 'Import final directly' feature
+        git -C "$repo" checkout -q pr
+        revert_merge 2026-01-04T06:00:00Z 'Combine copies' copy
+      fi
       if [ "$variant" = stack-extra ]; then
         git -C "$repo" checkout -q -b independent main
         printf 'other\n' > "$repo/notes/other.md"
@@ -1454,26 +1462,31 @@ test_allow_revert_is_an_attended_github_waiver() {
 
 test_stacked_squash_needs_identical_landing() {
   local case_dir variant
-  for variant in exact later refresh resolution different detached fork target open extra failure rebase queue-rebase queue-squash queue-unknown; do
+  for variant in exact later refresh resolution different detached fork target open extra failure rebase queue-rebase queue-squash queue-unknown retry-rebase retry-squash retry-unknown parallel; do
     case_dir=$(make_case "stack-$variant")
     mkdir -p "$case_dir/wt"
     add_revert_repo "$case_dir" "stack-$variant"
     case "$variant" in
-      queue-rebase) printf 'merge_method=REBASE\n' > "$case_dir/github-rules" ;;
-      queue-squash) printf 'merge_method=SQUASH\n' > "$case_dir/github-rules" ;;
-      queue-unknown) : > "$case_dir/github-rules-fail" ;;
+      queue-rebase|retry-rebase) printf 'merge_method=REBASE\n' > "$case_dir/github-rules" ;;
+      queue-squash|retry-squash) printf 'merge_method=SQUASH\n' > "$case_dir/github-rules" ;;
+      queue-unknown|retry-unknown) : > "$case_dir/github-rules-fail" ;;
     esac
     case "$variant" in
+      retry-*) run_revert_merge "$case_dir" -- --merge ;;
       later) run_revert_merge "$case_dir" -- --squash ;;
       rebase) run_revert_merge "$case_dir" -- --rebase ;;
       *) run_revert_merge "$case_dir" ;;
     esac
     case "$variant" in
-      exact|later|refresh|queue-squash)
+      exact|later|refresh|queue-squash|parallel)
         expect_code 0 "$RC" "stack-$variant: identical landing should allow squash"$'\n'"$(cat "$case_dir/stderr")"
         assert_grep 'landed unchanged as' "$case_dir/stderr" "stack-$variant: missing proof"
-        assert_logged_gh_merge "$case_dir" 90 example/repo --squash ;;
+        assert_logged_gh_merge "$case_dir" 90 example/repo --squash
+        [ "$(grep -c '/commits/.*/pulls' "$case_dir/gh.log")" -eq 1 ] || fail "stack-$variant: expected a single proof" ;;
       *)
+        case "$variant" in
+          queue-*|retry-*) assert_no_grep 'ending in: -- --merge' "$case_dir/stderr" "stack-$variant: unsafe queue retry" ;;
+        esac
         expect_code 1 "$RC" "stack-$variant: expected refusal"$'\n'"$(cat "$case_dir/stderr")"
         assert_grep 'merges in commits main does not hold' "$case_dir/stderr" "stack-$variant: wrong refusal"$'\n'"$(cat "$case_dir/stderr")"
         assert_no_grep 'pr merge' "$case_dir/gh.log" "stack-$variant: gh pr merge ran" ;;
