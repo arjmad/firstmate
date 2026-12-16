@@ -1628,9 +1628,14 @@ $CODE_REVIEW_TARGET"
       || echo "warning: the run comment of the $family review did not post on $FM_PR_URL; the review and its findings stand, but a record names the reviewer of the pull request's last posted run comment, if any" >&2
   done
   # The plan above counted the rounds before this one, so read it again: the
-  # author needs the advice before fixing what this round found.
+  # author needs its advice, or its escalation, before fixing what this round
+  # found.
   if [ "$CODE_REVIEW_LOOP" = pilot ]; then
     if code_review_loop_plan "$tier_head" "$CODE_REVIEW_LOOP_DIFF" "$CODE_REVIEW_MERGE_BASE"; then
+      if jq -e '.action == "escalate"' <<< "$CODE_REVIEW_LOOP_PLAN" >/dev/null; then
+        echo "error: the review is posted, but $(jq -r '.reason // "its coverage is incomplete"' <<< "$CODE_REVIEW_LOOP_PLAN"), owner decision required" >&2
+        return 1
+      fi
       jq -r 'if .step_back then "step back: " + .step_back else empty end' <<< "$CODE_REVIEW_LOOP_PLAN"
     else
       echo "warning: the review is posted, but its new plan did not read back; run plan before you fix its findings" >&2

@@ -28,7 +28,8 @@ A grant counts only when the pull request had used every capped round before its
 The row is the decision, so a second extra round needs a second answered row, and answering the first row again adds nothing.
 Plan, review, record, status, publish and merge all use that planner, and they read the comment, never the row, so every host reaches the same verdict.
 A host still running an older firstmate has a lower limit and refuses a round past it, so update every host that reviews or merges first.
-After a host takes a higher cap, plan again each pull request parked at the old one, and close its open round decision and the worker's `needs-decision` with the new plan, because neither notices the change on its own.
+After a host takes a higher cap, plan again each pull request parked at the old one and send its worker the new plan as the reply that closes its `needs-decision`, because the worker does not notice the change on its own.
+A round decision still open on a captain row is moot by then, and the `captain-hold-lifecycle` skill owns how a moot call closes.
 The comment is trusted as the other review markers are, from owners, members and collaborators.
 Nothing else is waived: every reviewer the tier needs, every check, every earlier finding and a reason for each open blocker are still required.
 A tier change at the cap gets its full review from the granted round.

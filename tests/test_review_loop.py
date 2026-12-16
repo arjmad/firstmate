@@ -288,6 +288,12 @@ class ReviewLoop(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, why):
                 grantable(comments, PR, "extra-round-a")
         grantable(old, PR, "extra-round-b")
+        # A second host's unfinished publication is not a tenth round.
+        marker = comment(body="<!-- fm-code-review-publishing v1 run=99-1 -->")
+        self.assertEqual(decide(*rounds[:CAP - 1], marker)["action"], "escalate")
+        with self.assertRaisesRegex(ValueError, f"used {CAP - 1} of {CAP}"):
+            grantable([*rounds[:CAP - 1], marker], PR, "extra-round-b")
+        self.assertFalse(any(extensions([*rounds[:CAP - 1], marker, extension()], PR).values()))
 
     def test_an_extended_round_still_needs_every_answer_and_reviewer(self):
         rounds = spent(CAP + 1)

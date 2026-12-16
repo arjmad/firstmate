@@ -215,6 +215,12 @@ case "$1 $2" in
     esac
     jq -c --arg b "$body" '. + [{author_association: "OWNER", body: $b}]' "$FM_TEST_DIR/comments.json" \
       > "$FM_TEST_DIR/comments.next" && mv "$FM_TEST_DIR/comments.next" "$FM_TEST_DIR/comments.json"
+    # Another host's publication marker that lands right after a run comment.
+    if [ -f "$FM_TEST_DIR/late-marker" ] && [[ $body = '<!-- fm-code-review-run '* ]]; then
+      jq -c --rawfile b "$FM_TEST_DIR/late-marker" '. + [{author_association: "OWNER", body: $b}]' "$FM_TEST_DIR/comments.json" \
+        > "$FM_TEST_DIR/comments.next" && mv "$FM_TEST_DIR/comments.next" "$FM_TEST_DIR/comments.json"
+      rm "$FM_TEST_DIR/late-marker"
+    fi
     ;;
   *) exit 1 ;;
 esac
@@ -2083,6 +2089,13 @@ test_review_loop_pilot() {
     expect_code 0 "$RC" "loop: matching review was refused $ERR"
     assert_contains "$(cat "$dir/comments.json")" 'fm-loop-record run=' "loop: record missing run"
   done
+  dir=$(make_case loop-late bin/tool.sh)
+  make_claude "$dir"
+  printf '\140\140\140json\n[]\n\140\140\140\n' > "$dir/claude-out"
+  printf '<!-- fm-code-review-publishing v1 run=9-9 -->\n' > "$dir/late-marker"
+  run_review "$dir" "$URL" --author codex
+  expect_code 1 "$RC" "loop: the review passed over another host's interrupted publication"
+  assert_contains "$ERR" 'interrupted publication, inspect the PR threads, owner decision required' "loop: the late escalation was not explained"
   dir=$(make_case loop-high bin/tool.sh)
   make_claude "$dir"
   make_codex "$dir"
