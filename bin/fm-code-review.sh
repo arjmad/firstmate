@@ -250,6 +250,18 @@
 #       the diff the record fingerprints, is that commit, it records and
 #       publishes nothing and exits 1, so an unattended caller whose review
 #       ran on that head cannot record a push it did not see.
+#   fm-code-review.sh extend <pr-url> --decision <row-id>
+#       Grants the pull request one review round past the three-round cap, on
+#       the captain decision <row-id> in Fleet Tasks, read whichever home
+#       holds it, so run it from any firstmate home on the Fleet Tasks
+#       backend. It checks that the recorded answer approves one extra round
+#       for this pull request (docs/fork-decisions/2026-12-15-review-round-extension.md
+#       owns the rule), prints that answer, and posts one comment opening with
+#         <!-- fm-code-review-extension v1 pr=<pr-url> decision=<row-id> -->
+#       which plan, review, status, publish and record count on every host,
+#       once per decision. It runs no review and waives nothing else. Exits 0
+#       when granted, 1 when refused, already granted by that decision, or
+#       not posted, and 2 for a usage error.
 set -eu
 
 # A symlink to this script, such as one on PATH, resolves to the home it
@@ -673,8 +685,49 @@ code_review_loop_plan() {  # <head> <diff> [<merge-base>]
   python=$(code_review_tomllib_python) || return 1
   CODE_REVIEW_LOOP_PLAN=$(set -o pipefail
     gh api --paginate "repos/$FM_PR_OWNER/$FM_PR_REPO/issues/$FM_PR_NUMBER/comments" --jq '.[] | {author_association,body} | @json' |
-      "$python" "$SCRIPT_DIR/fm_review_loop.py" "$author" "$CODE_REVIEW_TIER" "$CODE_REVIEW_BASE" "$1" "$2" "$CODE_REVIEW_MERGE_BASE" "$update_from"
+      "$python" "$SCRIPT_DIR/fm_review_loop.py" "$author" "$CODE_REVIEW_TIER" "$CODE_REVIEW_BASE" "$1" "$2" "$CODE_REVIEW_MERGE_BASE" "$update_from" "$FM_PR_URL"
   ) || { echo "error: could not establish review history" >&2; return 1; }
+}
+
+# Prints the decisions that already grant this pull request an extra round.
+code_review_extensions() {  # <python>
+  (
+    set -o pipefail
+    gh api --paginate "repos/$FM_PR_OWNER/$FM_PR_REPO/issues/$FM_PR_NUMBER/comments" --jq '.[] | {author_association,body} | @json' |
+      "$1" "$SCRIPT_DIR/fm_review_loop.py" --extensions "$FM_PR_URL"
+  )
+}
+
+# Publishes one owner decision as one extra round (see the header). Every
+# later plan on any host reads the marker, never the decision row again.
+code_review_extend() {  # <decision row id>
+  local row words granted python
+  code_review_loop_lock || return 1
+  if ! row=$("$SCRIPT_DIR/fm-tasks-axi.sh" show "$1" --any-home --json); then
+    printf '%s\n' "$row" >&2
+    echo "error: could not read decision $1 in Fleet Tasks from this home, so no round was granted" >&2
+    return 1
+  fi
+  python=$(code_review_tomllib_python) || return 1
+  words=$(printf '%s\n' "$row" | "$python" "$SCRIPT_DIR/fm_review_loop.py" --approval "$FM_PR_URL" "$1") || return 1
+  printf 'decision %s: %s\n' "$1" "$words"
+  granted=$(code_review_extensions "$python") || return 1
+  if grep -qxF -- "$1" <<< "$granted"; then
+    echo "error: decision $1 already granted $FM_PR_URL its one extra round; another round needs a new decision" >&2
+    return 1
+  fi
+  if ! printf '<!-- fm-code-review-extension v1 pr=%s decision=%s -->\nOne extra review round for this pull request, approved by owner decision %s. Every reviewer, check, finding and answer is still required.\n' \
+    "$FM_PR_URL" "$1" "$1" |
+    gh pr comment "$FM_PR_NUMBER" --repo "$FM_PR_OWNER/$FM_PR_REPO" --body-file - >/dev/null; then
+    echo "error: could not post the extension on $FM_PR_URL" >&2
+    return 1
+  fi
+  granted=$(code_review_extensions "$python") || return 1
+  if ! grep -qxF -- "$1" <<< "$granted"; then
+    echo "error: the extension posted on $FM_PR_URL does not read back as a trusted comment" >&2
+    return 1
+  fi
+  echo "extended: $FM_PR_URL may use one more review round, by decision $1"
 }
 
 code_review_loop_target() {  # <head> <merge-base> <tier-head>
@@ -1728,6 +1781,8 @@ code_review_parse_url() {
     echo "error: not a GitHub pull request URL: ${1-}" >&2
     return 2
   fi
+  # Every command reads and writes the host fm-pr-merge.sh reads for this URL.
+  fm_pr_github_host_export "$FM_PR_HOST"
 }
 
 # Each changed file as "F <path>", plus "P <old path>" for a rename.
@@ -2325,9 +2380,17 @@ Answered $2: $3"
     code_review_record "$note" "$carry" "$gate" "$expected" || rc=$?
     exit "$rc"
     ;;
+  extend)
+    if [ "$#" -ne 3 ] || [ "$2" != --decision ] || ! fm_pr_task_id_valid "$3" || [ "${3#-}" != "$3" ]; then
+      echo "error: usage: fm-code-review.sh extend <pr-url> --decision <row-id>" >&2
+      exit 2
+    fi
+    code_review_parse_url "$1" || exit 2
+    code_review_extend "$3" || exit 1
+    ;;
   -h|--help) usage ;;
   *)
-    echo "error: usage: fm-code-review.sh review|args|status|publish|record (see --help)" >&2
+    echo "error: usage: fm-code-review.sh plan|review|args|status|publish|record|extend (see --help)" >&2
     exit 2
     ;;
 esac

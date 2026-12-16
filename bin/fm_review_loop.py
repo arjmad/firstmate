@@ -48,6 +48,69 @@ PUBLISHING = re.compile(r"<!-- fm-code-review-publishing v1 run=([0-9]+-[0-9]+) 
 LINK = re.compile(r"<!-- fm-loop-record run=([0-9]+-[0-9]+) -->")
 ANSWER = re.compile(r"Answered ([0-9]+-[0-9]+-(?:claude|codex|gemini)-[0-9]+): (\S.*)")
 DETAILS = re.compile(r"<!-- fm-issues v1 ([A-Za-z0-9+/]+=*) -->")
+EXTENSION = re.compile(r"<!-- fm-code-review-extension v1 pr=(https://\S+) decision=([A-Za-z0-9_][A-Za-z0-9._-]*) -->")
+TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
+
+
+def extensions(comments, pr):
+    """The distinct owner decisions that each grant this PR one more round."""
+    granted = set()
+    for comment in comments:
+        first = (comment.get("body") or "").partition("\n")[0].rstrip("\r")
+        if (comment.get("author_association") not in TRUSTED
+                or not first.startswith("<!-- fm-code-review-extension ")):
+            continue
+        marker = EXTENSION.fullmatch(first)
+        if not marker:
+            raise ValueError("malformed extension marker")
+        # GitHub names are case-insensitive, so one PR has several spellings.
+        if marker[1].lower() == pr.lower():
+            granted.add(marker[2])
+    return granted
+
+
+def approval(row, pr, decision):
+    """The owner's recorded words, or ValueError unless they grant pr a round.
+
+    docs/fork-decisions/2026-12-15-review-round-extension.md owns the rule.
+    """
+    task = row["task"]
+    meta = task.get("meta") or {}
+    if task["id"] != decision:
+        raise ValueError(f"the backlog answered with another row, {task['id']}")
+    if task["kind"] != "captain":
+        raise ValueError("the row is not a captain decision")
+    if task["state"] != "done" or task.get("held") or task.get("hold"):
+        raise ValueError("the decision is still open or held")
+    answer = meta.get("proof_json") or {}
+    words = (answer.get("captain_words") or "").strip()
+    # Answers are prepended, so the body opens with the newest record. Both
+    # copies must agree, because the body alone can be edited as a note.
+    header, _, recorded = task["body"].partition("\n\nCaptain decision:\n")
+    header = header.splitlines()
+    if (not words or header[:1] != ["Resolution recorded by fm-captain-hold."]
+            or "" in header or "Resolution mode: answered" not in header
+            or not (recorded + "\n").startswith(words + "\n")):
+        raise ValueError("the row records no answer from the owner")
+    number = pr.rpartition("/")[2]
+    options = meta.get("options_json") or {}
+    text = "\n".join(str(part) for part in (
+        task["title"], options.get("ask"), options.get("note"), task["body"]))
+    named = {m[0].lower() for m in re.finditer(r"https://[\w.-]+/[\w.-]+/[\w.-]+/pull/([0-9]+)", text)
+             if m[1] == number}
+    if named != {pr.lower()}:
+        raise ValueError(f"the decision does not name {pr} as its only pull request {number}")
+    # A typed answer is judged on its own first line, because the store may keep
+    # a later quoted "Answer:" line as the choice. Only a button answer, which
+    # keyed_decision_text in fm-captain-hold.sh opens this way, is judged on it.
+    chosen = words.splitlines()[0]
+    if chosen.startswith("Captain answered this call through "):
+        chosen = answer.get("captain_decision") or ""
+    if not re.match(
+            r"(?:(?:yes, )?(?:approve|allow|grant) )?(?:one|an) (?:extra|more|additional) (?:review )?round "
+            rf"for (?:(?:PR )?#?{number}|{re.escape(pr)})(?: only)?(?:\.(?:\s|$)|$)", chosen, re.IGNORECASE):
+        raise ValueError(f"the recorded answer does not approve one extra round for PR {number}: {chosen}")
+    return words
 
 
 def proof(findings, base, merge, diff):
@@ -105,7 +168,7 @@ def history(comments):
     pending = {}
     publishing = set()
     for comment in comments:
-        if comment.get("author_association") not in ("OWNER", "MEMBER", "COLLABORATOR"):
+        if comment.get("author_association") not in TRUSTED:
             continue
         lines = (comment.get("body") or "").splitlines()
         if not lines:
@@ -162,7 +225,7 @@ def history(comments):
     return list(runs.values())
 
 
-def plan(runs, author, tier, base, head, diff, merge=None, update_from=""):
+def plan(runs, author, tier, base, head, diff, merge=None, update_from="", extra=0):
     first = runs[-1][0] if runs else {}
     # Status and publish have no author flag. Read the same explicit author
     # attested by the run instead of guessing from a generic T3 branch.
@@ -175,12 +238,13 @@ def plan(runs, author, tier, base, head, diff, merge=None, update_from=""):
     # Charge one round for consecutive identical targets. Keep every report
     # for blocker accounting and never splice partial pairs into one run.
     rounds = sum(1 for _ in groupby(runs, key=lambda rows: revision(rows[0])))
-    result = dict(rounds=rounds, author=author, reviewers=reviewers, recorded=False,
+    limit = CAP + extra
+    result = dict(rounds=rounds, limit=limit, author=author, reviewers=reviewers, recorded=False,
                   open=pending, blockers=None if unknown else len(pending),
                   supplemental=author if author in reviewers else None)
     if first.get("publishing"):
         return dict(result, action="escalate", reason="interrupted publication, inspect the PR threads")
-    if rounds > CAP:
+    if rounds > limit:
         return dict(result, action="escalate", reason="round limit exceeded")
     if unknown:
         return dict(result, action="escalate", reason="legacy runs lack revision and blocker evidence")
@@ -201,8 +265,9 @@ def plan(runs, author, tier, base, head, diff, merge=None, update_from=""):
                     recorded=bool(first.get("recorded")),
                     by=" ".join(r["family"] + ":" + r["model"] for r in runs[-1]),
                     reviewed_head=first["head"], clean=clean and not pending)
-    if rounds == CAP:
-        return dict(result, action="escalate", reason="three review rounds used")
+    if rounds == limit:
+        return dict(result, action="escalate", reason=f"all {limit} review rounds used, {extra} of them by owner extension"
+                    if extra else "three review rounds used")
     # A delta cannot answer for another tier's reviewers, so start over on
     # the whole change. The earlier rounds and open blockers still count.
     if first["tier"] != tier and first["author"] == author and first["base"] == base:
@@ -221,7 +286,16 @@ if __name__ == "__main__":
         if sys.argv[1] == "--proof":
             print(proof(json.load(sys.stdin), *sys.argv[2:]))
             sys.exit(0)
-        records = history(json.loads(line) for line in sys.stdin)
-        print(json.dumps(plan(records, *sys.argv[1:]), separators=(",", ":")))
+        if sys.argv[1] == "--approval":
+            print(approval(json.load(sys.stdin), *sys.argv[2:]))
+            sys.exit(0)
+        comments = [json.loads(line) for line in sys.stdin]
+        if sys.argv[1] == "--extensions":
+            print("\n".join(sorted(extensions(comments, sys.argv[2]))))
+            sys.exit(0)
+        *target, pr = sys.argv[1:]
+        result = plan(history(comments), *target, extra=len(extensions(comments, pr)))
+        print(json.dumps(result, separators=(",", ":")))
     except (ValueError, KeyError, TypeError, AttributeError) as error:
-        sys.exit(f"error: cannot plan review: {error}")
+        doing = "accept the decision" if sys.argv[1:2] == ["--approval"] else "plan review"
+        sys.exit(f"error: cannot {doing}: {error}")

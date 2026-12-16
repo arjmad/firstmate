@@ -121,6 +121,7 @@ The ship worker runs it on its own PR before its ready report, naming its own fa
 The author-side `tstack-sol-loop` before the gate ended with the switch on 2026-12-11, and [`crewmate-delivery-protocol`](../.agents/skills/crewmate-delivery-protocol/SKILL.md) "Code review" owns the steps and when the review escalates to firstmate.
 A high-tier PR gets both families from the same command, each with its own run comment.
 The [bounded review](fork-decisions/2026-12-12-bounded-review.md) counts both reviewers together and allows at most three rounds per PR.
+When the captain approves one more round for one PR, `bin/fm-code-review.sh extend <pr-url> --decision <row-id>` grants it from his recorded answer, once per decision, and the [extension record](fork-decisions/2026-12-15-review-round-extension.md) says which answers count and how to word the question.
 After a new patch or a changed tier, `bin/fm-code-review.sh plan <pr-url>` names the one next step from the current tier and the review history, and the bounded review record says what each step means.
 Recording needs a reason for each open blocker.
 Only legacy mode permits `record --carry`.

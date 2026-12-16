@@ -4,6 +4,7 @@ This updates [the cross-family gate](2026-12-11-cross-family-gate.md) and the re
 A clean review can finish after one round.
 Both high-tier reviewers count as one round.
 A model failure before publication consumes no round.
+A recorded owner decision can add one round for one pull request, as the [extension record](2026-12-15-review-round-extension.md) says; every limit below counts it.
 
 ## Direct use
 

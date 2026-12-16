@@ -4,9 +4,10 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bin'))
-from fm_review_loop import FAMILIES, history, plan, proof, route
+from fm_review_loop import FAMILIES, approval, extensions, history, plan, proof, route
 
 HEAD, DIFF, BASE, NEXT = [c * 40 for c in "abcd"]
+PR = "https://github.com/example/repo/pull/12"
 
 
 def comment(run="1-1", family="claude", tier="standard", *, proof=True, **overrides):
@@ -24,7 +25,34 @@ def record(run="1-1", answers="", diff=DIFF):
 
 
 def decide(*comments, tier="standard", head=HEAD, diff=DIFF, merge=BASE, base="main"):
-    return plan(history(comments), "codex", tier, base, head, diff, merge)
+    return plan(history(comments), "codex", tier, base, head, diff, merge,
+                extra=len(extensions(comments, PR)))
+
+
+def extension(decision="extra-round-a", pr=PR, **overrides):
+    return dict({"author_association": "OWNER", "body": (
+        f"<!-- fm-code-review-extension v1 pr={pr} decision={decision} -->\nOne extra round.")}, **overrides)
+
+
+def spent(count, tier="standard"):
+    """Rounds on different revisions, each leaving one blocker open."""
+    rows = [comment(f"{i}-2", tier=tier) for i in range(1, count + 1)]
+    for row, rev, patch in zip(rows, "ef01", "2345"):
+        row["body"] = row["body"].replace(HEAD, rev * 40).replace(DIFF, patch * 40)
+    return rows
+
+
+def decision(words="Approve one extra round for PR 12. Keep all checks and hold deployment until they pass.",
+             mode="answered", note=f"The app PR {PR} used all three review rounds.", chosen=None, **overrides):
+    body = ("Resolution recorded by fm-captain-hold.\nDecision digest: 0\n"
+            f"Resolution mode: {mode}\nResolved at: 2026-12-16T03:14:02Z\n\n"
+            f"Captain decision:\n{words}\n\nOwner: arjun\n")
+    return {"task": dict({
+        "id": "extra-round-a", "title": "Allow one extra review round", "state": "done", "kind": "captain",
+        "hold": None, "held": False, "body": body,
+        "meta": {"options_json": {"ask": "Allow one extra round for 12 only?", "note": note},
+                 "proof_json": {"captain_words": words, "captain_decision": chosen or words.splitlines()[0]}}},
+        **overrides)}
 
 
 class ReviewLoop(unittest.TestCase):
@@ -208,6 +236,87 @@ class ReviewLoop(unittest.TestCase):
         self.assertEqual(decide(*rounds[:3])["action"], "covered")
         self.assertEqual(decide(*rounds[:3], diff=NEXT)["action"], "escalate")
         self.assertEqual(decide(*rounds)["action"], "escalate")
+
+    def test_an_extension_adds_exactly_one_round_for_its_own_pr(self):
+        rounds = spent(4)
+        third, fourth = {"head": "0" * 40, "diff": "4" * 40}, {"head": "1" * 40, "diff": "5" * 40}
+        self.assertEqual(decide(*rounds[:3])["reason"], "three review rounds used")
+        result = decide(*rounds[:3], extension())
+        self.assertEqual((result["action"], result["rounds"], result["limit"], len(result["open"])),
+                         ("delta", 3, 4, 3))
+        self.assertEqual(decide(*rounds[:3], extension(), **third)["action"], "covered")
+        result = decide(*rounds[:3], extension(), rounds[3], **fourth)
+        self.assertEqual((result["action"], result["rounds"], len(result["open"])), ("covered", 4, 4))
+        # A repeated grant, such as one from a second host, is the same decision.
+        for grants in ([extension()], [extension(), extension()],
+                       [extension(), extension(pr=PR.replace("example/repo", "Example/Repo"))]):
+            self.assertEqual(decide(*rounds, *grants)["reason"],
+                             "all 4 review rounds used, 1 of them by owner extension")
+        self.assertEqual(decide(*rounds, extension(), extension("extra-round-b"))["action"], "delta")
+        for other in (extension(pr=PR + "0"), extension(pr=PR.replace("repo", "other")),
+                      extension(author_association="NONE")):
+            self.assertEqual(decide(*rounds[:3], other)["reason"], "three review rounds used")
+        with self.assertRaises(ValueError):
+            decide(*rounds[:3], extension(body="<!-- fm-code-review-extension v1 decision=x -->"))
+
+    def test_an_extended_round_still_needs_every_answer_and_reviewer(self):
+        rounds = spent(4)
+        target = {"head": "1" * 40, "diff": "5" * 40}
+        answers = [f"Answered {i}-2-claude-1: tested" for i in range(1, 5)]
+
+        def recorded(lines):
+            row = record("4-2", "\n".join(lines), diff="5" * 40)
+            row["body"] = row["body"].replace(HEAD, "1" * 40)
+            return decide(*rounds[:3], extension(), rounds[3], row, **target)["recorded"]
+
+        self.assertFalse(recorded(answers[:3]))
+        self.assertFalse(recorded(answers[1:]))
+        self.assertTrue(recorded(answers))
+        half = spent(4, tier="high")[3]
+        self.assertEqual(decide(*rounds[:3], extension(), half, tier="high", **target)["action"], "escalate")
+
+    def test_an_extension_covers_a_tier_change_at_the_cap(self):
+        self.assertEqual(decide(*spent(3), tier="high")["action"], "escalate")
+        result = decide(*spent(3), extension(), tier="high")
+        self.assertEqual((result["action"], result["reviewers"], len(result["open"])),
+                         ("full", ["claude", "codex"], 3))
+
+    def test_only_an_answer_that_approves_the_round_is_accepted(self):
+        for words in ("Approve one extra round for PR 12. Keep all checks and hold deployment until they pass.",
+                      "One extra round for 12 only", "Yes, allow one more review round for #12.",
+                      f"Grant an additional round for {PR}"):
+            with self.subTest(words=words):
+                self.assertEqual(approval(decision(words), PR.replace("example", "Example"), "extra-round-a"), words)
+        for words in ("Keep 12 held, services as they are", "No.", "Do not approve one extra round for PR 12.",
+                      "Approve one extra round for PR 120.", "Approve one extra round for PR 13.",
+                      "Approve two extra rounds for PR 12.", "One extra round for PR 12? No.",
+                      "Approve one extra round for PR 12 if 13 lands.", "Arjun in T3: approve one extra round for PR 12.",
+                      "Approve one extra round for PR 12, 13 and 14.", "Use that standing rule for capped reviews."):
+            with self.subTest(words=words), self.assertRaises(ValueError):
+                approval(decision(words), PR, "extra-round-a")
+        # A button answer records labelled lines, and the store keeps the pick.
+        words = "Captain answered this call through board.\nTask: extra-round-a\nAnswer: {0}\nChoice picked: {0}"
+        yes, no = "One extra round for 12 only", "Keep 12 held"
+        approval(decision(words.format(yes), chosen=yes), PR, "extra-round-a")
+        with self.assertRaises(ValueError):
+            approval(decision(words.format(no), chosen=no), PR, "extra-round-a")
+        with self.assertRaises(ValueError):
+            approval(decision(f"{no}.\nOriginal proposal:\nAnswer: {yes}", chosen=yes), PR, "extra-round-a")
+
+    def test_only_a_closed_captain_decision_on_this_pr_is_accepted(self):
+        older = decision()["task"]["body"]
+        evidence = older.replace("answered", "reconciled").replace("Captain decision:", "Reconciliation evidence:")
+        for row in (decision(kind="ship"), decision(state="queued"), decision(held=True),
+                    decision(hold={"kind": "captain"}), decision(id="other"), decision(meta={}),
+                    decision(meta=None), decision(body=None), decision(body="Owner: arjun"),
+                    decision(body=evidence + older), decision(body=older.replace("one extra", "no extra")),
+                    decision(mode="released"), decision(note="No link."),
+                    decision(note=f"{PR}0"), decision(note=PR.replace("repo", "other")),
+                    decision(note=f"{PR} and {PR.replace('repo', 'other')}")):
+            with self.subTest(row=row), self.assertRaises((ValueError, AttributeError)):
+                approval(row, PR, "extra-round-a")
+        with self.assertRaises(ValueError):
+            approval(decision(), PR.replace("repo", "other"), "extra-round-a")
 
 
 if __name__ == "__main__":
