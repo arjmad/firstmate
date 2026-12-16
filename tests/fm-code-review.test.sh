@@ -2250,7 +2250,29 @@ test_review_base_update() {
   assert_contains "$(cat "$dir/claude.prompt")" "+upstream" "base update: missing incoming change"
   run_case "$dir" record "$URL" --expected-head "$current"
   expect_code 0 "$RC" "base update: fresh record failed $ERR"
-  pass "a verified base merge needs a delta review on the updated head"
+
+  # A fix on top of another base merge has no provable delta, so the whole
+  # change is read again.
+  git -C "$work" checkout -q upstream
+  echo later > "$work/other"
+  git -C "$work" -c user.name=t -c user.email=t@example.com commit -qam later
+  git -C "$work" checkout -q main
+  git -C "$work" -c user.name=t -c user.email=t@example.com merge -q --no-edit upstream
+  echo 'echo fixed' >> "$work/bin/tool.sh"
+  git -C "$work" -c user.name=t -c user.email=t@example.com commit -qam fix
+  git -C "$work" push -q "$dir/remote.git" upstream:refs/heads/main HEAD:refs/pull/12/head
+  git -C "$work" rev-parse HEAD > "$dir/head"
+  git -C "$work" diff upstream HEAD > "$dir/diff"
+  run_review "$dir" "$URL"
+  expect_code 0 "$RC" "base update: a fix pushed with a base merge did not run $ERR"
+  assert_contains "$OUT" '"action":"full"' "base update: the mixed push was not a full review"
+  assert_no_grep 'Follow-up. Only the changes since' "$dir/claude.prompt" "base update: the mixed push was limited to a delta"
+  assert_grep '+echo fixed' "$dir/claude.prompt" "base update: the full review lacks the fix"
+  assert_grep '+echo new' "$dir/claude.prompt" "base update: the full review lacks the reviewed change"
+  assert_no_grep '+later' "$dir/claude.prompt" "base update: the full review shows the base branch's own change"
+  run_case "$dir" record "$URL" --expected-head "$(cat "$dir/head")"
+  expect_code 0 "$RC" "base update: the full review was not recordable $ERR"
+  pass "a verified base merge needs a delta review, and one mixed with a fix a full review"
 }
 
 # A tier change below the cap runs a fresh full review by the new tier's
