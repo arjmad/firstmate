@@ -19,7 +19,7 @@ If the branch and task metadata cannot establish the author, supply it explicitl
 The preview does not call models or post to the pull request.
 
 - `checks` — Follow the existing exemption and checks procedure.
-- `full` — Run `bin/fm-code-review.sh review "$url" --author "$author"` on the first revision, after a change to standard or high risk, or after the verified base update described below.
+- `full` — Run `bin/fm-code-review.sh review "$url" --author "$author"` on the first revision, and again on the whole change after its tier changes to standard or high, or after an update from the base branch that no delta can separate.
 - `delta` — Use the same command to check fixes, affected callers and new failures since the last reviewed head.
 - `covered` — Answer open findings and record the reviewed patch once.
 - `escalate` — Stop for an owner decision. A limit or an unsafe comparison cannot approve a change.
@@ -50,23 +50,23 @@ A trusted operator attests to the answers and still judges their substance.
 
 The record must reference the latest complete run for the current tier, author, target branch and patch fingerprint.
 A bounded record requires the exact current head, since identical patch IDs can affect different locations.
-After a rebase at an unchanged tier, plan again and escalate if the previous head is no longer an ancestor.
+After a rebase onto a newer base, plan again: the whole change gets a fresh full review.
+History rewritten at an unchanged tier and merge base escalates when the previous head is no longer an ancestor.
 Oversized patches fall back to the head commit. All bounded coverage still requires the same merge base.
 Before posting success, recheck the target branch, merge base, diff and head.
 A refused merge can retry only on the same branch and head after checking review coverage again.
 A changed patch requires a descendant of the reviewed head at the same merge base for incremental review.
 A merge-style base update also needs a new review, even if the patch ID stays unchanged.
-A delta is safe when the only parents are the previous head and the new merge base, their unique common base is the previous merge base, and the patch ID is unchanged.
+A delta is safe when the only parents are the previous head and the new merge base, their unique common base is the previous merge base, the patch ID is unchanged, and the head's tree is the one git makes by merging those parents itself.
 The reviewer examines everything added since the previous head. This consumes a round.
-With multiple best merge bases, the launcher uses the GitHub comparison only if the local clone confirms it is one of them. The full base-update fallback still requires a unique base.
-For either case the local comparison must match the PR diff, including hunk positions. Only blob ID abbreviation and optional hunk headings may differ. The launcher checks for changes to the served diff before posting findings. If GitHub withholds an oversized patch, its head alone cannot prove a match.
-When a merge from the target branch changes the patch or follows intervening fixes, review the whole PR from its new merge base (owner decision, 2026-12-16).
-Require two parents, the unique new merge base as second parent, the reviewed head in the first parent's history and the previous merge base as the parents' unique common base.
-The author, tier and target branch must match. Keep the same round budget, open findings and required reviewers. Only a completed review of the new head can authorize a record.
+With multiple best merge bases, verify GitHub’s selection against the local candidates and the PR diff before starting a review. A full review after a base update requires a unique base.
+For either comparison, check the served PR diff against the local one, including hunk positions. Blob ID abbreviations and optional hunk headings may differ. Recheck the served diff before posting findings.
+If GitHub withholds an oversized diff, the existing whole-clone review still works at a unique base.
 A change to the standard or high tier below the round limit needs one fresh full review by every reviewer the new tier requires, in place of a delta, because a delta cannot answer for reviewers who never saw the whole change (the owner, 2026-12-15).
 That review consumes a round and leaves earlier blockers open.
+A moved head with a new merge base gets the same full review when it is not the safe base update above, such as a fix pushed together with a merge of the base, a conflict resolved in that merge, or a rebase (the owner, 2026-12-16: "Yes, review it all again").
 A change to the low tier needs no review, but an open blocker still requires owner attention.
-Unproven ancestry at an unchanged tier, a changed author or target branch, incomplete published runs and exhausted rounds require owner attention.
+Unproven ancestry at an unchanged tier and merge base, a changed author or target branch, incomplete published runs and exhausted rounds require owner attention.
 Status, publish and merge recognize bounded evidence without the original environment.
 For ordinary PRs a plain record retry can republish an existing legacy review.
 If the only missing item is the gate statement, add it before planning.
