@@ -178,8 +178,10 @@
 #       ~/.config/fleet/agent-guidance/review-core.md; absent, a warning).
 #       It prints the reply, posts each finding of its JSON findings block,
 #       prints one `posted:` line, and posts the run comment; with two
-#       reviewers a last `posted:` line gives the sum. --author sets the
-#       author's family. Only legacy mode accepts a --family override.
+#       reviewers a last `posted:` line gives the sum. Bounded review then
+#       reads its plan again: it prints a `step back: ...` line when reviews
+#       are not converging, and exits 1 when that plan escalates, with the
+#       review still posted. --author sets the author's family. Only legacy mode accepts a --family override.
 #       Exits 0 when every finding posted (none is fine), 1 when the review
 #       failed, its throwaway clone could not be made, its base REVIEW.md,
 #       its diff, its title and description or its head branch could not be
