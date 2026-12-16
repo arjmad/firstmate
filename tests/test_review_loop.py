@@ -294,6 +294,16 @@ class ReviewLoop(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, f"used {CAP - 1} of {CAP}"):
             grantable([*rounds[:CAP - 1], marker], PR, "extra-round-b")
         self.assertFalse(any(extensions([*rounds[:CAP - 1], marker, extension()], PR).values()))
+        # Nor is a high-tier run with one of its two reports.
+        nine = [comment(f"{i}-2", family=f, tier="high") for i in range(1, CAP) for f in ("codex", "claude")]
+        for i, row in enumerate(nine):
+            row["body"] = row["body"].replace(HEAD, at(i // 2 + 1)["head"]).replace(DIFF, at(i // 2 + 1)["diff"])
+        half = comment("99-1", family="codex", tier="high")
+        self.assertEqual(decide(*nine, tier="high")["rounds"], CAP - 1)
+        self.assertEqual(decide(*nine, half, tier="high")["action"], "escalate")
+        with self.assertRaisesRegex(ValueError, f"used {CAP - 1} of {CAP}"):
+            grantable([*nine, half], PR, "extra-round-b")
+        grantable([*nine, half, comment("99-1", family="claude", tier="high")], PR, "extra-round-b")
 
     def test_an_extended_round_still_needs_every_answer_and_reviewer(self):
         rounds = spent(CAP + 1)

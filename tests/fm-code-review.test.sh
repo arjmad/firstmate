@@ -220,6 +220,7 @@ case "$1 $2" in
       jq -c --rawfile b "$FM_TEST_DIR/late-marker" '. + [{author_association: "OWNER", body: $b}]' "$FM_TEST_DIR/comments.json" \
         > "$FM_TEST_DIR/comments.next" && mv "$FM_TEST_DIR/comments.next" "$FM_TEST_DIR/comments.json"
       rm "$FM_TEST_DIR/late-marker"
+      [ ! -f "$FM_TEST_DIR/late-head" ] || mv "$FM_TEST_DIR/late-head" "$FM_TEST_DIR/head"
     fi
     ;;
   *) exit 1 ;;
@@ -2096,6 +2097,15 @@ test_review_loop_pilot() {
   run_review "$dir" "$URL" --author codex
   expect_code 1 "$RC" "loop: the review passed over another host's interrupted publication"
   assert_contains "$ERR" 'interrupted publication, inspect the PR threads, owner decision required' "loop: the late escalation was not explained"
+  # The same history read for a head the pull request has left is no verdict.
+  dir=$(make_case loop-left bin/tool.sh)
+  make_claude "$dir"
+  printf '\140\140\140json\n[]\n\140\140\140\n' > "$dir/claude-out"
+  printf '<!-- fm-code-review-publishing v1 run=9-9 -->\n' > "$dir/late-marker"
+  git -C "$dir/remote-work" rev-parse HEAD~1 > "$dir/late-head"
+  run_review "$dir" "$URL" --author codex
+  expect_code 0 "$RC" "loop: a plan for a head the pull request left escalated $ERR"
+  assert_contains "$ERR" 'run plan before you fix its findings' "loop: the moved head was not reported"
   dir=$(make_case loop-high bin/tool.sh)
   make_claude "$dir"
   make_codex "$dir"

@@ -245,9 +245,9 @@ def history(comments):
 def used(runs):
     """Rounds spent. Two hosts can finish on the same revision before seeing
     each other, so charge one round for consecutive identical targets. A
-    publication without its report spends none, and plan escalates it."""
-    reported = [rows for rows in runs if not rows[0].get("publishing")]
-    return sum(1 for _ in groupby(reported, key=lambda rows: revision(rows[0])))
+    run missing any required report spends none, and plan escalates it."""
+    finished = [rows for rows in runs if complete(rows)]
+    return sum(1 for _ in groupby(finished, key=lambda rows: revision(rows[0])))
 
 
 def plan(runs, author, tier, base, head, diff, merge=None, update_from="", extra=0):

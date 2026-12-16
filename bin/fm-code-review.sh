@@ -1633,14 +1633,17 @@ $CODE_REVIEW_TARGET"
   # author needs its advice, or its escalation, before fixing what this round
   # found.
   if [ "$CODE_REVIEW_LOOP" = pilot ]; then
-    if code_review_loop_plan "$tier_head" "$CODE_REVIEW_LOOP_DIFF" "$CODE_REVIEW_MERGE_BASE"; then
+    # The revision is checked after the history, so a plan for a head the
+    # pull request has left never escalates.
+    if code_review_loop_plan "$tier_head" "$CODE_REVIEW_LOOP_DIFF" "$CODE_REVIEW_MERGE_BASE" &&
+      code_review_revision_matches "$tier_head" "$CODE_REVIEW_LOOP_DIFF"; then
       if jq -e '.action == "escalate"' <<< "$CODE_REVIEW_LOOP_PLAN" >/dev/null; then
         echo "error: the review is posted, but $(jq -r '.reason // "its coverage is incomplete"' <<< "$CODE_REVIEW_LOOP_PLAN"), owner decision required" >&2
         return 1
       fi
       jq -r 'if .step_back then "step back: " + .step_back else empty end' <<< "$CODE_REVIEW_LOOP_PLAN"
     else
-      echo "warning: the review is posted, but its new plan did not read back; run plan before you fix its findings" >&2
+      echo "warning: the review is posted, but its new plan did not read back for this revision; run plan before you fix its findings" >&2
     fi
   fi
 }
