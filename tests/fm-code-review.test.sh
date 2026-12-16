@@ -2110,6 +2110,91 @@ test_review_loop_pilot() {
   pass "fm-code-review pilot plans without posting, gates the current diff, pairs reviewers and escalates round four"
 }
 
+# The decision row a fake tasks-axi answers with. Args: dir id words
+write_decision() {
+  local dir=$1
+  mkdir -p "$dir/home/data"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$dir/home/data/backlog.md"
+  jq -n --arg id "$2" --arg words "$3" --arg url "$URL" '{task: {
+    id: $id, title: "Allow one extra round", state: "done", kind: "captain", hold: null, held: false,
+    body: ("Resolution recorded by fm-captain-hold.\nDecision digest: 0\nResolution mode: answered\nResolved at: 2026-12-16T03:14:02Z\n\nCaptain decision:\n" + $words + "\n"),
+    meta: {options_json: {ask: "Allow one extra round?", note: ("Pull request " + $url)}, proof_json: {captain_words: $words}}}}' \
+    > "$dir/row-$2.json"
+  cat > "$dir/fakebin/tasks-axi" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" != --version ] || { echo 0.2.6; exit 0; }
+case " $* " in
+  " show "*" --any-home "*) [ ! -f "$FM_TEST_DIR/row-$2.json" ] || exec cat "$FM_TEST_DIR/row-$2.json" ;;
+esac
+echo 'code: NOT_FOUND'
+exit 1
+SH
+  chmod +x "$dir/fakebin/tasks-axi"
+}
+
+# One owner decision lets one capped pull request run, record and publish
+# exactly one more round.
+test_review_round_extension() {
+  local dir work i id count
+  dir=$(make_case loop-extend bin/tool.sh)
+  make_claude "$dir"
+  work=$dir/remote-work
+  printf '\140\140\140json\n[{"file":"bin/tool.sh","line":1,"severity":"blocking","summary":"wrong","failure_scenario":"prints new"}]\n\140\140\140\n' > "$dir/claude-out"
+  write_decision "$dir" yes "Approve one extra round for PR 12. Keep all checks."
+  write_decision "$dir" no "Keep 12 held"
+  set --
+  for i in 1 2 3 4 5; do
+    if [ "$i" -gt 1 ]; then
+      printf 'echo fix%s\n' "$i" >> "$work/bin/tool.sh"
+      git -C "$work" -c user.name=t -c user.email=t@example.com commit -q -am "fix$i"
+      git -C "$work" push -q "$dir/remote.git" HEAD:refs/pull/12/head
+      git -C "$work" rev-parse HEAD > "$dir/head"
+    fi
+    git -C "$work" diff "$(git -C "$work" rev-list --max-parents=0 HEAD)" HEAD > "$dir/diff"
+    run_review "$dir" "$URL" --author codex
+    if [ "$i" = 4 ]; then
+      expect_code 1 "$RC" "extend: the cap moved without a decision"
+      count=$(jq length "$dir/comments.json")
+      for id in missing no; do
+        FM_HOME="$dir/home" run_case "$dir" extend "$URL" --decision "$id"
+        expect_code 1 "$RC" "extend: decision $id was accepted"
+      done
+      assert_contains "$ERR" 'does not approve one extra round' "extend: a declined decision was not explained"
+      FM_HOME="$dir/home" run_case "$dir" extend "${URL}3" --decision yes
+      expect_code 1 "$RC" "extend: a decision on another pull request was accepted"
+      [ "$(jq length "$dir/comments.json")" = "$count" ] || fail "extend: a refusal posted a comment"
+      FM_HOME="$dir/home" run_case "$dir" extend "$URL" --decision yes
+      expect_code 0 "$RC" "extend: an approved decision was refused $ERR"
+      assert_contains "$OUT" 'Approve one extra round for PR 12.' "extend: the answer was not shown"
+      FM_HOME="$dir/home" run_case "$dir" extend "$URL" --decision yes
+      expect_code 1 "$RC" "extend: one decision was granted twice"
+      [ "$(jq length "$dir/comments.json")" = "$((count + 1))" ] || fail "extend: the second use posted a comment"
+      run_review "$dir" "$URL" --author codex
+      assert_contains "$OUT" '"action":"delta"' "extend: the extra round was not a follow-up"
+    fi
+    if [ "$i" = 5 ]; then
+      expect_code 1 "$RC" "extend: one decision gave two rounds"
+      assert_contains "$ERR" 'all 4 review rounds used' "extend: the spent extension was not explained"
+      break
+    fi
+    expect_code 0 "$RC" "extend: round $i failed $ERR"
+    id=$(jq -r 'last.body | capture("^\\[(?<id>[0-9-]+claude-1)\\]").id' "$dir/inline.json")
+    [ "$i" != 4 ] || {
+      run_case "$dir" record "$URL" --author codex --answer "$id" "tested"
+      expect_code 1 "$RC" "extend: the extra round waived earlier blockers"
+    }
+    set -- "$@" --answer "$id" "tested"
+    [ "$i" = 4 ] || continue
+    run_case "$dir" record "$URL" --author codex "$@"
+    expect_code 0 "$RC" "extend: the fourth round was not recordable $ERR"
+    run_case "$dir" publish "$URL"
+    expect_code 0 "$RC" "extend: the fourth round was not publishable $ERR"
+    assert_contains "$OUT" 'reviewed: ' "extend: the fourth round did not read back"
+    assert_contains "$(tail -n 1 "$dir/statuses.log")" 'state=success' "extend: no success status"
+  done
+  pass "one owner decision grants one pull request exactly one more round"
+}
+
 test_review_base_update() {
   local dir work previous current
   dir=$(make_case loop-update bin/tool.sh)
@@ -2383,6 +2468,7 @@ export XDG_CACHE_HOME="$TMP_ROOT/cache"
 unset FM_REVIEW_LOOP
 python3 -B "$ROOT/tests/test_review_loop.py" || fail "review evidence tests failed"
 test_review_loop_pilot
+test_review_round_extension
 test_review_loop_safety
 test_review_loop_tier_change
 test_review_loop_publication
