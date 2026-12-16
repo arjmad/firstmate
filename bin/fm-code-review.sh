@@ -729,9 +729,20 @@ code_review_extend() {  # <decision row id>
   echo "extended: $FM_PR_URL may use one more review round, by decision $1"
 }
 
+# The compare API selects a base but the review record fingerprints the
+# PR diff. Bind them with the same patch ID. An oversized PR's head alone
+# cannot prove that a newly selected comparison covers the served patch.
+code_review_patch_matches() {  # <merge-base> <head>
+  local id
+  [ -n "$CODE_REVIEW_LOOP_DIFF" ] && [ "$CODE_REVIEW_LOOP_DIFF" != "$2" ] || return 1
+  id=$(set -o pipefail
+    code_review_clone_git diff "$1" "$2" | git patch-id --verbatim | awk '{print $1}'
+  ) || return 1
+  [ "$id" = "$CODE_REVIEW_LOOP_DIFF" ]
+}
+
 code_review_loop_target() {  # <head> <merge-base> <tier-head> <local-bases>
   local action previous
-  CODE_REVIEW_LOOP_DIFF=$(code_review_diff_id) || return 1
   code_review_loop_plan "$1" "$CODE_REVIEW_LOOP_DIFF" "$2" || return 1
   if [ "$(code_review_head)" != "$1" ] || [ "$1" != "$3" ]; then
     echo "error: head moved during planning" >&2
@@ -751,9 +762,10 @@ code_review_loop_target() {  # <head> <merge-base> <tier-head> <local-bases>
     # A base merge must retain the reviewed work on its first parent.
     # The full review uses the actual merge base, never the old head.
     previous=$(jq -r .verify_ancestor <<< "$CODE_REVIEW_LOOP_PLAN") || return 1
-    if [ "$4" != "$2" ] || ! code_review_clone_git merge-base --is-ancestor "$previous" "$1^1"; then
+    if [ "$4" != "$2" ] || ! code_review_clone_git merge-base --is-ancestor "$previous" "$1^1" ||
+      ! code_review_patch_matches "$2" "$1"; then
       action=escalate
-      CODE_REVIEW_LOOP_PLAN=$(jq '.reason="ambiguous merge base or unverified first-parent ancestry after base update"' <<< "$CODE_REVIEW_LOOP_PLAN") || return 1
+      CODE_REVIEW_LOOP_PLAN=$(jq '.reason="unverified merge base, ancestry or PR patch after base update"' <<< "$CODE_REVIEW_LOOP_PLAN") || return 1
     fi
   fi
   echo "review plan: $(jq -c --arg action "$action" '.action=$action | if $action=="delta" then . else del(.previous) end' <<< "$CODE_REVIEW_LOOP_PLAN")"
@@ -857,8 +869,12 @@ code_review_local_target() {  # <oversized 0|1>
   # With multiple best bases Git and GitHub can select different patches.
   # Only accept the forge comparison if our clone can reproduce it.
   merge_base=$bases
+  if [ "$CODE_REVIEW_LOOP" = pilot ] || [[ "$bases" == *$'\n'* ]]; then
+    CODE_REVIEW_LOOP_DIFF=$(code_review_diff_id) || return 1
+  fi
   if [[ "$bases" == *$'\n'* ]]; then
-    if ! merge_base=$(code_review_remote_merge "$head") || ! grep -qxF "$merge_base" <<< "$bases"; then
+    if ! merge_base=$(code_review_remote_merge "$head") || ! grep -qxF "$merge_base" <<< "$bases" ||
+      ! code_review_patch_matches "$merge_base" "$head"; then
       echo "error: could not verify the comparison for $FM_PR_URL among multiple merge bases, so no review ran" >&2
       return 1
     fi
@@ -1630,7 +1646,7 @@ $CODE_REVIEW_TARGET"
   # Only a review whose head and base held posts its run comments, so a record
   # never names the reviewer of a run that does not count. A run comment that
   # does not post leaves the review itself standing.
-  if [ "$CODE_REVIEW_LOOP" = pilot ] && ! code_review_revision_matches "$tier_head" "$CODE_REVIEW_LOOP_DIFF"; then
+  if [ -n "$CODE_REVIEW_LOOP_DIFF" ] && ! code_review_revision_matches "$tier_head" "$CODE_REVIEW_LOOP_DIFF"; then
     echo "error: diff changed during review" >&2
     return 1
   fi
