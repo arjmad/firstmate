@@ -304,6 +304,10 @@ def plan(runs, author, tier, base, head, diff, merge=None, update_from="", extra
                    and update_from == first["head"] + ":" + first["merge"])
     if same and merge and (first["merge"] == merge or base_update) and first["head"] != head:
         return dict(result, action="delta", previous=first["head"])
+    # A new merge base mixes the base's changes into the follow-up, so no
+    # delta is provable. Start over on the whole change, as for a new tier.
+    if same and merge and first["merge"] != merge and first["head"] != head:
+        return dict(result, action="full")
     return dict(result, action="escalate", reason="cannot safely limit follow-up to the new diff")
 
 

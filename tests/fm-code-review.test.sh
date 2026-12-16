@@ -2250,7 +2250,79 @@ test_review_base_update() {
   assert_contains "$(cat "$dir/claude.prompt")" "+upstream" "base update: missing incoming change"
   run_case "$dir" record "$URL" --expected-head "$current"
   expect_code 0 "$RC" "base update: fresh record failed $ERR"
-  pass "a verified base merge needs a delta review on the updated head"
+
+  # A fix on top of another base merge has no provable delta, so the whole
+  # change is read again.
+  git -C "$work" checkout -q upstream
+  echo later > "$work/other"
+  git -C "$work" -c user.name=t -c user.email=t@example.com commit -qam later
+  git -C "$work" checkout -q main
+  git -C "$work" -c user.name=t -c user.email=t@example.com merge -q --no-edit upstream
+  echo 'echo fixed' >> "$work/bin/tool.sh"
+  git -C "$work" -c user.name=t -c user.email=t@example.com commit -qam fix
+  git -C "$work" push -q "$dir/remote.git" upstream:refs/heads/main HEAD:refs/pull/12/head
+  git -C "$work" rev-parse HEAD > "$dir/head"
+  git -C "$work" diff upstream HEAD > "$dir/diff"
+  run_review "$dir" "$URL"
+  expect_code 0 "$RC" "base update: a fix pushed with a base merge did not run $ERR"
+  assert_contains "$OUT" '"action":"full"' "base update: the mixed push was not a full review"
+  assert_no_grep 'Follow-up. Only the changes since' "$dir/claude.prompt" "base update: the mixed push was limited to a delta"
+  assert_grep '+echo fixed' "$dir/claude.prompt" "base update: the full review lacks the fix"
+  assert_grep '+echo new' "$dir/claude.prompt" "base update: the full review lacks the reviewed change"
+  assert_no_grep '+later' "$dir/claude.prompt" "base update: the full review shows the base branch's own change"
+  run_case "$dir" record "$URL" --expected-head "$(cat "$dir/head")"
+  expect_code 0 "$RC" "base update: the full review was not recordable $ERR"
+
+  # A hand resolution that moves the edit to a twin block keeps the patch id,
+  # so only the merge's own tree shows that it is not a plain update.
+  dir=$(make_case loop-twin bin/tool.sh)
+  make_claude "$dir"
+  work=$dir/remote-work
+  printf '\140\140\140json\n[{"file":"bin/tool.sh","line":1,"severity":"blocking","summary":"wrong","failure_scenario":"prints new"}]\n\140\140\140\n' > "$dir/claude-out"
+  git -C "$work" checkout -qb upstream HEAD~1
+  printf '%s\n' p1 p2 p3 x q1 q2 q3 p1 p2 p3 x q1 q2 q3 > "$work/twin"
+  git -C "$work" add twin
+  git -C "$work" -c user.name=t -c user.email=t@example.com commit -qm twin
+  git -C "$work" checkout -q main
+  git -C "$work" -c user.name=t -c user.email=t@example.com merge -q --no-edit upstream
+  printf '%s\n' p1 p2 p3 y q1 q2 q3 p1 p2 p3 x q1 q2 q3 > "$work/twin"
+  git -C "$work" -c user.name=t -c user.email=t@example.com commit -qam edit
+  git -C "$work" push -q "$dir/remote.git" upstream:refs/heads/main HEAD:refs/pull/12/head
+  git -C "$work" rev-parse HEAD > "$dir/head"
+  git -C "$work" diff upstream HEAD > "$dir/diff"
+  run_review "$dir" "$URL"
+  expect_code 0 "$RC" "base update: the twin review failed $ERR"
+  previous=$(git -C "$work" patch-id --verbatim < "$dir/diff" | cut -d' ' -f1)
+  git -C "$work" checkout -q upstream
+  printf '%s\n' p1 p2 p3 z q1 q2 q3 p1 p2 p3 x q1 q2 q3 > "$work/twin"
+  git -C "$work" -c user.name=t -c user.email=t@example.com commit -qam theirs
+  git -C "$work" checkout -q main
+  if git -C "$work" -c user.name=t -c user.email=t@example.com merge -q --no-edit upstream >/dev/null 2>&1; then
+    fail "base update: the twin merge did not conflict"
+  fi
+  printf '%s\n' p1 p2 p3 z q1 q2 q3 p1 p2 p3 y q1 q2 q3 > "$work/twin"
+  git -C "$work" -c user.name=t -c user.email=t@example.com commit -qam resolved
+  git -C "$work" push -q "$dir/remote.git" upstream:refs/heads/main HEAD:refs/pull/12/head
+  git -C "$work" rev-parse HEAD > "$dir/head"
+  git -C "$work" diff upstream HEAD > "$dir/diff"
+  [ "$(git -C "$work" patch-id --verbatim < "$dir/diff" | cut -d' ' -f1)" = "$previous" ] \
+    || fail "base update: the twin resolution changed the patch id, so it proves nothing"
+  # A merge git cannot check is an error, not a conflict.
+  cat > "$dir/fakebin/git" <<SH
+#!/usr/bin/env bash
+case " \$* " in *" merge-tree "*) exit 128 ;; esac
+exec "$(command -v git)" "\$@"
+SH
+  chmod +x "$dir/fakebin/git"
+  run_review "$dir" "$URL"
+  expect_code 1 "$RC" "base update: an unreadable merge was guessed"
+  assert_contains "$ERR" 'could not check the base merge' "base update: the unreadable merge was not explained"
+  rm "$dir/fakebin/git"
+  run_review "$dir" "$URL"
+  expect_code 0 "$RC" "base update: the hand resolution did not run $ERR"
+  assert_contains "$OUT" '"action":"full"' "base update: a hand resolution passed as a plain base update"
+  assert_grep 'the branch took in base changes with no provable delta' "$dir/claude.prompt" "base update: the prompt gives the wrong reason for a full review"
+  pass "a verified base merge needs a delta review, and one mixed with a fix or a hand resolution a full review"
 }
 
 # A tier change below the cap runs a fresh full review by the new tier's

@@ -127,7 +127,25 @@ class ReviewLoop(unittest.TestCase):
         self.assertEqual(decide(comment(), base="release")["action"], "escalate")
         self.assertEqual(decide(comment(), tier="high")["action"], "full")
         self.assertEqual(decide(comment(), head=NEXT, diff=NEXT)["action"], "delta")
-        self.assertEqual(decide(comment(), head=NEXT, diff=NEXT, merge=NEXT)["action"], "escalate")
+
+    def test_a_base_update_with_other_changes_gets_a_fresh_full_review(self):
+        moved = {"head": NEXT, "diff": NEXT, "merge": NEXT}
+        result = decide(comment(), **moved)
+        self.assertEqual((result["action"], result["rounds"], list(result["open"])), ("full", 1, ["1-1-claude-1"]))
+        self.assertNotIn("previous", result)
+        self.assertFalse(result["recorded"])
+        # A rebase that leaves the patch alone has no provable delta either.
+        self.assertEqual(decide(comment(), head=NEXT, merge=NEXT)["action"], "full")
+        # The proven base update keeps its cheaper delta.
+        update = plan(history([comment()]), "codex", "standard", "main", NEXT, DIFF, NEXT, f"{HEAD}:{BASE}")
+        self.assertEqual((update["action"], update["previous"]), ("delta", HEAD))
+        for changed in ({"base": "release"}, {"merge": None}, {"head": HEAD}):
+            self.assertEqual(decide(comment(), **{**moved, **changed})["action"], "escalate")
+        self.assertEqual(plan(history([comment()]), "claude", "standard", "main", NEXT, NEXT, NEXT)["action"], "escalate")
+        marker = comment(body="<!-- fm-code-review-publishing v1 run=9-9 -->")
+        self.assertEqual(decide(comment(), marker, **moved)["action"], "escalate")
+        self.assertEqual(decide(*spent(CAP - 1), **moved)["action"], "full")
+        self.assertEqual(decide(*spent(CAP), **moved)["reason"], SPENT)
 
     def test_tier_change_below_the_cap_gets_a_fresh_full_review(self):
         pair = [comment(family=f, tier="high") for f in ("codex", "claude")]
