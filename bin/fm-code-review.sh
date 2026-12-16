@@ -664,7 +664,7 @@ code_review_remote_merge() {  # <head>
 }
 
 code_review_loop_plan() {  # <head> <diff> [<merge-base>]
-  local python author=${CODE_REVIEW_AUTHOR:-recorded} update_from='' parents old first second extra merged tree rc=0 patch
+  local python author=${CODE_REVIEW_AUTHOR:-recorded} update_from='' parents old first second extra merged tree rc=0 patch actual
   case "$CODE_REVIEW_AUTHOR_SOURCE" in
     default:*) echo "error: unknown author family, specify --author" >&2; return 1 ;;
   esac
@@ -705,7 +705,16 @@ code_review_loop_plan() {  # <head> <diff> [<merge-base>]
   patch=$(jq -r '.patch // empty' <<< "$CODE_REVIEW_LOOP_PLAN") || return 1
   if [ -n "$patch" ]; then
     CODE_REVIEW_PATCH_HASH=$patch
-    [ "$(code_review_diff_id)" = "$2" ] || return 1
+    rc=0
+    actual=$(code_review_diff_id) || rc=$?
+    if [ "$rc" = 4 ]; then
+      # A known mismatch is an unreviewed revision. Publish must be able
+      # to replace an earlier success with pending.
+      CODE_REVIEW_LOOP_PLAN=$(jq '.action="escalate" | .recorded=false | .clean=false |
+        .reason="served patch changed at the same revision"' <<< "$CODE_REVIEW_LOOP_PLAN") || return 1
+    elif [ "$rc" != 0 ] || [ "$actual" != "$2" ]; then
+      return 1
+    fi
   fi
 }
 
@@ -1880,6 +1889,7 @@ code_review_served_diff() {
   return "$rc"
 }
 
+# Return 4 only for a confirmed mismatch with a stored patch fingerprint.
 code_review_diff_id() {
   local diff id head rc=0
   diff=$(code_review_served_diff) || rc=$?
@@ -1888,11 +1898,6 @@ code_review_diff_id() {
     3) diff= ;;
     *) return 1 ;;
   esac
-  if [ -n "$CODE_REVIEW_PATCH_HASH" ] &&
-    [ "$(printf '%s\n' "$diff" | git hash-object --stdin)" != "$CODE_REVIEW_PATCH_HASH" ]; then
-    echo "error: served PR patch changed since review" >&2
-    return 1
-  fi
   if [ "$rc" = 3 ]; then
     head=$(code_review_head) && fm_pr_head_valid "$head" || return 1
     printf '%s\n' "$head"
@@ -1901,6 +1906,10 @@ code_review_diff_id() {
   if [ -z "$diff" ]; then
     echo "error: empty PR diff without a size refusal, retry the comparison" >&2
     return 1
+  fi
+  if [ -n "$CODE_REVIEW_PATCH_HASH" ]; then
+    id=$(printf '%s\n' "$diff" | git hash-object --stdin) || return 1
+    [ "$id" = "$CODE_REVIEW_PATCH_HASH" ] || return 4
   fi
   if [ -n "${1:-}" ]; then
     printf '%s\n' "$diff" > "$1" || return 1
@@ -2275,8 +2284,9 @@ code_review_post_warning() {
 code_review_revision_matches() {  # <head> <diff or empty>
   local actual
   if [ -n "$2" ]; then
-    [ "$(code_review_remote_merge "$1")" = "$CODE_REVIEW_MERGE_BASE" ] &&
-      [ "$(code_review_diff_id)" = "$2" ] || return 1
+    [ "$(code_review_remote_merge "$1")" = "$CODE_REVIEW_MERGE_BASE" ] || return 1
+    actual=$(code_review_diff_id) || return $?
+    [ "$actual" = "$2" ] || return 1
   fi
   # Read both mutable refs in one response after the slower comparisons.
   actual=$(gh pr view "$FM_PR_NUMBER" --repo "$FM_PR_OWNER/$FM_PR_REPO" \
@@ -2308,7 +2318,13 @@ code_review_post_status() {  # <head> <rc>
     *) return 2 ;;
   esac
   if [ "$CODE_REVIEW_LOOP" = pilot ] && [ "$rc" = 0 ] && [ -n "$CODE_REVIEW_BASE" ]; then
-    if ! code_review_revision_matches "$head" "$CODE_REVIEW_DIFF_ID"; then
+    local verify_rc=0
+    code_review_revision_matches "$head" "$CODE_REVIEW_DIFF_ID" || verify_rc=$?
+    if [ "$verify_rc" != 0 ]; then
+      if [ "$verify_rc" = 4 ]; then
+        CODE_REVIEW_LINE="unreviewed: served patch changed before publication"
+        code_review_post_status "$head" 1 || return 2
+      fi
       echo "error: revision changed before publication, refusing success" >&2
       return 2
     fi

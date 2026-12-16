@@ -2339,7 +2339,10 @@ test_review_changed_base() {
   expect_code 0 "$RC" "changed base: fresh review and answer refused $ERR"
   sed 's/^@@ -[0-9]/@@ -9/' "$dir/verified" > "$dir/diff"
   run_case "$dir" status "$URL"
-  [ "$RC" != 0 ] || fail "changed base: accepted a moved hunk after recording"
+  expect_code 1 "$RC" "changed base: a moved hunk is unreviewed"
+  run_case "$dir" publish "$URL"
+  expect_code 1 "$RC" "changed base: published a moved hunk"
+  assert_contains "$ERR" 'published: review pending' "changed base: stale review success survived"
   pass "a changed base merge keeps ancestry, round count and findings through full review"
 }
 

@@ -18,9 +18,10 @@ RUN = re.compile(
     rf"head=(?P<head>{SHA}) findings=(?P<count>[0-9]+) "
     r"author=(?P<author>claude|codex|gemini|capture) tier=(?P<tier>standard|high|low) -->"
 )
+PATCH = re.compile(rf"<!-- fm-patch v1 ({SHA}) -->")
 PROOF = re.compile(
     rf"<!-- fm-loop v1 base=(?P<base>[A-Za-z0-9._/-]+) merge=(?P<merge>{SHA}) "
-    rf"diff=(?P<diff>{SHA})(?: patch=(?P<patch>{SHA}))? blockers=(?P<blockers>[0-9]+) -->"
+    rf"diff=(?P<diff>{SHA}) blockers=(?P<blockers>[0-9]+) -->"
 )
 
 
@@ -136,16 +137,17 @@ def proof(findings, base, merge, diff, patch=""):
              for r in findings if r.get("severity") != "nit"]
     if len(items) > 10000:
         raise ValueError("too many blockers to publish")
-    exact = f" patch={patch}" if patch else ""
-    marker = f"<!-- fm-loop v1 base={base} merge={merge} diff={diff}{exact} blockers={len(items)} -->"
+    # Keep the existing proof and issues lines readable on older hosts.
+    exact = f"\n<!-- fm-patch v1 {patch} -->" if patch else ""
+    marker = f"<!-- fm-loop v1 base={base} merge={merge} diff={diff} blockers={len(items)} -->"
     width = 1000
     while width:
         data = json.dumps([s[:width] for s in items], ensure_ascii=False, separators=(",", ":"))
         encoded = base64.b64encode(data.encode()).decode()
         if len(encoded) <= 56000:
-            return f"{marker}\n<!-- fm-issues v1 {encoded} -->"
+            return f"{marker}\n<!-- fm-issues v1 {encoded} -->{exact}"
         width //= 2
-    return marker  # Count-only evidence still requires every answer.
+    return marker + exact  # Count-only evidence still requires every answer.
 
 
 def issues(row, lines):
@@ -170,12 +172,12 @@ def revision(row):
         return ("publishing", row["run"])
     if "diff" not in row:
         return (row["run"], row["head"], row["author"], row["tier"])
-    return tuple(row[k] for k in ("head", "author", "tier", "base", "merge", "diff")) + (row.get("patch"),)
+    return tuple(row[k] for k in ("head", "author", "tier", "base", "merge", "diff"))
 
 
 def complete(rows):
     first = rows[0]
-    if any(revision(row) != revision(first) for row in rows):
+    if any(revision(row) != revision(first) or row.get("patch") != first.get("patch") for row in rows):
         raise ValueError("reviewers disagree on the reviewed revision or policy")
     return ("diff" in first and sorted(r["family"] for r in rows)
             == sorted(route(first["author"], first["tier"])))
@@ -216,6 +218,12 @@ def history(comments):
         proof = PROOF.fullmatch(lines[1]) if len(lines) > 1 else None
         if proof:
             row.update(proof.groupdict())
+            for line in lines[2:]:
+                if line.startswith("<!-- fm-patch"):
+                    exact = PATCH.fullmatch(line)
+                    if not exact or "patch" in row:
+                        raise ValueError("invalid or duplicate patch evidence")
+                    row["patch"] = exact[1]
             pending.update(issues(row, lines))
         elif len(lines) > 1 and lines[1].startswith("<!-- fm-loop"):
             raise ValueError("malformed review proof")
@@ -310,10 +318,16 @@ def plan(runs, author, tier, base, head, diff, merge=None, update_from="", extra
         # this revision is clean, including nonblocking findings.
         clean = all(int(r["count"]) == 0 for rows in reversed(runs)
                     if revision(rows[0]) == revision(first) for r in rows)
+        # Concurrent hosts can have different evidence for one revision.
+        # Keep the strongest proof without charging a second round.
+        patches = {rows[0]["patch"] for rows in runs
+                   if revision(rows[0]) == revision(first) and "patch" in rows[0]}
+        if len(patches) > 1:
+            return dict(result, action="escalate", reason="conflicting exact patch evidence")
         return dict(result, action="covered", run=first["run"],
                     recorded=bool(first.get("recorded")),
                     by=" ".join(r["family"] + ":" + r["model"] for r in runs[-1]),
-                    reviewed_head=first["head"], patch=first.get("patch"), clean=clean and not pending)
+                    reviewed_head=first["head"], patch=next(iter(patches), None), clean=clean and not pending)
     if rounds == limit:
         return dict(result, action="escalate", reason=f"all {limit} review rounds used, {extra} of them by owner extension"
                     if extra else f"all {CAP} review rounds used")

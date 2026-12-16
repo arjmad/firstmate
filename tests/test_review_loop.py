@@ -113,12 +113,27 @@ class ReviewLoop(unittest.TestCase):
 
     def test_exact_patch_must_agree_across_reviewers(self):
         a, b = [comment(family=f, tier="high") for f in ("codex", "claude")]
+        exact = f"\n<!-- fm-patch v1 {NEXT} -->"
         for row in (a, b):
-            row["body"] = row["body"].replace(" blockers=", f" patch={NEXT} blockers=")
+            row["body"] += exact
         self.assertEqual(decide(a, b, tier="high")["patch"], NEXT)
-        for replacement in ("", f" patch={BASE}"):
+        for replacement in ("", exact.replace(NEXT, BASE), exact + exact):
             with self.assertRaises(ValueError):
-                decide(a, dict(b, body=b["body"].replace(f" patch={NEXT}", replacement)), tier="high")
+                decide(a, dict(b, body=b["body"].replace(exact, replacement)), tier="high")
+
+    def test_optional_patch_proof_is_additive_and_costs_no_extra_round(self):
+        old = proof([], "main", BASE, DIFF)
+        new = proof([], "main", BASE, DIFF, NEXT)
+        self.assertEqual(new, old + f"\n<!-- fm-patch v1 {NEXT} -->")
+        for verified in ("1-1", "2-2"):
+            rows = []
+            for family in ("codex", "claude"):
+                for run in ("1-1", "2-2"):
+                    row = comment(run, family=family, tier="high", proof=False)
+                    row["body"] = row["body"].replace("findings=1", "findings=0") + "\n" + (new if run == verified else old)
+                    rows.append(row)
+            result = decide(*rows, tier="high")
+            self.assertEqual((result["action"], result["rounds"], result["patch"]), ("covered", 1, NEXT))
 
     def test_no_unproven_coverage(self):
         self.assertEqual(decide(comment(author_association="NONE"))["action"], "full")
