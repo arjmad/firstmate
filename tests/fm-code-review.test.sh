@@ -2178,6 +2178,15 @@ test_review_round_extension() {
       break
     fi
     expect_code 0 "$RC" "extend: round $i failed $ERR"
+    case $i in
+      2 | 10) assert_not_contains "$OUT" 'step back: ' "extend: round $i told the author to step back" ;;
+      3) assert_contains "$OUT" 'step back: ' "extend: round three ended without the step back" ;;
+      4)
+        FM_HOME="$dir/home" run_case "$dir" extend "$URL" --decision yes
+        expect_code 1 "$RC" "extend: a round was granted below the cap"
+        assert_contains "$ERR" 'used 4 of 10 review rounds' "extend: the early grant was not explained"
+        ;;
+    esac
     id=$(jq -r 'last.body | capture("^\\[(?<id>[0-9-]+claude-1)\\]").id' "$dir/inline.json")
     [ "$i" != 11 ] || {
       run_case "$dir" record "$URL" --author codex --answer "$id" "tested"

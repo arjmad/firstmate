@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bin'))
-from fm_review_loop import CAP, FAMILIES, STEP_BACK, approval, extensions, history, plan, proof, route
+from fm_review_loop import CAP, FAMILIES, STEP_BACK, approval, extensions, grantable, history, plan, proof, route
 
 HEAD, DIFF, BASE, NEXT = [c * 40 for c in "abcd"]
 PR = "https://github.com/example/repo/pull/12"
@@ -27,7 +27,7 @@ def record(run="1-1", answers="", diff=DIFF):
 
 def decide(*comments, tier="standard", head=HEAD, diff=DIFF, merge=BASE, base="main"):
     return plan(history(comments), "codex", tier, base, head, diff, merge,
-                extra=len(extensions(comments, PR)))
+                extra=sum(extensions(comments, PR).values()))
 
 
 def extension(decision="extra-round-a", pr=PR, **overrides):
@@ -277,6 +277,17 @@ class ReviewLoop(unittest.TestCase):
             self.assertEqual(decide(*capped, other)["reason"], SPENT)
         with self.assertRaises(ValueError):
             decide(*capped, extension(body="<!-- fm-code-review-extension v1 decision=x -->"))
+
+    def test_a_grant_spent_under_the_old_cap_adds_no_round(self):
+        rounds = spent(CAP + 1)
+        old = [*rounds[:3], extension(), *rounds[3:CAP]]
+        self.assertEqual(decide(*old)["reason"], SPENT)
+        self.assertEqual(decide(*old, extension())["reason"], SPENT)
+        self.assertEqual(decide(*old, extension("extra-round-b"))["action"], "delta")
+        for comments, why in ((old, "already granted"), (rounds[:CAP - 1], f"used {CAP - 1} of {CAP}")):
+            with self.assertRaisesRegex(ValueError, why):
+                grantable(comments, PR, "extra-round-a")
+        grantable(old, PR, "extra-round-b")
 
     def test_an_extended_round_still_needs_every_answer_and_reviewer(self):
         rounds = spent(CAP + 1)

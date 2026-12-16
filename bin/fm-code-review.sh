@@ -260,8 +260,8 @@
 #         <!-- fm-code-review-extension v1 pr=<pr-url> decision=<row-id> -->
 #       which plan, review, status, publish and record count on every host,
 #       once per decision. It runs no review and waives nothing else. Exits 0
-#       when granted, 1 when refused, already granted by that decision, or
-#       not posted, and 2 for a usage error.
+#       when granted, 1 when refused, already granted by that decision, not
+#       at the cap yet, or not posted, and 2 for a usage error.
 set -eu
 
 # A symlink to this script, such as one on PATH, resolves to the home it
@@ -689,12 +689,14 @@ code_review_loop_plan() {  # <head> <diff> [<merge-base>]
   ) || { echo "error: could not establish review history" >&2; return 1; }
 }
 
-# Prints the decisions that already grant this pull request an extra round.
-code_review_extensions() {  # <python>
+# Runs one of the planner's extension modes over the pull request's comments:
+# --extensions prints the decisions already posted, --grantable refuses one
+# that would add no round.
+code_review_extensions() {  # <python> <mode> [<decision>]
   (
     set -o pipefail
     gh api --paginate "repos/$FM_PR_OWNER/$FM_PR_REPO/issues/$FM_PR_NUMBER/comments" --jq '.[] | {author_association,body} | @json' |
-      "$1" "$SCRIPT_DIR/fm_review_loop.py" --extensions "$FM_PR_URL"
+      "$1" "$SCRIPT_DIR/fm_review_loop.py" "$2" "$FM_PR_URL" ${3:+"$3"}
   )
 }
 
@@ -711,18 +713,14 @@ code_review_extend() {  # <decision row id>
   python=$(code_review_tomllib_python) || return 1
   words=$(printf '%s\n' "$row" | "$python" "$SCRIPT_DIR/fm_review_loop.py" --approval "$FM_PR_URL" "$1") || return 1
   printf 'decision %s: %s\n' "$1" "$words"
-  granted=$(code_review_extensions "$python") || return 1
-  if grep -qxF -- "$1" <<< "$granted"; then
-    echo "error: decision $1 already granted $FM_PR_URL its one extra round; another round needs a new decision" >&2
-    return 1
-  fi
+  code_review_extensions "$python" --grantable "$1" || return 1
   if ! printf '<!-- fm-code-review-extension v1 pr=%s decision=%s -->\nOne extra review round for this pull request, approved by owner decision %s. Every reviewer, check, finding and answer is still required.\n' \
     "$FM_PR_URL" "$1" "$1" |
     gh pr comment "$FM_PR_NUMBER" --repo "$FM_PR_OWNER/$FM_PR_REPO" --body-file - >/dev/null; then
     echo "error: could not post the extension on $FM_PR_URL" >&2
     return 1
   fi
-  granted=$(code_review_extensions "$python") || return 1
+  granted=$(code_review_extensions "$python" --extensions) || return 1
   if ! grep -qxF -- "$1" <<< "$granted"; then
     echo "error: the extension posted on $FM_PR_URL does not read back as a trusted comment" >&2
     return 1
@@ -1629,6 +1627,15 @@ $CODE_REVIEW_TARGET"
       gh pr comment "$FM_PR_NUMBER" --repo "$FM_PR_OWNER/$FM_PR_REPO" --body-file - >/dev/null \
       || echo "warning: the run comment of the $family review did not post on $FM_PR_URL; the review and its findings stand, but a record names the reviewer of the pull request's last posted run comment, if any" >&2
   done
+  # The plan above counted the rounds before this one, so read it again: the
+  # author needs the advice before fixing what this round found.
+  if [ "$CODE_REVIEW_LOOP" = pilot ]; then
+    if code_review_loop_plan "$tier_head" "$CODE_REVIEW_LOOP_DIFF" "$CODE_REVIEW_MERGE_BASE"; then
+      jq -r 'if .step_back then "step back: " + .step_back else empty end' <<< "$CODE_REVIEW_LOOP_PLAN"
+    else
+      echo "warning: the review is posted, but its new plan did not read back; run plan before you fix its findings" >&2
+    fi
+  fi
 }
 
 # Format one reviewer's run comment: a marker `record` reads, then one line a
