@@ -702,8 +702,6 @@ code_review_extensions() {  # <python>
 # later plan on any host reads the marker, never the decision row again.
 code_review_extend() {  # <decision row id>
   local row words granted python
-  # Write the grant on the host fm-pr-merge.sh reads for this URL.
-  fm_pr_github_host_export "$FM_PR_HOST"
   code_review_loop_lock || return 1
   if ! row=$("$SCRIPT_DIR/fm-tasks-axi.sh" show "$1" --any-home --json); then
     printf '%s\n' "$row" >&2
@@ -1783,6 +1781,8 @@ code_review_parse_url() {
     echo "error: not a GitHub pull request URL: ${1-}" >&2
     return 2
   fi
+  # Every command reads and writes the host fm-pr-merge.sh reads for this URL.
+  fm_pr_github_host_export "$FM_PR_HOST"
 }
 
 # Each changed file as "F <path>", plus "P <old path>" for a rename.

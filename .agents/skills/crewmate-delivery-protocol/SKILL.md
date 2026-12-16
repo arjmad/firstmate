@@ -47,8 +47,8 @@ This step applies to a code-changing GitHub PR, before the done report; a PR on 
    Run it even on `reviewed` until `status` no longer says the PR edits its own gate files; an `exempt` PR needs no statement.
 5. Stop on `escalate`. Append `needs-decision [at=<epoch>]: {reason, remaining blockers and options}`.
    The launcher counts both reviewers together and permits at most three rounds per PR, including fixes.
-   Only a captain decision that approves one more round for this PR extends that: firstmate asks on a separate captain row, as [the extension record](../../../docs/fork-decisions/2026-12-15-review-round-extension.md) says, grants it with `<review script> extend <pr-url> --decision <row-id>`, and sends you his full answer.
-   Meet every condition in that answer, then return to step 1.
+   Only a captain decision that approves one more round for this PR extends that: firstmate asks on a separate captain row, as [the extension record](../../../docs/fork-decisions/2026-12-15-review-round-extension.md) says, grants it with `<review script> extend <pr-url> --decision <row-id>`, and sends you his full answer as the reply that closes your `needs-decision` (`fm-send.sh --resolve-key`).
+   Then return to step 1, and keep every condition in that answer at the point it names, such as before the round, before landing or before deploying.
    Never grant your own PR a round unless your brief or firstmate names the decision row.
    Do not override the reviewer selection, restart the budget or record an uncovered change.
 

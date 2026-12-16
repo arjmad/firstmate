@@ -2192,6 +2192,12 @@ test_review_round_extension() {
     assert_contains "$OUT" 'reviewed: ' "extend: the fourth round did not read back"
     assert_contains "$(tail -n 1 "$dir/statuses.log")" 'state=success' "extend: no success status"
   done
+  mkdir -p "$dir/config"
+  echo ghe.example.com > "$dir/config/github-hosts"
+  # shellcheck disable=SC2016  # the fake gh expands these, not this shell
+  printf '#!/usr/bin/env bash\necho "${GH_HOST:-ambient}" >> "$FM_TEST_DIR/hosts.log"\nexit 1\n' > "$dir/fakebin/gh"
+  GH_HOST='' run_case "$dir" status "${URL/github.com/ghe.example.com}"
+  [ "$(sort -u "$dir/hosts.log")" = ghe.example.com ] || fail "extend: status read another host than the URL names"
   pass "one owner decision grants one pull request exactly one more round"
 }
 

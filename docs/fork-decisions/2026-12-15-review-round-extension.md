@@ -17,8 +17,8 @@ The row grants a round only when all of these hold, and anything else is refused
   On a button answer the picked choice is what counts.
   `Keep 159 held`, a general rule, a yes to a whole batch and a first sentence that names several pull requests are refused.
 
-So ask on a row of its own (`--kind captain`), never by holding the ship's own row, whose answer is a release.
-Name the full URL in its note and word the option `One extra round for <number> only`.
+So ask on a new row of its own, never by holding the ship's own row, whose answer is a release.
+`bin/fm-captain-hold.sh hold <new-row-id> --title "<title>" --kind arjun-only --reason "<why, with the pull request's full URL>" --options 'One extra round for <number> only|Keep <number> held'` files it as a `captain` row with those choices.
 Whoever records a typed answer puts the approval sentence first, with no name, date or other text before it.
 
 ## What a grant changes
