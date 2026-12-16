@@ -2056,7 +2056,7 @@ test_review_loop_pilot() {
   expect_code 0 "$RC" "loop: plan failed $ERR"
   assert_contains "$OUT" '"action":"full"' "loop: first review must be full"
   [ ! -f "$dir/claude.log" ] && [ "$(jq length "$dir/comments.json")" = 0 ] || fail "loop: plan was not read only"
-  for i in 1 2 3 4; do
+  for i in 1 2 3 4 5 6 7 8 9 10 11; do
     if [ "$i" -gt 1 ]; then
       old=$(cat "$dir/head")
       printf 'echo fix%s\n' "$i" >> "$work/bin/tool.sh"
@@ -2069,8 +2069,8 @@ test_review_loop_pilot() {
     FM_REVIEW_LOOP=pilot run_case "$dir" record "$URL" --author codex
     expect_code 1 "$RC" "loop: stale or absent run was recorded at $head"
     FM_REVIEW_LOOP=pilot run_review "$dir" "$URL"
-    if [ "$i" -eq 4 ]; then
-      expect_code 1 "$RC" "loop: fourth round should go to the owner"
+    if [ "$i" -eq 11 ]; then
+      expect_code 1 "$RC" "loop: the eleventh round should go to the owner"
       assert_contains "$ERR" 'owner decision required' "loop: cap was not explained"
       break
     fi
@@ -2107,7 +2107,7 @@ test_review_loop_pilot() {
   id=$(jq -r '.[0].body | capture("^\\[(?<id>[0-9-]+codex-1)\\]").id' "$dir/inline.json")
   run_case "$dir" record "$URL" --author gemini --answer "$id" "new is the required output per the acceptance test"
   expect_code 0 "$RC" "loop: answered finding not accepted $ERR"
-  pass "fm-code-review pilot plans without posting, gates the current diff, pairs reviewers and escalates round four"
+  pass "fm-code-review pilot plans without posting, gates the current diff, pairs reviewers and escalates after ten rounds"
 }
 
 # The decision row a fake tasks-axi answers with. Args: dir id words
@@ -2143,7 +2143,7 @@ test_review_round_extension() {
   write_decision "$dir" yes "Approve one extra round for PR 12. Keep all checks."
   write_decision "$dir" no "Keep 12 held"
   set --
-  for i in 1 2 3 4 5; do
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
     if [ "$i" -gt 1 ]; then
       printf 'echo fix%s\n' "$i" >> "$work/bin/tool.sh"
       git -C "$work" -c user.name=t -c user.email=t@example.com commit -q -am "fix$i"
@@ -2152,7 +2152,7 @@ test_review_round_extension() {
     fi
     git -C "$work" diff "$(git -C "$work" rev-list --max-parents=0 HEAD)" HEAD > "$dir/diff"
     run_review "$dir" "$URL" --author codex
-    if [ "$i" = 4 ]; then
+    if [ "$i" = 11 ]; then
       expect_code 1 "$RC" "extend: the cap moved without a decision"
       count=$(jq length "$dir/comments.json")
       for id in missing no; do
@@ -2172,24 +2172,24 @@ test_review_round_extension() {
       run_review "$dir" "$URL" --author codex
       assert_contains "$OUT" '"action":"delta"' "extend: the extra round was not a follow-up"
     fi
-    if [ "$i" = 5 ]; then
+    if [ "$i" = 12 ]; then
       expect_code 1 "$RC" "extend: one decision gave two rounds"
-      assert_contains "$ERR" 'all 4 review rounds used' "extend: the spent extension was not explained"
+      assert_contains "$ERR" 'all 11 review rounds used' "extend: the spent extension was not explained"
       break
     fi
     expect_code 0 "$RC" "extend: round $i failed $ERR"
     id=$(jq -r 'last.body | capture("^\\[(?<id>[0-9-]+claude-1)\\]").id' "$dir/inline.json")
-    [ "$i" != 4 ] || {
+    [ "$i" != 11 ] || {
       run_case "$dir" record "$URL" --author codex --answer "$id" "tested"
       expect_code 1 "$RC" "extend: the extra round waived earlier blockers"
     }
     set -- "$@" --answer "$id" "tested"
-    [ "$i" = 4 ] || continue
+    [ "$i" = 11 ] || continue
     run_case "$dir" record "$URL" --author codex "$@"
-    expect_code 0 "$RC" "extend: the fourth round was not recordable $ERR"
+    expect_code 0 "$RC" "extend: the extra round was not recordable $ERR"
     run_case "$dir" publish "$URL"
-    expect_code 0 "$RC" "extend: the fourth round was not publishable $ERR"
-    assert_contains "$OUT" 'reviewed: ' "extend: the fourth round did not read back"
+    expect_code 0 "$RC" "extend: the extra round was not publishable $ERR"
+    assert_contains "$OUT" 'reviewed: ' "extend: the extra round did not read back"
     assert_contains "$(tail -n 1 "$dir/statuses.log")" 'state=success' "extend: no success status"
   done
   mkdir -p "$dir/config"
@@ -2279,8 +2279,8 @@ test_review_loop_tier_change() {
 
   printf 'high: changed policy\n' > "$dir/tier"
   CODEX_HOME="$dir/codex-login" run_review "$dir" "$URL" --author codex
-  expect_code 1 "$RC" "loop-tier: a tier change extended the round budget"
-  assert_contains "$ERR" 'three review rounds used, owner decision required' "loop-tier: the cap was not explained"
+  expect_code 0 "$RC" "loop-tier: the tier raised again did not run $ERR"
+  assert_contains "$OUT" '"rounds":3' "loop-tier: the lowered tier did not spend a round"
   pass "a tier change below the cap gets a counted full review and keeps open blockers"
 }
 

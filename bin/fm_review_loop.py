@@ -5,7 +5,11 @@ import re
 import sys
 from itertools import groupby
 
-CAP = 3
+CAP = 10
+# From this round on an unresolved plan also tells the author to stop patching.
+STEP_BACK = 3
+STEP_BACK_ADVICE = ("Reviews are not converging. Before the next push, read every open finding together and fix "
+                    "their shared cause everywhere it occurs, simplify the change or split the pull request.")
 FAMILIES = ("codex", "claude", "gemini")
 SHA = r"(?:[a-f0-9]{40}|[a-f0-9]{64})"
 RUN = re.compile(
@@ -242,6 +246,8 @@ def plan(runs, author, tier, base, head, diff, merge=None, update_from="", extra
     result = dict(rounds=rounds, limit=limit, author=author, reviewers=reviewers, recorded=False,
                   open=pending, blockers=None if unknown else len(pending),
                   supplemental=author if author in reviewers else None)
+    if pending and STEP_BACK <= rounds < limit:
+        result["step_back"] = STEP_BACK_ADVICE
     if first.get("publishing"):
         return dict(result, action="escalate", reason="interrupted publication, inspect the PR threads")
     if rounds > limit:
@@ -267,7 +273,7 @@ def plan(runs, author, tier, base, head, diff, merge=None, update_from="", extra
                     reviewed_head=first["head"], clean=clean and not pending)
     if rounds == limit:
         return dict(result, action="escalate", reason=f"all {limit} review rounds used, {extra} of them by owner extension"
-                    if extra else "three review rounds used")
+                    if extra else f"all {CAP} review rounds used")
     # A delta cannot answer for another tier's reviewers, so start over on
     # the whole change. The earlier rounds and open blockers still count.
     if first["tier"] != tier and first["author"] == author and first["base"] == base:

@@ -251,7 +251,7 @@
 #       publishes nothing and exits 1, so an unattended caller whose review
 #       ran on that head cannot record a push it did not see.
 #   fm-code-review.sh extend <pr-url> --decision <row-id>
-#       Grants the pull request one review round past the three-round cap, on
+#       Grants the pull request one review round past the ten-round cap, on
 #       the captain decision <row-id> in Fleet Tasks, read whichever home
 #       holds it, so run it from any firstmate home on the Fleet Tasks
 #       backend. It checks that the recorded answer approves one extra round

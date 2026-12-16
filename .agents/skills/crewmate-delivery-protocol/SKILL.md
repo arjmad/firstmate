@@ -38,7 +38,8 @@ This step applies to a code-changing GitHub PR, before the done report; a PR on 
    If the current head is already covered, go to step 3.
    For other errors, including a command that cannot run here, append `blocked:` naming its error instead of done; that includes Codex not signed in or out of quota, because the gate never falls back to your own family.
 3. Fix real defects, verify your changes and answer each finding in its PR thread with evidence.
-   After a push, return to step 1. Follow-up reviews check only the new diff and its effects, except a planned `full`, which checks the whole change again.
+   When the plan carries `step_back`, do what it says before you push again: fix the shared cause, simplify the change or split the PR, instead of patching each finding.
+   After a push, return to step 1 without asking for permission. Follow-up reviews check only the new diff and its effects, except a planned `full`, which checks the whole change again.
    If no push is needed after a successful review, run the step 2 plan again to read the published evidence and open IDs.
    Confirm the current head still matches the plan’s `reviewed_head`. If it changed, return to step 1.
    Once the plan reports `covered`, run `<review script> record <pr-url> --author <family> --expected-head <current-head>` with one `--answer ID 'reason and verification'` for every open blocker in the plan.
@@ -46,7 +47,7 @@ This step applies to a code-changing GitHub PR, before the done report; a PR on 
 4. When `status` or `record` says the PR edits its own gate files, also pass `--gate '<what the change loosens or tightens against the base branch gate, or nothing loosened>'` to that `record`, with no apostrophe in it.
    Run it even on `reviewed` until `status` no longer says the PR edits its own gate files; an `exempt` PR needs no statement.
 5. Stop on `escalate`. Append `needs-decision [at=<epoch>]: {reason, remaining blockers and options}`.
-   The launcher counts both reviewers together and permits at most three rounds per PR, including fixes.
+   The launcher counts both reviewers together and permits at most ten rounds per PR, including fixes.
    Only a captain decision that approves one more round for this PR extends that: firstmate asks on a separate captain row, as [the extension record](../../../docs/fork-decisions/2026-12-15-review-round-extension.md) says, grants it with `<review script> extend <pr-url> --decision <row-id>`, and sends you his full answer as the reply that closes your `needs-decision` (`fm-send.sh --resolve-key`).
    Then return to step 1, and keep every condition in that answer at the point it names, such as before the round, before landing or before deploying.
    Never grant your own PR a round unless your brief or firstmate names the decision row.
