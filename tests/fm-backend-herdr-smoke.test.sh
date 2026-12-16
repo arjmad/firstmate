@@ -287,10 +287,33 @@ fm_backend_herdr_kill "$SESSION:$SM_PANE_ID"
 
 # --- send_text_line (atomic run) ---------------------------------------------
 
-fm_backend_herdr_send_text_line "$TARGET" "echo captain-on-deck-line" \
+# Captures the pane into $out until it matches the glob <pattern>, and returns
+# 1 with the last capture when <seconds>, by default ten, pass first.
+wait_capture() {  # <glob pattern> <failure message> [<seconds>]
+  local end=$((SECONDS + ${3:-10}))
+  while :; do
+    out=$(fm_backend_herdr_capture "$TARGET" 20) || fail "$2"
+    # shellcheck disable=SC2053  # the caller's pattern is a glob
+    [[ $out != $1 ]] || return 0
+    [ "$SECONDS" -lt "$end" ] || return 1
+    sleep 0.1
+  done
+}
+
+# After the restart above, Herdr 0.7.4 can show a prompt and still drop a line
+# typed at once, so a prompt proves nothing. Only a probe whose output comes
+# back shows that the new shell reads its input. The sends under test below get
+# one attempt each. The typed quotes keep each marker out of the input line, so
+# only output matches.
+ready=0
+for _ in 1 2 3 4 5; do
+  fm_backend_herdr_send_text_line "$TARGET" "echo shell-'is'-ready" || fail "the readiness probe failed to send"
+  if wait_capture '*shell-is-ready*' "capture failed while the restarted shell came up" 2; then ready=1; break; fi
+done
+[ "$ready" = 1 ] || fail "real herdr: the restarted pane's shell never ran a command"$'\n'"$out"
+fm_backend_herdr_send_text_line "$TARGET" "echo captain-on-'deck'-line" \
   || fail "send_text_line failed"
-sleep 0.5
-out=$(fm_backend_herdr_capture "$TARGET" 20) || fail "capture failed after send_text_line"
+wait_capture '*captain-on-deck-line*' "capture failed after send_text_line" || true
 case "$out" in
   *captain-on-deck-line*) : ;;
   *) fail "real herdr: send_text_line did not run and echo the line"$'\n'"$out" ;;
@@ -299,12 +322,11 @@ pass "real herdr: send_text_line runs a command atomically (pane run) and its ou
 
 # --- send_literal + send_key(Enter), the two-step launch-command form -------
 
-fm_backend_herdr_send_literal "$TARGET" 'echo literal-then-key-captain' \
+fm_backend_herdr_send_literal "$TARGET" "echo literal-then-'key'-captain" \
   || fail "send_literal failed"
 sleep 0.2
 fm_backend_herdr_send_key "$TARGET" Enter || fail "send_key Enter failed"
-sleep 0.5
-out=$(fm_backend_herdr_capture "$TARGET" 20) || fail "capture failed after send_literal+send_key"
+wait_capture '*literal-then-key-captain*' "capture failed after send_literal+send_key" || true
 case "$out" in
   *literal-then-key-captain*) : ;;
   *) fail "real herdr: send_literal + send_key(Enter) did not submit and echo the line"$'\n'"$out" ;;
@@ -314,8 +336,11 @@ pass "real herdr: send_literal + send_key Enter submit as two separate steps (ve
 # --- current_path -------------------------------------------------------------
 
 fm_backend_herdr_send_text_line "$TARGET" "cd /tmp"
-sleep 0.3
-p=$(fm_backend_herdr_current_path "$TARGET") || fail "current_path failed"
+for _ in $(seq 1 50); do
+  p=$(fm_backend_herdr_current_path "$TARGET") || fail "current_path failed"
+  case "$p" in */tmp) break ;; esac
+  sleep 0.1
+done
 case "$p" in
   */tmp) : ;;
   *) fail "real herdr: current_path did not report the pane's cwd after cd /tmp, got '$p'" ;;
