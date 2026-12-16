@@ -297,6 +297,14 @@ revert_api() {
         | jq -Rsc '{truncated: false, tree: (split("\n") | map(select(length > 0) | split("\t") as $f
           | ($f[0] | split(" ")) as $m | {path: $f[1], type: $m[1], sha: $m[2]}))}'
       ;;
+    */commits/*/pulls)
+      if [ -f "$fixtures/stack-pr" ]; then cat "$fixtures/stack-pr"; else printf '[]\n'; fi
+      [ ! -f "$fixtures/stack-api-fail" ]
+      ;;
+    */git/commits/*)
+      git -C "$repo" show -s --format='%H %T %P' "${endpoint##*/git/commits/}" \
+        | jq -R 'split(" ") | {sha: .[0], tree: {sha: .[1]}, parents: .[2:] | map({sha: .})}'
+      ;;
     */commits/*)
       a=${endpoint##*/commits/}
       if git -C "$repo" rev-parse --verify -q "$a^" > /dev/null; then
@@ -654,7 +662,7 @@ case "${1:-} ${2:-}" in
         gh_jq "$fixtures/sync-api.json" "$@"
         exit $?
         ;;
-      *" repos/"*"/pulls/"*|*" repos/"*"/compare/"*|*" repos/"*"/commits"*|*" repos/"*"/git/trees/"*)
+      *" repos/"*"/pulls/"*|*" repos/"*"/compare/"*|*" repos/"*"/commits"*|*" repos/"*"/git/commits/"*|*" repos/"*"/git/trees/"*)
         # The landed-work reads (bin/fm-pr-revert-lib.sh), answered from the
         # case's revert-repo git fixture the way GitHub's REST API would, or
         # with nothing landed when the case keeps none.

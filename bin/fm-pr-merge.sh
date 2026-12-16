@@ -473,7 +473,9 @@
 # Forgejo, whose merges this check does not read yet.
 # Upstream syncs (fork patch, docs/fork-decisions.md 2026-11-19): a GitHub
 # pull request whose verified head merged in a lineage its base branch does not
-# hold merges only as a merge commit. A squash or rebase, the implicit --squash
+# hold merges only as a merge commit, except for a squash of a stack whose
+# imported tips github_verified_squash proves already landed unchanged on
+# that base (2026-12-16). Otherwise a squash or rebase, the implicit --squash
 # default included, is refused before any captain hold or forge write, and the
 # refusal names -- --merge. github_side_merges owns the rule: among the commits
 # of compare/BASE...HEAD, a merge commit one of whose parents after the first is
@@ -3054,6 +3056,28 @@ github_verify_no_revert() {
   return 1
 }
 
+# A squash changes commit IDs. Require the exact imported head of a merged
+# pull request in this repository, its single-parent landing on the pinned
+# base, and identical full Git trees. No match or failed read gives no credit.
+github_verified_squash() (
+  set -o pipefail
+  local repo=$1 base=$2 pinned=$3 tip=$4 landed tree
+  landed=$(gh api "repos/$repo/commits/$tip/pulls" | jq -er \
+    --arg repo "$repo" --arg base "$base" --arg tip "$tip" '
+      .[] | select((.merged_at | strings | length > 0) and .base.ref == $base and .base.repo.full_name == $repo
+        and .head.repo.full_name == $repo and .head.sha == $tip) | .merge_commit_sha') || return 1
+  fm_pr_head_valid "$landed" || return 1
+  if [ "$pinned" != "$landed" ]; then
+    gh api "repos/$repo/compare/$landed...$pinned?per_page=1" | jq -e --arg sha "$landed" '
+      .status == "ahead" and .base_commit.sha == $sha and .merge_base_commit.sha == $sha' >/dev/null || return 1
+  fi
+  tree=$(gh api "repos/$repo/git/commits/$tip" | jq -er --arg sha "$tip" 'select(.sha == $sha) | .tree.sha') || return 1
+  fm_pr_head_valid "$tree" || return 1
+  gh api "repos/$repo/git/commits/$landed" | jq -e --arg sha "$landed" --arg tree "$tree" '
+    .sha == $sha and .tree.sha == $tree and (.parents | type == "array" and length == 1)' >/dev/null || return 1
+  printf 'verified: imported head %s landed unchanged as %s on %s\n' "$tip" "$landed" "$base" >&2
+)
+
 # The merge commits of the verified head that merged in a lineage its base
 # lacks, one "<merge sha> <merged-in parent sha>" line each on stdout: a listed
 # later parent counts only when it brings in a listed commit the merge's first
@@ -3064,7 +3088,7 @@ github_verify_no_revert() {
 # completely. Args: owner/repo base-branch head
 github_side_merges() {
   local repo=$1 base=$2 head=$3 page=1 pages=1 total='' pinned='' out first rows=''
-  local kind page_total page_base sha parents parent count
+  local kind page_total page_base sha parents parent count candidates merge
   while [ "$page" -le "$pages" ]; do
     if ! out=$(gh api "repos/$repo/compare/${pinned:-$base}...$head?per_page=100&page=$page" \
       --jq '"t\t\(.total_commits)\t\(.base_commit.sha // "")", (.commits[]? | "c\t\(.sha)\t\(if (.parents | type) == "array" then [.parents[].sha] | join(" ") else "-" end)")' \
@@ -3115,7 +3139,7 @@ EOF
     printf 'the commits between %s and %s do not include that head' "$base" "$head"
     return 1
   fi
-  printf '%s' "$rows" | awk -F '\t' '
+  candidates=$(printf '%s' "$rows" | awk -F '\t' '
     $1 == "c" { listed[$2] = 1; sha[++n] = $2; parents[$2] = $3 }
     # Marks in seen[] every listed commit reachable from start through listed
     # parents, start included, tagged with mark.
@@ -3143,10 +3167,29 @@ EOF
           # update; any other commit there is work the base lacks.
           for (c in seen) if (!(c in first) && (split(parents[c], q, " ") == 1 || !(q[1] in listed))) { found = 1; break }
           split("", first)
-          if (found) print sha[m], p[j]
+          if (found) {
+            merges[++count] = sha[m]; tips[count] = p[j]
+            # Repeated imports of one branch need proof at its latest tip.
+            # Follow only first parents. Other merged lines need their own proof.
+            c = p[j]
+            while (split(parents[c], q, " ") && (q[1] in listed) && !(q[1] in covered)) {
+              c = q[1]; covered[c] = 1
+            }
+          }
         }
       }
-    }'
+      for (i = 1; i <= count; i++) if (!(tips[i] in covered)) print merges[i], tips[i]
+    }') || return 1
+  while read -r merge parent; do
+    [ -n "$parent" ] || continue
+    if { [ -z "$FM_PR_GITHUB_CALLER_METHOD" ] || github_caller_method_is squash; } &&
+       github_verified_squash "$repo" "$base" "$pinned" "$parent"; then
+      continue
+    fi
+    printf '%s %s\n' "$merge" "$parent"
+  done <<EOF
+$candidates
+EOF
 }
 
 # The upstream-sync gate (see the header) at the verified head. A merge commit
@@ -3162,7 +3205,7 @@ github_verify_sync_method() {
     return 1
   fi
   if [ -z "$found" ]; then
-    printf 'verified: head %s merges in no lineage outside %s\n' "$FM_PR_MERGE_HEAD" "$FM_PR_GITHUB_BASE" >&2
+    printf 'verified: head %s merges in no unverified lineage outside %s\n' "$FM_PR_MERGE_HEAD" "$FM_PR_GITHUB_BASE" >&2
     return 0
   fi
   printf 'error: refusing to merge %s with %s\n' "$URL" "$method" >&2

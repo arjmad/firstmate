@@ -1145,7 +1145,7 @@ add_revert_repo() {
       git -C "$repo" checkout -q "$base" -- notes
       rm "$repo/notes/c.md"
       ;;
-    clean|sync|sync-long|sync-updated|base-merged|upstream-landed|pulled-update|upstream-merge-only) git -C "$repo" checkout -q -b pr ;;
+    clean|stack-*|sync|sync-long|sync-updated|base-merged|upstream-landed|pulled-update|upstream-merge-only) git -C "$repo" checkout -q -b pr ;;
     followup)
       git -C "$repo" checkout -q -b pr
       printf 'three\n' > "$repo/notes/a.md"
@@ -1160,6 +1160,48 @@ add_revert_repo() {
   revert_commit 2026-01-04T00:00:00Z 'Add my note'
   [ "$variant" != stale-late ] || printf '2026-01-05T00:00:00Z\n' > "$case_dir/revert-created"
   case "$variant" in
+    stack-*)
+      # A dependent PR imports successive revisions of the same feature.
+      git -C "$repo" checkout -q -b feature main
+      printf 'draft\n' > "$repo/notes/feature.md"
+      revert_commit 2026-01-04T01:00:00Z 'Draft'
+      git -C "$repo" checkout -q pr
+      revert_merge 2026-01-04T02:00:00Z 'Import draft' feature
+      git -C "$repo" checkout -q feature
+      printf 'final\n' > "$repo/notes/feature.md"
+      revert_commit 2026-01-04T03:00:00Z 'Finish'
+      git -C "$repo" checkout -q pr
+      revert_merge 2026-01-04T04:00:00Z 'Import final' feature
+      if [ "$variant" = stack-extra ]; then
+        git -C "$repo" checkout -q -b independent main
+        printf 'other\n' > "$repo/notes/other.md"
+        revert_commit 2026-01-04T05:00:00Z 'Unlanded work'
+        git -C "$repo" checkout -q pr
+        revert_merge 2026-01-04T06:00:00Z 'Import other work' independent
+      fi
+      git -C "$repo" checkout -q main
+      git -C "$repo" checkout -q feature -- notes
+      [ "$variant" != stack-different ] || printf 'extra\n' > "$repo/notes/extra.md"
+      revert_commit 2026-01-05T00:00:00Z 'Feature (#89)'
+      jq -nc --arg tip "$(git -C "$repo" rev-parse feature)" --arg landed "$(git -C "$repo" rev-parse main)" \
+        --arg variant "$variant" '
+        [{merged_at: "2026-01-05T00:00:00Z", merge_commit_sha: $landed,
+          base: {repo: {full_name: "example/repo"}, ref: "main"},
+          head: {repo: {full_name: "example/repo"}, sha: $tip}}]
+        | if $variant == "stack-fork" then .[0].head.repo.full_name = "other/repo"
+          elif $variant == "stack-target" then .[0].base.ref = "other"
+          elif $variant == "stack-open" then .[0].merged_at = null
+          else . end' > "$case_dir/stack-pr"
+      case "$variant" in
+        stack-later)
+          printf 'later\n' > "$repo/notes/later.md"
+          revert_commit 2026-01-06T00:00:00Z 'Advance main' ;;
+        stack-detached) git -C "$repo" reset -q --hard HEAD^ ;;
+        stack-failure) : > "$case_dir/stack-api-fail" ;;
+      esac
+      git -C "$repo" checkout -q pr
+      revert_merge 2026-01-07T00:00:00Z 'Update from main' main
+      ;;
     sync|sync-long|sync-updated|upstream-landed)
       git -C "$repo" checkout -q -b upstream "$base"
       printf 'up one\n' > "$repo/notes/up1.md"
@@ -1394,6 +1436,31 @@ test_allow_revert_is_an_attended_github_waiver() {
   pass "fm-pr-merge's --allow-revert waives the landed-work check once, attended and on GitHub only"
 }
 
+test_stacked_squash_needs_identical_landing() {
+  local case_dir variant
+  for variant in exact later different detached fork target open extra failure rebase; do
+    case_dir=$(make_case "stack-$variant")
+    mkdir -p "$case_dir/wt"
+    add_revert_repo "$case_dir" "stack-$variant"
+    case "$variant" in
+      later) run_revert_merge "$case_dir" -- --squash ;;
+      rebase) run_revert_merge "$case_dir" -- --rebase ;;
+      *) run_revert_merge "$case_dir" ;;
+    esac
+    case "$variant" in
+      exact|later)
+        expect_code 0 "$RC" "stack-$variant: identical landing should allow squash"$'\n'"$(cat "$case_dir/stderr")"
+        assert_grep 'landed unchanged as' "$case_dir/stderr" "stack-$variant: missing proof"
+        assert_logged_gh_merge "$case_dir" 90 example/repo --squash ;;
+      *)
+        expect_code 1 "$RC" "stack-$variant: expected refusal"$'\n'"$(cat "$case_dir/stderr")"
+        assert_grep 'merges in commits main does not hold' "$case_dir/stderr" "stack-$variant: wrong refusal"$'\n'"$(cat "$case_dir/stderr")"
+        assert_no_grep 'pr merge' "$case_dir/gh.log" "stack-$variant: gh pr merge ran" ;;
+    esac
+  done
+  pass "fm-pr-merge squashes repeated imports only with complete identical landing proof"
+}
+
 # An upstream sync merges in a lineage its base lacks, so a squash or rebase,
 # the implicit default included, is refused and names --merge, which needs no
 # read; merges of the base into the branch keep squashing.
@@ -1455,7 +1522,7 @@ test_upstream_sync_refuses_squash_and_rebase() {
     run_revert_merge "$case_dir"
     expect_code 0 "$RC" "sync-squashes $variant: a PR that merges in no other lineage must squash"$'\n'"$(cat "$case_dir/stderr")"
     assert_logged_gh_merge "$case_dir" 90 example/repo --squash
-    assert_grep 'merges in no lineage outside main' "$case_dir/stderr" \
+    assert_grep 'merges in no unverified lineage outside main' "$case_dir/stderr" \
       "sync-squashes $variant: the guard did not verify the head"
   done
   # A list longer than one page is read whole, its later pages pinned to the
@@ -1563,6 +1630,7 @@ test_github_updated_head_failure_refuses_without_waiting_for_pending
 test_github_behind_updates_and_rechecks_before_merge
 test_merge_that_undoes_landed_work_is_refused
 test_merge_that_keeps_landed_work_verifies_both_sides
+test_stacked_squash_needs_identical_landing
 test_upstream_sync_refuses_squash_and_rebase
 test_method_flag_with_a_value_is_refused
 test_method_flag_as_an_option_value_is_refused
