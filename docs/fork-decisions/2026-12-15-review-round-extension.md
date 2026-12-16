@@ -5,7 +5,7 @@ Why: each approval otherwise needed a hand workaround, such as pinning exact rev
 ## Granting a round
 
 Run `bin/fm-code-review.sh extend <pr-url> --decision <row-id>` from any firstmate home on the Fleet Tasks backend.
-The command reads the row with `show --any-home`, so a secondmate's home can use a decision the main home holds; a home on a markdown backlog cannot read one and grants nothing.
+The command reads the row with `show --any-home`, so a secondmate's home can use a decision the main home holds; a markdown backlog keeps no stored answer, so a home on one grants nothing.
 It prints the recorded answer, then posts one comment on the pull request that names the pull request and the row.
 Read the printed answer: any condition after its first sentence binds whoever runs the round, because the tool does not enforce it.
 
@@ -18,6 +18,7 @@ The row grants a round only when all of these hold, and anything else is refused
   `Keep 159 held`, a general rule and an answer for several pull requests are refused.
 
 So a question that offers this choice names the full URL in its note and words the option `One extra round for <number> only`.
+Whoever records a typed answer puts the approval sentence first, with no name, date or other text before it.
 
 ## What a grant changes
 
@@ -32,4 +33,4 @@ A tier change at the cap gets its full review from the granted round.
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
 | Grant one pull request one more review round on a recorded captain decision | `bin/fm-code-review.sh` (`code_review_extend`, `code_review_extensions`), `bin/fm_review_loop.py` (`approval`, `extensions`, `plan`), `tests/fm-code-review.test.sh` (`test_review_round_extension`), `tests/test_review_loop.py` | none | carried | 35a1b8e6 |
-| Say when an approved extension applies and how to grant it | `docs/task-lifecycle.md`, `docs/scripts.md`, `docs/fork-decisions/2026-12-12-bounded-review.md`, `.agents/skills/crewmate-delivery-protocol/SKILL.md` | `docs/task-lifecycle.md`, `docs/scripts.md` | carried | 35a1b8e6 |
+| Say when an approved extension applies and how to grant it | `docs/task-lifecycle.md`, `docs/scripts.md`, `docs/fork-decisions/2026-12-12-bounded-review.md`, `.agents/skills/crewmate-delivery-protocol/SKILL.md` | `docs/scripts.md` | carried | 35a1b8e6 |

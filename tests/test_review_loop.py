@@ -43,7 +43,7 @@ def spent(count, tier="standard"):
 
 
 def decision(words="Approve one extra round for PR 12. Keep all checks and hold deployment until they pass.",
-             mode="answered", note=f"The app PR {PR} used all three review rounds.", **overrides):
+             mode="answered", note=f"The app PR {PR} used all three review rounds.", chosen=None, **overrides):
     body = ("Resolution recorded by fm-captain-hold.\nDecision digest: 0\n"
             f"Resolution mode: {mode}\nResolved at: 2026-12-16T03:14:02Z\n\n"
             f"Captain decision:\n{words}\n\nOwner: arjun\n")
@@ -51,7 +51,8 @@ def decision(words="Approve one extra round for PR 12. Keep all checks and hold 
         "id": "extra-round-a", "title": "Allow one extra review round", "state": "done", "kind": "captain",
         "hold": None, "held": False, "body": body,
         "meta": {"options_json": {"ask": "Allow one extra round for 12 only?", "note": note},
-                 "proof_json": {"captain_words": words}}}, **overrides)}
+                 "proof_json": {"captain_words": words, "captain_decision": chosen or words.splitlines()[0]}}},
+        **overrides)}
 
 
 class ReviewLoop(unittest.TestCase):
@@ -281,26 +282,24 @@ class ReviewLoop(unittest.TestCase):
                          ("full", ["claude", "codex"], 3))
 
     def test_only_an_answer_that_approves_the_round_is_accepted(self):
-        def keyed(answer, shown="", picked=""):
-            return (f"Captain answered this call through board.\nTask: extra-round-a\nAnswer: {answer}"
-                    + (f"\nAnswer as shown to the captain: {shown}" if shown else "")
-                    + (f"\nChoice picked: {picked}" if picked else ""))
-
         for words in ("Approve one extra round for PR 12. Keep all checks and hold deployment until they pass.",
                       "One extra round for 12 only", "Yes, allow one more review round for #12.",
-                      f"Grant an additional round for {PR}",
-                      keyed("1", "One extra round for 12 only"),
-                      keyed("one extra round for 12 only", picked="One extra round for 12 only")):
+                      f"Grant an additional round for {PR}"):
             with self.subTest(words=words):
                 self.assertEqual(approval(decision(words), PR.replace("example", "Example"), "extra-round-a"), words)
         for words in ("Keep 12 held, services as they are", "No.", "Do not approve one extra round for PR 12.",
                       "Approve one extra round for PR 120.", "Approve one extra round for PR 13.",
                       "Approve two extra rounds for PR 12.", "One extra round for PR 12? No.",
-                      "Approve one extra round for PR 12, 13 and 14.", "Use that standing rule for capped reviews.",
-                      keyed("Keep 12 held"), keyed("1", "Keep 12 held"),
-                      keyed("One extra round for 12 only", picked="Keep 12 held")):
+                      "Approve one extra round for PR 12 if 13 lands.", "Arjun in T3: approve one extra round for PR 12.",
+                      "Approve one extra round for PR 12, 13 and 14.", "Use that standing rule for capped reviews."):
             with self.subTest(words=words), self.assertRaises(ValueError):
                 approval(decision(words), PR, "extra-round-a")
+        # A button answer records labelled lines, and the store keeps the pick.
+        words = "Captain answered this call through board.\nTask: extra-round-a\nAnswer: {0}\nChoice picked: {0}"
+        yes, no = "One extra round for 12 only", "Keep 12 held"
+        approval(decision(words.format(yes), chosen=yes), PR, "extra-round-a")
+        with self.assertRaises(ValueError):
+            approval(decision(words.format(no), chosen=no), PR, "extra-round-a")
 
     def test_only_a_closed_captain_decision_on_this_pr_is_accepted(self):
         older = decision()["task"]["body"]

@@ -82,7 +82,8 @@ def approval(row, pr, decision):
         raise ValueError("the row is not a captain decision")
     if task["state"] != "done" or task.get("held") or task.get("hold"):
         raise ValueError("the decision is still open or held")
-    words = ((meta.get("proof_json") or {}).get("captain_words") or "").strip()
+    answer = meta.get("proof_json") or {}
+    words = (answer.get("captain_words") or "").strip()
     # Answers are prepended, so the body opens with the newest record. Both
     # copies must agree, because the body alone can be edited as a note.
     header, _, recorded = task["body"].partition("\n\nCaptain decision:\n")
@@ -99,11 +100,9 @@ def approval(row, pr, decision):
              if m[1] == number}
     if named != {pr.lower()}:
         raise ValueError(f"the decision does not name {pr} as its only pull request {number}")
-    # A button records labelled lines, where the choice outranks typed text.
-    chosen = words.splitlines()[0]
-    for label in ("Answer: ", "Answer as shown to the captain: ", "Choice picked: "):
-        lines = [line[len(label):] for line in words.splitlines() if line.startswith(label)]
-        chosen = lines[-1].strip() if lines else chosen
+    # fleet_tasks_answer in fm-captain-hold.sh stores the choice he picked, or
+    # else the first line of his words.
+    chosen = answer.get("captain_decision") or ""
     if not re.match(
             r"(?:(?:yes, )?(?:approve|allow|grant) )?(?:one|an) (?:extra|more|additional) (?:review )?round "
             rf"for (?:(?:PR )?#?{number}|{re.escape(pr)})(?: only)?(?:\.(?:\s|$)|$)", chosen, re.IGNORECASE):

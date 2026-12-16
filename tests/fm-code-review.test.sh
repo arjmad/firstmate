@@ -2118,7 +2118,7 @@ write_decision() {
   jq -n --arg id "$2" --arg words "$3" --arg url "$URL" '{task: {
     id: $id, title: "Allow one extra round", state: "done", kind: "captain", hold: null, held: false,
     body: ("Resolution recorded by fm-captain-hold.\nDecision digest: 0\nResolution mode: answered\nResolved at: 2026-12-16T03:14:02Z\n\nCaptain decision:\n" + $words + "\n"),
-    meta: {options_json: {ask: "Allow one extra round?", note: ("Pull request " + $url)}, proof_json: {captain_words: $words}}}}' \
+    meta: {options_json: {ask: "Allow one extra round?", note: ("Pull request " + $url)}, proof_json: {captain_words: $words, captain_decision: $words}}}}' \
     > "$dir/row-$2.json"
   cat > "$dir/fakebin/tasks-axi" <<'SH'
 #!/usr/bin/env bash
