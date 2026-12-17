@@ -341,6 +341,10 @@ fm_backlog_tasks_axi_addressing() {  # <data-dir>
     FM_BACKLOG_AXI_FILE=$(fm_backlog_file "$data") || return 1
   fi
   [ "$backend" != fleet-tasks ] || fm_backlog_fleet_tasks_client "$root" || {
+    [ "$?" -ne 124 ] || {
+      FM_BACKLOG_TRANSITION_ERROR="the tasks-axi on PATH did not answer a version or help probe within its bound"
+      return 124
+    }
     FM_BACKLOG_TRANSITION_ERROR="the tasks-axi on PATH is older than ${FM_TASKS_AXI_MIN:-the required version} or cannot keep to one firstmate home (install FM_TASKS_AXI_PACKAGE)"
     return 2
   }
@@ -427,9 +431,10 @@ fm_secondmate_marker_id() {  # <root>
 # floor it passed, so a raised floor probes it again) is kept in
 # FM_TASKS_AXI_HOME_SCOPE_OK for this process and its children and in
 # <root>/state/.tasks-axi-home-scope when that directory exists, so a home
-# probes a build once, not on every call; a failure is never kept.
+# probes a build once, not on every call; a failure is never kept. A probe
+# that hit its bound returns 124, so a reader's wedged-backend latch sees it.
 fm_backlog_fleet_tasks_scoped() {  # <root>
-  local bin stamp key cache dir tmp
+  local bin stamp key cache dir tmp status=0
   bin=$(command -v tasks-axi 2>/dev/null) || {
     printf 'fm-backlog: tasks-axi is not on PATH (install FM_TASKS_AXI_PACKAGE)\n' >&2
     return 1
@@ -450,12 +455,18 @@ fm_backlog_fleet_tasks_scoped() {  # <root>
       return 0
     fi
   fi
-  if ! fm_tasks_axi_has_home_scope; then
-    printf 'fm-backlog: the tasks-axi at %s cannot keep to one firstmate home (its show --help lists no --any-home), so it would read and write every home'"'"'s Fleet Tasks rows as this one'"'"'s; install FM_TASKS_AXI_PACKAGE\n' "$bin" >&2
+  fm_tasks_axi_has_home_scope || status=$?
+  [ "$status" -ne 0 ] || fm_tasks_axi_at_floor || { status=$?; [ "$status" -eq 124 ] || status=floor; }
+  if [ "$status" = 124 ]; then
+    printf 'fm-backlog: the tasks-axi at %s did not answer a version or help probe within its bound\n' "$bin" >&2
+    return 124
+  fi
+  if [ "$status" = floor ]; then
+    printf 'fm-backlog: the tasks-axi at %s is older than %s, so it would misread this store'"'"'s lanes and list a captain call or a running row as ready; install FM_TASKS_AXI_PACKAGE\n' "$bin" "${FM_TASKS_AXI_MIN:-the required version}" >&2
     return 1
   fi
-  if ! fm_tasks_axi_at_floor; then
-    printf 'fm-backlog: the tasks-axi at %s is older than %s, so it would misread this store'"'"'s lanes and list a captain call or a running row as ready; install FM_TASKS_AXI_PACKAGE\n' "$bin" "${FM_TASKS_AXI_MIN:-the required version}" >&2
+  if [ "$status" != 0 ]; then
+    printf 'fm-backlog: the tasks-axi at %s cannot keep to one firstmate home (its show --help lists no --any-home), so it would read and write every home'"'"'s Fleet Tasks rows as this one'"'"'s; install FM_TASKS_AXI_PACKAGE\n' "$bin" >&2
     return 1
   fi
   [ -n "$stamp" ] || return 0
@@ -499,7 +510,7 @@ fm_backlog_fleet_tasks_scoped() {  # <root>
 # refuses one below FM_TASKS_AXI_MIN, and the call fails
 # (fm_backlog_fleet_tasks_scoped).
 fm_backlog_fleet_tasks_client() {  # <root>
-  fm_backlog_fleet_tasks_scoped "$1" || return 1
+  fm_backlog_fleet_tasks_scoped "$1" || return $?
   export TASKS_AXI_BACKEND=fleet-tasks
   export TASKS_AXI_FLEET_TASKS_LEASE_MINUTES="$FM_BACKLOG_FT_LEASE_MINUTES"
   TASKS_AXI_FLEET_TASKS_HOME=$(fm_backlog_fleet_tasks_home "$1") || TASKS_AXI_FLEET_TASKS_HOME=
@@ -609,15 +620,16 @@ fm_backlog_row_show() {  # <resolved-data-dir> <id> [flag...]
   # shell to compare at all.
   case "$secs" in ''|*[!0-9]*) secs=10 ;; esac
   [ "$secs" -gt 0 ] 2>/dev/null || secs=10
+  # The latch comes before the addressing, whose own probes can hit a bound.
+  if [ "$FM_BACKLOG_ROW_SHOW_WEDGED" = 1 ]; then
+    printf 'tasks-axi show %s skipped: the backlog backend already exceeded its %ss read bound\n' "$id" "$secs"
+    return 124
+  fi
   fm_backlog_tasks_axi_addressing "$data"
   addressing_status=$?
   if [ "$addressing_status" -ne 0 ]; then
     [ -z "${FM_BACKLOG_TRANSITION_ERROR:-}" ] || printf '%s\n' "$FM_BACKLOG_TRANSITION_ERROR" >&2
     return "$addressing_status"
-  fi
-  if [ "$FM_BACKLOG_ROW_SHOW_WEDGED" = 1 ]; then
-    printf 'tasks-axi show %s skipped: the backlog backend already exceeded its %ss read bound\n' "$id" "$secs"
-    return 124
   fi
   if [ -n "$FM_BACKLOG_AXI_FILE" ]; then
     set -- "$@" --file "$FM_BACKLOG_AXI_FILE"

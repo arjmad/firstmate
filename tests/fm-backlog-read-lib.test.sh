@@ -1033,6 +1033,21 @@ test_an_unscoped_tasks_axi_is_refused_before_any_call() {
   pass "every fleet-tasks call refuses a tasks-axi without the home scope or below the floor, and probes a swapped build again"
 }
 
+# A build whose probe hangs costs one bound, not one per row: the timeout's own
+# status reaches the row probe, which latches it for the rest of the sweep.
+# shellcheck disable=SC2016 # lib_run evaluates its script in the library's shell.
+test_a_hung_probe_latches_the_sweep() {
+  local home fake STUB_URL=http://127.0.0.1:9
+  home=$(make_home hung-probe fleet-tasks)
+  fake="$home/fakebin/tasks-axi"
+  printf '#!/usr/bin/env bash\necho "$*" >> %q\nexec sleep 60\n' "$home/axi-calls.log" > "$fake"
+  chmod +x "$fake"
+  lib_run "$home" 'fm_backlog_row_probe "$H/data" a-1; fm_backlog_row_probe "$H/data" a-2; echo "latched=$FM_BACKLOG_ROW_SHOW_WEDGED"'
+  assert_contains "$LIB_OUT" 'latched=1' "a hung probe did not latch the sweep: $LIB_OUT"
+  assert_equals 'show --help' "$(cat "$home/axi-calls.log")" "a second row probed the hung build again"
+  pass "a hung tasks-axi probe is bounded once for a whole sweep"
+}
+
 # Gate G3 of the Fleet Tasks cutover: a dispatch claims with a one-day lease and
 # keeps the generation the store prints once; completion closes with it and
 # retires the record; a retained row releases with it; a generation the store
@@ -1169,6 +1184,7 @@ test_fleet_tasks_lease_renewal() {
 test_markdown_home_reads_its_file
 test_markdown_home_missing_file_is_printed_verbatim
 test_an_unscoped_tasks_axi_is_refused_before_any_call
+test_a_hung_probe_latches_the_sweep
 if command -v python3 >/dev/null 2>&1; then
   test_the_store_refuses_a_retired_lane_name
 fi

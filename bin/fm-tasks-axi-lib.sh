@@ -116,10 +116,14 @@ esac
 
 # One tasks-axi probe, bounded to 10 seconds where the caller sourced
 # bin/fm-timeout-lib.sh (bin/fm-backlog-transition-lib.sh does), since a
-# fleet-tasks call probes before its own bounded read and may hold a lock.
+# fleet-tasks call probes before its own bounded read and may hold a lock. The
+# bound's own status, 124, reaches the caller. The bounded child may be a bash
+# whose startup file resets PATH (stdin on a socket), so it gets no stdin and
+# the build this shell resolves, by path.
 fm_tasks_axi_probe() {  # <tasks-axi args...>
-  if declare -F fm_run_timed >/dev/null; then
-    fm_run_timed 10 tasks-axi "$@"
+  local axi
+  if declare -F fm_run_timed >/dev/null && axi=$(type -P tasks-axi); then
+    fm_run_timed 10 "$axi" "$@" </dev/null
   else
     tasks-axi "$@"
   fi
@@ -128,7 +132,7 @@ fm_tasks_axi_probe() {  # <tasks-axi args...>
 fm_tasks_axi_version_parts() {
   local output
   command -v tasks-axi >/dev/null 2>&1 || return 1
-  output=$(fm_tasks_axi_probe --version 2>/dev/null) || return 1
+  output=$(fm_tasks_axi_probe --version 2>/dev/null) || return $?
   printf '%s\n' "$output" |
     sed -n 's/.*\([0-9][0-9]*\)\.\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2 \3/p' |
     head -1
@@ -147,11 +151,12 @@ fm_tasks_axi_compatible() {
   return 1
 }
 
-# Whether the installed build's version is FM_TASKS_AXI_MIN or newer.
+# Whether the installed build's version is FM_TASKS_AXI_MIN or newer; 124 when
+# the version probe hit its bound.
 fm_tasks_axi_at_floor() {
   local parts major minor patch extra
   local min_major min_minor min_patch min_extra
-  parts=$(fm_tasks_axi_version_parts) || return 1
+  parts=$(fm_tasks_axi_version_parts) || return $?
   [ -n "$parts" ] || return 1
   IFS=' ' read -r major minor patch extra <<< "$parts"
   # An unparseable version is incompatible, never assumed current, so a
@@ -226,7 +231,7 @@ fm_tasks_axi_done_has_words_file() {
 fm_tasks_axi_has_home_scope() {
   local output
   command -v tasks-axi >/dev/null 2>&1 || return 1
-  output=$(fm_tasks_axi_probe show --help 2>&1) || return 1
+  output=$(fm_tasks_axi_probe show --help 2>&1) || return $?
   printf '%s\n' "$output" | grep -F -- '--any-home' >/dev/null
 }
 
