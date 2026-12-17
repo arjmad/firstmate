@@ -256,7 +256,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-agy-rewake.sh` | Own one detached watcher cycle for an agy primary opted into `config/agy-async` and deliver its close back into the session |
 | `fm-primary-boot.sh` | Restore an opted-in Linux home's Claude primary and monitoring in an explicit Herdr session after boot |
 | `fm-allocation-lib.sh` | Own the task allocation-ownership contract for reused worktree and home pool slots |
-| `fm-backlog-overdue.sh` | Wake firstmate, weekly while it lasts, for a queued backlog item whose date gate lapsed without a dispatch or answer |
+| `fm-backlog-overdue.sh` | Wake firstmate, weekly while it lasts, for a queued backlog item whose date gate lapsed without a dispatch or answer, and move a missed place day's errands to the next day there |
 | `fm-branch-dispatch.mjs` | Command-line entry to supervision-branch wake dispatch for a non-Pi supervision host |
 | `fm-branch-report.sh` | Record one handled fleet event from a supervision-host branch session in the durable outcome store |
 | `fm-cd-command-policy.mjs` | Decide whether a shell command persistently changes the primary firstmate shell's directory |

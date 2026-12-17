@@ -29,6 +29,7 @@
 #   fm-captain-hold.sh answer <task-id> --decision-file <path> [--release]
 #   fm-captain-hold.sh defer <task-id> --until YYYY-MM-DD --decision-file <path> [--reason <reason>]
 #   fm-captain-hold.sh defer-batch <tag> --until YYYY-MM-DD --decision-file <path> [--reason <reason>]
+#     [--only <task-id>]... [--missed-by YYYY-MM-DD]
 #   fm-captain-hold.sh answer-batch <tag> --decision-file <path> [--release | --recommended]
 #   fm-captain-hold.sh pr-policy <task-id> <PR-url> <merged|closed|terminal> <close|release>
 #   fm-captain-hold.sh settle-pr <task-id> <PR-url>
@@ -229,7 +230,16 @@
 # `deferred:` or `failed:` line and a `defer-batch: <tag> deferred=<n>
 # failed=<n>` summary. A row carrying the tag that is not held for the captain
 # is left alone, since only his calls are his to defer. It fails when no
-# captain call carries the tag or any row fails.
+# captain call carries the tag or any row fails. On a Fleet Tasks home the
+# store's batch_tag column names the tag, since Launchpad writes it without a
+# body line, and the body line counts only where the column is empty. Each
+# `--only` names a member to defer and leaves every member not named alone.
+# `--missed-by <today>`, which `defer` takes too, is for a move nobody just
+# asked for (bin/fm-backlog-overdue.sh's missed place days): read again under
+# the call's lock, a call back on that day or later, or due before `--until`,
+# is left as it is and printed `left: <id> (<why>)`, so the move never undoes a
+# date or a deadline set since the caller chose it. It waits 20 seconds for a
+# busy row (FM_CAPTAIN_HOLD_LOCK_WAIT), then fails with nothing written.
 #
 # `answer-batch` is one answer on a whole group (fork patch,
 # docs/fork-decisions/2026-11-11-calls-grouped-by-what-it-takes.md): it
@@ -583,7 +593,13 @@ validate_one_line() {  # <label> <value>
 
 acquire_task_control_lock() {  # <task-id>
   CAPTAIN_CONTROL_LOCK="$STATE/.control-$1.lock"
-  fm_lock_acquire_wait "$CAPTAIN_CONTROL_LOCK"
+  # A move nobody waits on (`defer --missed-by`) gives up before it writes.
+  if [ -n "${FM_CAPTAIN_HOLD_LOCK_WAIT:-}" ]; then
+    fm_lock_acquire_wait_bounded "$CAPTAIN_CONTROL_LOCK" "$FM_CAPTAIN_HOLD_LOCK_WAIT" 2>/dev/null \
+      || fail "task $1 stayed locked by another operation for ${FM_CAPTAIN_HOLD_LOCK_WAIT}s"
+  else
+    fm_lock_acquire_wait "$CAPTAIN_CONTROL_LOCK"
+  fi
   CAPTAIN_CONTROL_LOCK_HELD=1
 }
 
@@ -741,6 +757,20 @@ fleet_tasks_row() {  # <id>
   FLEET_ROW_CAPTAIN=$(printf '%s' "$FLEET_ROW_JSON" | jq -r '
     .task as $t | if ($t.meta.lane == "needs_you" or $t.kind == "captain" or $t.meta.owner == "arjun")
     then 1 else 0 end') || return 1
+}
+
+# The row's tag or due date: on a Fleet Tasks home the store's column, which
+# Launchpad writes without a body line, else the line in <decoded-body>.
+row_tag_or_due() {  # <id> <batch|due> <decoded-body>
+  local column=batch_tag value=''
+  [ "$2" = batch ] || column=due_at
+  if fleet_tasks_home; then
+    fleet_tasks_row "$1" || return 1
+    value=$(printf '%s' "$FLEET_ROW_JSON" | jq -r --arg c "$column" '.task.meta[$c] // empty') || return 1
+    [ "$2" = batch ] || value=${value:0:10}
+  fi
+  [ -n "$value" ] || value=$(fm_backlog_row_field_of_body "$2" "$3")
+  printf '%s' "$value"
 }
 
 # Relay the captain's answer to a Fleet Tasks captain call through
@@ -2677,6 +2707,7 @@ retire_current_deferral() {  # <task-id> <until>
 command_defer() {
   local id=${1:-} until='' decision_file='' show decoded hold_kind hold_until reason
   local earliest stamp marker latest tmp kind_flag='' stamp_epoch new_reason='' replaced content block words_file
+  local missed_by='' due left=''
   local -a choice_flags=()
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
@@ -2685,6 +2716,7 @@ command_defer() {
       --until) shift; until=${1:-} ;;
       --decision-file) shift; decision_file=${1:-} ;;
       --reason) shift; new_reason=${1:-}; [ -n "$new_reason" ] || fail "--reason must not be empty" ;;
+      --missed-by) shift; missed_by=${1:-}; fm_backlog_date_valid "$missed_by" || fail "--missed-by must be a YYYY-MM-DD date: $missed_by" ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
@@ -2704,6 +2736,7 @@ command_defer() {
 
   # Decide under the task lock whether this deferral is new, already applied,
   # or superseded by a newer one; only a new one checks its date.
+  [ -z "$missed_by" ] || export FM_CAPTAIN_HOLD_LOCK_WAIT=${FM_CAPTAIN_HOLD_LOCK_WAIT:-20}
   acquire_task_control_lock "$id"
   require_tasks_axi
   task_show_or_fail "$id" "task $id is absent from this home's configured backlog (data directory $DATA)"
@@ -2714,6 +2747,17 @@ command_defer() {
   expect_mate_call "$id" "$(show_field "$show" body)"
   decoded=$(decode_shown_value "$(show_field "$show" body)") \
     || fail "could not decode the existing body for $id"
+  if [ -n "$missed_by" ]; then
+    due=$(row_tag_or_due "$id" due "$decoded") || fail "could not read the due date of $id"
+    [ -z "$hold_until" ] || [[ "$hold_until" < "$missed_by" ]] || left="back on $hold_until"
+    [ -z "$due" ] || [[ ! "$due" < "$until" ]] || left="due $due"
+    if [ -n "$left" ]; then
+      printf 'left: %s (%s)\n' "$id" "$left"
+      return 0
+    fi
+    # The re-hold below takes its own lock, and refuses a date set in between.
+    export FM_CAPTAIN_HOLD_EXPECT_UNTIL="$hold_until"
+  fi
   latest=$(printf '%s\n' "$decoded" | grep '^Captain deferral: until ' | tail -1)
   replaced=$(DEFERRAL_PART=replaced deferral_record "$decoded")
   if [ "$latest" != "$marker" ] && printf '%s\n' "$replaced" | grep -Fxq "until $until #${DECISION_DIGEST:0:16}"; then
@@ -2768,6 +2812,8 @@ command_defer() {
       || { drop_words_file; fail "could not re-hold $id until $until"; }
   fi
   drop_words_file
+  # The new date stands now, so its record is worth any wait.
+  unset FM_CAPTAIN_HOLD_LOCK_WAIT
   acquire_task_control_lock "$id"
   task_show_or_fail "$id" "task $id disappeared while deferring it"
   [ "$(show_field "$show" state)" != "done" ] || fail "task $id was closed while it was being deferred"
@@ -2812,9 +2858,12 @@ command_defer() {
 }
 
 # Print the ids of every open captain call whose body carries `Batch: <tag>`,
-# one per line; a row whose body cannot be read prints `!<id>`.
-batch_member_ids() {  # <tag>
-  local tag=$1 listing ids id body
+# one per line; a row whose body cannot be read prints `!<id>`. With `column`,
+# a Fleet Tasks row's batch_tag column names its tag before its body does; with
+# ids after it, only those rows are read.
+batch_member_ids() {  # <tag> [column [<task-id>...]]
+  local tag=$1 column=${2:-} listing ids id body member only=''
+  [ "$#" -le 2 ] || only=$(printf '%s\n' "${@:3}")
   listing=$(tasks_axi list --fields hold_kind --limit 100000) || fail "could not list this home's backlog"
   ids=$(printf '%s\n' "$listing" | awk -F, '
     /^  [A-Za-z0-9._-]+,/ {
@@ -2824,30 +2873,42 @@ batch_member_ids() {  # <tag>
     }
   ')
   for id in $ids; do
+    [ -z "$only" ] || printf '%s\n' "$only" | grep -Fxq -- "$id" || continue
     task_show_or_fail "$id" "task $id disappeared while reading its batch"
     if ! body=$(decode_shown_value "$(show_field "$show" body)"); then
       printf '!%s\n' "$id"
       continue
     fi
-    [ "$(fm_backlog_row_field_of_body batch "$body")" = "$tag" ] || continue
+    if [ -z "$column" ]; then
+      member=$(fm_backlog_row_field_of_body batch "$body")
+    elif ! member=$(row_tag_or_due "$id" batch "$body"); then
+      printf '!%s\n' "$id"
+      continue
+    fi
+    [ "$member" = "$tag" ] || continue
     printf '%s\n' "$id"
   done
 }
 
 # `defer-batch` (see the header).
 command_defer_batch() {
-  local tag=${1:-} members id deferred=0 failed=0 out
-  local -a pass=()
+  local tag=${1:-} members id deferred=0 failed=0 left=0 out
+  local -a pass=() only=()
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   fm_backlog_batch_valid "$tag" || fail "$FM_BACKLOG_BATCH_RULE: $tag"
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --until|--decision-file|--reason)
+      --until|--decision-file|--reason|--missed-by)
         [ "$#" -ge 2 ] && [ -n "$2" ] || fail "$1 needs a value"
         [ "$1" != --until ] || fm_backlog_date_valid "$2" || fail "--until must be a YYYY-MM-DD date: $2"
         [ "$1" != --decision-file ] || load_captain_words "$2"
         pass+=("$1" "$2")
+        shift
+        ;;
+      --only)
+        validate_slug task-id "${2:-}"
+        only+=("$2")
         shift
         ;;
       *) usage >&2; exit 2 ;;
@@ -2857,13 +2918,13 @@ command_defer_batch() {
   [ -n "$DECISION_DIGEST" ] || fail "--decision-file is required; a deferral records the captain's words"
   printf '%s\n' "${pass[@]}" | grep -Fxq -- --until || fail "--until is required"
   require_tasks_axi
-  members=$(batch_member_ids "$tag")
+  members=$(batch_member_ids "$tag" column ${only[@]+"${only[@]}"})
   for id in $members; do
     case "$id" in
       '!'*) failed=$((failed + 1)); printf 'failed: %s (could not read its body)\n' "${id#!}"; continue ;;
     esac
     if out=$("$0" defer "$id" ${pass[@]+"${pass[@]}"} 2>&1); then
-      deferred=$((deferred + 1))
+      case "$out" in "left: "*) left=$((left + 1)) ;; *) deferred=$((deferred + 1)) ;; esac
       printf '%s\n' "$out"
     else
       failed=$((failed + 1))
@@ -2871,7 +2932,7 @@ command_defer_batch() {
     fi
   done
   printf 'defer-batch: %s deferred=%s failed=%s\n' "$tag" "$deferred" "$failed"
-  [ $((deferred + failed)) -gt 0 ] || fail "no open captain call carries batch $tag"
+  [ $((deferred + failed + left)) -gt 0 ] || fail "no open captain call carries batch $tag"
   [ "$failed" = 0 ]
 }
 

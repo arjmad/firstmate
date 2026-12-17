@@ -146,6 +146,7 @@ In every other home, everything else under `data/` follows one retention rule on
 - Parent-owned secondmate pending-reply records under `state/pending-replies/` (`bin/fm-pending-reply-lib.sh`).
 - Live-checkout post-update and capture records under `state/live-checkouts/`, and the scheduled sync's log, pending `fleet-sync-stuck` lines, and surfaced set (`bin/fm-fleet-sync.sh`).
 - Per-gate overdue markers under `state/backlog-overdue/` (the gate date, the time the re-fire week starts - the first scan after the wake was handled - and a `queued` flag while the wake waits), pending `backlog-overdue-woke` lines, and the `.last-backlog-overdue` cadence marker of the watcher's overdue backlog scan (`bin/fm-backlog-overdue.sh`).
+- The day of each place errand and the place-day cases already told, under `state/place-days/` (`bin/fm-backlog-overdue.sh`).
 - The log of captain-waived code reviews, `state/code-review-waivers.log`, and of red checks waived by name, `state/allow-red-waivers.log` (`bin/fm-pr-merge.sh`).
 - The log of where torn-down tasks ran by the placement rule and which rows went to a secondmate, `state/placement.log` (`bin/fm-teardown.sh`, `bin/fm-backlog-handoff.sh`).
 
@@ -1349,6 +1350,22 @@ Publishing is best-effort and never changes what the watcher does.
 `bin/fm-capacity.sh --admit` checks the same verdict: it exits 0 when the verdict admits or the file is absent, and reports the reasons on stderr with exit 75 when it does not.
 Only with `admit-spawns` does `bin/fm-spawn.sh` ask it, as `--spawn-gate`, before a fresh ship or scout: a refusal defers the spawn with exit 75 and leaves the task queued, and a malformed file that names `admit-spawns`, or a file that exists but cannot be read, refuses spawns rather than guessing; without that key no spawn reads the verdict, and nothing in the environment skips it.
 The script's header owns the report line, the published document's fields, the verdict, the auto budget's rules and thresholds, the beat freshness rules, the host-constraint thresholds, and the probe fallbacks; `bin/fm-lane-vitals-lib.sh` owns how each vital is measured.
+
+## Place days (config/place-days)
+
+The optional local, gitignored `config/place-days` file says which weekdays the captain is at each place his errand lists name with a `Batch: place:<name>` tag.
+When a place's day passes with errands still open, the watcher's hourly backlog scan moves them to his next day there under his 2026-11-10 errands-by-place rule, with no question.
+
+Each line is a place name and one or more weekdays, with `#` starting a comment:
+
+```text
+office mon thu      # the next of the two
+ha-weekend sat
+```
+
+A place that is not in the file, or whose line holds a word that is not a weekday, is never moved on a guess: firstmate is told once to ask for the day.
+The file needs `jq`, is not inherited by secondmate homes, and takes effect on the next scan.
+[`bin/fm-backlog-overdue.sh`](../bin/fm-backlog-overdue.sh)'s header owns which rows move, which stay, and the records it keeps.
 
 ## Correlated reply child state (config/reply-child-state)
 
