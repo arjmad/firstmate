@@ -979,7 +979,9 @@ It keeps Markdown, plain text, HTML, TOML, YAML, SVG, status logs, other kinds i
 It does not exempt finals, so file a deliverable to Drive or a repository within the N days, or set an archive folder.
 The optional local, gitignored `config/data-archive-dir` file holds the absolute path of an archive folder; with it, this part and [media retention](#task-media-retention-configdata-media-retention-days) move each file to `<folder>/<task>/<its path in the task>` instead of deleting it.
 Every copy is compared before its original goes, `data/<task>/moved-files.txt` lists where each file went, and while the folder is missing or not writable, as when a disk is unplugged, neither part runs.
-An absent file means the bootstrap never runs it, and the file is not inherited by secondmate homes.
+To pause the part, remove `config/data-nontext-retention-days`: without that file the bootstrap never runs it.
+Removing only `config/data-archive-dir` makes it delete again, so leave that file in place while a disk is being replaced.
+Neither file is inherited by secondmate homes.
 Run `bin/fm-data-media-prune.sh --nontext` for a dry run that prints each folder's KiB it would free and why it skipped the rest, with N 30 unless the file or `--nontext-days <N>` sets it, and add `--apply` to remove them by hand from the session that holds this home's lock.
 [`fm-data-media-prune.sh`'s header](../bin/fm-data-media-prune.sh) owns the teardown record, the link rule, and the exact file kinds.
 

@@ -680,7 +680,7 @@ EOF
 test_archive_moves_instead_of_deleting() {
   local home out archive f
   home=$(new_home archive)
-  archive="$TMP_ROOT/archive-disk"
+  archive="$TMP_ROOT/archive disk"
   printf '%s\n' "$archive" > "$home/config/data-archive-dir"
   make_swept_task "$home" old-task 40 status
   put "$home/data/old-task/brief.md"
@@ -704,6 +704,12 @@ test_archive_moves_instead_of_deleting() {
   [ "$(cat "$archive/old-task/shot.png")" = "an earlier file" ] || fail "archive: a different file of the same name keeps its place"
   cmp -s "$TMP_ROOT/before/shot.png" "$archive"/old-task/shot.png.2* || fail "archive: the second file of a name is kept beside it"
   [ -z "$(find "$home/data/old-task/moved-files.txt" -mtime -30)" ] || fail "archive: the note must not make the task look busy"
+  [ -z "$(find "$archive" -name '*.partial*')" ] || fail "archive: no partial copy is left behind"
+  # A note that cannot be written keeps every original.
+  make_swept_task "$home" no-note 40 status
+  put "$home/data/no-note/brief.md"; mkdir "$home/data/no-note/moved-files.txt"; backdate 40 "$home/data/no-note/brief.md"
+  run_prune "$home" --nontext --apply > /dev/null
+  assert_not_swept "$home" no-note "a task whose note cannot be written"
   # A copy that fails keeps the original.
   make_swept_task "$home" blocked 40 status
   put "$home/data/blocked/brief.md"; backdate 40 "$home/data/blocked/brief.md"

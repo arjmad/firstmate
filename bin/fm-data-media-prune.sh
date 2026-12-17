@@ -144,7 +144,7 @@
 # Archive instead of delete. With config/data-archive-dir holding an absolute
 # folder, the media and non-text parts move each file to
 # <folder>/<task>/<its path in the task> instead of deleting it: every copy is
-# compared before its original goes, data/<task>/moved-files.txt lists where
+# flushed to the disk and compared before its original goes, data/<task>/moved-files.txt lists where
 # each went, and while the folder is missing or not writable neither part runs.
 #
 # What scratch retention removes. Exactly what
@@ -343,8 +343,13 @@ if [ "$IF_DUE" -eq 1 ] && [ "$DRY_RUN" -eq 0 ] && [ -f "$RETENTION_STAMP" ] \
 fi
 # config/data-archive-dir (header): an archive that is not there, such as an
 # unplugged disk, stops both removing parts rather than letting them delete.
-ARCHIVE_DIR=$(config_value "$CONFIG/data-archive-dir" 2>/dev/null) || ARCHIVE_DIR=unusable
-if [ -n "$ARCHIVE_DIR" ]; then
+ARCHIVE_DIR=
+if [ -e "$CONFIG/data-archive-dir" ]; then
+  ARCHIVE_DIR=$(sed -n 1p "$CONFIG/data-archive-dir" 2>/dev/null)
+  [ -n "$ARCHIVE_DIR" ] || ARCHIVE_DIR=empty
+  # The session start that runs this stops at 120 seconds; by hand, no limit.
+  ARCHIVE_SECONDS=60
+  [ "$IF_DUE" -eq 1 ] || ARCHIVE_SECONDS=86400
   case "$ARCHIVE_DIR" in /*) ;; *) ARCHIVE_DIR="not an absolute path: $ARCHIVE_DIR" ;; esac
   if [ ! -d "$ARCHIVE_DIR" ] || [ ! -w "$ARCHIVE_DIR" ]; then
     echo "warning: data media and non-text retention skipped: the archive folder in $CONFIG/data-archive-dir cannot be written ($ARCHIVE_DIR)" >&2
@@ -578,36 +583,54 @@ media_candidates() {  # <dir>
     \) ! -iname '*final*' -print 2>/dev/null
 }
 
-# archive_sizes <dir>: with an archive folder configured, copy every file in
-# $WORK/sizes there, compare each copy, flush the disk, and leave in
-# $WORK/sizes only the files whose copy matched, so the caller removes nothing
-# else. data/<task>/moved-files.txt names where they went.
+# archive_sizes <dir>: with an archive folder configured, move-prepare every
+# file in $WORK/sizes: copy it there, flush the copy to the disk, compare it,
+# and name it in data/<task>/moved-files.txt. $WORK/sizes is left with only the
+# files all of that worked for; on any other failure this returns 1 and the
+# caller removes nothing. It works from inside the archive folder, so a disk
+# that drops out can never be replaced by a folder of the same name.
 archive_sizes() {
-  local dir=$1 kib file to note="$1/moved-files.txt"
+  local dir=$1 kib file rel to
   [ -n "$ARCHIVE_DIR" ] || return 0
-  : > "$WORK/archived"
-  while IFS="$(printf '\t')" read -r kib file; do
-    [ -f "$file" ] && [ ! -L "$file" ] || continue
-    to="$ARCHIVE_DIR/${file#"$DATA"/}"
-    # An earlier, different file of the same name keeps its place.
-    if [ -e "$to" ] && ! cmp -s "$file" "$to"; then to="$to.$(date -u +%Y%m%dT%H%M%SZ)"; fi
-    if [ ! -e "$to" ]; then
-      { mkdir -p "${to%/*}" && cp -p "$file" "$to.partial" && cmp -s "$file" "$to.partial" && mv "$to.partial" "$to"; } 2>/dev/null
-    fi
-    if cmp -s "$file" "$to"; then
-      printf '%s\t%s\n' "$kib" "$file" >> "$WORK/archived"
-      printf '%s -> %s\n' "${file#"$dir"/}" "$to" >> "$WORK/moved"
-    else
-      echo "warning: could not archive $file; it stays" >&2
-    fi
-  done < "$WORK/sizes"
-  sync
-  mv "$WORK/archived" "$WORK/sizes"
+  dir=$(cd "$dir" && pwd) || return 1
+  : > "$WORK/archived" && : > "$WORK/moved" || return 1
+  (
+    cd "$ARCHIVE_DIR" || exit 1
+    while IFS="$(printf '\t')" read -r kib file; do
+      # A session start waits for this run: what does not fit in the time goes
+      # at a later one.
+      [ "$SECONDS" -lt "$ARCHIVE_SECONDS" ] || break
+      [ -f "$file" ] && [ ! -L "$file" ] || continue
+      rel=${file#"$1"/}
+      to="${dir##*/}/$rel"
+      # An earlier, different file of the same name keeps its place.
+      if [ -e "$to" ] && ! cmp -s "$file" "$to"; then to="$to.$(date -u +%Y%m%dT%H%M%SZ)"; fi
+      if [ ! -e "$to" ]; then
+        # One partial per name, so an interrupted copy is replaced, not added to;
+        # ln never overwrites a copy another run has just published.
+        { mkdir -p "${to%/*}" && cp -p "$file" "${dir##*/}/$rel.partial" \
+          && flush_file "${dir##*/}/$rel.partial" && cmp -s "$file" "${dir##*/}/$rel.partial" \
+          && ln "${dir##*/}/$rel.partial" "$to"; } 2>/dev/null
+        rm -f "${dir##*/}/$rel.partial"
+      fi
+      if cmp -s "$file" "$to" && printf '%s -> %s\n' "$rel" "$ARCHIVE_DIR/$to" >> "$WORK/moved"; then
+        printf '%s\t%s\n' "$kib" "$file" >> "$WORK/archived" || exit 1
+      else
+        echo "warning: could not archive $file; it stays" >&2
+      fi
+    done < "$WORK/sizes"
+    sync
+    [ -d "$ARCHIVE_DIR" ] && [ "$(cd "$ARCHIVE_DIR" && pwd -P)" = "$(pwd -P)" ]
+  ) || { echo "warning: the archive folder stopped answering; nothing is removed from $dir" >&2; return 1; }
+  [ -s "$WORK/archived" ] || return 1
   # The note keeps brief.md's age, so it never makes the task look busy.
-  if [ -s "$WORK/moved" ]; then
-    if cat "$WORK/moved" >> "$note"; then touch -r "$dir/brief.md" "$note"; else : > "$WORK/sizes"; fi
-    rm -f "$WORK/moved"
-  fi
+  cat "$WORK/moved" >> "$dir/moved-files.txt" && flush_file "$dir/moved-files.txt" || return 1
+  touch -r "$dir/brief.md" "$dir/moved-files.txt"
+  mv "$WORK/archived" "$WORK/sizes"
+}
+
+flush_file() {  # <file>: its bytes are on the disk, not only in memory
+  perl -MIO::Handle -e 'open(my $f, "+<", $ARGV[0]) or exit 1; $f->sync or exit 1' "$1"
 }
 
 # media_task <dir>: remove (or list) one torn-down, quiet task's media.
@@ -628,7 +651,7 @@ media_task() {
   # Lowercased base names a finals manifest or a "final" passage names (header).
   awk '{ n = $0; sub(/.*\//, "", n); print tolower(n) }' "$WORK/candidates" | sort -u > "$WORK/names"
   find "$dir" "${PRUNE_ARGS[@]+"${PRUNE_ARGS[@]}"}" -type f \
-    \( -iname '*.md' -o -iname '*.json' -o -iname '*.txt' -o -iname '*.html' -o -iname '*.htm' \) \
+    \( -iname '*.md' -o -iname '*.json' -o -iname '*.txt' -o -iname '*.html' -o -iname '*.htm' \) ! -name moved-files.txt \
     -exec awk 'FNR == 1 { n = FILENAME; sub(/.*\//, "", n); whole = (tolower(n) ~ /final/); on = 0; heading = 0 }
       { line = tolower($0) }
       whole { print line; next }
@@ -642,7 +665,7 @@ media_task() {
   [ -s "$WORK/remove" ] || return 0
   # One du for the task's sizes; a path du cannot read (a split name) drops out.
   tr '\n' '\0' < "$WORK/remove" | xargs -0 du -k 2>/dev/null > "$WORK/sizes"
-  [ "$DRY_RUN" -eq 1 ] || archive_sizes "$dir"
+  [ "$DRY_RUN" -eq 1 ] || archive_sizes "$dir" || return 0
   task_files=0
   while IFS="$(printf '\t')" read -r kib file; do
     [ -f "$file" ] && [ ! -L "$file" ] || continue
@@ -693,7 +716,7 @@ nontext_task() {
   total=$(du -sk "$dir" 2>/dev/null | awk '{ print $1 }')
   case "$total" in ''|*[!0-9]*) total=0 ;; esac
   tr '\n' '\0' < "$WORK/candidates" | xargs -0 du -k 2>/dev/null > "$WORK/sizes"
-  [ "$NONTEXT_DRY" -eq 1 ] || archive_sizes "$dir"
+  [ "$NONTEXT_DRY" -eq 1 ] || archive_sizes "$dir" || return 0
   while IFS="$(printf '\t')" read -r kib file; do
     [ -f "$file" ] && [ ! -L "$file" ] || continue
     case "$kib" in ''|*[!0-9]*) kib=0 ;; esac
