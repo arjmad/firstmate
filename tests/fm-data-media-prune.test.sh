@@ -712,6 +712,12 @@ EOF
   printf '[markdown]\narchive = "data/another-home.md"\n' > "$home/.tasks.toml"
   PRUNE="$home/moved-bin/fm-data-media-prune.sh" run_prune "$home" --nontext --apply > /dev/null
   assert_swept "$home" archived-default "a task dated only in the default archive"
+  # An id in both archives counts from its newest close.
+  make_swept_task "$home" archived-both 40
+  printf -- '- [x] archived-both - Done (repo: x) (kind: ship) (done %s)\n' "$(day_ago 60)" >> "$home/data/done-archive.md"
+  printf -- '- [x] archived-both - Done (repo: x) (kind: ship) (done %s)\n' "$(day_ago 10)" > "$home/data/another-home.md"
+  PRUNE="$home/moved-bin/fm-data-media-prune.sh" run_prune "$home" --nontext --apply > /dev/null
+  assert_not_swept "$home" archived-both "a task closed again ten days ago"
   pass "nontext: the frozen Done archive still dates tasks after a backend move"
 }
 

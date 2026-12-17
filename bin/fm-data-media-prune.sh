@@ -475,28 +475,35 @@ archive_closed_dates() {
 }
 if [ -n "$NONTEXT_DAYS" ]; then
   printf '%s\n' "$done_out" | closed_dates > "$WORK/closed"
-  # A home moved off the markdown backlog keeps its Done archive as a frozen
-  # copy, the only closing date of every task finished before the move.
-  archive=$(fm_backlog_markdown_archive "$DATA" frozen)
+  archive=$(fm_backlog_markdown_archive "$DATA")
   archive_rc=$?
-  # A setting added since can name a file this home never had; its own copy
-  # then sits at the default place.
-  if [ "$archive_rc" -eq 0 ] && [ ! -e "$archive" ]; then archive="$DATA/done-archive.md"; fi
-  case $archive_rc in
-    0)
-      if [ -f "$archive" ]; then
-        # tasks-axi will not read the archive as a backlog, so its rows are
-        # replayed under one scratch Done section, as bin/fm-captain-hold.sh
-        # does, and tasks-axi's own parser reads each closing date.
-        if archive_closed_dates "$archive" >> "$WORK/closed"; then :; else
-          nontext_off "the backlog's Done archive could not be read: $archive"
-        fi
-      elif [ -e "$archive" ]; then
-        nontext_off "the backlog's Done archive is not a file: $archive"
+  archives=("$archive")
+  # A home moved off the markdown backlog keeps its Done archive as a frozen
+  # copy, the only closing date of every task finished before the move. It sits
+  # where the markdown configuration says, or at the default when that setting
+  # came later; both are read, and a task's newest date counts (YOUNG_IDS).
+  if [ "$archive_rc" -eq 1 ]; then
+    archive=$(fm_backlog_markdown_archive "$DATA" frozen)
+    archive_rc=$?
+    archives=("$archive")
+    [ "$archive" = "$DATA/done-archive.md" ] || archives+=("$DATA/done-archive.md")
+  fi
+  [ "$archive_rc" -eq 0 ] || { nontext_off "the backlog's Done archive could not be located"; archives=(); }
+  for archive in "${archives[@]+"${archives[@]}"}"; do
+    if [ -f "$archive" ]; then
+      # tasks-axi will not read the archive as a backlog, so its rows are
+      # replayed under one scratch Done section, as bin/fm-captain-hold.sh
+      # does, and tasks-axi's own parser reads each closing date.
+      rm -rf "$WORK/archive"
+      if archive_closed_dates "$archive" >> "$WORK/closed"; then :; else
+        nontext_off "the backlog's Done archive could not be read: $archive"
       fi
-      ;;
-    *) nontext_off "the backlog's Done archive could not be located" ;;
-  esac
+    elif [ -e "$archive" ]; then
+      nontext_off "the backlog's Done archive is not a file: $archive"
+    elif [ -d "${archive%/*}" ] && [ ! -x "${archive%/*}" ]; then
+      nontext_off "the backlog's Done archive folder cannot be searched: $archive"
+    fi
+  done
 fi
 if [ -n "$NONTEXT_DAYS" ]; then
   LINKED="$NL$(sort -u "$WORK/linked")$NL"
