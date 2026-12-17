@@ -478,7 +478,11 @@ if [ -n "$NONTEXT_DAYS" ]; then
   # A home moved off the markdown backlog keeps its Done archive as a frozen
   # copy, the only closing date of every task finished before the move.
   archive=$(fm_backlog_markdown_archive "$DATA" frozen)
-  case $? in
+  archive_rc=$?
+  # A setting added since can name a file this home never had; its own copy
+  # then sits at the default place.
+  if [ "$archive_rc" -eq 0 ] && [ ! -e "$archive" ]; then archive="$DATA/done-archive.md"; fi
+  case $archive_rc in
     0)
       if [ -f "$archive" ]; then
         # tasks-axi will not read the archive as a backlog, so its rows are

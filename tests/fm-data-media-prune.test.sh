@@ -706,6 +706,12 @@ EOF
   assert_swept "$home" archived-old "a task closed 40 days ago in the frozen archive"
   assert_not_swept "$home" archived-recent "a task closed ten days ago in the frozen archive"
   assert_not_swept "$home" no-record "a folder with no teardown record"
+  # A setting added after the move names a file this home never had.
+  make_swept_task "$home" archived-default 40
+  printf -- '- [x] archived-default - Done (repo: x) (kind: ship) (done %s)\n' "$(day_ago 40)" > "$home/data/done-archive.md"
+  printf '[markdown]\narchive = "data/another-home.md"\n' > "$home/.tasks.toml"
+  PRUNE="$home/moved-bin/fm-data-media-prune.sh" run_prune "$home" --nontext --apply > /dev/null
+  assert_swept "$home" archived-default "a task dated only in the default archive"
   pass "nontext: the frozen Done archive still dates tasks after a backend move"
 }
 
