@@ -475,15 +475,10 @@ archive_closed_dates() {
 }
 if [ -n "$NONTEXT_DAYS" ]; then
   printf '%s\n' "$done_out" | closed_dates > "$WORK/closed"
-  archive=$(fm_backlog_markdown_archive "$DATA")
-  archive_rc=$?
   # A home moved off the markdown backlog keeps its Done archive as a frozen
   # copy, the only closing date of every task finished before the move.
-  if [ "$archive_rc" -eq 1 ]; then
-    archive="$DATA/done-archive.md"
-    archive_rc=0
-  fi
-  case $archive_rc in
+  archive=$(fm_backlog_markdown_archive "$DATA" frozen)
+  case $? in
     0)
       if [ -f "$archive" ]; then
         # tasks-axi will not read the archive as a backlog, so its rows are

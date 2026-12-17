@@ -684,16 +684,22 @@ test_nontext_reads_the_frozen_archive_after_a_backend_move() {
   make_swept_task "$home" archived-old 40
   make_swept_task "$home" archived-recent 40
   make_swept_task "$home" no-record 40
-  cat > "$home/data/done-archive.md" <<EOF
+  # The markdown configuration stays after the move, a custom archive included.
+  printf '[markdown]\narchive = "data/moved-archive.md"\n' > "$home/.tasks.toml"
+  cat > "$home/data/moved-archive.md" <<EOF
 
 ## Archived 2026-01-01
 - [x] archived-old - Done (repo: x) (kind: ship) (done $(day_ago 40))
 - [x] archived-recent - Done (repo: x) (kind: ship) (done $(day_ago 10))
 EOF
-  # The lib answers 1 for a home whose backend keeps no markdown archive.
+  # The archive lookup alone reads the home as moved: the rows still come from
+  # the fixture's backlog, so no Fleet Tasks service is needed.
   mkdir -p "$home/moved-bin"
   cp "$ROOT"/bin/*.sh "$home/moved-bin/"
-  printf '\nfm_backlog_markdown_archive() { return 1; }\n' >> "$home/moved-bin/fm-backlog-transition-lib.sh"
+  cat >> "$home/moved-bin/fm-backlog-transition-lib.sh" <<'EOF'
+eval "real_$(declare -f fm_backlog_markdown_archive)"
+fm_backlog_markdown_archive() (fm_tasks_axi_backend() { echo fleet-tasks; }; real_fm_backlog_markdown_archive "$@")
+EOF
   out=$(PRUNE="$home/moved-bin/fm-data-media-prune.sh" run_prune "$home" --nontext --apply)
   assert_contains "$out" "1 with no teardown record, 1 torn down or changed within 30 days" \
     "the frozen archive supplies the closing dates: $out"
