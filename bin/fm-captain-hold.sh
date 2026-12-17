@@ -29,6 +29,7 @@
 #   fm-captain-hold.sh answer <task-id> --decision-file <path> [--release]
 #   fm-captain-hold.sh defer <task-id> --until YYYY-MM-DD --decision-file <path> [--reason <reason>]
 #   fm-captain-hold.sh defer-batch <tag> --until YYYY-MM-DD --decision-file <path> [--reason <reason>]
+#     [--only <task-id>]...
 #   fm-captain-hold.sh answer-batch <tag> --decision-file <path> [--release | --recommended]
 #   fm-captain-hold.sh pr-policy <task-id> <PR-url> <merged|closed|terminal> <close|release>
 #   fm-captain-hold.sh settle-pr <task-id> <PR-url>
@@ -229,7 +230,11 @@
 # `deferred:` or `failed:` line and a `defer-batch: <tag> deferred=<n>
 # failed=<n>` summary. A row carrying the tag that is not held for the captain
 # is left alone, since only his calls are his to defer. It fails when no
-# captain call carries the tag or any row fails.
+# captain call carries the tag or any row fails. On a Fleet Tasks home the
+# store's batch_tag column names the tag, since Launchpad writes it without a
+# body line, and the body line counts only where the column is empty. Each
+# `--only` names a member to defer and leaves every member not named alone
+# (bin/fm-backlog-overdue.sh moves a missed place day that way).
 #
 # `answer-batch` is one answer on a whole group (fork patch,
 # docs/fork-decisions/2026-11-11-calls-grouped-by-what-it-takes.md): it
@@ -2812,9 +2817,13 @@ command_defer() {
 }
 
 # Print the ids of every open captain call whose body carries `Batch: <tag>`,
-# one per line; a row whose body cannot be read prints `!<id>`.
-batch_member_ids() {  # <tag>
-  local tag=$1 listing ids id body
+# one per line; a row whose body cannot be read prints `!<id>`. With `column`,
+# a Fleet Tasks row's batch_tag column names its tag before its body does; with
+# ids after it, only those rows are read.
+batch_member_ids() {  # <tag> [column [<task-id>...]]
+  local tag=$1 column=${2:-} listing ids id body member only=''
+  [ "$#" -le 2 ] || only=$(printf '%s\n' "${@:3}")
+  [ "$column" != column ] || fleet_tasks_home || column=''
   listing=$(tasks_axi list --fields hold_kind --limit 100000) || fail "could not list this home's backlog"
   ids=$(printf '%s\n' "$listing" | awk -F, '
     /^  [A-Za-z0-9._-]+,/ {
@@ -2824,12 +2833,22 @@ batch_member_ids() {  # <tag>
     }
   ')
   for id in $ids; do
+    [ -z "$only" ] || printf '%s\n' "$only" | grep -Fxq -- "$id" || continue
     task_show_or_fail "$id" "task $id disappeared while reading its batch"
     if ! body=$(decode_shown_value "$(show_field "$show" body)"); then
       printf '!%s\n' "$id"
       continue
     fi
-    [ "$(fm_backlog_row_field_of_body batch "$body")" = "$tag" ] || continue
+    member=''
+    if [ -n "$column" ]; then
+      if ! fleet_tasks_row "$id" \
+        || ! member=$(printf '%s' "$FLEET_ROW_JSON" | jq -r '.task.meta.batch_tag // empty'); then
+        printf '!%s\n' "$id"
+        continue
+      fi
+    fi
+    [ -n "$member" ] || member=$(fm_backlog_row_field_of_body batch "$body")
+    [ "$member" = "$tag" ] || continue
     printf '%s\n' "$id"
   done
 }
@@ -2837,7 +2856,7 @@ batch_member_ids() {  # <tag>
 # `defer-batch` (see the header).
 command_defer_batch() {
   local tag=${1:-} members id deferred=0 failed=0 out
-  local -a pass=()
+  local -a pass=() only=()
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   fm_backlog_batch_valid "$tag" || fail "$FM_BACKLOG_BATCH_RULE: $tag"
@@ -2850,6 +2869,11 @@ command_defer_batch() {
         pass+=("$1" "$2")
         shift
         ;;
+      --only)
+        validate_slug task-id "${2:-}"
+        only+=("$2")
+        shift
+        ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
@@ -2857,7 +2881,7 @@ command_defer_batch() {
   [ -n "$DECISION_DIGEST" ] || fail "--decision-file is required; a deferral records the captain's words"
   printf '%s\n' "${pass[@]}" | grep -Fxq -- --until || fail "--until is required"
   require_tasks_axi
-  members=$(batch_member_ids "$tag")
+  members=$(batch_member_ids "$tag" column ${only[@]+"${only[@]}"})
   for id in $members; do
     case "$id" in
       '!'*) failed=$((failed + 1)); printf 'failed: %s (could not read its body)\n' "${id#!}"; continue ;;
