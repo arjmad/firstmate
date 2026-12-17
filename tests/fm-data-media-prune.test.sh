@@ -676,6 +676,33 @@ EOF
   pass "nontext: a folder needs a teardown record, a status archive or a done row, at least N days old"
 }
 
+# A home moved to another backlog backend: its frozen Done archive is the only
+# closing date of every task finished before the move.
+test_nontext_reads_the_frozen_archive_after_a_backend_move() {
+  local home out
+  home=$(new_home nontext-moved)
+  make_swept_task "$home" archived-old 40
+  make_swept_task "$home" archived-recent 40
+  make_swept_task "$home" no-record 40
+  cat > "$home/data/done-archive.md" <<EOF
+
+## Archived 2026-01-01
+- [x] archived-old - Done (repo: x) (kind: ship) (done $(day_ago 40))
+- [x] archived-recent - Done (repo: x) (kind: ship) (done $(day_ago 10))
+EOF
+  # The lib answers 1 for a home whose backend keeps no markdown archive.
+  mkdir -p "$home/moved-bin"
+  cp "$ROOT"/bin/*.sh "$home/moved-bin/"
+  printf '\nfm_backlog_markdown_archive() { return 1; }\n' >> "$home/moved-bin/fm-backlog-transition-lib.sh"
+  out=$(PRUNE="$home/moved-bin/fm-data-media-prune.sh" run_prune "$home" --nontext --apply)
+  assert_contains "$out" "1 with no teardown record, 1 torn down or changed within 30 days" \
+    "the frozen archive supplies the closing dates: $out"
+  assert_swept "$home" archived-old "a task closed 40 days ago in the frozen archive"
+  assert_not_swept "$home" archived-recent "a task closed ten days ago in the frozen archive"
+  assert_not_swept "$home" no-record "a folder with no teardown record"
+  pass "nontext: the frozen Done archive still dates tasks after a backend move"
+}
+
 test_nontext_keeps_linked_live_and_secondmate_folders() {
   local home out
   home=$(new_home nontext-skip \
@@ -880,6 +907,7 @@ test_if_due_runs_retention_at_most_every_twelve_hours
 test_nontext_dry_run_is_the_default
 test_nontext_apply_removes_only_non_text
 test_nontext_needs_a_teardown_record_old_enough
+test_nontext_reads_the_frozen_archive_after_a_backend_move
 test_nontext_keeps_linked_live_and_secondmate_folders
 test_nontext_unreadable_row_removes_nothing
 test_nontext_is_opt_in_on_real_runs

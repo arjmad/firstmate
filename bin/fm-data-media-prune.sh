@@ -163,7 +163,8 @@
 #     teardown copies there under config/status-archive (bin/fm-teardown.sh),
 #     or the closing date tasks-axi stamps on the task's done row when
 #     teardown closes it, as tasks-axi reads it from the backlog's done rows
-#     and from its markdown Done archive's rows. A task with neither is
+#     and from its markdown Done archive's rows, the frozen one included in a
+#     home that has since moved to another backend. A task with neither is
 #     skipped; a status log counts only as status.log or status.<digits>.log. In this fork teardown keeps those
 #     status logs at every age (D5 keep-forever); a task torn down before that
 #     change may have lost its log, leaving its done row as the only record.
@@ -475,7 +476,14 @@ archive_closed_dates() {
 if [ -n "$NONTEXT_DAYS" ]; then
   printf '%s\n' "$done_out" | closed_dates > "$WORK/closed"
   archive=$(fm_backlog_markdown_archive "$DATA")
-  case $? in
+  archive_rc=$?
+  # A home moved off the markdown backlog keeps its Done archive as a frozen
+  # copy, the only closing date of every task finished before the move.
+  if [ "$archive_rc" -eq 1 ]; then
+    archive="$DATA/done-archive.md"
+    archive_rc=0
+  fi
+  case $archive_rc in
     0)
       if [ -f "$archive" ]; then
         # tasks-axi will not read the archive as a backlog, so its rows are
@@ -488,7 +496,6 @@ if [ -n "$NONTEXT_DAYS" ]; then
         nontext_off "the backlog's Done archive is not a file: $archive"
       fi
       ;;
-    1) ;;
     *) nontext_off "the backlog's Done archive could not be located" ;;
   esac
 fi

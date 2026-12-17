@@ -5,6 +5,7 @@ For homes that opt in, this supersedes the [2026-10-26 media retention record](2
 The rule has no finals exemption, because D5 names none: a deliverable is filed to Drive or a repository within the 30 days.
 Teardown already writes two records of its time, the `data/<task>/status.log` copy under `config/status-archive` and the closing date on the task's done backlog row, so no new record was added.
 Teardown used to prune those status logs after 30 days; the [status-log keep-forever patch](2026-11-21-status-log-keep-forever.md) keeps them now, but for a task torn down earlier the done row may be the only record left.
+2026-12-16: the 2026-12-11 move to the fleet-tasks backend hid the markdown Done archive, so the sweep skipped 3,462 of Heimdall's folders as having no record; it now reads the frozen `data/done-archive.md` in a home whose backend is no longer markdown.
 It extends the existing media prune rather than adding a second sweep, so the torn-down test, the backlog read, and the checkout and secondmate skips keep one owner, and it rides that prune's locked session-start run.
 No upstream proposal yet: upstream has no data retention of its own to extend.
 
