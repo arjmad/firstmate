@@ -238,7 +238,8 @@
 # asked for (bin/fm-backlog-overdue.sh's missed place days): read again under
 # the call's lock, a call back on that day or later, or due before `--until`,
 # is left as it is and printed `left: <id> (<why>)`, so the move never undoes a
-# date or a deadline set since the caller chose it.
+# date or a deadline set since the caller chose it. It waits 20 seconds for a
+# busy row (FM_CAPTAIN_HOLD_LOCK_WAIT), then fails with nothing written.
 #
 # `answer-batch` is one answer on a whole group (fork patch,
 # docs/fork-decisions/2026-11-11-calls-grouped-by-what-it-takes.md): it
@@ -592,7 +593,13 @@ validate_one_line() {  # <label> <value>
 
 acquire_task_control_lock() {  # <task-id>
   CAPTAIN_CONTROL_LOCK="$STATE/.control-$1.lock"
-  fm_lock_acquire_wait "$CAPTAIN_CONTROL_LOCK"
+  # A move nobody waits on (`defer --missed-by`) gives up before it writes.
+  if [ -n "${FM_CAPTAIN_HOLD_LOCK_WAIT:-}" ]; then
+    fm_lock_acquire_wait_bounded "$CAPTAIN_CONTROL_LOCK" "$FM_CAPTAIN_HOLD_LOCK_WAIT" 2>/dev/null \
+      || fail "task $1 stayed locked by another operation for ${FM_CAPTAIN_HOLD_LOCK_WAIT}s"
+  else
+    fm_lock_acquire_wait "$CAPTAIN_CONTROL_LOCK"
+  fi
   CAPTAIN_CONTROL_LOCK_HELD=1
 }
 
@@ -2729,6 +2736,7 @@ command_defer() {
 
   # Decide under the task lock whether this deferral is new, already applied,
   # or superseded by a newer one; only a new one checks its date.
+  [ -z "$missed_by" ] || export FM_CAPTAIN_HOLD_LOCK_WAIT=${FM_CAPTAIN_HOLD_LOCK_WAIT:-20}
   acquire_task_control_lock "$id"
   require_tasks_axi
   task_show_or_fail "$id" "task $id is absent from this home's configured backlog (data directory $DATA)"
@@ -2804,6 +2812,8 @@ command_defer() {
       || { drop_words_file; fail "could not re-hold $id until $until"; }
   fi
   drop_words_file
+  # The new date stands now, so its record is worth any wait.
+  unset FM_CAPTAIN_HOLD_LOCK_WAIT
   acquire_task_control_lock "$id"
   task_show_or_fail "$id" "task $id disappeared while deferring it"
   [ "$(show_field "$show" state)" != "done" ] || fail "task $id was closed while it was being deferred"

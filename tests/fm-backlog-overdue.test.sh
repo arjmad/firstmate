@@ -429,28 +429,47 @@ test_place_deadline_on_a_place_day_and_a_failed_wake() {
   pass "a missed deadline is reported on a place day too, and a wake that could not be queued is tried again"
 }
 
-test_stalled_place_move_holds_back_no_other_wake() {
+test_busy_place_row_holds_back_nothing_else() {
   local home out holder
   home=$(new_home place-lock)
-  printf 'office thu\n' > "$home/config/place-days"
+  printf 'office thu\ndesk fri\n' > "$home/config/place-days"
+  add_errand "$home" capped desk 2026-10-23
+  axi "$home" due capped 2026-10-26
   add_errand "$home" missed office 2026-10-22
   axi "$home" add rollout "Roll it out" --kind ship --repo alpha
   axi "$home" hold rollout --reason "after the release" --kind future --until 2026-10-22
   sleep 300 &
   holder=$!
-  mkdir -p "$home/state/.place-days.lock"
-  printf '%s\n' "$holder" > "$home/state/.place-days.lock/pid"
-  out=$(place_scan "$home" 2026-10-25 2>/dev/null) && fail "a scan that could not move a missed day passed: $out"
-  assert_equals 'overdue rollout' "$out" "a busy move held back an overdue wake, or woke for the row it is moving"
-  assert_equals 2026-10-22 "$(until_of "$home" missed)" "a second scan moved a row"
-  touch -t 202601010000 "$home/state/.place-days.lock"
-  out=$(place_scan "$home" 2026-10-25 2>/dev/null) && fail "a scan behind a stuck one passed: $out"
-  assert_equals 'overdue place-day:stuck' "$out" "a stuck move was not reported"
+  mkdir -p "$home/state/.control-missed.lock"
+  printf '%s\n' "$holder" > "$home/state/.control-missed.lock/pid"
+  out=$(FM_CAPTAIN_HOLD_LOCK_WAIT=1 place_scan "$home" 2026-10-25) || fail "a scan beside a busy row failed: $out"
+  assert_contains "$out" "overdue place-day:deadline:capped:2026-10-26" "a busy row held back another place's deadline"
+  assert_contains "$out" "overdue place-day:failed:place:office:2026-10-22" "a move that gave up was not reported"
+  assert_contains "$out" "overdue rollout" "a busy row held back an overdue wake"
+  assert_contains "$(cat "$home/state/.wake-queue")" "stayed locked by another operation for 1s" "the wake did not say why"
+  assert_equals 2026-10-22 "$(until_of "$home" missed)" "a busy row was written to"
   kill "$holder"
   wait "$holder" 2>/dev/null
   out=$(place_scan "$home" 2026-10-25) || fail "the scan after a dead holder failed: $out"
-  assert_equals 2026-10-29 "$(until_of "$home" missed)" "a dead holder's lock stopped the move"
-  pass "a stalled place move holds back no other overdue wake, is itself reported, and blocks nothing once dead"
+  assert_equals 2026-10-29 "$(until_of "$home" missed)" "the next scan did not move the row once it was free"
+  pass "a place row another operation holds is reported, holds back no other wake, and moves once it is free"
+}
+
+test_overlapping_scans_move_a_place_row_once() {
+  local home first second body
+  home=$(new_home place-overlap)
+  printf 'office thu\n' > "$home/config/place-days"
+  add_errand "$home" missed office 2026-10-22
+  place_scan "$home" 2026-10-25 > "$home/one" 2>&1 &
+  first=$!
+  place_scan "$home" 2026-10-25 > "$home/two" 2>&1 &
+  second=$!
+  wait "$first" || fail "the first scan failed: $(cat "$home/one")"
+  wait "$second" || fail "the second scan failed: $(cat "$home/two")"
+  assert_equals 2026-10-29 "$(until_of "$home" missed)" "two scans did not move the row"
+  body=$(FM_HOME="$home" "$ROOT/bin/fm-tasks-axi.sh" show missed --full)
+  assert_equals 1 "$(printf '%s' "$body" | grep -o 'Captain deferral: until' | wc -l | tr -d ' ')" "two scans recorded the move twice"
+  pass "two scans at once move a place row once, with one record"
 }
 
 # The live shape: the tag only in the store's batch_tag column, and no date on
@@ -509,6 +528,14 @@ test_fleet_tasks_place_day_moves_after_the_row_wakes() {
   i=$(grep -c '"method": "POST"' "$dir/requests.log")
   out=$(ft_scan "$after") || fail "second scan failed: $out"
   assert_equals "$i" "$(grep -c '"method": "POST"' "$dir/requests.log")" "a second scan wrote to the store again"
+  # He re-dated the row after a scan chose it: his date stands, and nothing is written.
+  printf 'The rule.\n' > "$home/words.txt"
+  out=$(TASKS_AXI_FLEET_TASKS_URL="$url" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_SESSION=fm-place-day-test \
+    FM_HOME="$home" "$ROOT/bin/fm-captain-hold.sh" defer-batch place:ha-weekend --until "$(jq -rn 'now + 16 * 86400 | strftime("%Y-%m-%d")')" \
+    --decision-file "$home/words.txt" --missed-by "$after" --only ha-later 2>&1) || fail "defer-batch on a re-dated row failed: $out"
+  assert_contains "$out" "left: ha-later (back on $next)" "a re-dated store row was not left"
+  assert_equals "scheduled $next" "$(ft_row ha-later)" "a date he set since was overwritten on a Fleet Tasks home"
+  assert_equals "$i" "$(grep -c '"method": "POST"' "$dir/requests.log")" "a re-dated store row was written to"
   # Brought back before its day, the row has no day to miss.
   jq '(.tasks[] | select(.id == "ha-hardware")) |= (.lane = "needs_you" | .wake_at = null)' "$dir/tasks.json" > "$dir/woken" \
     && mv "$dir/woken" "$dir/tasks.json"
@@ -561,7 +588,8 @@ test_place_row_keeps_its_own_deadline
 test_place_move_never_undoes_a_newer_date
 test_place_row_brought_back_early_stays
 test_place_deadline_on_a_place_day_and_a_failed_wake
-test_stalled_place_move_holds_back_no_other_wake
+test_busy_place_row_holds_back_nothing_else
+test_overlapping_scans_move_a_place_row_once
 test_fleet_tasks_place_day_moves_after_the_row_wakes
 test_hung_client_probe_fails_the_scan
 test_home_without_backlog_is_silent

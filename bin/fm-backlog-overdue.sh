@@ -39,7 +39,7 @@
 # marker writes, and the append share the wake-queue lock, and a key still
 # queued gets no second row.
 #
-# Missed place days. After that test, `scan` moves the errands of a place day
+# Missed place days. Before that test, `scan` moves the errands of a place day
 # that has passed to his next day there, as Arjun's 2026-11-10 rule says (fork
 # patch, docs/fork-decisions/2026-12-17-missed-place-days.md). The row is an
 # open captain call tagged `Batch: place:<name>` (on a Fleet Tasks home the
@@ -54,20 +54,19 @@
 # nothing.
 #
 # Fleet Tasks clears a row's date when its day arrives, so every scan notes the
-# day of each place row in state/place-days/days (`<id> <date>`, or `-` for a
-# row brought back before its day); a row not noted yet is read from its last
+# day of each place row in state/place-days/days/<id> (a date, or `-` for a row
+# brought back before its day); a row not noted yet is read from its last
 # `Captain deferral:` line. A markdown row keeps its date, so only the row
 # itself is read there. A day that came and went while no scan ran, on a row
 # with no deferral line, cannot be told from a call with no day, and stays.
-# A row about to move gets no overdue wake, unless an earlier move of it failed.
-# The moves come last and have no time limit, so a stall holds back no overdue
-# wake and no move is cut off before its record. They hold
-# state/.place-days.lock, and a scan that finds another one in them exits 1,
-# with a `place-day:stuck` wake once that has lasted 50 minutes. The step needs
-# jq. Three cases are left alone and told to firstmate once, through a `check:`
-# wake keyed `place-day:<case>` that state/place-days/told remembers until the
-# case is gone: a place with no declared day, a row whose `Due:` date is before
-# the next place day, and a move that failed, which the next scan tries again.
+# Overlapping scans are safe: each row and each case has its own file, and
+# `defer-batch --missed-by` reads a row again under its lock, leaves one that
+# has moved, and fails rather than wait long for a busy one. The step needs jq.
+# Three cases are left alone and told to firstmate once, through a `check:`
+# wake keyed `place-day:<case>` that state/place-days/told/<case> remembers
+# until the case is gone: a place with no declared day, a row whose `Due:` date
+# is before the next place day, and a move that failed, which the next scan
+# tries again.
 #
 # Prints one `overdue <id>` line per wake it queued, so bin/fm-watch.sh
 # can wake once for the batch. A home with no readable tasks-axi backlog (a
@@ -190,25 +189,36 @@ def weekday: ascii_downcase as $w
 # still open. A case is told only once its wake is queued.
 place_day_tell() {  # <case> <payload>
   local status=0
-  if ! grep -Fxq -- "$1" "$PLACE_DAYS/told" 2>/dev/null; then
-    fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
-    fm_wake_queued_keys_locked check | grep -Fxq -- "place-day:$1" \
-      || fm_wake_append_locked check "place-day:$1" "check: $2" || status=1
-    fm_lock_release "$FM_WAKE_QUEUE_LOCK"
-    [ "$status" = 0 ] || return 1
-    printf 'overdue place-day:%s\n' "$1"
-  fi
   PLACE_DAYS_TOLD="$PLACE_DAYS_TOLD$1"$'\n'
+  [ ! -e "$PLACE_DAYS/told/$1" ] || return 0
+  command -v fm_wake_append_locked >/dev/null 2>&1 || load_wake_lib || return 1
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+  if fm_wake_queued_keys_locked check | grep -Fxq -- "place-day:$1"; then
+    :
+  elif fm_wake_append_locked check "place-day:$1" "check: $2"; then
+    printf 'overdue place-day:%s\n' "$1"
+  else
+    status=1
+  fi
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  [ "$status" = 0 ] && : > "$PLACE_DAYS/told/$1"
 }
 
-# Replace a place-day state file whole, so a killed scan leaves the old one.
-place_day_record() {  # <name> <text>
-  printf '%s' "$2" > "$PLACE_DAYS/$1.tmp" && mv -f "$PLACE_DAYS/$1.tmp" "$PLACE_DAYS/$1"
+# Drop the files of <dir> whose names are not among <names>, one a line.
+place_day_prune() {  # <dir> <names>
+  local file
+  for file in "$1"/*; do
+    [ -f "$file" ] || continue
+    case $'\n'"$2"$'\n' in
+      *$'\n'"${file##*/}"$'\n'*) ;;
+      *) rm -f -- "$file" ;;
+    esac
+  done
 }
 
 # Print PLACE_DAY_PLAN's lines for the backlog as it stands, changing nothing.
 place_day_plan() {  # <today>
-  local listing
+  local listing file day seen=''
   if ! command -v jq >/dev/null 2>&1; then
     [ -e "$CONFIG/place-days" ] || return 0
     printf 'fm-backlog-overdue: config/place-days needs jq, which is not installed\n' >&2
@@ -216,49 +226,32 @@ place_day_plan() {  # <today>
   fi
   listing=$(FM_TASKS_AXI_TIMEOUT=${FM_TASKS_AXI_TIMEOUT:-15} \
     fm_backlog_row_list "$DATA" --state queued --limit 1000000 --json) || return 1
+  for file in "$PLACE_DAYS/days"/*; do
+    ! read -r day 2>/dev/null < "$file" || seen="$seen${file##*/}"$'\t'"$day"$'\n'
+  done
   printf '%s\n' "$listing" | jq -r --arg today "$1" \
-    --arg days "$(cat "$CONFIG/place-days" 2>/dev/null)" --arg seen "$(cat "$PLACE_DAYS/days" 2>/dev/null)" \
+    --arg days "$(cat "$CONFIG/place-days" 2>/dev/null)" --arg seen "$seen" \
     --arg batch "$(fm_backlog_row_field_pattern batch)" --arg due "$(fm_backlog_row_field_pattern due)" \
     "$PLACE_DAY_PLAN"
 }
 
-# The ids a plan on stdin moves, one a line, less those of a move that failed
-# before: that one is still worth an overdue wake.
-place_day_moving() {
-  local verb tag day ids
-  while IFS=$'\t' read -r verb tag day _ ids; do
-    [ "$verb" = move ] || continue
-    grep -Fxq -- "failed:$tag:$day" "$PLACE_DAYS/told" 2>/dev/null || printf '%s\n' "$ids" | tr ' ' '\n'
-  done
-}
-
-# Move the errands of every missed place day (see the header), one scan at a
-# time. Returns 1 when the step could not read or finish what it had to do.
-move_missed_place_days() {  # <today>
-  local lock="$STATE/.place-days.lock" status=0
-  command -v fm_wake_append_locked >/dev/null 2>&1 || load_wake_lib || return 1
-  if ! fm_lock_try_acquire "$lock"; then
-    [ -z "$(find "$lock" -maxdepth 0 -mmin +50 2>/dev/null)" ] \
-      || place_day_tell stuck "place day missed: an earlier scan (pid ${FM_LOCK_HELD_PID:-unknown}) has been moving a missed place day for over 50 minutes, so no list moves until it ends; find what it waits on (bin/fm-backlog-overdue.sh)"
-    return 1
-  fi
-  place_days_step "$1" || status=1
-  fm_lock_release "$lock"
-  return "$status"
-}
-
+# Move the errands of every missed place day (see the header): note the days,
+# tell what stays, then move. Returns 1 when the step could not read or finish
+# what it had to do.
 PLACE_DAYS_TOLD=''
-place_days_step() {  # <today>
-  local today=$1 plan verb a b c d noted words out id ask status=0
+move_missed_place_days() {  # <today>
+  local today=$1 plan verb a b c d noted='' words out id ask status=0
   local -a only=()
-  # Read again under the lock, after any scan that just held it.
   plan=$(place_day_plan "$today") || return 1
   [ -n "$plan" ] || [ -d "$PLACE_DAYS" ] || return 0
-  (umask 077; mkdir -p "$PLACE_DAYS") || return 1
-  noted=$(printf '%s\n' "$plan" | awk -F '\t' '$1 == "day" { print $2 "\t" $3 }')
-  place_day_record days "${noted:+$noted$'\n'}" || return 1
+  (umask 077; mkdir -p "$PLACE_DAYS/days" "$PLACE_DAYS/told") || return 1
   while IFS=$'\t' read -r verb a b c d; do
     case "$verb" in
+      day)
+        # Whole or not at all, so no scan reads half a date.
+        printf '%s\n' "$b" > "$PLACE_DAYS/.$a.$$" && mv -f "$PLACE_DAYS/.$a.$$" "$PLACE_DAYS/days/$a" || status=1
+        noted="$noted$a"$'\n'
+        ;;
       undeclared)
         place_day_tell "undeclared:$a" "place day missed: his day $b at $a passed, but config/place-days declares no day for $a, so nothing moved ($c). Ask him which weekday he is there, add the line \"$a <weekday>\", and the next hourly scan moves them (bin/fm-backlog-overdue.sh)" \
           || status=1
@@ -269,6 +262,13 @@ place_days_step() {  # <today>
         place_day_tell "deadline:$a:$c" "place day missed: $a ($b) is due $c, before his next day there, $d, so it was not moved. Read the row first; while it still has that tag and due date, clear its tag with bin/fm-tasks-axi.sh batch $a - so it is its own call, and $ask" \
           || status=1
         ;;
+    esac
+  done <<EOF
+$plan
+EOF
+  place_day_prune "$PLACE_DAYS/days" "$noted"
+  while IFS=$'\t' read -r verb a b c d; do
+    case "$verb" in
       move)
         only=()
         for id in $d; do only+=(--only "$id"); done
@@ -288,12 +288,12 @@ place_days_step() {  # <today>
   done <<EOF
 $plan
 EOF
-  place_day_record told "$PLACE_DAYS_TOLD" || status=1
+  place_day_prune "$PLACE_DAYS/told" "$PLACE_DAYS_TOLD"
   return "$status"
 }
 
 cmd_scan() {
-  local now listing rows id until title opened age hours marker queued candidates='' payload today plan='' moving='' place_status=0
+  local now listing rows id until title opened age hours marker queued candidates='' payload today place_status=0
   local fired_until fired_at fired_queued again refire=0
   [ "$#" -eq 0 ] || die "usage: fm-backlog-overdue.sh scan"
   now=${FM_BACKLOG_OVERDUE_NOW:-$(date +%s)}
@@ -308,8 +308,10 @@ cmd_scan() {
   esac
   [ -z "$FM_BACKLOG_AXI_FILE" ] || [ -f "$FM_BACKLOG_AXI_FILE" ] || return 0
   today=$(date -d "@$now" +%Y-%m-%d 2>/dev/null || date -r "$now" +%Y-%m-%d) || die "cannot read the date of $now"
-  plan=$(place_day_plan "$today") || place_status=1
-  moving=$(printf '%s\n' "$plan" | place_day_moving)
+  move_missed_place_days "$today" || {
+    place_status=1
+    printf 'fm-backlog-overdue: the missed place days were not all handled; the next scan tries again\n' >&2
+  }
   listing=$(FM_TASKS_AXI_TIMEOUT=${FM_TASKS_AXI_TIMEOUT:-15} \
     fm_backlog_row_list "$DATA" --state queued --limit 1000000 --fields hold_until,held,blocked 2>&1) \
     || die "backlog read failed: $(printf '%s\n' "$listing" | sed -n '1p')"
@@ -320,7 +322,6 @@ cmd_scan() {
   while IFS=$'\t' read -r id until title; do
     [ -n "$id" ] || continue
     [ ! -e "$STATE/$id.meta" ] || continue
-    ! printf '%s\n' "$moving" | grep -Fxq -- "$id" || continue
     candidates="$candidates$id"$'\n'
     opened=$(local_midnight_epoch "$until") || continue
     age=$((now - opened))
@@ -381,12 +382,6 @@ EOF
       *) rm -f -- "$marker" ;;
     esac
   done
-
-  if [ "$place_status" = 0 ] && { [ -n "$plan" ] || [ -d "$PLACE_DAYS" ]; }; then
-    move_missed_place_days "$today" || place_status=1
-  fi
-  [ "$place_status" = 0 ] \
-    || printf 'fm-backlog-overdue: the missed place days were not all handled; the next scan tries again\n' >&2
   return "$place_status"
 }
 
