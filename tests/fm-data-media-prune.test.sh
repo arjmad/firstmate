@@ -676,6 +676,105 @@ EOF
   pass "nontext: a folder needs a teardown record, a status archive or a done row, at least N days old"
 }
 
+# With an archive folder set, files move there and nothing is lost.
+test_archive_moves_instead_of_deleting() {
+  local home out archive f
+  home=$(new_home archive)
+  archive="$TMP_ROOT/archive disk"
+  printf '%s\n' "$archive" > "$home/config/data-archive-dir"
+  make_swept_task "$home" old-task 40 status
+  put "$home/data/old-task/brief.md"
+  backdate 40 "$home/data/old-task/brief.md"
+  out=$(run_prune "$home" --nontext --apply)
+  assert_contains "$out" "cannot be written" "an absent archive folder stops the part: $out"
+  assert_not_swept "$home" old-task "a missing archive folder"
+  mkdir -p "$archive/old-task"
+  printf 'an earlier file\n' > "$archive/old-task/shot.png"
+  out=$(run_prune "$home" --nontext)
+  assert_contains "$out" "would archive" "the dry run says where files would go: $out"
+  assert_not_swept "$home" old-task "a dry run"
+  cp -R "$home/data/old-task" "$TMP_ROOT/before"
+  out=$(run_prune "$home" --nontext --apply)
+  assert_contains "$out" "data nontext retention: archived " "the summary says archived: $out"
+  assert_swept "$home" old-task "an archived task" status
+  for f in $NONTEXT; do
+    [ "$f" = shot.png ] || cmp -s "$TMP_ROOT/before/$f" "$archive/old-task/$f" || fail "archive: $f must arrive unchanged"
+    grep -qF "$f -> $archive/old-task/$f" "$home/data/old-task/moved-files.txt" || fail "archive: moved-files.txt must name $f"
+  done
+  [ "$(cat "$archive/old-task/shot.png")" = "an earlier file" ] || fail "archive: a different file of the same name keeps its place"
+  cmp -s "$TMP_ROOT/before/shot.png" "$archive"/old-task/shot.png.2* || fail "archive: the second file of a name is kept beside it"
+  [ -z "$(find "$home/data/old-task/moved-files.txt" -mtime -30)" ] || fail "archive: the note must not make the task look busy"
+  [ -z "$(find "$archive" -name '*.partial*')" ] || fail "archive: no partial copy is left behind"
+  # A partial a killed run left linked to a published copy is never written into,
+  # and a home given by a relative path, or a task id like an option, still works.
+  make_swept_task "$home" -again 40 status
+  put "$home/data/-again/brief.md"; backdate 40 "$home/data/-again/brief.md"
+  mkdir -p "$archive/-again"; printf 'the earlier one\n' > "$archive/-again/shot.png"
+  ln "$archive/-again/shot.png" "$archive/-again/shot.png.partial"
+  (cd "${home%/*}" && FM_HOME="${home##*/}" bash "$PRUNE" --nontext --apply) > /dev/null 2>&1
+  assert_swept "$home" -again "an option-like id in a relative home" status
+  [ "$(cat "$archive/-again/shot.png")" = "the earlier one" ] || fail "archive: a linked partial must not overwrite the published copy"
+  # A note that cannot be written keeps every original.
+  make_swept_task "$home" no-note 40 status
+  put "$home/data/no-note/brief.md"; mkdir "$home/data/no-note/moved-files.txt"; backdate 40 "$home/data/no-note/brief.md"
+  run_prune "$home" --nontext --apply > /dev/null
+  assert_not_swept "$home" no-note "a task whose note cannot be written"
+  # A copy that fails keeps the original.
+  make_swept_task "$home" blocked 40 status
+  put "$home/data/blocked/brief.md"; backdate 40 "$home/data/blocked/brief.md"
+  mkdir "$archive/blocked"; chmod 500 "$archive/blocked"
+  out=$(run_prune "$home" --nontext --apply)
+  chmod 700 "$archive/blocked"
+  assert_contains "$out" "could not archive" "a failed copy is named: $out"
+  assert_not_swept "$home" blocked "a failed copy"
+  pass "archive: files move to the configured folder, compared first; a missing folder or failed copy keeps them"
+}
+
+# A home moved to another backlog backend: its frozen Done archive is the only
+# closing date of every task finished before the move.
+test_nontext_reads_the_frozen_archive_after_a_backend_move() {
+  local home out
+  home=$(new_home nontext-moved)
+  make_swept_task "$home" archived-old 40
+  make_swept_task "$home" archived-recent 40
+  make_swept_task "$home" no-record 40
+  # The markdown configuration stays after the move, a custom archive included.
+  printf '[markdown]\narchive = "data/moved-archive.md"\n' > "$home/.tasks.toml"
+  cat > "$home/data/moved-archive.md" <<EOF
+
+## Archived 2026-01-01
+- [x] archived-old - Done (repo: x) (kind: ship) (done $(day_ago 40))
+- [x] archived-recent - Done (repo: x) (kind: ship) (done $(day_ago 10))
+EOF
+  # The archive lookup alone reads the home as moved: the rows still come from
+  # the fixture's backlog, so no Fleet Tasks service is needed.
+  mkdir -p "$home/moved-bin"
+  cp "$ROOT"/bin/*.sh "$home/moved-bin/"
+  cat >> "$home/moved-bin/fm-backlog-transition-lib.sh" <<'EOF'
+eval "real_$(declare -f fm_backlog_markdown_archive)"
+fm_backlog_markdown_archive() (fm_tasks_axi_backend() { echo fleet-tasks; }; real_fm_backlog_markdown_archive "$@")
+EOF
+  out=$(PRUNE="$home/moved-bin/fm-data-media-prune.sh" run_prune "$home" --nontext --apply)
+  assert_contains "$out" "1 with no teardown record, 1 torn down or changed within 30 days" \
+    "the frozen archive supplies the closing dates: $out"
+  assert_swept "$home" archived-old "a task closed 40 days ago in the frozen archive"
+  assert_not_swept "$home" archived-recent "a task closed ten days ago in the frozen archive"
+  assert_not_swept "$home" no-record "a folder with no teardown record"
+  # A setting added after the move names a file this home never had.
+  make_swept_task "$home" archived-default 40
+  printf -- '- [x] archived-default - Done (repo: x) (kind: ship) (done %s)\n' "$(day_ago 40)" > "$home/data/done-archive.md"
+  printf '[markdown]\narchive = "data/another-home.md"\n' > "$home/.tasks.toml"
+  PRUNE="$home/moved-bin/fm-data-media-prune.sh" run_prune "$home" --nontext --apply > /dev/null
+  assert_swept "$home" archived-default "a task dated only in the default archive"
+  # An id in both archives counts from its newest close.
+  make_swept_task "$home" archived-both 40
+  printf -- '- [x] archived-both - Done (repo: x) (kind: ship) (done %s)\n' "$(day_ago 60)" >> "$home/data/done-archive.md"
+  printf -- '- [x] archived-both - Done (repo: x) (kind: ship) (done %s)\n' "$(day_ago 10)" > "$home/data/another-home.md"
+  PRUNE="$home/moved-bin/fm-data-media-prune.sh" run_prune "$home" --nontext --apply > /dev/null
+  assert_not_swept "$home" archived-both "a task closed again ten days ago"
+  pass "nontext: the frozen Done archive still dates tasks after a backend move"
+}
+
 test_nontext_keeps_linked_live_and_secondmate_folders() {
   local home out
   home=$(new_home nontext-skip \
@@ -880,6 +979,8 @@ test_if_due_runs_retention_at_most_every_twelve_hours
 test_nontext_dry_run_is_the_default
 test_nontext_apply_removes_only_non_text
 test_nontext_needs_a_teardown_record_old_enough
+test_nontext_reads_the_frozen_archive_after_a_backend_move
+test_archive_moves_instead_of_deleting
 test_nontext_keeps_linked_live_and_secondmate_folders
 test_nontext_unreadable_row_removes_nothing
 test_nontext_is_opt_in_on_real_runs

@@ -141,6 +141,12 @@
 # holds a .git entry, and everything below it, is skipped whole, because its
 # files may be work that has not landed anywhere.
 #
+# Archive instead of delete. With config/data-archive-dir holding an absolute
+# folder, the media and non-text parts move each file to
+# <folder>/<task>/<its path in the task> instead of deleting it: every copy is
+# flushed to the disk and compared before its original goes, data/<task>/moved-files.txt lists where
+# each went, and while the folder is missing or not writable neither part runs.
+#
 # What scratch retention removes. Exactly what
 # `bin/fm-data-scratch-prune.sh --keep-binaries` removes from a torn-down,
 # quiet task, whose header owns that rule: a nested checkout only when it is
@@ -163,7 +169,8 @@
 #     teardown copies there under config/status-archive (bin/fm-teardown.sh),
 #     or the closing date tasks-axi stamps on the task's done row when
 #     teardown closes it, as tasks-axi reads it from the backlog's done rows
-#     and from its markdown Done archive's rows. A task with neither is
+#     and from its markdown Done archive's rows, the frozen one included in a
+#     home that has since moved to another backend. A task with neither is
 #     skipped; a status log counts only as status.log or status.<digits>.log. In this fork teardown keeps those
 #     status logs at every age (D5 keep-forever); a task torn down before that
 #     change may have lost its log, leaving its done row as the only record.
@@ -334,11 +341,28 @@ if [ "$IF_DUE" -eq 1 ] && [ "$DRY_RUN" -eq 0 ] && [ -f "$RETENTION_STAMP" ] \
   SCRATCH_DAYS=
   NONTEXT_DAYS=
 fi
+# config/data-archive-dir (header): an archive that is not there, such as an
+# unplugged disk, stops both removing parts rather than letting them delete.
+ARCHIVE_DIR=
+if [ -e "$CONFIG/data-archive-dir" ]; then
+  ARCHIVE_DIR=$(sed -n 1p "$CONFIG/data-archive-dir" 2>/dev/null)
+  [ -n "$ARCHIVE_DIR" ] || ARCHIVE_DIR=empty
+  # The session start that runs this stops at 120 seconds; by hand, no limit.
+  ARCHIVE_SECONDS=45
+  [ "$IF_DUE" -eq 1 ] || ARCHIVE_SECONDS=86400
+  case "$ARCHIVE_DIR" in /*) ;; *) ARCHIVE_DIR="not an absolute path: $ARCHIVE_DIR" ;; esac
+  if [ ! -d "$ARCHIVE_DIR" ] || [ ! -w "$ARCHIVE_DIR" ]; then
+    echo "warning: data media and non-text retention skipped: the archive folder in $CONFIG/data-archive-dir cannot be written ($ARCHIVE_DIR)" >&2
+    DAYS=
+    NONTEXT_DAYS=
+  fi
+fi
 QUIET_MINUTES=$((${DAYS:-0} * 1440))
 SCRATCH_QUIET_MINUTES=$((${SCRATCH_DAYS:-0} * 1440))
 NONTEXT_QUIET_MINUTES=$((${NONTEXT_DAYS:-0} * 1440))
 
 [ -d "$DATA" ] || exit 0
+DATA=$(CDPATH='' cd "$DATA" && pwd) || exit 0  # archiving works from another folder
 
 # measure_data: data/'s size and each top-level entry's, in KiB, from one du,
 # and whether data/ is over the size trigger.
@@ -475,22 +499,34 @@ archive_closed_dates() {
 if [ -n "$NONTEXT_DAYS" ]; then
   printf '%s\n' "$done_out" | closed_dates > "$WORK/closed"
   archive=$(fm_backlog_markdown_archive "$DATA")
-  case $? in
-    0)
-      if [ -f "$archive" ]; then
-        # tasks-axi will not read the archive as a backlog, so its rows are
-        # replayed under one scratch Done section, as bin/fm-captain-hold.sh
-        # does, and tasks-axi's own parser reads each closing date.
-        if archive_closed_dates "$archive" >> "$WORK/closed"; then :; else
-          nontext_off "the backlog's Done archive could not be read: $archive"
-        fi
-      elif [ -e "$archive" ]; then
-        nontext_off "the backlog's Done archive is not a file: $archive"
+  archive_rc=$?
+  archives=("$archive")
+  # A home moved off the markdown backlog keeps its Done archive as a frozen
+  # copy, the only closing date of every task finished before the move. It sits
+  # where the markdown configuration says, or at the default when that setting
+  # came later; both are read, and a task's newest date counts (YOUNG_IDS).
+  if [ "$archive_rc" -eq 1 ]; then
+    archive=$(fm_backlog_markdown_archive "$DATA" frozen)
+    archive_rc=$?
+    archives=("$archive")
+    [ "$archive" = "$DATA/done-archive.md" ] || archives+=("$DATA/done-archive.md")
+  fi
+  [ "$archive_rc" -eq 0 ] || { nontext_off "the backlog's Done archive could not be located"; archives=(); }
+  for archive in "${archives[@]+"${archives[@]}"}"; do
+    if [ -f "$archive" ]; then
+      # tasks-axi will not read the archive as a backlog, so its rows are
+      # replayed under one scratch Done section, as bin/fm-captain-hold.sh
+      # does, and tasks-axi's own parser reads each closing date.
+      rm -rf "$WORK/archive"
+      if archive_closed_dates "$archive" >> "$WORK/closed"; then :; else
+        nontext_off "the backlog's Done archive could not be read: $archive"
       fi
-      ;;
-    1) ;;
-    *) nontext_off "the backlog's Done archive could not be located" ;;
-  esac
+    elif [ -e "$archive" ]; then
+      nontext_off "the backlog's Done archive is not a file: $archive"
+    elif [ -d "${archive%/*}" ] && [ ! -x "${archive%/*}" ]; then
+      nontext_off "the backlog's Done archive folder cannot be searched: $archive"
+    fi
+  done
 fi
 if [ -n "$NONTEXT_DAYS" ]; then
   LINKED="$NL$(sort -u "$WORK/linked")$NL"
@@ -548,6 +584,62 @@ media_candidates() {  # <dir>
     \) ! -iname '*final*' -print 2>/dev/null
 }
 
+# archive_sizes <dir>: with an archive folder configured, move-prepare every
+# file in $WORK/sizes: copy it there, flush the copy to the disk, compare it,
+# and name it in data/<task>/moved-files.txt. $WORK/sizes is left with only the
+# files all of that worked for; on any other failure this returns 1 and the
+# caller removes nothing. It works from inside the archive folder, so a disk
+# that drops out can never be replaced by a folder of the same name.
+archive_sizes() {
+  local dir=$1 kib file rel to partial
+  [ -n "$ARCHIVE_DIR" ] || return 0
+  # The time counts from the first copy, so slow backlog reads never use it up,
+  # but a session-start run also starts none after 90 seconds in all.
+  ARCHIVE_STARTED=${ARCHIVE_STARTED:-$SECONDS}
+  : > "$WORK/archived" && : > "$WORK/moved" || return 1
+  (
+    cd "$ARCHIVE_DIR" || exit 1
+    while IFS="$(printf '\t')" read -r kib file; do
+      # A session start waits for this run: what does not fit in the time goes
+      # at a later one.
+      [ $((SECONDS - ARCHIVE_STARTED)) -lt "$ARCHIVE_SECONDS" ] && [ "$SECONDS" -lt $((ARCHIVE_SECONDS * 2)) ] || break
+      [ -f "$file" ] && [ ! -L "$file" ] || continue
+      rel=${file#"$dir"/}
+      to="./${dir##*/}/$rel"
+      partial="$to.partial"
+      # An earlier, different file of the same name keeps its place.
+      if [ -e "$to" ] && ! cmp -s "$file" "$to"; then to="$to.$(date -u +%Y%m%dT%H%M%SZ)"; fi
+      if [ ! -e "$to" ]; then
+        # One partial per name, so an interrupted copy is replaced, not added to;
+        # ln never overwrites a copy another run has just published.
+        # A partial left by a killed run may be linked to a published copy, so it
+        # goes first rather than being written into.
+        { rm -f "$partial" && mkdir -p "${to%/*}" && cp -p "$file" "$partial" \
+          && flush_file "$partial" && cmp -s "$file" "$partial" && ln "$partial" "$to"; } 2>/dev/null
+      fi
+      rm -f "$partial"
+      if cmp -s "$file" "$to" && printf '%s -> %s\n' "$rel" "$ARCHIVE_DIR/${to#./}" >> "$WORK/moved"; then
+        printf '%s\t%s\n' "$kib" "$file" >> "$WORK/archived" || exit 1
+      else
+        echo "warning: could not archive $file; it stays" >&2
+      fi
+    done < "$WORK/sizes"
+    sync
+    [ -d "$ARCHIVE_DIR" ] && [ "$(CDPATH='' cd "$ARCHIVE_DIR" && pwd -P)" = "$(pwd -P)" ]
+  ) || { echo "warning: the archive folder stopped answering; nothing is removed from $dir" >&2; return 1; }
+  [ -s "$WORK/archived" ] || return 1
+  # The note keeps brief.md's age, so it never makes the task look busy.
+  cat "$WORK/moved" >> "$dir/moved-files.txt" && flush_file "$dir/moved-files.txt" || return 1
+  touch -r "$dir/brief.md" "$dir/moved-files.txt"
+  mv "$WORK/archived" "$WORK/sizes"
+}
+
+# Needs Perl: a plain `sync` can hide a write error, so without Perl a home with
+# an archive folder keeps its files.
+flush_file() {  # <file>: its bytes are on the disk, not only in memory
+  perl -MIO::Handle -e 'open(my $f, "+<", $ARGV[0]) or exit 1; $f->sync or exit 1' "$1"
+}
+
 # media_task <dir>: remove (or list) one torn-down, quiet task's media.
 media_task() {
   local dir=$1 kib file task_files
@@ -566,7 +658,7 @@ media_task() {
   # Lowercased base names a finals manifest or a "final" passage names (header).
   awk '{ n = $0; sub(/.*\//, "", n); print tolower(n) }' "$WORK/candidates" | sort -u > "$WORK/names"
   find "$dir" "${PRUNE_ARGS[@]+"${PRUNE_ARGS[@]}"}" -type f \
-    \( -iname '*.md' -o -iname '*.json' -o -iname '*.txt' -o -iname '*.html' -o -iname '*.htm' \) \
+    \( -iname '*.md' -o -iname '*.json' -o -iname '*.txt' -o -iname '*.html' -o -iname '*.htm' \) ! -name moved-files.txt \
     -exec awk 'FNR == 1 { n = FILENAME; sub(/.*\//, "", n); whole = (tolower(n) ~ /final/); on = 0; heading = 0 }
       { line = tolower($0) }
       whole { print line; next }
@@ -580,6 +672,7 @@ media_task() {
   [ -s "$WORK/remove" ] || return 0
   # One du for the task's sizes; a path du cannot read (a split name) drops out.
   tr '\n' '\0' < "$WORK/remove" | xargs -0 du -k 2>/dev/null > "$WORK/sizes"
+  [ "$DRY_RUN" -eq 1 ] || archive_sizes "$dir" || return 0
   task_files=0
   while IFS="$(printf '\t')" read -r kib file; do
     [ -f "$file" ] && [ ! -L "$file" ] || continue
@@ -630,6 +723,7 @@ nontext_task() {
   total=$(du -sk "$dir" 2>/dev/null | awk '{ print $1 }')
   case "$total" in ''|*[!0-9]*) total=0 ;; esac
   tr '\n' '\0' < "$WORK/candidates" | xargs -0 du -k 2>/dev/null > "$WORK/sizes"
+  [ "$NONTEXT_DRY" -eq 1 ] || archive_sizes "$dir" || return 0
   while IFS="$(printf '\t')" read -r kib file; do
     [ -f "$file" ] && [ ! -L "$file" ] || continue
     case "$kib" in ''|*[!0-9]*) kib=0 ;; esac
@@ -825,9 +919,14 @@ fi
 
 verb=removed
 [ "$DRY_RUN" -eq 0 ] || verb="would remove"
+took=$verb
+if [ -n "$ARCHIVE_DIR" ]; then
+  took=archived
+  [ "$DRY_RUN" -eq 0 ] || took="would archive"
+fi
 if [ "$TOTAL_FILES" -gt 0 ]; then
   printf 'BOOTSTRAP_INFO: data media retention: %s %s files (%s MiB) from %s torn-down tasks quiet over %s days\n' \
-    "$verb" "$TOTAL_FILES" "$((TOTAL_KIB / 1024))" "$TOTAL_TASKS" "$DAYS"
+    "$took" "$TOTAL_FILES" "$((TOTAL_KIB / 1024))" "$TOTAL_TASKS" "$DAYS"
 fi
 if [ "$SCRATCH_ITEMS" -gt 0 ]; then
   printf 'BOOTSTRAP_INFO: data scratch retention: %s %s items (%s MiB) from %s torn-down tasks quiet over %s days\n' \
@@ -839,6 +938,10 @@ fi
 if [ -n "$NONTEXT_DAYS" ]; then
   nverb=removed
   [ "$NONTEXT_DRY" -eq 0 ] || nverb="would remove"
+  if [ -n "$ARCHIVE_DIR" ]; then
+    nverb=archived
+    [ "$NONTEXT_DRY" -eq 0 ] || nverb="would archive"
+  fi
   if [ "$NONTEXT_FILES" -gt 0 ]; then
     printf 'BOOTSTRAP_INFO: data nontext retention: %s %s files (%s MiB) from %s tasks torn down over %s days\n' \
       "$nverb" "$NONTEXT_FILES" "$((NONTEXT_KIB / 1024))" "$NONTEXT_TASKS" "$NONTEXT_DAYS"

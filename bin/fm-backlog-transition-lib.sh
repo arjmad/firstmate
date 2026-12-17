@@ -188,12 +188,14 @@ fm_backlog_file() {  # <data-dir>
 # is done-archive.md beside the backlog file. Returns 1 when the configured
 # backend keeps no markdown archive, and 2 when the data directory or the
 # backend configuration cannot be read.
-fm_backlog_markdown_archive() {  # <data-dir>
+# With `frozen`, a home whose backend is no longer markdown answers too, with
+# the archive its markdown configuration still names.
+fm_backlog_markdown_archive() {  # <data-dir> [frozen]
   local data root backend archive file
   data=$(fm_backlog_data_absolute "$1") || return 2
   root=$(fm_backlog_root "$data") || return 2
   backend=$(fm_tasks_axi_backend "$root" 2>/dev/null) || return 2
-  [ "$backend" = markdown ] || return 1
+  [ "$backend" = markdown ] || [ "${2:-}" = frozen ] || return 1
   archive=$(fm_tasks_axi_toml_section_entries "$root/.tasks.toml" markdown archive | sed -n 's/^archive //p' | head -1)
   if [ -z "$archive" ] && [ -n "${HOME:-}" ]; then
     archive=$(fm_tasks_axi_toml_section_entries "$HOME/.tasks-axi/config.toml" markdown archive | sed -n 's/^archive //p' | head -1)
