@@ -377,6 +377,56 @@ test_place_row_keeps_its_own_deadline() {
   pass "a place row with an outside deadline is never moved past it, and firstmate is told"
 }
 
+test_place_move_never_undoes_a_newer_date() {
+  local home out words
+  home=$(new_home place-race)
+  words="$home/words.txt"
+  printf 'The rule.\n' > "$words"
+  add_errand "$home" missed office 2026-10-24
+  add_errand "$home" redated office 2026-11-21
+  add_errand "$home" due-soon office 2026-10-24
+  axi "$home" due due-soon 2026-10-30
+  # What a scan would run when he re-dated one row and a deadline landed on another since it read them.
+  out=$(FM_HOME="$home" FM_CAPTAIN_HOLD_NOW=2026-10-25T05:00:00Z "$ROOT/bin/fm-captain-hold.sh" defer-batch place:office \
+    --until 2026-10-31 --decision-file "$words" --missed-by 2026-10-25 --only missed --only redated --only due-soon 2>&1) \
+    || fail "defer-batch --missed-by failed: $out"
+  assert_equals 2026-10-31 "$(until_of "$home" missed)" "the missed row did not move"
+  assert_equals 2026-11-21 "$(until_of "$home" redated)" "a date he set since was overwritten"
+  assert_equals 2026-10-24 "$(until_of "$home" due-soon)" "a deadline set since was crossed"
+  assert_contains "$out" "left: redated (back on 2026-11-21)" "the re-dated row was not named"
+  assert_contains "$out" "left: due-soon (due 2026-10-30)" "the row with a deadline was not named"
+  pass "an automatic move leaves a date or deadline set since the scan read the row"
+}
+
+test_place_row_brought_back_early_stays() {
+  local home out
+  home=$(new_home place-early)
+  printf 'office thu\n' > "$home/config/place-days"
+  add_errand "$home" early office 2026-10-22
+  out=$(place_scan "$home" 2026-10-20) || fail "scan failed: $out"
+  add_errand "$home" early office
+  out=$(place_scan "$home" 2026-10-23) || fail "scan after the old day failed: $out"
+  assert_equals '"-"' "$(until_of "$home" early)" "a call he brought back early was hidden again"
+  pass "a markdown call brought back before its place day is not moved from the old date"
+}
+
+test_place_deadline_on_a_place_day_and_a_failed_wake() {
+  local home out
+  home=$(new_home place-wake)
+  printf 'office thu\n' > "$home/config/place-days"
+  add_errand "$home" lapsed office 2026-10-20
+  axi "$home" due lapsed 2026-10-21
+  # 2026-10-22 is itself his office day, and the wake queue cannot be written.
+  mkdir -p "$home/state/.wake-queue"
+  out=$(place_scan "$home" 2026-10-22 2>&1) && fail "a scan whose wake was lost passed: $out"
+  rm -rf "$home/state/.wake-queue"
+  out=$(place_scan "$home" 2026-10-22) || fail "the retry failed: $out"
+  assert_contains "$out" "overdue place-day:deadline:lapsed:2026-10-21" "a lost wake was remembered as told"
+  assert_contains "$(cat "$home/state/.wake-queue")" "clear its tag with bin/fm-tasks-axi.sh batch lapsed -" \
+    "the wake did not say how to make the row its own call"
+  pass "a missed deadline is reported on a place day too, and a wake that could not be queued is tried again"
+}
+
 # The live shape: the tag only in the store's batch_tag column, and no date on
 # the row from the day it wakes into his lane.
 test_fleet_tasks_place_day_moves_after_the_row_wakes() {
@@ -482,6 +532,9 @@ test_failed_backlog_read_changes_nothing
 test_missed_place_day_moves_to_the_next_one
 test_place_without_a_day_is_reported_once
 test_place_row_keeps_its_own_deadline
+test_place_move_never_undoes_a_newer_date
+test_place_row_brought_back_early_stays
+test_place_deadline_on_a_place_day_and_a_failed_wake
 test_fleet_tasks_place_day_moves_after_the_row_wakes
 test_hung_client_probe_fails_the_scan
 test_home_without_backlog_is_silent

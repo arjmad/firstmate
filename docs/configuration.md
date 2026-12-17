@@ -1364,7 +1364,7 @@ ha-weekend sat
 ```
 
 A place that is not in the file, or whose line holds a word that is not a weekday, is never moved on a guess: firstmate is told once to ask for the day.
-The file is not inherited by secondmate homes, and a change takes effect on the next scan.
+The file needs `jq`, is not inherited by secondmate homes, and takes effect on the next scan.
 [`bin/fm-backlog-overdue.sh`](../bin/fm-backlog-overdue.sh)'s header owns which rows move, which stay, and the records it keeps.
 
 ## Correlated reply child state (config/reply-child-state)

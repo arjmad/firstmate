@@ -56,7 +56,11 @@
 # Fleet Tasks clears a row's date when its day arrives, so every scan notes the
 # day of each place row in state/place-days/days (`<id> <date>`, or `-` for a
 # row brought back before its day); a row not noted yet is read from its last
-# `Captain deferral:` line. Three cases are left alone and told to firstmate
+# `Captain deferral:` line. A markdown row keeps its date, so only the row
+# itself is read there. A day that came and went while no scan ran, on a row
+# with no deferral line, cannot be told from a call with no day, and stays.
+# The step needs jq, holds state/.place-days.lock so two scans never share its
+# records, and gives each move PLACE_DAY_MOVE_SECS. Three cases are left alone and told to firstmate
 # once, through a `check:` wake keyed `place-day:<case>` that
 # state/place-days/told remembers until the case is gone: a place with no
 # declared day, a row whose `Due:` date is before the next place day, and a
@@ -86,6 +90,7 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 
 MARKERS="$STATE/backlog-overdue"
 PLACE_DAYS="$STATE/place-days"
+PLACE_DAY_MOVE_SECS=300
 GRACE=${FM_BACKLOG_OVERDUE_GRACE_SECS:-43200}
 case "$GRACE" in ''|*[!0-9]*) GRACE=43200 ;; esac
 REFIRE=${FM_BACKLOG_OVERDUE_REFIRE_SECS:-604800}
@@ -158,13 +163,13 @@ def weekday: ascii_downcase as $w
 | ($seen | split("\n") | map(split("\t") | select(length == 2) | {key: .[0], value: .[1]}) | from_entries) as $noted
 | ($today | strptime("%Y-%m-%d") | mktime) as $now
 | [.tasks[] | select(.state == "queued" and .hold.kind == "captain")
-    | {id, until: .hold.until,
+    | {id, until: .hold.until, dateless: (.meta.lane != null),
        tag: ((.meta.batch_tag // field($batch)) // ""),
        due: ((.meta.due_at // field($due)) // "" | .[0:10]),
        last: ([(.body // "") | split("\n")[]
          | match("^Captain deferral: until ([0-9]{4}-[0-9]{2}-[0-9]{2}) [|]") | .captures[0].string] | last)}
     | select(.tag | test("^place:[a-z0-9][a-z0-9-]{0,39}$"))
-    | .day = (.until // ((($noted[.id] // .last) // "") | if . > $today then "-" else . end))
+    | .day = (.until // (if .dateless then ($noted[.id] // .last) // "" else "" end | if . > $today then "-" else . end))
     | select(.day != "")] as $rows
 | ($rows[] | ["day", .id, .day]),
   ([$rows[] | select(.day != "-" and .day < $today)] | group_by([.tag, .day])[]
@@ -172,27 +177,26 @@ def weekday: ascii_downcase as $w
     | if $table[$name] == null then ["undeclared", $name, $day, (map(.id) | join(" "))]
       else first(range(0; 8) as $i | $now + $i * 86400
           | select((gmtime | .[6]) as $w | $table[$name] | index($w) != null) | strftime("%Y-%m-%d")) as $next
-        | if $next == $today then empty
-          else (.[] | select(.due != "" and .due < $next) | ["deadline", .id, $tag, .due, $next]),
-            (map(select(.due == "" or .due >= $next) | .id) | select(length > 0)
-              | ["move", $tag, $day, $next, join(" ")])
-          end
+        | (.[] | select(.due != "" and .due < $next) | ["deadline", .id, $tag, .due, $next]),
+          (map(select(.due == "" or .due >= $next) | .id) | select(length > 0 and $next != $today)
+            | ["move", $tag, $day, $next, join(" ")])
       end)
 | @tsv
 '
 
 # Queue one place-day wake, unless <case> was told by an earlier scan and is
-# still open; either way the case stays told.
+# still open. A case is told only once its wake is queued.
 place_day_tell() {  # <case> <payload>
-  PLACE_DAYS_TOLD="$PLACE_DAYS_TOLD$1"$'\n'
-  ! grep -Fxq -- "$1" "$PLACE_DAYS/told" 2>/dev/null || return 0
-  command -v fm_wake_append_locked >/dev/null 2>&1 || load_wake_lib || return 1
-  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
-  if fm_wake_queued_keys_locked check | grep -Fxq -- "place-day:$1" \
-    || fm_wake_append_locked check "place-day:$1" "check: $2"; then
+  local status=0
+  if ! grep -Fxq -- "$1" "$PLACE_DAYS/told" 2>/dev/null; then
+    fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+    fm_wake_queued_keys_locked check | grep -Fxq -- "place-day:$1" \
+      || fm_wake_append_locked check "place-day:$1" "check: $2" || status=1
+    fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+    [ "$status" = 0 ] || return 1
     printf 'overdue place-day:%s\n' "$1"
   fi
-  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  PLACE_DAYS_TOLD="$PLACE_DAYS_TOLD$1"$'\n'
 }
 
 # Replace a place-day state file whole, so a killed scan leaves the old one.
@@ -200,13 +204,26 @@ place_day_record() {  # <name> <text>
   printf '%s' "$2" > "$PLACE_DAYS/$1.tmp" && mv -f "$PLACE_DAYS/$1.tmp" "$PLACE_DAYS/$1"
 }
 
-# Move the errands of every missed place day (see the header). Returns 1 when
-# the backlog could not be read or the step could not keep its records.
-PLACE_DAYS_TOLD=''
+# Move the errands of every missed place day (see the header), one scan at a
+# time. Returns 1 when the step could not read or finish what it had to do.
 move_missed_place_days() {  # <now>
-  local now=$1 today listing plan verb a b c d noted words out id
+  local status=0
+  if ! command -v jq >/dev/null 2>&1; then
+    [ -e "$CONFIG/place-days" ] || return 0
+    printf 'fm-backlog-overdue: config/place-days needs jq, which is not installed\n' >&2
+    return 1
+  fi
+  load_wake_lib || return 1
+  fm_lock_try_acquire "$STATE/.place-days.lock" || return 0
+  place_days_step "$1" || status=1
+  fm_lock_release "$STATE/.place-days.lock"
+  return "$status"
+}
+
+PLACE_DAYS_TOLD=''
+place_days_step() {  # <now>
+  local now=$1 today listing plan verb a b c d noted words out id status=0
   local -a only=()
-  command -v jq >/dev/null 2>&1 || return 0
   today=$(date -d "@$now" +%Y-%m-%d 2>/dev/null || date -r "$now" +%Y-%m-%d) || return 1
   listing=$(FM_TASKS_AXI_TIMEOUT=${FM_TASKS_AXI_TIMEOUT:-15} \
     fm_backlog_row_list "$DATA" --state queued --limit 1000000 --json) || return 1
@@ -222,11 +239,11 @@ move_missed_place_days() {  # <now>
     case "$verb" in
       undeclared)
         place_day_tell "undeclared:$a" "place day missed: his day $b at $a passed, but config/place-days declares no day for $a, so nothing moved ($c). Ask him which weekday he is there, add the line \"$a <weekday>\", and the next hourly scan moves them (bin/fm-backlog-overdue.sh)" \
-          || return 1
+          || status=1
         ;;
       deadline)
-        place_day_tell "deadline:$a:$c" "place day missed: $a ($b) is due $c, before his next day there, $d, so it was not moved; it is its own call now" \
-          || return 1
+        place_day_tell "deadline:$a:$c" "place day missed: $a ($b) is due $c, before his next day there, $d, so it was not moved. Make it its own call: clear its tag with bin/fm-tasks-axi.sh batch $a -, and ask him for a day before $c" \
+          || status=1
         ;;
       move)
         only=()
@@ -235,10 +252,11 @@ move_missed_place_days() {  # <now>
         printf '%s\n' \
           "Standing rule, Arjun 2026-11-10 (errands by place): a missed day moves the whole list to his next day there with defer-batch and no question." \
           "Moved by firstmate under that rule, not by a new answer: the $a day $b passed, and his next day there is $c." > "$words"
-        if ! out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
-          "$SCRIPT_DIR/fm-captain-hold.sh" defer-batch "$a" --until "$c" --decision-file "$words" "${only[@]}" 2>&1); then
+        if ! out=$(fm_run_timed "$PLACE_DAY_MOVE_SECS" env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+          FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-captain-hold.sh" \
+          defer-batch "$a" --until "$c" --decision-file "$words" --missed-by "$today" "${only[@]}" 2>&1); then
           place_day_tell "failed:$a:$b" "place day missed: moving $a from $b to $c failed and is tried again each hour: $(printf '%s' "$out" | tr '\n\t' '  ' | cut -c1-300)" \
-            || { rm -f -- "$words"; return 1; }
+            || status=1
         fi
         rm -f -- "$words"
         ;;
@@ -246,7 +264,8 @@ move_missed_place_days() {  # <now>
   done <<EOF
 $plan
 EOF
-  place_day_record told "$PLACE_DAYS_TOLD"
+  place_day_record told "$PLACE_DAYS_TOLD" || status=1
+  return "$status"
 }
 
 cmd_scan() {
