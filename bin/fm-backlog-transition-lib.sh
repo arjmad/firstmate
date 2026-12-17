@@ -324,6 +324,9 @@ fm_backlog_source_present() {  # <data-dir> <authorized-data-dir> [root authoriz
 # - the bound wrapper execs, so a nested subshell here would add a process
 # layer between tasks-axi and the caller, which the lock-holding callers'
 # interruption contract counts on not existing.
+# It fails with 2 when the backend or its client is unusable, 124 when the
+# client did not answer a probe within its bound, and 1 for an unusable
+# data directory or backlog file.
 fm_backlog_tasks_axi_addressing() {  # <data-dir>
   FM_BACKLOG_AXI_FILE=
   FM_BACKLOG_AXI_BACKEND=
@@ -341,7 +344,11 @@ fm_backlog_tasks_axi_addressing() {  # <data-dir>
     FM_BACKLOG_AXI_FILE=$(fm_backlog_file "$data") || return 1
   fi
   [ "$backend" != fleet-tasks ] || fm_backlog_fleet_tasks_client "$root" || {
-    FM_BACKLOG_TRANSITION_ERROR="the tasks-axi on PATH cannot keep to one firstmate home (install FM_TASKS_AXI_PACKAGE)"
+    [ "$?" -ne 124 ] || {
+      FM_BACKLOG_TRANSITION_ERROR="the tasks-axi on PATH did not answer a version or help probe within its bound"
+      return 124
+    }
+    FM_BACKLOG_TRANSITION_ERROR="the tasks-axi on PATH is older than ${FM_TASKS_AXI_MIN:-the required version} or cannot keep to one firstmate home (install FM_TASKS_AXI_PACKAGE)"
     return 2
   }
 }
@@ -419,14 +426,18 @@ fm_secondmate_marker_id() {  # <root>
 }
 
 # Whether the tasks-axi on PATH keeps to one home (fm_tasks_axi_has_home_scope:
-# its `show --help` lists --any-home); a build that does not is named on
-# stderr. A pass for one build (its path, and the size and inode change time
-# of the file it links to, which any reinstall changes) is kept in
+# its `show --help` lists --any-home) and is FM_TASKS_AXI_MIN or newer
+# (fm_tasks_axi_at_floor: an older build does not know the store's lanes, so it
+# lists a captain call, an idea or a running row as ready); a build that fails
+# either is named on stderr. A pass for one build (its path, the size and inode
+# change time of the file it links to, which any reinstall changes, and the
+# floor it passed, so a raised floor probes it again) is kept in
 # FM_TASKS_AXI_HOME_SCOPE_OK for this process and its children and in
 # <root>/state/.tasks-axi-home-scope when that directory exists, so a home
-# probes a build once, not on every call; a failure is never kept.
+# probes a build once, not on every call; a failure is never kept. A probe
+# that hit its bound returns 124, so a reader's wedged-backend latch sees it.
 fm_backlog_fleet_tasks_scoped() {  # <root>
-  local bin stamp key cache dir tmp
+  local bin stamp key cache dir tmp status=0
   bin=$(command -v tasks-axi 2>/dev/null) || {
     printf 'fm-backlog: tasks-axi is not on PATH (install FM_TASKS_AXI_PACKAGE)\n' >&2
     return 1
@@ -437,7 +448,7 @@ fm_backlog_fleet_tasks_scoped() {  # <root>
   else
     stamp=$(stat -L -c '%s:%Z' "$bin" 2>/dev/null) || stamp=
   fi
-  key="$bin:$stamp"
+  key="$bin:$stamp:${FM_TASKS_AXI_MIN:-}"
   dir=${1%/}/state
   cache="$dir/.tasks-axi-home-scope"
   if [ -n "$stamp" ]; then
@@ -447,7 +458,17 @@ fm_backlog_fleet_tasks_scoped() {  # <root>
       return 0
     fi
   fi
-  if ! fm_tasks_axi_has_home_scope; then
+  fm_tasks_axi_has_home_scope || status=$?
+  [ "$status" -ne 0 ] || fm_tasks_axi_at_floor || { status=$?; [ "$status" -eq 124 ] || status=floor; }
+  if [ "$status" = 124 ]; then
+    printf 'fm-backlog: the tasks-axi at %s did not answer a version or help probe within its bound\n' "$bin" >&2
+    return 124
+  fi
+  if [ "$status" = floor ]; then
+    printf 'fm-backlog: the tasks-axi at %s is older than %s, so it would misread this store'"'"'s lanes and list a captain call or a running row as ready; install FM_TASKS_AXI_PACKAGE\n' "$bin" "${FM_TASKS_AXI_MIN:-the required version}" >&2
+    return 1
+  fi
+  if [ "$status" != 0 ]; then
     printf 'fm-backlog: the tasks-axi at %s cannot keep to one firstmate home (its show --help lists no --any-home), so it would read and write every home'"'"'s Fleet Tasks rows as this one'"'"'s; install FM_TASKS_AXI_PACKAGE\n' "$bin" >&2
     return 1
   fi
@@ -488,10 +509,11 @@ fm_backlog_fleet_tasks_scoped() {  # <root>
 # docs/fork-decisions/2026-12-11-fleet-tasks-homes.md). A marker that cannot
 # be read exports a blank home, which tasks-axi refuses rather than read every
 # home. A tasks-axi without the home scope ignores that variable and would read
-# and write every home's rows as this home's, so the client refuses it, and
-# the call fails (fm_backlog_fleet_tasks_scoped).
+# and write every home's rows as this home's, so the client refuses it, as it
+# refuses one below FM_TASKS_AXI_MIN, and the call fails
+# (fm_backlog_fleet_tasks_scoped).
 fm_backlog_fleet_tasks_client() {  # <root>
-  fm_backlog_fleet_tasks_scoped "$1" || return 1
+  fm_backlog_fleet_tasks_scoped "$1" || return $?
   export TASKS_AXI_BACKEND=fleet-tasks
   export TASKS_AXI_FLEET_TASKS_LEASE_MINUTES="$FM_BACKLOG_FT_LEASE_MINUTES"
   TASKS_AXI_FLEET_TASKS_HOME=$(fm_backlog_fleet_tasks_home "$1") || TASKS_AXI_FLEET_TASKS_HOME=
@@ -594,29 +616,33 @@ fm_tasks_axi() {
 # process-wide because these scripts are short-lived and a backend that wedged
 # once will wedge again within the same run.
 fm_backlog_row_show() {  # <resolved-data-dir> <id> [flag...]
-  local data=$1 id=$2 out status addressing_status secs=${FM_BACKLOG_ROW_TIMEOUT_SECS:-10}
+  local data=$1 id=$2 axi out status addressing_status secs=${FM_BACKLOG_ROW_TIMEOUT_SECS:-10}
   shift 2
   # Enforce fm-timeout-lib.sh's bound contract arithmetically: the digits test
   # alone accepts padded zero such as 00. Tolerate a value too large for the
   # shell to compare at all.
   case "$secs" in ''|*[!0-9]*) secs=10 ;; esac
   [ "$secs" -gt 0 ] 2>/dev/null || secs=10
+  # The latch comes before the addressing, whose own probes can hit a bound.
+  if [ "$FM_BACKLOG_ROW_SHOW_WEDGED" = 1 ]; then
+    printf 'tasks-axi show %s skipped: the backlog backend already exceeded its %ss read bound\n' "$id" "$secs"
+    return 124
+  fi
   fm_backlog_tasks_axi_addressing "$data"
   addressing_status=$?
   if [ "$addressing_status" -ne 0 ]; then
     [ -z "${FM_BACKLOG_TRANSITION_ERROR:-}" ] || printf '%s\n' "$FM_BACKLOG_TRANSITION_ERROR" >&2
     return "$addressing_status"
   fi
-  if [ "$FM_BACKLOG_ROW_SHOW_WEDGED" = 1 ]; then
-    printf 'tasks-axi show %s skipped: the backlog backend already exceeded its %ss read bound\n' "$id" "$secs"
-    return 124
-  fi
   if [ -n "$FM_BACKLOG_AXI_FILE" ]; then
     set -- "$@" --file "$FM_BACKLOG_AXI_FILE"
   fi
+  # The child runs the tasks-axi the addressing checked: bash -c can read a
+  # startup file that resets PATH (stdin on a socket), and find another build.
+  axi=$(type -P tasks-axi) || axi=tasks-axi
   # shellcheck disable=SC2016  # Expansion is deliberately deferred to the child shell.
-  out=$(fm_run_timed "$secs" bash -c 'cd "$1" 2>/dev/null || exit 1; shift; exec tasks-axi show "$@"' \
-    _ "$FM_BACKLOG_AXI_ROOT" "$id" "$@" 2>&1)
+  out=$(fm_run_timed "$secs" bash -c 'cd "$1" 2>/dev/null || exit 1; axi=$2; shift 2; exec "$axi" show "$@"' \
+    _ "$FM_BACKLOG_AXI_ROOT" "$axi" "$id" "$@" 2>&1)
   status=$?
   # A backend that wrote a header or a progress line before wedging leaves that
   # fragment as the first output line, and every caller reads the first line as

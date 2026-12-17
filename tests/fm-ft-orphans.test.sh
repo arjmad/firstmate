@@ -123,7 +123,7 @@ class Handler(BaseHTTPRequestHandler):
         if expected is not None and (None if expected == "main" else expected) != row.get("home"):
             self.reply(409, {"error": "home_mismatch", "message": "task is not in the caller's home"})
             return
-        if row["lane"] == "captain" or row["kind"] == "captain" or row.get("owner") == "arjun":
+        if row["lane"] == "needs_you" or row["kind"] == "captain" or row.get("owner") == "arjun":
             self.reply(403, {"error": "captain_only", "message": f"task {row['id']} is a captain call"})
             return
         if opts.get("expected_lane") and opts["expected_lane"] != row["lane"]:
@@ -207,9 +207,9 @@ backlog_untouched() {  # <home>
 test_report_lists_native_rows_read_only() {
   local home out
   home=$(make_home report)
-  start_stub "$home" "{\"tasks\": [$(row ft-aaaa0001 inbox task), $(row ft-eeee0005 inbox noticed),
-    $(row ft-dddd0004 captain captain '{"owner": "arjun"}'), $(row noticed-Launchpad_cutover inbox noticed),
-    $(row ft-0000a007 inbox task '{"domain": "sapna"}')]}"
+  start_stub "$home" "{\"tasks\": [$(row ft-aaaa0001 intake task), $(row ft-eeee0005 noticed noticed),
+    $(row ft-dddd0004 needs_you captain '{"owner": "arjun"}'), $(row noticed-Launchpad_cutover noticed noticed),
+    $(row ft-0000a007 intake task '{"domain": "sapna"}')]}"
 
   out=$(run_orphans "$home") || fail "the report failed: $out"
   printf '%s\n' "$out" | grep -qx 'orphan: ft-aaaa0001 as task ft-aaaa0001 - Native row ft-aaaa0001' || fail "task row not reported: $out"
@@ -232,8 +232,8 @@ test_present_rows_skipped() {
     --body "Fleet Tasks row: ft-bbbb0002" >/dev/null || fail "seed add failed"
   FM_HOME="$home" "$ROOT/bin/fm-tasks-axi.sh" add ft-cccc0003 "Same id, other row" --kind task \
     --body "Unrelated." >/dev/null || fail "seed add failed"
-  imported=$(row legacy-row inbox task '{"legacy_id": "legacy-row", "created_by": "legacy-import"}')
-  start_stub "$home" "{\"tasks\": [$imported, $(row ft-bbbb0002 inbox task), $(row ft-cccc0003 inbox task)]}"
+  imported=$(row legacy-row intake task '{"legacy_id": "legacy-row", "created_by": "legacy-import"}')
+  start_stub "$home" "{\"tasks\": [$imported, $(row ft-bbbb0002 intake task), $(row ft-cccc0003 intake task)]}"
 
   out=$(run_orphans "$home") || fail "the report failed: $out"
   printf '%s\n' "$out" | grep -q 'legacy-row' && fail "an imported row was reported: $out"
@@ -252,7 +252,7 @@ test_present_rows_skipped() {
 test_another_homes_rows_are_not_orphans() {
   local home out
   home=$(make_home orphan-homes)
-  start_stub "$home" "{\"tasks\": [$(row ft-main0001 inbox task), $(row ft-mate0001 inbox task '{"home": "ios"}')]}"
+  start_stub "$home" "{\"tasks\": [$(row ft-main0001 intake task), $(row ft-mate0001 intake task '{"home": "ios"}')]}"
   out=$(run_orphans "$home") || fail "the main home's run failed: $out"
   printf '%s\n' "$out" | grep -q '^orphan: ft-main0001' || fail "the main home's own row was not found: $out"
   printf '%s\n' "$out" | grep -q 'ft-mate0001' && fail "the main home took a secondmate's row for an orphan: $out"
@@ -338,7 +338,7 @@ test_fleet_tasks_home_needs_no_orphan_check() {
   local home out
   home=$(make_home fleet-home)
   printf 'fleet-tasks\n' > "$home/config/tasks-axi-backend"
-  start_stub "$home" "{\"tasks\": [$(row ft-9999a009 inbox task)]}"
+  start_stub "$home" "{\"tasks\": [$(row ft-9999a009 intake task)]}"
   out=$(run_orphans "$home") || fail "the orphan check failed on a fleet-tasks home: $out"
   assert_equals "FT_ORPHANS: not needed: this home's backlog is the Fleet Tasks store, so no row there is an orphan" \
     "$out" "a fleet-tasks home is told the check is not needed"

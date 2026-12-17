@@ -151,7 +151,7 @@ jq -r --arg home "$ft_home" '
   | map(select((.legacy_id // null) == null and (.created_by // "") != "legacy-import"))
   | sort_by(.created_at // "")
   | .[]
-  | (if .lane == "captain" or .kind == "captain" or .owner == "arjun" then "captain"
+  | (if .lane == "needs_you" or .kind == "captain" or .owner == "arjun" then "captain"
      elif .kind == "noticed" then "noticed"
      elif .kind == "idea" then "idea"
      else "task" end) as $route

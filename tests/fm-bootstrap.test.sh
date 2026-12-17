@@ -30,7 +30,7 @@ set -u
 
 BASE_PATH=${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
 # The tasks-axi install source FM_TASKS_AXI_PACKAGE pins; rows write it as @TASKS_AXI_INSTALL@.
-TASKS_AXI_INSTALL='npm install -g https://github.com/arjmad/tasks-axi/releases/download/fleet-tasks-v9/tasks-axi-0.2.6.tgz'
+TASKS_AXI_INSTALL='npm install -g https://github.com/arjmad/tasks-axi/releases/download/fleet-tasks-v10/tasks-axi-0.2.7.tgz'
 TMP_ROOT=$(fm_test_tmproot fm-bootstrap-tests)
 # A fixture HOME keeps the operator's user-level config, such as a
 # ~/.tasks-axi/config.toml that selects a backend, out of exact-output cases.
@@ -101,7 +101,7 @@ fi
 exit 0
 SH
   chmod +x "$fakebin/treehouse"
-  add_tasks_axi "$fakebin" "0.2.6"
+  add_tasks_axi "$fakebin" "0.2.7"
   add_quota_axi "$fakebin"
   printf '%s\n' "$fakebin"
 }
@@ -292,7 +292,7 @@ seed_record_hygiene_home() {
   cat > "$fakebin/tasks-axi" <<'SH'
 #!/usr/bin/env bash
 case "${1:-}" in
-  --version) echo 0.2.6 ;;
+  --version) echo 0.2.7 ;;
   update) echo 'usage: tasks-axi update <id> --body-file <path> --archive-body' ;;
   mv) echo 'usage: tasks-axi mv <id> [<id>...] --to <path-or-dir>' ;;
   list)
@@ -454,7 +454,7 @@ test_record_hygiene_bounds_backlog_read() {
   cat > "$fakebin/tasks-axi" <<'SH'
 #!/usr/bin/env bash
 case "${1:-}" in
-  --version) echo 0.2.6 ;;
+  --version) echo 0.2.7 ;;
   update) echo 'usage: tasks-axi update <id> --body-file <path> --archive-body' ;;
   mv) echo 'usage: tasks-axi mv <id> [<id>...] --to <path-or-dir>' ;;
   list) sleep 5 ;;
@@ -546,19 +546,20 @@ test_bootstrap_reporting() {
         ;;
     esac
   done <<'ROWS'
-treehouse --lease support is accepted silently^1^0.2.6^1^manual^empty^^
-absent treehouse reports a missing tool^absent^0.2.6^1^-^grep^MISSING: treehouse (install: curl -fsSL https://kunchenguid.github.io/treehouse/install.sh | sh)^NEEDS_GH_AUTH
-treehouse without --lease reports an upgrade, gh auth is fine^0^0.2.6^1^-^grep^OUTDATED: treehouse (installed: 3.1.8; requires --lease and --root support; upgrade: treehouse update)^NEEDS_GH_AUTH
-treehouse with --lease but without --root reports an upgrade^lease-only^0.2.6^1^-^grep^OUTDATED: treehouse (installed: 3.1.8; requires --lease and --root support; upgrade: treehouse update)^NEEDS_GH_AUTH
-compatible tasks-axi is silent by default^1^0.2.6^1^-^empty^^
+treehouse --lease support is accepted silently^1^0.2.7^1^manual^empty^^
+absent treehouse reports a missing tool^absent^0.2.7^1^-^grep^MISSING: treehouse (install: curl -fsSL https://kunchenguid.github.io/treehouse/install.sh | sh)^NEEDS_GH_AUTH
+treehouse without --lease reports an upgrade, gh auth is fine^0^0.2.7^1^-^grep^OUTDATED: treehouse (installed: 3.1.8; requires --lease and --root support; upgrade: treehouse update)^NEEDS_GH_AUTH
+treehouse with --lease but without --root reports an upgrade^lease-only^0.2.7^1^-^grep^OUTDATED: treehouse (installed: 3.1.8; requires --lease and --root support; upgrade: treehouse update)^NEEDS_GH_AUTH
+compatible tasks-axi is silent by default^1^0.2.7^1^-^empty^^
 missing tasks-axi is required by default^1^-^1^-^exact^MISSING: tasks-axi (install: @TASKS_AXI_INSTALL@)^
-incompatible tasks-axi reports an upgrade by default^1^0.1.0^1^-^exact^OUTDATED: tasks-axi (installed: 0.1.0; requires 0.2.6; upgrade: @TASKS_AXI_INSTALL@)^
-tasks-axi without archive-body reports an upgrade by default^1^0.2.6:noarchive^1^-^exact^OUTDATED: tasks-axi (installed: 0.2.6; requires 0.2.6 with update --archive-body; upgrade: @TASKS_AXI_INSTALL@)^
-tasks-axi without multi-id mv reports an upgrade by default^1^0.2.6:nomulti^1^-^exact^OUTDATED: tasks-axi (installed: 0.2.6; requires 0.2.6 with mv multi-ID; upgrade: @TASKS_AXI_INSTALL@)^
-missing quota-axi is required by default^1^0.2.6^0^manual^exact^MISSING: quota-axi (install: npm install -g quota-axi)^
-outdated quota-axi reports an upgrade by default^1^0.2.6^0.1.50^manual^exact^OUTDATED: quota-axi (installed: 0.1.50; requires 0.1.51; upgrade: quota-axi update)^
+incompatible tasks-axi reports an upgrade by default^1^0.1.0^1^-^exact^OUTDATED: tasks-axi (installed: 0.1.0; requires 0.2.7; upgrade: @TASKS_AXI_INSTALL@)^
+a pre-v2 tasks-axi 0.2.6 with every capability reports the v10 package^1^0.2.6^1^-^exact^OUTDATED: tasks-axi (installed: 0.2.6; requires 0.2.7; upgrade: @TASKS_AXI_INSTALL@)^
+tasks-axi without archive-body reports an upgrade by default^1^0.2.7:noarchive^1^-^exact^OUTDATED: tasks-axi (installed: 0.2.7; requires 0.2.7 with update --archive-body; upgrade: @TASKS_AXI_INSTALL@)^
+tasks-axi without multi-id mv reports an upgrade by default^1^0.2.7:nomulti^1^-^exact^OUTDATED: tasks-axi (installed: 0.2.7; requires 0.2.7 with mv multi-ID; upgrade: @TASKS_AXI_INSTALL@)^
+missing quota-axi is required by default^1^0.2.7^0^manual^exact^MISSING: quota-axi (install: npm install -g quota-axi)^
+outdated quota-axi reports an upgrade by default^1^0.2.7^0.1.50^manual^exact^OUTDATED: quota-axi (installed: 0.1.50; requires 0.1.51; upgrade: quota-axi update)^
 manual backlog backend still requires missing tasks-axi^1^-^1^manual^exact^MISSING: tasks-axi (install: @TASKS_AXI_INSTALL@)^
-manual backlog backend suppresses tasks-axi availability^1^0.2.6^1^manual^empty^^
+manual backlog backend suppresses tasks-axi availability^1^0.2.7^1^manual^empty^^
 ROWS
   pass "bootstrap reports treehouse lease + tasks-axi/quota-axi bootstrap contracts"
 }
@@ -579,7 +580,7 @@ test_absent_tool_cases_hide_a_real_install_in_the_base_path() {
   rm -f "$fakebin/tasks-axi"
   hostbin="$case_dir/hostbin"
   mkdir -p "$hostbin"
-  fm_fake_version_tool "$hostbin" tasks-axi FM_FAKE_TASKS_AXI_VERSION 0.2.6
+  fm_fake_version_tool "$hostbin" tasks-axi FM_FAKE_TASKS_AXI_VERSION 0.2.7
 
   out=$(PATH="$fakebin:$hostbin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
     FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
@@ -611,7 +612,7 @@ test_tasks_axi_selected_backend_capability() {
     mkdir -p "$case_dir/home/data" "$case_dir/user"
     [ "$backend" = - ] || printf 'backend = "%s"\n' "$backend" > "$case_dir/home/.tasks.toml"
     fakebin=$(make_fake_toolchain "$case_dir")
-    add_tasks_axi "$fakebin" 0.2.6 yes yes "$help"
+    add_tasks_axi "$fakebin" 0.2.7 yes yes "$help"
     case "$data" in
       plain) data="$case_dir/home/data" ;;
       slash) data="$case_dir/home/data/" ;;
@@ -634,28 +635,43 @@ a markdown home ignores the backend list^-^plain^  --backend <name>^
 an explicit markdown home ignores the backend list^markdown^plain^  --backend <name>^
 another adapter's home is not told to install a build that lacks it^beads^plain^  --backend <markdown|fleet-tasks>^
 a fleet-tasks home with a build that has it is silent^fleet-tasks^plain^  (none)=dashboard, add, start, renew, answer, evidence-close, setup\n  --backend <markdown|fleet-tasks> (after command)^
-a fleet-tasks build without the answer command reports an upgrade^fleet-tasks^plain^  (none)=dashboard, add, unhold, ready, setup\n  --backend <markdown|fleet-tasks> (after command)^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks answer command; upgrade: @TASKS_AXI_INSTALL@)
-a similar command name is not the answer command^fleet-tasks^plain^  (none)=dashboard, answers, setup\n  --backend <markdown|fleet-tasks> (after command)^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks answer command; upgrade: @TASKS_AXI_INSTALL@)
-a fleet-tasks build without the evidence-close command reports an upgrade^fleet-tasks^plain^  (none)=dashboard, add, start, renew, answer, setup\n  --backend <markdown|fleet-tasks> (after command)^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks evidence-close command; upgrade: @TASKS_AXI_INSTALL@)
-a fleet-tasks build without the renew command reports an upgrade^fleet-tasks^plain^  (none)=dashboard, add, start, answer, setup\n  --backend <markdown|fleet-tasks> (after command)^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks renew command; upgrade: @TASKS_AXI_INSTALL@)
+a fleet-tasks build without the answer command reports an upgrade^fleet-tasks^plain^  (none)=dashboard, add, unhold, ready, setup\n  --backend <markdown|fleet-tasks> (after command)^OUTDATED: tasks-axi (installed: 0.2.7; requires the fleet-tasks answer command; upgrade: @TASKS_AXI_INSTALL@)
+a similar command name is not the answer command^fleet-tasks^plain^  (none)=dashboard, answers, setup\n  --backend <markdown|fleet-tasks> (after command)^OUTDATED: tasks-axi (installed: 0.2.7; requires the fleet-tasks answer command; upgrade: @TASKS_AXI_INSTALL@)
+a fleet-tasks build without the evidence-close command reports an upgrade^fleet-tasks^plain^  (none)=dashboard, add, start, renew, answer, setup\n  --backend <markdown|fleet-tasks> (after command)^OUTDATED: tasks-axi (installed: 0.2.7; requires the fleet-tasks evidence-close command; upgrade: @TASKS_AXI_INSTALL@)
+a fleet-tasks build without the renew command reports an upgrade^fleet-tasks^plain^  (none)=dashboard, add, start, answer, setup\n  --backend <markdown|fleet-tasks> (after command)^OUTDATED: tasks-axi (installed: 0.2.7; requires the fleet-tasks renew command; upgrade: @TASKS_AXI_INSTALL@)
 a markdown home ignores the answer command^markdown^plain^  (none)=dashboard, add, setup\n  --backend <markdown|fleet-tasks>^
-a fleet-tasks home with a build that lacks it reports an upgrade^fleet-tasks^plain^  --backend <name>^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
-a similar backend name is not the selected one^fleet-tasks^plain^  --backend <markdown|fleet-tasks-preview>^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
-prose naming the backend is not a backend choice^fleet-tasks^plain^  --backend <markdown> (fleet-tasks is unavailable)^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
-a trailing-slash data directory resolves the same root^fleet-tasks^slash^  --backend <name>^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
-a relative data directory resolves the same root^fleet-tasks^relative^  --backend <name>^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
-the data directory's own parent selects the backend^fleet-tasks^separate^  --backend <name>^OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
+a fleet-tasks home with a build that lacks it reports an upgrade^fleet-tasks^plain^  --backend <name>^OUTDATED: tasks-axi (installed: 0.2.7; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
+a similar backend name is not the selected one^fleet-tasks^plain^  --backend <markdown|fleet-tasks-preview>^OUTDATED: tasks-axi (installed: 0.2.7; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
+prose naming the backend is not a backend choice^fleet-tasks^plain^  --backend <markdown> (fleet-tasks is unavailable)^OUTDATED: tasks-axi (installed: 0.2.7; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
+a trailing-slash data directory resolves the same root^fleet-tasks^slash^  --backend <name>^OUTDATED: tasks-axi (installed: 0.2.7; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
+a relative data directory resolves the same root^fleet-tasks^relative^  --backend <name>^OUTDATED: tasks-axi (installed: 0.2.7; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
+the data directory's own parent selects the backend^fleet-tasks^separate^  --backend <name>^OUTDATED: tasks-axi (installed: 0.2.7; requires the fleet-tasks backend; upgrade: @TASKS_AXI_INSTALL@)
 two declarations on one line are both read^fleet-tasks^plain^  (none)=answer, renew, evidence-close\n  --backend <markdown|fleet-tasks> | tasks-axi --backend <name>^
 a later backend declaration lists it after a usage line^fleet-tasks^plain^usage: tasks-axi [--backend <name>]\n  (none)=dashboard, answer, renew, evidence-close\n  --backend <markdown|fleet-tasks> (after command)^
 ROWS
+
+  # The fleet-tasks-v9 release (0.2.6) lists every command and flag the checks
+  # above probe, so only its version tells a fleet-tasks home it is stale, and
+  # the remedy names the pinned release.
+  case_dir="$TMP_ROOT/tasks-axi-stale-v9"
+  mkdir -p "$case_dir/home/data" "$case_dir/user"
+  printf 'backend = "fleet-tasks"\n' > "$case_dir/home/.tasks.toml"
+  fakebin=$(make_fake_toolchain "$case_dir")
+  add_tasks_axi "$fakebin" 0.2.6 yes yes \
+    '  (none)=dashboard, add, start, renew, answer, evidence-close, setup\n  --backend <markdown|fleet-tasks> (after command)'
+  out=$(cd "$case_dir/home" && PATH="$fakebin:$BASE_PATH" HOME="$case_dir/user" \
+    FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
+    FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
+  printf '%s\n' "$out" | grep -qxF "OUTDATED: tasks-axi (installed: 0.2.6; requires 0.2.7; upgrade: $TASKS_AXI_INSTALL)" \
+    || fail "a fleet-tasks home was not told its fleet-tasks-v9 build is stale: $out"
 
   # Verbose facts do not call a build that lacks the backend available.
   case_dir="$TMP_ROOT/tasks-axi-backend-verbose"
   mkdir -p "$case_dir/home/data" "$case_dir/user"
   printf 'backend = "fleet-tasks"\n' > "$case_dir/home/.tasks.toml"
   fakebin=$(make_fake_toolchain "$case_dir")
-  add_tasks_axi "$fakebin" 0.2.6 yes yes '  --backend <name>'
-  missing_line="OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks backend; upgrade: $TASKS_AXI_INSTALL)"
+  add_tasks_axi "$fakebin" 0.2.7 yes yes '  --backend <name>'
+  missing_line="OUTDATED: tasks-axi (installed: 0.2.7; requires the fleet-tasks backend; upgrade: $TASKS_AXI_INSTALL)"
   out=$(cd "$case_dir/home" && PATH="$fakebin:$BASE_PATH" HOME="$case_dir/user" \
     FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" FM_BOOTSTRAP_VERBOSE_FACTS=1 \
     FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
@@ -671,12 +687,12 @@ ROWS
     mkdir -p "$case_dir/home/data" "$case_dir/user"
     printf 'backend = "%s"\n' "$backend" > "$case_dir/home/.tasks.toml"
     fakebin=$(make_fake_toolchain "$case_dir")
-    add_tasks_axi "$fakebin" 0.2.6 yes yes '  (none)=dashboard, add, answer, setup\n  --backend <markdown|fleet-tasks> (after command)' no
+    add_tasks_axi "$fakebin" 0.2.7 yes yes '  (none)=dashboard, add, answer, setup\n  --backend <markdown|fleet-tasks> (after command)' no
     out=$(cd "$case_dir/home" && PATH="$fakebin:$BASE_PATH" HOME="$case_dir/user" \
       FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
       FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
     if [ "$backend" = fleet-tasks ]; then
-      assert_equals "OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks done --words-file; upgrade: $TASKS_AXI_INSTALL)" \
+      assert_equals "OUTDATED: tasks-axi (installed: 0.2.7; requires the fleet-tasks done --words-file; upgrade: $TASKS_AXI_INSTALL)" \
         "$out" "a fleet-tasks build without done --words-file was not reported"
     else
       assert_equals "" "$out" "a markdown home asked for done --words-file"
@@ -690,14 +706,14 @@ ROWS
     mkdir -p "$case_dir/home/data" "$case_dir/user"
     printf 'backend = "%s"\n' "$backend" > "$case_dir/home/.tasks.toml"
     fakebin=$(make_fake_toolchain "$case_dir")
-    add_tasks_axi "$fakebin" 0.2.6 yes yes '  (none)=dashboard, add, start, renew, answer, setup\n  --backend <markdown|fleet-tasks> (after command)' yes no
+    add_tasks_axi "$fakebin" 0.2.7 yes yes '  (none)=dashboard, add, start, renew, answer, setup\n  --backend <markdown|fleet-tasks> (after command)' yes no
     out=$(cd "$case_dir/home" && PATH="$fakebin:$BASE_PATH" HOME="$case_dir/user" \
       FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
       FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
     if [ "$backend" = fleet-tasks ]; then
       # Every store read refuses such a build too, so a later startup step
       # that reads the backlog may report its own failure after this line.
-      printf '%s\n' "$out" | grep -qxF "OUTDATED: tasks-axi (installed: 0.2.6; requires the fleet-tasks home scope; upgrade: $TASKS_AXI_INSTALL)" \
+      printf '%s\n' "$out" | grep -qxF "OUTDATED: tasks-axi (installed: 0.2.7; requires the fleet-tasks home scope; upgrade: $TASKS_AXI_INSTALL)" \
         || fail "a fleet-tasks build without the home scope was not reported: $out"
       [ "$(printf '%s\n' "$out" | grep -c '^OUTDATED:')" -eq 1 ] || fail "bootstrap reported more than the home scope: $out"
     else
@@ -906,17 +922,17 @@ test_tasks_axi_min_version() {
         [ "$out" = "$expect" ] || fail "$label: expected '$expect', got: $out" ;;
     esac
   done <<'ROWS'
-minimum tasks-axi version is accepted^0.2.6^empty^
+minimum tasks-axi version is accepted^0.2.7^empty^
 newer tasks-axi patch is accepted^0.2.7^empty^
 newer tasks-axi minor is accepted^0.3.0^empty^
 newer tasks-axi major is accepted^1.0.0^empty^
 absent tasks-axi reports a missing tool^absent^missing^
-older tasks-axi with features reports an upgrade^0.1.1^outdated^0.1.1|0.2.6
-the patch just below the floor reports an upgrade^0.2.5^outdated^0.2.5|0.2.6
-unparseable tasks-axi version reports an upgrade^tasks-axi development build^outdated^unparseable|0.2.6
-tasks-axi at floor without archive-body reports an upgrade^0.2.6:noarchive^outdated^0.2.6|0.2.6 with update --archive-body
-tasks-axi at floor without multi-id reports an upgrade^0.2.6:nomulti^outdated^0.2.6|0.2.6 with mv multi-ID
-tasks-axi at floor without archive-body or multi-id names both capabilities^0.2.6:noarchive:nomulti^outdated^0.2.6|0.2.6 with update --archive-body and mv multi-ID
+older tasks-axi with features reports an upgrade^0.1.1^outdated^0.1.1|0.2.7
+the patch just below the floor reports an upgrade^0.2.5^outdated^0.2.5|0.2.7
+unparseable tasks-axi version reports an upgrade^tasks-axi development build^outdated^unparseable|0.2.7
+tasks-axi at floor without archive-body reports an upgrade^0.2.7:noarchive^outdated^0.2.7|0.2.7 with update --archive-body
+tasks-axi at floor without multi-id reports an upgrade^0.2.7:nomulti^outdated^0.2.7|0.2.7 with mv multi-ID
+tasks-axi at floor without archive-body or multi-id names both capabilities^0.2.7:noarchive:nomulti^outdated^0.2.7|0.2.7 with update --archive-body and mv multi-ID
 ROWS
   pass "bootstrap separates an absent tasks-axi from one below its floor or feature probe"
 }
@@ -1618,9 +1634,9 @@ SH
   : > "$log"
   out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
     FM_FAKE_TASKS_AXI_LOG="$log" FM_FAKE_TREEHOUSE_LEASE_HELP=1 \
-    FM_FAKE_TASKS_AXI_VERSION=0.2.6 "$ROOT/bin/fm-bootstrap.sh")
+    FM_FAKE_TASKS_AXI_VERSION=0.2.7 "$ROOT/bin/fm-bootstrap.sh")
   assert_contains "$out" \
-    "OUTDATED: tasks-axi (installed: 0.2.6; requires 0.2.6 with update --archive-body; upgrade: $TASKS_AXI_INSTALL)" \
+    "OUTDATED: tasks-axi (installed: 0.2.7; requires 0.2.7 with update --archive-body; upgrade: $TASKS_AXI_INSTALL)" \
     "the at-floor build did not name the capability it lacks"
   [ "$(grep -c -F -- '--help' "$log")" = 2 ] \
     || fail "the requirement text repeated a capability probe: $(cat "$log")"
@@ -1640,10 +1656,10 @@ SH
   : > "$log"
   out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
     FM_FAKE_TASKS_AXI_LOG="$log" FM_FAKE_TREEHOUSE_LEASE_HELP=1 \
-    FM_FAKE_TASKS_AXI_VERSION=0.2.6 \
+    FM_FAKE_TASKS_AXI_VERSION=0.2.7 \
     FM_TASKS_AXI_COMPATIBLE=0 FM_TASKS_AXI_CHECK_REASON=update-archive-body "$ROOT/bin/fm-bootstrap.sh")
   assert_contains "$out" \
-    "OUTDATED: tasks-axi (installed: 0.2.6; requires 0.2.6 with update --archive-body; upgrade: $TASKS_AXI_INSTALL)" \
+    "OUTDATED: tasks-axi (installed: 0.2.7; requires 0.2.7 with update --archive-body; upgrade: $TASKS_AXI_INSTALL)" \
     "the handed-in reason did not reach the requirement text"
   [ "$(grep -c -F -- '--help' "$log")" = 0 ] \
     || fail "the handed-in reason did not save the capability probes: $(cat "$log")"
@@ -1652,10 +1668,10 @@ SH
   : > "$log"
   out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
     FM_FAKE_TASKS_AXI_LOG="$log" FM_FAKE_TREEHOUSE_LEASE_HELP=1 \
-    FM_FAKE_TASKS_AXI_VERSION=0.2.6 \
+    FM_FAKE_TASKS_AXI_VERSION=0.2.7 \
     FM_TASKS_AXI_COMPATIBLE=0 FM_TASKS_AXI_CHECK_REASON=update-archive-body,mv-multi-id "$ROOT/bin/fm-bootstrap.sh")
   assert_contains "$out" \
-    "OUTDATED: tasks-axi (installed: 0.2.6; requires 0.2.6 with update --archive-body and mv multi-ID; upgrade: $TASKS_AXI_INSTALL)" \
+    "OUTDATED: tasks-axi (installed: 0.2.7; requires 0.2.7 with update --archive-body and mv multi-ID; upgrade: $TASKS_AXI_INSTALL)" \
     "the handed-in reason did not name both capabilities"
   [ "$(grep -c -F -- '--help' "$log")" = 0 ] \
     || fail "the handed-in reason did not save the capability probes: $(cat "$log")"
@@ -1672,10 +1688,10 @@ SH
   : > "$log"
   out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
     FM_FAKE_TASKS_AXI_LOG="$log" FM_FAKE_TREEHOUSE_LEASE_HELP=1 \
-    FM_FAKE_TASKS_AXI_VERSION=0.2.6 \
+    FM_FAKE_TASKS_AXI_VERSION=0.2.7 \
     FM_TASKS_AXI_COMPATIBLE=0 FM_TASKS_AXI_CHECK_REASON=bogus "$ROOT/bin/fm-bootstrap.sh")
   assert_contains "$out" \
-    "OUTDATED: tasks-axi (installed: 0.2.6; requires 0.2.6 with update --archive-body; upgrade: $TASKS_AXI_INSTALL)" \
+    "OUTDATED: tasks-axi (installed: 0.2.7; requires 0.2.7 with update --archive-body; upgrade: $TASKS_AXI_INSTALL)" \
     "a malformed handoff reason suppressed the probes"
   assert_grep 'update --help' "$log" "a malformed handoff reason was trusted instead of probing"
 

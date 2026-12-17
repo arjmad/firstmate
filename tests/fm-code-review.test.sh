@@ -2122,7 +2122,7 @@ write_decision() {
     > "$dir/row-$2.json"
   cat > "$dir/fakebin/tasks-axi" <<'SH'
 #!/usr/bin/env bash
-[ "${1:-}" != --version ] || { echo 0.2.6; exit 0; }
+[ "${1:-}" != --version ] || { echo 0.2.7; exit 0; }
 case " $* " in
   " show "*" --any-home "*) [ ! -f "$FM_TEST_DIR/row-$2.json" ] || exec cat "$FM_TEST_DIR/row-$2.json" ;;
 esac

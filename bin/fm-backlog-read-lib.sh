@@ -182,7 +182,7 @@ fm_ft_render_backlog() {
 }
 
 fm_backlog_read_file() {  # <data-dir> <cache-dir> [<markdown-path>]
-  local data=$1 cache=$2 markdown=${3:-$1/backlog.md} root backend='' snapshot tmp status
+  local data=$1 cache=$2 markdown=${3:-$1/backlog.md} root backend='' axi snapshot tmp status
   local secs=${FM_BACKLOG_ROW_TIMEOUT_SECS:-10}
   case "$secs" in ''|*[!0-9]*) secs=10 ;; esac
   [ "$secs" -gt 0 ] 2>/dev/null || secs=10
@@ -210,9 +210,11 @@ fm_backlog_read_file() {  # <data-dir> <cache-dir> [<markdown-path>]
     printf 'fm-backlog-read: cannot write a snapshot in %s\n' "$cache" >&2
     return 1
   fi
+  # The checked build by path, as fm_backlog_row_show runs it.
+  axi=$(type -P tasks-axi) || axi=tasks-axi
   # shellcheck disable=SC2016  # Expansion is deliberately deferred to the child shell.
-  fm_run_timed "$secs" bash -c 'cd "$1" 2>/dev/null || exit 1; unset TASKS_AXI_FILE; exec tasks-axi list --json' \
-    _ "$root" > "$tmp.json" 2> "$tmp.err"
+  fm_run_timed "$secs" bash -c 'cd "$1" 2>/dev/null || exit 1; unset TASKS_AXI_FILE; exec "$2" list --json' \
+    _ "$root" "$axi" > "$tmp.json" 2> "$tmp.err"
   status=$?
   if [ "$status" -eq 0 ] && fm_ft_render_backlog < "$tmp.json" > "$tmp" 2>> "$tmp.err" \
       && mv -f -- "$tmp" "$snapshot"; then

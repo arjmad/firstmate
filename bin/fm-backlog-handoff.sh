@@ -1434,7 +1434,7 @@ receiver_backend() { # <secondmate-id> <remote:0|1>
   case "$out" in
   "markdown $mate" | "fleet-tasks $mate") ;;
   "fleet-tasks-unscoped $mate")
-    printf 'error: secondmate %s keeps its backlog in Fleet Tasks, but tasks-axi here cannot keep to one home (install FM_TASKS_AXI_PACKAGE); nothing was handed off\n' "$mate" >&2
+    printf 'error: secondmate %s keeps its backlog in Fleet Tasks, but tasks-axi here is too old or cannot keep to one home (install FM_TASKS_AXI_PACKAGE); nothing was handed off\n' "$mate" >&2
     return 1
     ;;
   *)
@@ -1447,7 +1447,8 @@ receiver_backend() { # <secondmate-id> <remote:0|1>
 
 # `<backend> <home>` of the local secondmate home <home>, as its own
 # bin/fm-backlog-receive.sh --backend prints them; a fleet-tasks home whose
-# tasks-axi cannot keep to one home prints `fleet-tasks-unscoped`.
+# tasks-axi is below the floor or cannot keep to one home prints
+# `fleet-tasks-unscoped`.
 local_receiver_backend() { # <home>
   # shellcheck disable=SC1091  # Sourced in a subshell to keep this script's shell state.
   (
@@ -1458,7 +1459,7 @@ local_receiver_backend() { # <home>
       printf '%s %s\n' "$backend" "$(fm_secondmate_marker_id "$1" || printf unreadable)"
       exit 0
     fi
-    [ "$backend" != fleet-tasks ] || fm_tasks_axi_has_home_scope || backend=fleet-tasks-unscoped
+    [ "$backend" != fleet-tasks ] || { fm_tasks_axi_has_home_scope && fm_tasks_axi_at_floor; } || backend=fleet-tasks-unscoped
     printf '%s %s\n' "$backend" "$(fm_backlog_fleet_tasks_home "$1" || printf unreadable)"
   )
 }

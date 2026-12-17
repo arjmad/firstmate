@@ -39,8 +39,9 @@
 # owner. The hold keeps it out of dispatch, and no reader counts it as a
 # captain call: not the snapshot's hold buckets, the session-start digest's
 # live calls, or Launchpad's Work page, which skips a fleet-owned external
-# wait. Fleet Tasks' importer reads such a row (kind noticed or idea, no
-# captain hold, no back-on date, not parked) into its inbox lane. Only this
+# wait. On a fleet-tasks home such a row waits in the store's `intake` lane,
+# then on its `noticed` or `ideas` shelf once triage routes it there, with the
+# same hold. Only this
 # script writes the hold (FM_TASKS_AXI_CALLER=fm-noticed), and only the
 # Monday triage brings an intake item to the captain, inside its one
 # triage-weekly call. Each triage that brings an item and gets no answer for

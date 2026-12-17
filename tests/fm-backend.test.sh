@@ -1639,7 +1639,7 @@ SH
 #!/usr/bin/env bash
 set -u
 case "${1:-}" in
-  --version) printf '0.2.6\n'; exit 0 ;;
+  --version) printf '0.2.7\n'; exit 0 ;;
   hold) [ "${2:-}" = --help ] && { printf '%s\n' 'usage: tasks-axi hold <id> --reason <text> --kind captain'; exit 0; } ;;
   update) [ "${2:-}" = --help ] && { printf '%s\n' 'usage: tasks-axi update <id> --body-file <path> --archive-body'; exit 0; } ;;
   mv) [ "${2:-}" = --help ] && { printf '%s\n' 'usage: tasks-axi mv <id> [<id>...] --to <path-or-dir>'; exit 0; } ;;

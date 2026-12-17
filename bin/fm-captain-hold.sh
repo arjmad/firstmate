@@ -731,7 +731,7 @@ fleet_tasks_home() {
 }
 
 # The store's row as `show --json` prints it, into FLEET_ROW_JSON, and whether
-# it is a captain call there (captain lane, kind captain or owner arjun, the
+# it is a captain call there (needs_you lane, kind captain or owner arjun, the
 # store's own test), into FLEET_ROW_CAPTAIN (1 or 0).
 FLEET_ROW_JSON='' FLEET_ROW_CAPTAIN=0
 fleet_tasks_row() {  # <id>
@@ -739,7 +739,7 @@ fleet_tasks_row() {  # <id>
   data=$(fm_backlog_data_absolute "$DATA") || return 1
   FLEET_ROW_JSON=$(fm_backlog_row_show "$data" "$1" --json) || return 1
   FLEET_ROW_CAPTAIN=$(printf '%s' "$FLEET_ROW_JSON" | jq -r '
-    .task as $t | if ($t.meta.lane == "captain" or $t.kind == "captain" or $t.meta.owner == "arjun")
+    .task as $t | if ($t.meta.lane == "needs_you" or $t.kind == "captain" or $t.meta.owner == "arjun")
     then 1 else 0 end') || return 1
 }
 
@@ -852,7 +852,7 @@ fleet_tasks_captain_hold() {  # <root>
     if [ -n "$FLEET_HOLD_UNTIL" ] && [ -n "${FM_CAPTAIN_HOLD_WORDS_FILE:-}" ]; then
       # A `defer` re-hold is his deferral, relayed even to the date it has.
       fleet_tasks_answer "$FLEET_HOLD_ID" defer "$FLEET_HOLD_UNTIL" >/dev/null || return 1
-    elif [ -z "$FLEET_HOLD_UNTIL" ] && [ "$lane" = captain ]; then
+    elif [ -z "$FLEET_HOLD_UNTIL" ] && [ "$lane" = needs_you ]; then
       :
     elif [ -n "$FLEET_HOLD_UNTIL" ] && [ "$FLEET_HOLD_UNTIL" = "$until" ]; then
       :
@@ -1914,7 +1914,7 @@ command_hold() {
     # tasks-axi add never passes --due. Beads due.required would refuse this
     # create, and captain holds have no due semantics, so waive it for this
     # call only. --kind captain stays metadata; Beads native type is task.
-    # A Fleet Tasks captain call is created in the captain lane; a dated one
+    # A Fleet Tasks captain call is created in the needs_you lane; a dated one
     # is created already scheduled, since moving a call out of that lane is
     # his answer.
     if [ -n "$until" ] && fleet_tasks_home; then

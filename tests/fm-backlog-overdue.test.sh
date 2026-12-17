@@ -283,6 +283,20 @@ SH
   pass "a failed backlog read neither wakes nor clears anything"
 }
 
+# A fleet-tasks client that never answers the version or help probe is a failed
+# scan, which the watcher logs, not an empty backlog.
+test_hung_client_probe_fails_the_scan() {
+  local home fakebin out
+  home=$(new_home hung-probe)
+  printf 'backend = "fleet-tasks"\n' > "$home/.tasks.toml"
+  fakebin=$(fm_fakebin "$home")
+  printf '#!/usr/bin/env bash\nexec sleep 60\n' > "$fakebin/tasks-axi"
+  chmod +x "$fakebin/tasks-axi"
+  out=$(PATH="$fakebin:$PATH" scan_at "$home" "$GATE_EPOCH" 2>&1) && fail "a scan whose client hung passed as empty: $out"
+  assert_contains "$out" 'did not answer' "the failed scan did not say the client hung: $out"
+  pass "a client that hangs on its probe fails the scan"
+}
+
 test_home_without_backlog_is_silent() {
   local home out
   home="$TMP_ROOT/no-backlog"
@@ -303,4 +317,5 @@ test_refire_clock_runs_from_the_handled_wake
 test_date_only_marker_wakes_again_once
 test_still_queued_key_is_not_duplicated
 test_failed_backlog_read_changes_nothing
+test_hung_client_probe_fails_the_scan
 test_home_without_backlog_is_silent

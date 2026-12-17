@@ -2009,7 +2009,7 @@ test_store_sender_hands_a_row_to_a_store_mate() {
       {id: "hm-7", title: "Gated work", blocked_by: ["hm-3"]},
       {id: "hm-11", title: "Work after the call", blocked_by: ["hm-cap"]},
       {id: "hm-12", title: "Requested work", body: "The detail.\n\njade-request: j-1\nOwner: fleet"},
-      {id: "hm-cap", title: "Which one?", lane: "captain", kind: "captain", owner: "arjun", options_json: {ask: "Which?"}}]
+      {id: "hm-cap", title: "Which one?", lane: "needs_you", kind: "captain", owner: "arjun", options_json: {ask: "Which?"}}]
     | {tasks: map({body: "The detail.\n\nOwner: fleet", lane: "ready", home: null,
     kind: "task", repo: "alpha", domain: "fleet", priority: "p1", owner: "fleet", options_json: null,
     created_at: "2026-12-10T12:00:00.000Z", updated_at: "2026-12-10T12:00:00.000Z", wake_at: null,

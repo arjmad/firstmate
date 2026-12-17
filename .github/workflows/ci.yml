@@ -274,13 +274,15 @@ jobs:
           set -eu
           bin/fm-install-actionlint.sh "$RUNNER_TEMP/fm-ci-tools"
           echo "$RUNNER_TEMP/fm-ci-tools" >> "$GITHUB_PATH"
-      # Every tasks-axi install pins the same version, and --before freezes its
-      # caret-ranged dependencies, so a new release cannot turn main red.
+      # Every tasks-axi install takes the release bin/fm-tasks-axi-lib.sh pins,
+      # the one firstmate installs, and --before freezes its caret-ranged
+      # dependencies, so a new release cannot turn main red.
       - name: Install tasks-axi
         if: steps.gate.outputs.run == 'true'
         run: |
           set -eu
-          npm install -g --before=2026-11-20T00:00:00Z tasks-axi@0.2.6
+          . bin/fm-tasks-axi-lib.sh
+          npm install -g --before=2026-11-20T00:00:00Z "$FM_TASKS_AXI_PACKAGE"
           tasks-axi --version
       - name: Install the Pi package for the Pi extension tests
         if: steps.gate.outputs.run == 'true'
@@ -346,7 +348,8 @@ jobs:
         if: steps.gate.outputs.run == 'true'
         run: |
           set -eu
-          npm install -g --before=2026-11-20T00:00:00Z tasks-axi@0.2.6
+          . bin/fm-tasks-axi-lib.sh
+          npm install -g --before=2026-11-20T00:00:00Z "$FM_TASKS_AXI_PACKAGE"
           tasks-axi --version
       - name: Install the Pi package for the Pi extension tests
         if: steps.gate.outputs.run == 'true'
@@ -438,7 +441,8 @@ jobs:
         if: steps.gate.outputs.run == 'true'
         run: |
           set -eu
-          npm install -g --before=2026-11-20T00:00:00Z tasks-axi@0.2.6
+          . bin/fm-tasks-axi-lib.sh
+          npm install -g --before=2026-11-20T00:00:00Z "$FM_TASKS_AXI_PACKAGE"
           tasks-axi --version
       # Runtime-facing Pi extension probes need the installed public package
       # to avoid capability skips. tests/fm-pi-primary-types.test.sh owns its
@@ -822,7 +826,8 @@ jobs:
           [ "$parse_fail" -eq 0 ] || { echo "::error::stock macOS Bash 3.2 parse sweep failed"; exit 1; }
 
           command -v npm >/dev/null || { echo "::error::npm is required to install tasks-axi"; exit 1; }
-          npm install -g --before=2026-11-20T00:00:00Z tasks-axi@0.2.6 >/dev/null
+          . bin/fm-tasks-axi-lib.sh
+          npm install -g --before=2026-11-20T00:00:00Z "$FM_TASKS_AXI_PACKAGE" >/dev/null
           PATH="$(npm prefix -g)/bin:$PATH"
           export PATH
           command -v tasks-axi >/dev/null || { echo "::error::tasks-axi is required for the stock Bash regressions"; exit 1; }

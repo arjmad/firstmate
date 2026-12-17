@@ -137,8 +137,8 @@ test_markdown_home_missing_file_is_printed_verbatim() {
 test_fleet_home_snapshot_parses_to_the_store_rows() {
   local home snap ids_md ids_ft captain options reason headers
   options='{"tier":"reversible","default":"Keep","releases":"2026-12-12T09:00:00Z","options":["Keep","Drop"],"recommended":"Keep","ask":"Keep the row?","note":"From the sweep"}'
-  start_stub "{\"tasks\": [$(row ft-0001 active task), $(row ft-0002 ready task '{"priority":"p0"}'),
-    $(row ft-0003 captain captain "{\"owner\":\"arjun\",\"options_json\":$options}"),
+  start_stub "{\"tasks\": [$(row ft-0001 running task), $(row ft-0002 ready task '{"priority":"p0"}'),
+    $(row ft-0003 needs_you captain "{\"owner\":\"arjun\",\"options_json\":$options}"),
     $(row ft-0004 parked task '{"options_json":{"note":"waiting on a vendor (Nora)","hold_kind":"external"}}'),
     $(row ft-0005 "done" task '{"closed_at":"2026-12-10T13:00:00.000Z"}')]}"
   home=$(make_home ft fleet-tasks)
@@ -231,7 +231,7 @@ test_captain_hold_writes_structured_options() {
     --reason "Pick the build host" --kind arjun-only --options 'Fafnir|Heimdall' --recommend Fafnir --ask 'Which host builds it?' 2>&1) \
     || fail "captain hold on a fleet-tasks row failed: $out"
   opts=$(jq -c '.tasks[0] | [.lane, .owner, .options_json.tier, .options_json.options, .options_json.recommended, .options_json.ask, .options_json.note]' "$STUB_DIR/tasks.json")
-  [ "$opts" = '["captain","arjun","arjun-only",["Fafnir","Heimdall"],"Fafnir","Which host builds it?","Pick the build host"]' ] \
+  [ "$opts" = '["needs_you","arjun","arjun-only",["Fafnir","Heimdall"],"Fafnir","Which host builds it?","Pick the build host"]' ] \
     || fail "the captain call was not stored as structured options_json: $opts ($out)"
   shown=$(cd "$TMP_ROOT" && PATH="$home/fakebin:$PATH" FM_HOME="$home" FLEET_TASKS_TOKEN=test-operator-token \
     TASKS_AXI_FLEET_TASKS_URL="$STUB_URL" "$ROOT/bin/fm-captain-hold.sh" open ft-0020 2>&1) \
@@ -359,7 +359,7 @@ test_captain_call_closes_on_recorded_evidence() {
   hold_run "$home" mate-resolved ft-0042 --secondmate five-mate --key captain-hold-ft-0042-1 --evidence-file "$home/mate-evidence.txt" \
     && fail "evidence closed a handed-off call: $HOLD_OUT"
   printf '%s\n' "$HOLD_OUT" | grep -q 'evidence cannot put it back on its handoff hold' || fail "the mirror refusal said: $HOLD_OUT"
-  [ "$(stub_row ft-0042 .lane)" = '"captain"' ] && [ -z "$(posts_since "$before" '')" ] \
+  [ "$(stub_row ft-0042 .lane)" = '"needs_you"' ] && [ -z "$(posts_since "$before" '')" ] \
     || fail "the refused mirror close wrote to the store: $(posts_since "$before" '') $(stub_row ft-0042 .)"
 
   # A forge policy closes on a merged PR; a PR closed unmerged is not evidence.
@@ -384,7 +384,7 @@ test_captain_call_closes_on_recorded_evidence() {
   before=$(wc -l < "$STUB_DIR/requests.log")
   hold_run "$home" settle-pr ft-0044 "$pr" && fail "an unmerged PR closed a captain call: $HOLD_OUT"
   printf '%s\n' "$HOLD_OUT" | grep -q 'only his own words or recorded evidence resolve it' || fail "the unmerged refusal said: $HOLD_OUT"
-  [ "$(stub_row ft-0044 .lane)" = '"captain"' ] && [ -z "$(posts_since "$before" '')" ] \
+  [ "$(stub_row ft-0044 .lane)" = '"needs_you"' ] && [ -z "$(posts_since "$before" '')" ] \
     || fail "the refused unmerged close wrote to the store: $(posts_since "$before" '') $(stub_row ft-0044 .)"
   pass "a Fleet Tasks captain call closes on recorded evidence (reconcile, a settled secondmate call, a merged PR) and on nothing less"
 }
@@ -426,7 +426,7 @@ test_evidence_close_needs_the_verb() {
   old_build "$home" "$real"
   hold_run "$home" reconcile close ft-0045 --evidence-file "$home/evidence.txt" && fail "a build without evidence-close closed the call: $HOLD_OUT"
   printf '%s\n' "$HOLD_OUT" | grep -q 'cannot close one on evidence' || fail "the old-build refusal said: $HOLD_OUT"
-  [ "$(stub_row ft-0045 .lane)" = '"captain"' ] && [ -z "$(posts_since "$before" '')" ] \
+  [ "$(stub_row ft-0045 .lane)" = '"needs_you"' ] && [ -z "$(posts_since "$before" '')" ] \
     || fail "the old-build refusal wrote to the store: $(posts_since "$before" '')"
 
   # A close cut short after its record was written: the same evidence finishes it.
@@ -440,7 +440,7 @@ fi
 exec "$real" "\$@"
 SH
   hold_run "$home" reconcile close ft-0045 --evidence-file "$home/evidence.txt" && fail "a cut-short close reported success: $HOLD_OUT"
-  [ "$(stub_row ft-0045 .lane)" = '"captain"' ] || fail "the cut-short close moved the call: $(stub_row ft-0045 .)"
+  [ "$(stub_row ft-0045 .lane)" = '"needs_you"' ] || fail "the cut-short close moved the call: $(stub_row ft-0045 .)"
   stub_row ft-0045 .body | grep -q 'Resolution mode: reconciled' || fail "the cut-short close left no record: $(stub_row ft-0045 .body)"
   # A retry that reuses the record on an older build refuses before it changes the row.
   old_build "$home" "$real"
@@ -498,14 +498,14 @@ SH
   before=$(wc -l < "$STUB_DIR/requests.log")
   hold_run "$home" reconcile close ft-0049 --evidence-file "$home/evidence.txt" && fail "a retry closed the changed question: $HOLD_OUT"
   printf '%s\n' "$HOLD_OUT" | grep -q 'question changed' || fail "the changed-question refusal said: $HOLD_OUT"
-  [ "$(stub_row ft-0049 .lane)" = '"captain"' ] && [ -z "$(posts_since "$before" '')" ] \
+  [ "$(stub_row ft-0049 .lane)" = '"needs_you"' ] && [ -z "$(posts_since "$before" '')" ] \
     || fail "the changed-question retry wrote to the store: $(posts_since "$before" '') $(stub_row ft-0049 .)"
 
   # Refreshed evidence for the same question is a second answer to it, not a retry.
   before=$(wc -l < "$STUB_DIR/requests.log")
   hold_run "$home" reconcile close ft-0050 --evidence-file "$home/refreshed.txt" && fail "refreshed evidence closed the call: $HOLD_OUT"
   printf '%s\n' "$HOLD_OUT" | grep -q 'original evidence' || fail "the refreshed-evidence refusal said: $HOLD_OUT"
-  [ "$(stub_row ft-0050 .lane)" = '"captain"' ] && [ -z "$(posts_since "$before" '')" ] \
+  [ "$(stub_row ft-0050 .lane)" = '"needs_you"' ] && [ -z "$(posts_since "$before" '')" ] \
     || fail "the refreshed-evidence retry wrote to the store: $(posts_since "$before" '') $(stub_row ft-0050 .)"
 
   # The same question and evidence finish the close, once.
@@ -550,7 +550,7 @@ SH
   before=$(wc -l < "$STUB_DIR/requests.log")
   hold_run "$home" settle-pr ft-0060 "$pr" && fail "a retry settled the changed question: $HOLD_OUT"
   printf '%s\n' "$HOLD_OUT" | grep -q 'question changed' || fail "the changed-question refusal said: $HOLD_OUT"
-  [ "$(stub_row ft-0060 .lane)" = '"captain"' ] && [ -z "$(posts_since "$before" '')" ] \
+  [ "$(stub_row ft-0060 .lane)" = '"needs_you"' ] && [ -z "$(posts_since "$before" '')" ] \
     || fail "the changed-question retry wrote to the store: $(posts_since "$before" '') $(stub_row ft-0060 .)"
 
   # The same question finishes the settlement, once.
@@ -652,7 +652,7 @@ early_capable() {
   probe=$(make_home ft-early-probe fleet-tasks)
   (cd "$probe" && TASKS_AXI_BACKEND=fleet-tasks FLEET_TASKS_TOKEN=test-operator-token \
     TASKS_AXI_FLEET_TASKS_URL="$STUB_URL" tasks-axi hold ft-probe --reason probe --kind captain >/dev/null 2>&1) \
-    && [ "$(stub_row ft-probe .lane)" = '"captain"' ]
+    && [ "$(stub_row ft-probe .lane)" = '"needs_you"' ]
 }
 
 test_deferred_call_comes_back_early() {
@@ -667,12 +667,12 @@ test_deferred_call_comes_back_early() {
   before=$(wc -l < "$STUB_DIR/requests.log")
   hold_run "$home" hold ft-0070 --reason "Call ft-0070" --kind arjun-only --ask "Go ahead?" \
     || fail "an undated hold did not bring the deferred call back: $HOLD_OUT"
-  [ "$(stub_row ft-0070 '[.lane, .owner, .options_json.ask]')" = '["captain","arjun","Go ahead?"]' ] \
+  [ "$(stub_row ft-0070 '[.lane, .owner, .options_json.ask]')" = '["needs_you","arjun","Go ahead?"]' ] \
     || fail "the deferred call is not live again: $(stub_row ft-0070 .)"
   # One wordless move from scheduled into captain, and no answer in his name.
   lanes=$(tail -n +"$((before + 1))" "$STUB_DIR/requests.log" \
     | jq -c -s 'map(select(.method == "POST" and (.path | test("/(lane|answer)$"))) | [.path, (.body | fromjson | [.lane, .expected_lane, has("captain_words")])])')
-  [ "$lanes" = '[["/api/tasks/ft-0070/lane",["captain","scheduled",false]]]' ] \
+  [ "$lanes" = '[["/api/tasks/ft-0070/lane",["needs_you","scheduled",false]]]' ] \
     || fail "the bring-back was not one wordless lane move: $lanes"
   # The bring-back retires the deferral it undid, so a late replay of it does
   # not defer the call again.
@@ -683,7 +683,7 @@ test_deferred_call_comes_back_early() {
   ! stub_row ft-0070 .body | grep -q 'Captain hold set: 2026-11-01T12:00:00Z' \
     || fail "the bring-back kept the first hold-set stamp: $(stub_row ft-0070 .body)"
   hold_run "$home" defer ft-0070 --until 2026-12-28 --decision-file "$home/defer.txt" || fail "the defer replay failed: $HOLD_OUT"
-  [ "$(stub_row ft-0070 .lane)" = '"captain"' ] || fail "a defer replay deferred the call again: $(stub_row ft-0070 .)"
+  [ "$(stub_row ft-0070 .lane)" = '"needs_you"' ] || fail "a defer replay deferred the call again: $(stub_row ft-0070 .)"
   # A `choices` edit read before a deferral never brings the call back early.
   hold_run "$home" defer ft-0070 --until 2026-12-30 --decision-file "$home/defer.txt" || fail "the second defer failed: $HOLD_OUT"
   FM_CAPTAIN_HOLD_EXPECT_REASON="[arjun-only; ask: Go ahead?] Call ft-0070" FM_CAPTAIN_HOLD_EXPECT_UNTIL='' \
@@ -753,7 +753,7 @@ test_home_local_backend_reaches_the_store() {
 
   hold_run "$home" hold ft-0061 --reason "Pick one" --kind arjun-only --ask "Which?" \
     || fail "captain hold failed: $HOLD_OUT"
-  [ "$(stub_row ft-0061 '[.lane, .options_json.ask]')" = '["captain","Which?"]' ] \
+  [ "$(stub_row ft-0061 '[.lane, .options_json.ask]')" = '["needs_you","Which?"]' ] \
     || fail "the captain hold did not reach the store: $(stub_row ft-0061 .)"
 
   status=0
@@ -945,21 +945,45 @@ test_by_id_refuses_another_homes_row() {
   pass "the main home's dispatch and every wrapper verb answer a secondmate's row not found, queued or in flight, before any write, and the holding home starts it"
 }
 
+# The stub refuses a lane name the cutover retired wherever the store does: as a
+# list filter, a lane to write and an expected_lane. A caller that still speaks
+# one fails here rather than reading an empty list as "no work".
+test_the_store_refuses_a_retired_lane_name() {
+  local code body
+  start_stub "{\"tasks\": [$(row ft-0090 ready task)]}"
+  store_answer() {  # <curl args...>; sets code and body
+    code=$(curl -s -o "$STUB_DIR/answer" -w '%{http_code}' "$@")
+    body=$(jq -c '[.error, .lane, .renamed_to]' "$STUB_DIR/answer")
+  }
+  store_answer "$STUB_URL/api/tasks?lane=inbox"
+  assert_equals '400 ["lane_renamed","inbox",["intake","noticed","ideas"]]' "$code $body" "a legacy list filter was not refused"
+  store_answer -d '{"lane":"captain"}' "$STUB_URL/api/tasks/ft-0090/lane"
+  assert_equals '400 ["lane_renamed","captain",["needs_you"]]' "$code $body" "a legacy lane move was not refused"
+  store_answer -d '{"title":"New","expected_lane":"active"}' "$STUB_URL/api/tasks/ft-0090/edit"
+  assert_equals '400 ["lane_renamed","active",["running"]]' "$code $body" "a legacy expected_lane was not refused"
+  assert_equals '["ready","Row ft-0090"]' "$(stub_row ft-0090 '[.lane, .title]')" "a refused request changed the row"
+  store_answer "$STUB_URL/api/tasks?lane=needs_you"
+  assert_equals 200 "$code" "a v2 list filter was refused"
+  pass "the store answers a retired lane name lane_renamed on a list, a move and an expected_lane"
+}
+
 # Every fleet-tasks call refuses a tasks-axi whose `show --help` lists no
 # --any-home before it runs any other tasks-axi command, since that build
-# would read and write every home's rows as this one's. A pass is kept per
-# build, so a build swapped in at the same path is probed again. Runs with a
-# fake tasks-axi, on any host.
+# would read and write every home's rows as this one's, and one below
+# FM_TASKS_AXI_MIN, which would list this store's captain calls and running
+# rows as ready. A pass is kept per build and floor, so a build swapped in at
+# the same path, or a raised floor, is probed again. Runs with a fake
+# tasks-axi, on any host.
 test_an_unscoped_tasks_axi_is_refused_before_any_call() {
-  local home fake out log STUB_URL=http://127.0.0.1:9
+  local home fake out log stamp STUB_URL=http://127.0.0.1:9
   home=$(make_home unscoped fleet-tasks)
   fake="$home/fakebin/tasks-axi"
   log="$home/axi-calls.log"
-  write_fake() {  # <help text>
+  write_fake() {  # <help text> [<version>]
     rm -f "$fake"
     # shellcheck disable=SC2016  # The fake's own script, expanded when it runs.
-    printf '#!/usr/bin/env bash\nif [ "$1 $2" = "show --help" ]; then echo %q; exit 0; fi\necho "$*" >> %q\necho "count: 0"\n' \
-      "$1" "$log" > "$fake"
+    printf '#!/usr/bin/env bash\nif [ "$1 $2" = "show --help" ]; then echo %q; exit 0; fi\nif [ "$1" = --version ]; then echo %q; exit 0; fi\necho "$*" >> %q\necho "count: 0"\n' \
+      "$1" "${2:-99.0.0}" "$log" > "$fake"
     chmod +x "$fake"
   }
   write_fake 'usage: tasks-axi show <id> [--full] [--json]'
@@ -984,7 +1008,44 @@ test_an_unscoped_tasks_axi_is_refused_before_any_call() {
   write_fake 'usage: tasks-axi show <id> [--full]'
   out=$(wrapper_run "$home" list) && fail "a swapped-in unscoped build used the cached pass: $out"
   [ ! -s "$log" ] || fail "a swapped-in unscoped build ran a command: $(cat "$log")"
-  pass "every fleet-tasks call refuses a tasks-axi without the home scope, and probes a swapped build again"
+  # A scoped build below the floor (fleet-tasks-v9 says 0.2.6) does not know the
+  # store's lanes, so it runs nothing, even where a checkout with a lower floor
+  # kept a pass for that same build.
+  write_fake 'usage: tasks-axi show <id> [--full] [--json] [--any-home]' 0.2.6
+  if [ "$(uname)" = Darwin ]; then stamp=$(/usr/bin/stat -L -f '%z:%c' "$fake"); else stamp=$(stat -L -c '%s:%Z' "$fake"); fi
+  printf '%s:%s\n' "$fake" "$stamp" >> "$home/state/.tasks-axi-home-scope"
+  out=$(wrapper_run "$home" ready) && fail "a tasks-axi below the floor listed a fleet-tasks home's ready rows: $out"
+  assert_contains "$out" 'is older than' "the stale-build refusal did not say why: $out"
+  [ ! -s "$log" ] || fail "a tasks-axi below the floor ran a command: $(cat "$log")"
+  # A markdown home whose command names fleet-tasks reaches the same store, and
+  # a receiver asked which backlog it keeps must not take a row it cannot read.
+  out=$(wrapper_run "$home" ready --backend markdown) || fail "a stale build's read of the frozen file was refused: $out"
+  : > "$log"
+  fm_test_tasks_toml "$home/.tasks.toml"
+  out=$(wrapper_run "$home" ready --backend fleet-tasks) && fail "a stale build read the store from a markdown home: $out"
+  assert_contains "$out" 'is older than' "the named-backend refusal did not say why: $out"
+  [ ! -s "$log" ] || fail "a stale build ran a named fleet-tasks command: $(cat "$log")"
+  printf 'backend = "fleet-tasks"\n' > "$home/.tasks.toml"
+  printf 'ios\n' > "$home/.fm-secondmate-home"
+  out=$(PATH="$home/fakebin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-backlog-receive.sh" --backend 2>&1) \
+    && fail "a receiver with a stale build offered to take a handoff: $out"
+  assert_contains "$out" 'is older than' "the receiver's refusal did not say why: $out"
+  pass "every fleet-tasks call refuses a tasks-axi without the home scope or below the floor, and probes a swapped build again"
+}
+
+# A build whose probe hangs costs one bound, not one per row: the timeout's own
+# status reaches the row probe, which latches it for the rest of the sweep.
+# shellcheck disable=SC2016 # lib_run evaluates its script in the library's shell.
+test_a_hung_probe_latches_the_sweep() {
+  local home fake STUB_URL=http://127.0.0.1:9
+  home=$(make_home hung-probe fleet-tasks)
+  fake="$home/fakebin/tasks-axi"
+  printf '#!/usr/bin/env bash\necho "$*" >> %q\nexec sleep 60\n' "$home/axi-calls.log" > "$fake"
+  chmod +x "$fake"
+  lib_run "$home" 'fm_backlog_row_probe "$H/data" a-1; fm_backlog_row_probe "$H/data" a-2; echo "latched=$FM_BACKLOG_ROW_SHOW_WEDGED"'
+  assert_contains "$LIB_OUT" 'latched=1' "a hung probe did not latch the sweep: $LIB_OUT"
+  assert_equals 'show --help' "$(cat "$home/axi-calls.log")" "a second row probed the hung build again"
+  pass "a hung tasks-axi probe is bounded once for a whole sweep"
 }
 
 # Gate G3 of the Fleet Tasks cutover: a dispatch claims with a one-day lease and
@@ -1123,6 +1184,10 @@ test_fleet_tasks_lease_renewal() {
 test_markdown_home_reads_its_file
 test_markdown_home_missing_file_is_printed_verbatim
 test_an_unscoped_tasks_axi_is_refused_before_any_call
+test_a_hung_probe_latches_the_sweep
+if command -v python3 >/dev/null 2>&1; then
+  test_the_store_refuses_a_retired_lane_name
+fi
 test_translations_round_trip
 test_home_local_backend_precedence
 if [ "$HOME_CAPABLE" = 1 ]; then
