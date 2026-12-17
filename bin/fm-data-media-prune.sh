@@ -348,7 +348,7 @@ if [ -e "$CONFIG/data-archive-dir" ]; then
   ARCHIVE_DIR=$(sed -n 1p "$CONFIG/data-archive-dir" 2>/dev/null)
   [ -n "$ARCHIVE_DIR" ] || ARCHIVE_DIR=empty
   # The session start that runs this stops at 120 seconds; by hand, no limit.
-  ARCHIVE_SECONDS=60
+  ARCHIVE_SECONDS=45
   [ "$IF_DUE" -eq 1 ] || ARCHIVE_SECONDS=86400
   case "$ARCHIVE_DIR" in /*) ;; *) ARCHIVE_DIR="not an absolute path: $ARCHIVE_DIR" ;; esac
   if [ ! -d "$ARCHIVE_DIR" ] || [ ! -w "$ARCHIVE_DIR" ]; then
@@ -362,6 +362,7 @@ SCRATCH_QUIET_MINUTES=$((${SCRATCH_DAYS:-0} * 1440))
 NONTEXT_QUIET_MINUTES=$((${NONTEXT_DAYS:-0} * 1440))
 
 [ -d "$DATA" ] || exit 0
+DATA=$(cd "$DATA" && pwd) || exit 0  # archiving works from another folder
 
 # measure_data: data/'s size and each top-level entry's, in KiB, from one du,
 # and whether data/ is over the size trigger.
@@ -590,30 +591,33 @@ media_candidates() {  # <dir>
 # caller removes nothing. It works from inside the archive folder, so a disk
 # that drops out can never be replaced by a folder of the same name.
 archive_sizes() {
-  local dir=$1 kib file rel to
+  local dir=$1 kib file rel to partial
   [ -n "$ARCHIVE_DIR" ] || return 0
-  dir=$(cd "$dir" && pwd) || return 1
+  # The time counts from the first copy, not from the backlog reads before it.
+  ARCHIVE_STARTED=${ARCHIVE_STARTED:-$SECONDS}
   : > "$WORK/archived" && : > "$WORK/moved" || return 1
   (
     cd "$ARCHIVE_DIR" || exit 1
     while IFS="$(printf '\t')" read -r kib file; do
       # A session start waits for this run: what does not fit in the time goes
       # at a later one.
-      [ "$SECONDS" -lt "$ARCHIVE_SECONDS" ] || break
+      [ $((SECONDS - ARCHIVE_STARTED)) -lt "$ARCHIVE_SECONDS" ] || break
       [ -f "$file" ] && [ ! -L "$file" ] || continue
-      rel=${file#"$1"/}
-      to="${dir##*/}/$rel"
+      rel=${file#"$dir"/}
+      to="./${dir##*/}/$rel"
+      partial="$to.partial"
       # An earlier, different file of the same name keeps its place.
       if [ -e "$to" ] && ! cmp -s "$file" "$to"; then to="$to.$(date -u +%Y%m%dT%H%M%SZ)"; fi
       if [ ! -e "$to" ]; then
         # One partial per name, so an interrupted copy is replaced, not added to;
         # ln never overwrites a copy another run has just published.
-        { mkdir -p "${to%/*}" && cp -p "$file" "${dir##*/}/$rel.partial" \
-          && flush_file "${dir##*/}/$rel.partial" && cmp -s "$file" "${dir##*/}/$rel.partial" \
-          && ln "${dir##*/}/$rel.partial" "$to"; } 2>/dev/null
-        rm -f "${dir##*/}/$rel.partial"
+        # A partial left by a killed run may be linked to a published copy, so it
+        # goes first rather than being written into.
+        { rm -f "$partial" && mkdir -p "${to%/*}" && cp -p "$file" "$partial" \
+          && flush_file "$partial" && cmp -s "$file" "$partial" && ln "$partial" "$to"; } 2>/dev/null
       fi
-      if cmp -s "$file" "$to" && printf '%s -> %s\n' "$rel" "$ARCHIVE_DIR/$to" >> "$WORK/moved"; then
+      rm -f "$partial"
+      if cmp -s "$file" "$to" && printf '%s -> %s\n' "$rel" "$ARCHIVE_DIR/${to#./}" >> "$WORK/moved"; then
         printf '%s\t%s\n' "$kib" "$file" >> "$WORK/archived" || exit 1
       else
         echo "warning: could not archive $file; it stays" >&2
@@ -630,6 +634,7 @@ archive_sizes() {
 }
 
 flush_file() {  # <file>: its bytes are on the disk, not only in memory
+  command -v perl >/dev/null 2>&1 || { sync; return; }
   perl -MIO::Handle -e 'open(my $f, "+<", $ARGV[0]) or exit 1; $f->sync or exit 1' "$1"
 }
 

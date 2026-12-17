@@ -705,6 +705,15 @@ test_archive_moves_instead_of_deleting() {
   cmp -s "$TMP_ROOT/before/shot.png" "$archive"/old-task/shot.png.2* || fail "archive: the second file of a name is kept beside it"
   [ -z "$(find "$home/data/old-task/moved-files.txt" -mtime -30)" ] || fail "archive: the note must not make the task look busy"
   [ -z "$(find "$archive" -name '*.partial*')" ] || fail "archive: no partial copy is left behind"
+  # A partial a killed run left linked to a published copy is never written into,
+  # and a home given by a relative path, or a task id like an option, still works.
+  make_swept_task "$home" -again 40 status
+  put "$home/data/-again/brief.md"; backdate 40 "$home/data/-again/brief.md"
+  mkdir -p "$archive/-again"; printf 'the earlier one\n' > "$archive/-again/shot.png"
+  ln "$archive/-again/shot.png" "$archive/-again/shot.png.partial"
+  (cd "${home%/*}" && FM_HOME="${home##*/}" bash "$PRUNE" --nontext --apply) > /dev/null 2>&1
+  assert_swept "$home" -again "an option-like id in a relative home" status
+  [ "$(cat "$archive/-again/shot.png")" = "the earlier one" ] || fail "archive: a linked partial must not overwrite the published copy"
   # A note that cannot be written keeps every original.
   make_swept_task "$home" no-note 40 status
   put "$home/data/no-note/brief.md"; mkdir "$home/data/no-note/moved-files.txt"; backdate 40 "$home/data/no-note/brief.md"
