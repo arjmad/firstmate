@@ -6,6 +6,7 @@ The rule has no finals exemption, because D5 names none: a deliverable is filed 
 Teardown already writes two records of its time, the `data/<task>/status.log` copy under `config/status-archive` and the closing date on the task's done backlog row, so no new record was added.
 Teardown used to prune those status logs after 30 days; the [status-log keep-forever patch](2026-11-21-status-log-keep-forever.md) keeps them now, but for a task torn down earlier the done row may be the only record left.
 2026-12-16: the 2026-12-11 move to the fleet-tasks backend hid the markdown Done archive, so the sweep skipped 3,462 of Heimdall's folders as having no record; it now reads the frozen `data/done-archive.md` in a home whose backend is no longer markdown.
+2026-12-16: a check of the 63 tasks then due found 10 holding business records with no other copy, and Arjun chose "Move, don't delete". A home that sets `config/data-archive-dir` now moves these files, and the media part's, to that folder after comparing each copy; Heimdall's is on its external disk.
 It extends the existing media prune rather than adding a second sweep, so the torn-down test, the backlog read, and the checkout and secondmate skips keep one owner, and it rides that prune's locked session-start run.
 No upstream proposal yet: upstream has no data retention of its own to extend.
 

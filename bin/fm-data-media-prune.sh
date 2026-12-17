@@ -141,6 +141,12 @@
 # holds a .git entry, and everything below it, is skipped whole, because its
 # files may be work that has not landed anywhere.
 #
+# Archive instead of delete. With config/data-archive-dir holding an absolute
+# folder, the media and non-text parts move each file to
+# <folder>/<task>/<its path in the task> instead of deleting it: every copy is
+# compared before its original goes, data/<task>/moved-files.txt lists where
+# each went, and while the folder is missing or not writable neither part runs.
+#
 # What scratch retention removes. Exactly what
 # `bin/fm-data-scratch-prune.sh --keep-binaries` removes from a torn-down,
 # quiet task, whose header owns that rule: a nested checkout only when it is
@@ -334,6 +340,17 @@ if [ "$IF_DUE" -eq 1 ] && [ "$DRY_RUN" -eq 0 ] && [ -f "$RETENTION_STAMP" ] \
   DAYS=
   SCRATCH_DAYS=
   NONTEXT_DAYS=
+fi
+# config/data-archive-dir (header): an archive that is not there, such as an
+# unplugged disk, stops both removing parts rather than letting them delete.
+ARCHIVE_DIR=$(config_value "$CONFIG/data-archive-dir" 2>/dev/null) || ARCHIVE_DIR=unusable
+if [ -n "$ARCHIVE_DIR" ]; then
+  case "$ARCHIVE_DIR" in /*) ;; *) ARCHIVE_DIR="not an absolute path: $ARCHIVE_DIR" ;; esac
+  if [ ! -d "$ARCHIVE_DIR" ] || [ ! -w "$ARCHIVE_DIR" ]; then
+    echo "warning: data media and non-text retention skipped: the archive folder in $CONFIG/data-archive-dir cannot be written ($ARCHIVE_DIR)" >&2
+    DAYS=
+    NONTEXT_DAYS=
+  fi
 fi
 QUIET_MINUTES=$((${DAYS:-0} * 1440))
 SCRATCH_QUIET_MINUTES=$((${SCRATCH_DAYS:-0} * 1440))
@@ -561,6 +578,38 @@ media_candidates() {  # <dir>
     \) ! -iname '*final*' -print 2>/dev/null
 }
 
+# archive_sizes <dir>: with an archive folder configured, copy every file in
+# $WORK/sizes there, compare each copy, flush the disk, and leave in
+# $WORK/sizes only the files whose copy matched, so the caller removes nothing
+# else. data/<task>/moved-files.txt names where they went.
+archive_sizes() {
+  local dir=$1 kib file to note="$1/moved-files.txt"
+  [ -n "$ARCHIVE_DIR" ] || return 0
+  : > "$WORK/archived"
+  while IFS="$(printf '\t')" read -r kib file; do
+    [ -f "$file" ] && [ ! -L "$file" ] || continue
+    to="$ARCHIVE_DIR/${file#"$DATA"/}"
+    # An earlier, different file of the same name keeps its place.
+    if [ -e "$to" ] && ! cmp -s "$file" "$to"; then to="$to.$(date -u +%Y%m%dT%H%M%SZ)"; fi
+    if [ ! -e "$to" ]; then
+      { mkdir -p "${to%/*}" && cp -p "$file" "$to.partial" && cmp -s "$file" "$to.partial" && mv "$to.partial" "$to"; } 2>/dev/null
+    fi
+    if cmp -s "$file" "$to"; then
+      printf '%s\t%s\n' "$kib" "$file" >> "$WORK/archived"
+      printf '%s -> %s\n' "${file#"$dir"/}" "$to" >> "$WORK/moved"
+    else
+      echo "warning: could not archive $file; it stays" >&2
+    fi
+  done < "$WORK/sizes"
+  sync
+  mv "$WORK/archived" "$WORK/sizes"
+  # The note keeps brief.md's age, so it never makes the task look busy.
+  if [ -s "$WORK/moved" ]; then
+    if cat "$WORK/moved" >> "$note"; then touch -r "$dir/brief.md" "$note"; else : > "$WORK/sizes"; fi
+    rm -f "$WORK/moved"
+  fi
+}
+
 # media_task <dir>: remove (or list) one torn-down, quiet task's media.
 media_task() {
   local dir=$1 kib file task_files
@@ -593,6 +642,7 @@ media_task() {
   [ -s "$WORK/remove" ] || return 0
   # One du for the task's sizes; a path du cannot read (a split name) drops out.
   tr '\n' '\0' < "$WORK/remove" | xargs -0 du -k 2>/dev/null > "$WORK/sizes"
+  [ "$DRY_RUN" -eq 1 ] || archive_sizes "$dir"
   task_files=0
   while IFS="$(printf '\t')" read -r kib file; do
     [ -f "$file" ] && [ ! -L "$file" ] || continue
@@ -643,6 +693,7 @@ nontext_task() {
   total=$(du -sk "$dir" 2>/dev/null | awk '{ print $1 }')
   case "$total" in ''|*[!0-9]*) total=0 ;; esac
   tr '\n' '\0' < "$WORK/candidates" | xargs -0 du -k 2>/dev/null > "$WORK/sizes"
+  [ "$NONTEXT_DRY" -eq 1 ] || archive_sizes "$dir"
   while IFS="$(printf '\t')" read -r kib file; do
     [ -f "$file" ] && [ ! -L "$file" ] || continue
     case "$kib" in ''|*[!0-9]*) kib=0 ;; esac
@@ -838,9 +889,14 @@ fi
 
 verb=removed
 [ "$DRY_RUN" -eq 0 ] || verb="would remove"
+took=$verb
+if [ -n "$ARCHIVE_DIR" ]; then
+  took=archived
+  [ "$DRY_RUN" -eq 0 ] || took="would archive"
+fi
 if [ "$TOTAL_FILES" -gt 0 ]; then
   printf 'BOOTSTRAP_INFO: data media retention: %s %s files (%s MiB) from %s torn-down tasks quiet over %s days\n' \
-    "$verb" "$TOTAL_FILES" "$((TOTAL_KIB / 1024))" "$TOTAL_TASKS" "$DAYS"
+    "$took" "$TOTAL_FILES" "$((TOTAL_KIB / 1024))" "$TOTAL_TASKS" "$DAYS"
 fi
 if [ "$SCRATCH_ITEMS" -gt 0 ]; then
   printf 'BOOTSTRAP_INFO: data scratch retention: %s %s items (%s MiB) from %s torn-down tasks quiet over %s days\n' \
@@ -852,6 +908,10 @@ fi
 if [ -n "$NONTEXT_DAYS" ]; then
   nverb=removed
   [ "$NONTEXT_DRY" -eq 0 ] || nverb="would remove"
+  if [ -n "$ARCHIVE_DIR" ]; then
+    nverb=archived
+    [ "$NONTEXT_DRY" -eq 0 ] || nverb="would archive"
+  fi
   if [ "$NONTEXT_FILES" -gt 0 ]; then
     printf 'BOOTSTRAP_INFO: data nontext retention: %s %s files (%s MiB) from %s tasks torn down over %s days\n' \
       "$nverb" "$NONTEXT_FILES" "$((NONTEXT_KIB / 1024))" "$NONTEXT_TASKS" "$NONTEXT_DAYS"

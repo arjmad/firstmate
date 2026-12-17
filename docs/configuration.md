@@ -976,7 +976,9 @@ The teardown record is the `status.log` teardown archives into the folder under 
 A folder that an open backlog row links, by its id or by any path to `data/<task>`, is skipped, and a home whose backlog cannot be read removes nothing.
 It removes images, video, audio, PDFs, databases, archives, disk images, and log and data files (`.log`, `.json`, `.csv`, and the like) over 1 MiB.
 It keeps Markdown, plain text, HTML, TOML, YAML, SVG, status logs, other kinds it does not list, anything inside a git checkout, and secondmates' folders, and it touches nothing outside this home's `data/`.
-It does not exempt finals, so file a deliverable to Drive or a repository within the N days.
+It does not exempt finals, so file a deliverable to Drive or a repository within the N days, or set an archive folder.
+The optional local, gitignored `config/data-archive-dir` file holds the absolute path of an archive folder; with it, this part and [media retention](#task-media-retention-configdata-media-retention-days) move each file to `<folder>/<task>/<its path in the task>` instead of deleting it.
+Every copy is compared before its original goes, `data/<task>/moved-files.txt` lists where each file went, and while the folder is missing or not writable, as when a disk is unplugged, neither part runs.
 An absent file means the bootstrap never runs it, and the file is not inherited by secondmate homes.
 Run `bin/fm-data-media-prune.sh --nontext` for a dry run that prints each folder's KiB it would free and why it skipped the rest, with N 30 unless the file or `--nontext-days <N>` sets it, and add `--apply` to remove them by hand from the session that holds this home's lock.
 [`fm-data-media-prune.sh`'s header](../bin/fm-data-media-prune.sh) owns the teardown record, the link rule, and the exact file kinds.
