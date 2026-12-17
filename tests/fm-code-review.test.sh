@@ -117,7 +117,9 @@ case "$1 $2" in
       exit 1
     fi
     cat "$FM_TEST_DIR/diff"
-    if [ -f "$FM_TEST_DIR/move-patch" ]; then
+    if [ -f "$FM_TEST_DIR/move-final-patch" ]; then
+      mv "$FM_TEST_DIR/move-final-patch" "$FM_TEST_DIR/move-patch"
+    elif [ -f "$FM_TEST_DIR/move-patch" ]; then
       mv "$FM_TEST_DIR/move-patch" "$FM_TEST_DIR/diff"
     fi
     ;;
@@ -436,6 +438,7 @@ printf '%s\n' "$@" > "$FM_TEST_DIR/claude.log"
 cat > "$FM_TEST_DIR/claude.prompt"
 pwd -P > "$FM_TEST_DIR/claude.pwd"
 git checkout -q -b reviewer-checkout 2>/dev/null || true
+if [ -f "$FM_TEST_DIR/move-review-diff" ]; then mv "$FM_TEST_DIR/move-review-diff" "$FM_TEST_DIR/diff"; fi
 sed "s|@PWD@|$(pwd -P)|g" "$FM_TEST_DIR/claude-out"
 exit "$(cat "$FM_TEST_DIR/claude-rc" 2>/dev/null || echo 0)"
 SH
@@ -802,11 +805,12 @@ test_review_reads_an_oversized_diff_from_its_clone() {
     cat > "$dir/fakebin/claude" <<'SH'
 #!/usr/bin/env bash
 cat > "$FM_TEST_DIR/claude.prompt"
-target=$(sed -n 's#.*the command git diff \([0-9a-f]*\) \([0-9a-f]*\) prints.*#\1..\2#p' "$FM_TEST_DIR/claude.prompt" | sed -n 1p)
+read -r -a target <<< "$(sed -n 's#.*the command git diff \([0-9a-f]* [0-9a-f]* --diff-algorithm=myers .*\) prints.*#\1#p' "$FM_TEST_DIR/claude.prompt" | sed -n 1p)"
+[ "${#target[@]}" -gt 2 ] || exit 4
 git rev-parse HEAD > "$FM_TEST_DIR/claude.head"
 # A file the script did not fetch must not be fetched lazily here.
 git remote set-url origin /nonexistent
-git diff "${target%%..*}" "${target##*..}" > "$FM_TEST_DIR/claude.diff" || exit 4
+git diff "${target[@]}" > "$FM_TEST_DIR/claude.diff" || exit 4
 pieces=$(grep -o '[^ ]*/fm-code-review-diff' "$FM_TEST_DIR/claude.prompt" | sed -n 1p)
 for piece in "$pieces"/[0-9]*; do
   [ "$(wc -c < "$piece")" -le 28100 ] || exit 5
@@ -2220,6 +2224,139 @@ test_review_round_extension() {
   pass "one owner decision grants one pull request exactly one more round"
 }
 
+test_review_changed_base() {
+  local dir work id current base unrelated replacement crossed other_base chosen
+  dir=$(make_case loop-changed-base bin/tool.sh)
+  make_claude "$dir"
+  work=$dir/remote-work
+  git -C "$work" diff HEAD~1 HEAD > "$dir/diff"
+  printf '\140\140\140json\n[{"file":"bin/tool.sh","line":1,"severity":"blocking","summary":"old contract","failure_scenario":"caller sees new"}]\n\140\140\140\n' > "$dir/claude-out"
+  run_review "$dir" "$URL"
+  expect_code 0 "$RC" "changed base: initial review failed $ERR"
+  id=$(jq -r '.[0].body | capture("^\\[(?<id>[0-9-]+claude-1)\\]").id' "$dir/inline.json")
+  git -C "$work" checkout -qb upstream HEAD~1
+  echo upstream > "$work/other"
+  git -C "$work" add other
+  git -C "$work" -c user.name=t -c user.email=t@example.com commit -qm upstream
+  base=$(git -C "$work" rev-parse HEAD)
+  git -C "$work" checkout -q main
+  echo 'echo fix' >> "$work/bin/tool.sh"
+  git -C "$work" -c user.name=t -c user.email=t@example.com commit -qam fix
+  git -C "$work" -c user.name=t -c user.email=t@example.com merge -q --no-edit upstream
+  current=$(git -C "$work" rev-parse HEAD)
+  git -C "$work" diff upstream HEAD > "$dir/diff"
+
+  # Rewritten history on a new base requires a new full review.
+  unrelated=$(git -C "$work" -c user.name=t -c user.email=t@example.com commit-tree 'HEAD^1^{tree}' -p upstream^ -m unrelated)
+  replacement=$(git -C "$work" -c user.name=t -c user.email=t@example.com commit-tree 'HEAD^{tree}' -p "$unrelated" -p upstream -m replacement)
+  git -C "$work" push -q -f "$dir/remote.git" upstream:refs/heads/main "$replacement:refs/pull/12/head"
+  echo "$replacement" > "$dir/head"
+  run_case "$dir" plan "$URL" --author codex
+  expect_code 0 "$RC" "changed base: planning failed $ERR"
+  assert_contains "$OUT" '"action":"full"' "changed base: rewritten history needs full review"
+  assert_contains "$OUT" "$id" "changed base: lost blocker after rewrite"
+
+  git -C "$work" push -q -f "$dir/remote.git" HEAD:refs/pull/12/head
+  echo "$current" > "$dir/head"
+  # Both first and follow-up reviews can use a verified comparison,
+  # even when two best common ancestors exist.
+  crossed=$(git -C "$work" -c user.name=t -c user.email=t@example.com commit-tree 'upstream^{tree}' -p upstream -p HEAD^1^ -m crossed)
+  git -C "$work" push -q "$dir/remote.git" "$crossed:refs/heads/main"
+  chosen=$(git -C "$work" merge-base "$crossed" HEAD)
+  git -C "$work" diff "$chosen" HEAD > "$dir/diff"
+  mv "$dir/comments.json" "$dir/history"
+  echo '[]' > "$dir/comments.json"
+  run_case "$dir" plan "$URL" --author codex
+  expect_code 0 "$RC" "changed base: initial plan refused $ERR"
+  assert_contains "$OUT" '"action":"full"' "changed base: initial plan blocked"
+  # Make the forge choose the other valid comparison, then a non-base.
+  other_base=$(git -C "$work" merge-base --all "$crossed" HEAD | grep -vxF "$(git -C "$work" merge-base "$crossed" HEAD)")
+  echo "$other_base" > "$dir/live-merge"
+  run_case "$dir" plan "$URL" --author codex
+  expect_code 1 "$RC" "changed base: branch comparison differed from PR patch"
+  FM_REVIEW_LOOP=off run_review "$dir" "$URL"
+  expect_code 1 "$RC" "changed base: legacy accepted different PR patch"
+  git -C "$work" diff "$other_base" HEAD > "$dir/diff"
+  # Move the hunk without changing its patch ID, while the model runs.
+  sed 's/^@@ -[0-9]/@@ -9/' "$dir/diff" > "$dir/move-review-diff"
+  cmp -s "$dir/move-review-diff" "$dir/diff" && fail "changed base: no hunk moved"
+  cp "$dir/inline.json" "$dir/before"
+  FM_REVIEW_LOOP=off run_review "$dir" "$URL"
+  expect_code 1 "$RC" "changed base: accepted a different hunk after review"
+  cmp -s "$dir/before" "$dir/inline.json" || fail "changed base: posted stale legacy findings"
+  run_case "$dir" plan "$URL" --author codex
+  expect_code 1 "$RC" "changed base: accepted a different hunk with the same patch ID"
+  git -C "$work" diff "$other_base" HEAD > "$dir/diff"
+  FM_REVIEW_LOOP=off run_review "$dir" "$URL"
+  expect_code 0 "$RC" "changed base: valid forge comparison refused $ERR"
+  assert_grep "git diff $other_base $current" "$dir/claude.prompt" "changed base: legacy review used local guess"
+  git -C "$work" rev-parse upstream^ > "$dir/live-merge"
+  run_case "$dir" plan "$URL" --author codex
+  expect_code 1 "$RC" "changed base: forge comparison outside local bases accepted"
+  rm "$dir/live-merge"
+  git -C "$work" diff "$chosen" HEAD > "$dir/diff"
+  mv "$dir/history" "$dir/comments.json"
+  run_case "$dir" plan "$URL" --author codex
+  expect_code 0 "$RC" "changed base: ambiguous plan failed $ERR"
+  assert_contains "$OUT" '"action":"full"' "changed base: verified comparison refused"
+  git -C "$work" push -q -f "$dir/remote.git" upstream:refs/heads/main
+  git -C "$work" diff HEAD^1^ HEAD > "$dir/diff"
+  run_case "$dir" plan "$URL" --author codex
+  expect_code 1 "$RC" "changed base: fallback accepted different PR patch"
+  : > "$dir/diff"
+  run_case "$dir" plan "$URL" --author codex
+  expect_code 1 "$RC" "changed base: empty response mistaken for size refusal"
+  git -C "$work" diff upstream HEAD > "$dir/diff"
+  echo 'HTTP 406: too_large' > "$dir/diff-fail"
+  run_case "$dir" plan "$URL" --author codex
+  expect_code 0 "$RC" "changed base: oversized plan failed $ERR"
+  assert_contains "$OUT" '"action":"full"' "changed base: oversized review blocked"
+  rm "$dir/diff-fail"
+
+  run_case "$dir" record "$URL" --answer "$id" tested
+  expect_code 1 "$RC" "changed base: old review authorized the updated head"
+  printf '\140\140\140json\n[]\n\140\140\140\n' > "$dir/claude-out"
+  # Local display preferences must not change the proof or review prompt.
+  git config --file "$dir/preferences" diff.algorithm histogram
+  git config --file "$dir/preferences" diff.noprefix true
+  GIT_CONFIG_GLOBAL="$dir/preferences" run_review "$dir" "$URL"
+  expect_code 0 "$RC" "changed base: full review failed $ERR"
+  assert_grep 'diff --git a/bin/tool.sh b/bin/tool.sh' "$dir/claude.prompt" "changed base: local diff preferences leaked"
+  assert_contains "$OUT" '"action":"full"' "changed base: expected full review"
+  assert_grep "git diff $base $current" "$dir/claude.prompt" "changed base: wrong comparison"
+  assert_grep '+echo new' "$dir/claude.prompt" "changed base: original change missing"
+  assert_grep '+echo fix' "$dir/claude.prompt" "changed base: fix missing"
+  assert_no_grep '+upstream' "$dir/claude.prompt" "changed base: unrelated change included"
+  assert_grep "$id" "$dir/claude.prompt" "changed base: blocker missing from prompt"
+  run_case "$dir" plan "$URL" --author codex
+  assert_contains "$OUT" '"rounds":2' "changed base: review count lost"
+  run_case "$dir" record "$URL" --expected-head "$current"
+  expect_code 1 "$RC" "changed base: prior blocker was ignored"
+  cp "$dir/diff" "$dir/verified"
+  sed 's/^@@ -[0-9]/@@ -9/' "$dir/verified" > "$dir/diff"
+  run_case "$dir" record "$URL" --expected-head "$current" --answer "$id" tested
+  [ "$RC" != 0 ] || fail "changed base: recorded a moved hunk"
+  cp "$dir/verified" "$dir/diff"
+  run_case "$dir" record "$URL" --expected-head "$current" --answer "$id" tested
+  expect_code 0 "$RC" "changed base: fresh review and answer refused $ERR"
+  sed 's/^@@ -[0-9]/@@ -9/' "$dir/verified" > "$dir/diff"
+  run_case "$dir" status "$URL"
+  expect_code 1 "$RC" "changed base: a moved hunk is unreviewed"
+  run_case "$dir" publish "$URL"
+  expect_code 1 "$RC" "changed base: published a moved hunk"
+  assert_contains "$ERR" 'published: review pending' "changed base: stale review success survived"
+  cp "$dir/diff" "$dir/moved"
+  cp "$dir/verified" "$dir/diff"
+  run_case "$dir" publish "$URL"
+  expect_code 0 "$RC" "changed base: matching patch refused"
+  mv "$dir/moved" "$dir/move-final-patch"
+  run_case "$dir" publish "$URL"
+  expect_code 1 "$RC" "changed base: late change reported as failed publication"
+  assert_contains "$ERR" 'published: review pending' "changed base: late change left success"
+  assert_contains "$OUT" 'unreviewed:' "changed base: merge cannot read the late verdict"
+  pass "a changed base merge keeps ancestry, round count and findings through full review"
+}
+
 test_review_base_update() {
   local dir work previous current
   dir=$(make_case loop-update bin/tool.sh)
@@ -2570,6 +2707,7 @@ test_review_loop_safety
 test_review_loop_tier_change
 test_review_loop_publication
 test_review_base_update
+test_review_changed_base
 test_review_pair_cancel
 test_review_pair_timeout
 # Compatibility suite for the pre-rollout commands and old forge records.

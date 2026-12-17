@@ -664,7 +664,7 @@ code_review_remote_merge() {  # <head>
 }
 
 code_review_loop_plan() {  # <head> <diff> [<merge-base>]
-  local python author=${CODE_REVIEW_AUTHOR:-recorded} update_from='' parents old first second extra merged tree rc=0
+  local python author=${CODE_REVIEW_AUTHOR:-recorded} update_from='' parents old first second extra merged tree rc=0 patch actual
   case "$CODE_REVIEW_AUTHOR_SOURCE" in
     default:*) echo "error: unknown author family, specify --author" >&2; return 1 ;;
   esac
@@ -700,6 +700,22 @@ code_review_loop_plan() {  # <head> <diff> [<merge-base>]
     gh api --paginate "repos/$FM_PR_OWNER/$FM_PR_REPO/issues/$FM_PR_NUMBER/comments" --jq '.[] | {author_association,body} | @json' |
       "$python" "$SCRIPT_DIR/fm_review_loop.py" "$author" "$CODE_REVIEW_TIER" "$CODE_REVIEW_BASE" "$1" "$2" "$CODE_REVIEW_MERGE_BASE" "$update_from" "$FM_PR_URL"
   ) || { echo "error: could not establish review history" >&2; return 1; }
+  # Reports from verified comparisons bind the exact served patch as
+  # well as the patch ID. Record, status and publish use this same plan.
+  patch=$(jq -r '.patch // empty' <<< "$CODE_REVIEW_LOOP_PLAN") || return 1
+  if [ -n "$patch" ]; then
+    CODE_REVIEW_PATCH_HASH=$patch
+    rc=0
+    actual=$(code_review_diff_id) || rc=$?
+    if [ "$rc" = 4 ]; then
+      # A known mismatch is an unreviewed revision. Publish must be able
+      # to replace an earlier success with pending.
+      CODE_REVIEW_LOOP_PLAN=$(jq '.action="escalate" | .recorded=false | .clean=false |
+        .reason="served patch changed at the same revision"' <<< "$CODE_REVIEW_LOOP_PLAN") || return 1
+    elif [ "$rc" != 0 ] || [ "$actual" != "$2" ]; then
+      return 1
+    fi
+  fi
 }
 
 # Runs one of the planner's extension modes over the pull request's comments:
@@ -741,9 +757,29 @@ code_review_extend() {  # <decision row id>
   echo "extended: $FM_PR_URL may use one more review round, by decision $1"
 }
 
+# Render the proof and reviewer input alike, independent of the operator's
+# display preferences. Keep the clone's normal transport and credentials.
+CODE_REVIEW_DIFF_FLAGS=(
+  --diff-algorithm=myers --no-color --no-ext-diff --no-textconv --find-renames
+  --src-prefix=a/ --dst-prefix=b/ --unified=3 --inter-hunk-context=0 --indent-heuristic -O/dev/null
+)
+
+# Patch IDs ignore hunk locations. Check the served comparison directly,
+# and keep a byte fingerprint to recheck before publishing findings.
+CODE_REVIEW_PATCH_HASH=
+code_review_patch_matches() {  # <merge-base> <head>
+  local python file=$CODE_REVIEW_RUN/planned.diff
+  [ -s "$file" ] || return 1
+  python=$(code_review_tomllib_python) || return 1
+  (set -o pipefail
+    code_review_clone_git diff "$1" "$2" "${CODE_REVIEW_DIFF_FLAGS[@]}" --full-index |
+      "$python" "$SCRIPT_DIR/fm_review_loop.py" --same-patch "$file"
+  ) || return 1
+  CODE_REVIEW_PATCH_HASH=$(git hash-object "$file") || return 1
+}
+
 code_review_loop_target() {  # <head> <merge-base> <tier-head>
   local action previous
-  CODE_REVIEW_LOOP_DIFF=$(code_review_diff_id) || return 1
   code_review_loop_plan "$1" "$CODE_REVIEW_LOOP_DIFF" "$2" || return 1
   if [ "$(code_review_head)" != "$1" ] || [ "$1" != "$3" ]; then
     echo "error: head moved during planning" >&2
@@ -758,6 +794,14 @@ code_review_loop_target() {  # <head> <merge-base> <tier-head>
     else
       action=escalate
       CODE_REVIEW_LOOP_PLAN=$(jq '.reason="unverified ancestry or empty delta"' <<< "$CODE_REVIEW_LOOP_PLAN") || return 1
+    fi
+  elif [ "$action" = full ] && jq -e '.base_changed' <<< "$CODE_REVIEW_LOOP_PLAN" >/dev/null; then
+    # Multiple bases already required a verified comparison. A size
+    # refusal with one local base still permits the whole-clone path.
+    if [ -z "$CODE_REVIEW_PATCH_HASH" ] && [ "$CODE_REVIEW_LOOP_DIFF" != "$1" ] &&
+      ! code_review_patch_matches "$2" "$1"; then
+      echo "error: could not verify the updated PR patch, no review ran; retry the comparison" >&2
+      return 1
     fi
   fi
   echo "review plan: $(jq -c --arg action "$action" '.action=$action | if $action=="delta" then . else del(.previous) end' <<< "$CODE_REVIEW_LOOP_PLAN")"
@@ -844,7 +888,7 @@ CODE_REVIEW_INLINE_BYTES=60000
 # and the review counts only when its reply carries every key, so quoting the
 # prompt proves nothing.
 code_review_local_target() {  # <oversized 0|1>
-  local head fetched merge_base files lines pieces keys count bytes why
+  local head fetched bases merge_base files lines pieces keys count bytes why
   if ! head=$(code_review_head) || ! fm_pr_head_valid "$head"; then
     echo "error: could not read the head commit of $FM_PR_URL, so no review ran" >&2
     return 1
@@ -854,9 +898,22 @@ code_review_local_target() {  # <oversized 0|1>
     echo "error: the pull request ref of $FM_PR_URL names ${fetched:-nothing}, not its head $head yet, so no review ran; run the review again" >&2
     return 1
   fi
-  if ! merge_base=$(code_review_clone_git merge-base "refs/remotes/origin/$CODE_REVIEW_BASE" "$head"); then
+  if ! bases=$(code_review_clone_git merge-base --all "refs/remotes/origin/$CODE_REVIEW_BASE" "$head"); then
     echo "error: $FM_PR_URL shares no commit with its base branch $CODE_REVIEW_BASE, so no review ran" >&2
     return 1
+  fi
+  # With multiple best bases Git and GitHub can select different patches.
+  # Only accept the forge comparison if our clone can reproduce it.
+  merge_base=$bases
+  if [ "$CODE_REVIEW_LOOP" = pilot ] || [[ "$bases" == *$'\n'* ]]; then
+    CODE_REVIEW_LOOP_DIFF=$(code_review_diff_id "$CODE_REVIEW_RUN/planned.diff") || return 1
+  fi
+  if [[ "$bases" == *$'\n'* ]]; then
+    if ! merge_base=$(code_review_remote_merge "$head") || ! grep -qxF "$merge_base" <<< "$bases" ||
+      ! code_review_patch_matches "$merge_base" "$head"; then
+      echo "error: could not verify the comparison for $FM_PR_URL among multiple merge bases, so no review ran" >&2
+      return 1
+    fi
   fi
   CODE_REVIEW_MERGE_BASE=$merge_base
   if [ "$CODE_REVIEW_LOOP" = pilot ]; then
@@ -868,8 +925,8 @@ code_review_local_target() {  # <oversized 0|1>
   pieces=$CODE_REVIEW_CHECKOUT/.git/fm-code-review-diff
   if ! code_review_clone_git checkout -q --detach "$head" \
     || ! code_review_clone_git checkout -q --detach "refs/remotes/origin/$CODE_REVIEW_BASE" \
-    || ! code_review_clone_git diff "$merge_base" "$head" > "$pieces.full" \
-    || ! files=$(set -o pipefail; code_review_clone_git diff --name-only "$merge_base" "$head" | wc -l | tr -d ' ') \
+    || ! code_review_clone_git diff "$merge_base" "$head" "${CODE_REVIEW_DIFF_FLAGS[@]}" > "$pieces.full" \
+    || ! files=$(set -o pipefail; code_review_clone_git diff "$merge_base" "$head" "${CODE_REVIEW_DIFF_FLAGS[@]}" --name-only | wc -l | tr -d ' ') \
     || [ "$files" -eq 0 ]; then
     echo "error: could not read the whole diff of $FM_PR_URL in its throwaway clone, so no review ran" >&2
     return 1
@@ -878,7 +935,7 @@ code_review_local_target() {  # <oversized 0|1>
   bytes=$(wc -c < "$pieces.full" | tr -d ' ')
   CODE_REVIEW_LOCAL_HEAD=$head
   if [ "$1" = 0 ] && [ "$bytes" -le "$CODE_REVIEW_INLINE_BYTES" ]; then
-    CODE_REVIEW_TARGET="The change: the whole of what git diff $merge_base $head prints in this repository, $files files and $lines lines, is quoted below between the lines <<<diff and diff>>>.
+    CODE_REVIEW_TARGET="The change: the whole of what git diff $merge_base $head ${CODE_REVIEW_DIFF_FLAGS[*]} prints in this repository, $files files and $lines lines, is quoted below between the lines <<<diff and diff>>>.
 <<<diff
 $(cat "$pieces.full")
 diff>>>"
@@ -905,7 +962,7 @@ diff>>>"
   CODE_REVIEW_LOCAL_KEYS=$keys
   why="It is too large to quote here"
   [ "$1" = 0 ] || why="GitHub refuses to serve it for its size"
-  CODE_REVIEW_TARGET="The change: $why, so its whole diff is what the command git diff $merge_base $head prints in this repository, $files files and $lines lines, and that replaces every other diff command. Every line of it is in scope: the same diff is already split, in order, into $count files $(printf %04d 1) to $(printf %04d "$count") in $pieces, each short enough for one cat (a diff line over 4000 bytes continues on the next line), and the review reads all $count of them in full, each with its own cat, vendored, generated and test files included, before it reports; a search, a summary, or an excerpt does not count as reading. Give each subagent this same target and the pieces it must read. Each piece ends in a line giving its key, as 0001: and six characters. The whole reply is two things and nothing else: first one line starting Whole diff read: with the key of every piece you read in full, in order, separated by spaces and copied exactly, then the findings as one fenced json block, the empty list when there are none. Write no text before, between or after them, no summary, caveat or second block; what you have to say belongs in a finding. Note each key as you read its piece, and leave out the key of any piece you did not read in full. Each field of a finding, its name included, but a file field with no whitespace is read in these steps: it is lowercased and cut into words at each run of spaces, tabs or line breaks; in each word, the letters differ or difficult and the letters right after them are taken out; then everything in the word but letters is taken out; and no word, alone or joined to the next, may then hold the letters diff or piece. So send_if_failed, valid iff, diff**erent**, difDifferent_f, .git/fm-code-review-diff/0003 and dif f are all refused: write around them. Nor may it hold the character sequences ][ or ]( or [^, or an ampersand, then a letter or #, then zero or more letters or digits, then a semicolon, such as &amp;, &#62; or &#x3e;, or a < followed by a letter, /, ! or ? right after a letter, digit, *, _ or ~, even in quoted code: describe the code instead, or put a space before the <. A reply missing a key, or in any other shape, reviews nothing and the run is repeated."
+  CODE_REVIEW_TARGET="The change: $why, so its whole diff is what the command git diff $merge_base $head ${CODE_REVIEW_DIFF_FLAGS[*]} prints in this repository, $files files and $lines lines, and that replaces every other diff command. Every line of it is in scope: the same diff is already split, in order, into $count files $(printf %04d 1) to $(printf %04d "$count") in $pieces, each short enough for one cat (a diff line over 4000 bytes continues on the next line), and the review reads all $count of them in full, each with its own cat, vendored, generated and test files included, before it reports; a search, a summary, or an excerpt does not count as reading. Give each subagent this same target and the pieces it must read. Each piece ends in a line giving its key, as 0001: and six characters. The whole reply is two things and nothing else: first one line starting Whole diff read: with the key of every piece you read in full, in order, separated by spaces and copied exactly, then the findings as one fenced json block, the empty list when there are none. Write no text before, between or after them, no summary, caveat or second block; what you have to say belongs in a finding. Note each key as you read its piece, and leave out the key of any piece you did not read in full. Each field of a finding, its name included, but a file field with no whitespace is read in these steps: it is lowercased and cut into words at each run of spaces, tabs or line breaks; in each word, the letters differ or difficult and the letters right after them are taken out; then everything in the word but letters is taken out; and no word, alone or joined to the next, may then hold the letters diff or piece. So send_if_failed, valid iff, diff**erent**, difDifferent_f, .git/fm-code-review-diff/0003 and dif f are all refused: write around them. Nor may it hold the character sequences ][ or ]( or [^, or an ampersand, then a letter or #, then zero or more letters or digits, then a semicolon, such as &amp;, &#62; or &#x3e;, or a < followed by a letter, /, ! or ? right after a letter, digit, *, _ or ~, even in quoted code: describe the code instead, or put a space before the <. A reply missing a key, or in any other shape, reviews nothing and the run is repeated."
 }
 
 # Says on stderr why a run over a diff read from the clone does not count.
@@ -1557,7 +1614,7 @@ $CODE_REVIEW_TARGET"
       # review. A rejected report would otherwise leave a partial run.
       python=$(code_review_tomllib_python) || return 1
       CODE_REVIEW_LOOP_PROOF=$("$python" "$SCRIPT_DIR/fm_review_loop.py" --proof \
-        "$CODE_REVIEW_BASE" "$CODE_REVIEW_MERGE_BASE" "$CODE_REVIEW_LOOP_DIFF" < "$findings") || return 1
+        "$CODE_REVIEW_BASE" "$CODE_REVIEW_MERGE_BASE" "$CODE_REVIEW_LOOP_DIFF" "$CODE_REVIEW_PATCH_HASH" < "$findings") || return 1
       CODE_REVIEW_LOOP_PROOF+=$'\n'
       n=$(jq length "$findings") || return 1
       code_review_render_run "$family" "$model" "$n" "$tier" > "$CODE_REVIEW_RUN/$family.report" || return 1
@@ -1570,14 +1627,16 @@ $CODE_REVIEW_TARGET"
   done
   # Validate both replies and recheck history before posting either one.
   # A second host can have completed a round while these models ran.
+  initial_plan=$CODE_REVIEW_LOOP_PLAN
   if [ "$CODE_REVIEW_LOOP" = pilot ]; then
-    initial_plan=$CODE_REVIEW_LOOP_PLAN
     code_review_loop_plan "$tier_head" "$CODE_REVIEW_LOOP_DIFF" "$CODE_REVIEW_MERGE_BASE" || return 1
-    if [ "$initial_plan" != "$CODE_REVIEW_LOOP_PLAN" ] ||
-      ! code_review_revision_matches "$tier_head" "$CODE_REVIEW_LOOP_DIFF"; then
-      echo "error: revision or review history changed, no findings posted" >&2
-      return 1
-    fi
+  fi
+  if [ -n "$CODE_REVIEW_LOOP_DIFF" ] && {
+    [ "$initial_plan" != "$CODE_REVIEW_LOOP_PLAN" ] ||
+      ! code_review_revision_matches "$tier_head" "$CODE_REVIEW_LOOP_DIFF"
+  }; then
+    echo "error: revision or review history changed, no findings posted" >&2
+    return 1
   fi
   # A failed inline or final publication must leave evidence before a retry.
   # Do not create a marker on model failures or when no findings will post.
@@ -1625,7 +1684,7 @@ $CODE_REVIEW_TARGET"
   # Only a review whose head and base held posts its run comments, so a record
   # never names the reviewer of a run that does not count. A run comment that
   # does not post leaves the review itself standing.
-  if [ "$CODE_REVIEW_LOOP" = pilot ] && ! code_review_revision_matches "$tier_head" "$CODE_REVIEW_LOOP_DIFF"; then
+  if [ -n "$CODE_REVIEW_LOOP_DIFF" ] && ! code_review_revision_matches "$tier_head" "$CODE_REVIEW_LOOP_DIFF"; then
     echo "error: diff changed during review" >&2
     return 1
   fi
@@ -1830,6 +1889,7 @@ code_review_served_diff() {
   return "$rc"
 }
 
+# Return 4 only for a confirmed mismatch with a stored patch fingerprint.
 code_review_diff_id() {
   local diff id head rc=0
   diff=$(code_review_served_diff) || rc=$?
@@ -1838,10 +1898,21 @@ code_review_diff_id() {
     3) diff= ;;
     *) return 1 ;;
   esac
-  if [ -z "$diff" ]; then
+  if [ "$rc" = 3 ]; then
     head=$(code_review_head) && fm_pr_head_valid "$head" || return 1
     printf '%s\n' "$head"
     return 0
+  fi
+  if [ -z "$diff" ]; then
+    echo "error: empty PR diff without a size refusal, retry the comparison" >&2
+    return 1
+  fi
+  if [ -n "$CODE_REVIEW_PATCH_HASH" ]; then
+    id=$(printf '%s\n' "$diff" | git hash-object --stdin) || return 1
+    [ "$id" = "$CODE_REVIEW_PATCH_HASH" ] || return 4
+  fi
+  if [ -n "${1:-}" ]; then
+    printf '%s\n' "$diff" > "$1" || return 1
   fi
   id=$(printf '%s\n' "$diff" | git patch-id --verbatim | awk 'NR == 1 { print $1 }')
   [ -n "$id" ] || id=$(printf '%s\n' "$diff" | git hash-object --stdin)
@@ -2195,6 +2266,10 @@ Gate change: $gate"
 code_review_finish_record() {
   local rc=0
   code_review_post_status "$1" 0 || rc=$?
+  if [ "$rc" = 1 ]; then
+    code_review_print_status
+    return 1
+  fi
   if [ "$rc" != 0 ]; then
     # Only a failed status write leaves a valid verdict intact.
     [ "$rc" = 3 ] || return "$rc"
@@ -2213,8 +2288,9 @@ code_review_post_warning() {
 code_review_revision_matches() {  # <head> <diff or empty>
   local actual
   if [ -n "$2" ]; then
-    [ "$(code_review_remote_merge "$1")" = "$CODE_REVIEW_MERGE_BASE" ] &&
-      [ "$(code_review_diff_id)" = "$2" ] || return 1
+    [ "$(code_review_remote_merge "$1")" = "$CODE_REVIEW_MERGE_BASE" ] || return 1
+    actual=$(code_review_diff_id) || return $?
+    [ "$actual" = "$2" ] || return 1
   fi
   # Read both mutable refs in one response after the slower comparisons.
   actual=$(gh pr view "$FM_PR_NUMBER" --repo "$FM_PR_OWNER/$FM_PR_REPO" \
@@ -2222,8 +2298,8 @@ code_review_revision_matches() {  # <head> <diff or empty>
   [ "$actual" = "$1"$'\t'"$CODE_REVIEW_BASE" ]
 }
 
-# Post the verdict at the head read before status. Return 3 for a failed
-# write and 2 for invalid evidence, so record cannot mask a stale verdict.
+# Return 1 if a late patch mismatch replaced success with an unreviewed
+# verdict, 2 for invalid evidence or 3 for a failed write.
 code_review_post_status() {  # <head> <rc>
   local head=$1 rc=$2 now state desc existing
   case $rc in
@@ -2246,7 +2322,14 @@ code_review_post_status() {  # <head> <rc>
     *) return 2 ;;
   esac
   if [ "$CODE_REVIEW_LOOP" = pilot ] && [ "$rc" = 0 ] && [ -n "$CODE_REVIEW_BASE" ]; then
-    if ! code_review_revision_matches "$head" "$CODE_REVIEW_DIFF_ID"; then
+    local verify_rc=0
+    code_review_revision_matches "$head" "$CODE_REVIEW_DIFF_ID" || verify_rc=$?
+    if [ "$verify_rc" != 0 ]; then
+      if [ "$verify_rc" = 4 ]; then
+        CODE_REVIEW_LINE="unreviewed: served patch changed before publication"
+        code_review_post_status "$head" 1 || return 2
+        return 1
+      fi
       echo "error: revision changed before publication, refusing success" >&2
       return 2
     fi
@@ -2329,7 +2412,10 @@ case "$cmd" in
     rc=0
     code_review_status || rc=$?
     [ "$rc" -le 1 ] || exit "$rc"
-    code_review_post_status "$head" "$rc" || exit 2
+    post_rc=0
+    code_review_post_status "$head" "$rc" || post_rc=$?
+    [ "$post_rc" -le 1 ] || exit 2
+    if [ "$post_rc" = 1 ]; then rc=1; fi
     code_review_print_status
     exit "$rc"
     ;;
