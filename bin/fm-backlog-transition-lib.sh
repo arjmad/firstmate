@@ -602,7 +602,7 @@ fm_tasks_axi() {
 # process-wide because these scripts are short-lived and a backend that wedged
 # once will wedge again within the same run.
 fm_backlog_row_show() {  # <resolved-data-dir> <id> [flag...]
-  local data=$1 id=$2 out status addressing_status secs=${FM_BACKLOG_ROW_TIMEOUT_SECS:-10}
+  local data=$1 id=$2 axi out status addressing_status secs=${FM_BACKLOG_ROW_TIMEOUT_SECS:-10}
   shift 2
   # Enforce fm-timeout-lib.sh's bound contract arithmetically: the digits test
   # alone accepts padded zero such as 00. Tolerate a value too large for the
@@ -622,9 +622,12 @@ fm_backlog_row_show() {  # <resolved-data-dir> <id> [flag...]
   if [ -n "$FM_BACKLOG_AXI_FILE" ]; then
     set -- "$@" --file "$FM_BACKLOG_AXI_FILE"
   fi
+  # The child runs the tasks-axi the addressing checked: bash -c can read a
+  # startup file that resets PATH (stdin on a socket), and find another build.
+  axi=$(type -P tasks-axi) || axi=tasks-axi
   # shellcheck disable=SC2016  # Expansion is deliberately deferred to the child shell.
-  out=$(fm_run_timed "$secs" bash -c 'cd "$1" 2>/dev/null || exit 1; shift; exec tasks-axi show "$@"' \
-    _ "$FM_BACKLOG_AXI_ROOT" "$id" "$@" 2>&1)
+  out=$(fm_run_timed "$secs" bash -c 'cd "$1" 2>/dev/null || exit 1; axi=$2; shift 2; exec "$axi" show "$@"' \
+    _ "$FM_BACKLOG_AXI_ROOT" "$axi" "$id" "$@" 2>&1)
   status=$?
   # A backend that wrote a header or a progress line before wedging leaves that
   # fragment as the first output line, and every caller reads the first line as

@@ -40,9 +40,9 @@ LOCK_STALE_SECS=30
 # (bin/fm-backlog-handoff.sh receiver_backend), because a fleet-tasks home
 # takes a handed-off row as one store edit of the row's home, not as a
 # delivered outbox (fork patch, docs/fork-decisions/2026-12-11-fleet-tasks-homes.md).
-# A fleet-tasks home answers so only while its tasks-axi scopes a home
-# (fm_tasks_axi_has_home_scope): an older build would list every home's rows
-# as this home's and file its new rows as the main home's.
+# A fleet-tasks home answers so only while its tasks-axi scopes a home and
+# meets FM_TASKS_AXI_MIN: this home's own calls refuse any other build
+# (fm_backlog_fleet_tasks_scoped), so a row sent to it would be unreadable.
 if [ "${1:-}" = --backend ]; then
   [ "$#" -eq 1 ] || usage
   [ -f "$FM_HOME/.fm-secondmate-home" ] && [ ! -L "$FM_HOME/.fm-secondmate-home" ] \
@@ -55,8 +55,8 @@ if [ "${1:-}" = --backend ]; then
     fleet-tasks) home=$(fm_backlog_fleet_tasks_home "$FM_HOME") || home= ;;
     *) echo "error: this home's backlog backend cannot be read ($backend)" >&2; exit 1 ;;
   esac
-  [ "$backend" != fleet-tasks ] || fm_tasks_axi_has_home_scope \
-    || { echo "error: this home keeps its backlog in Fleet Tasks, but its tasks-axi cannot keep to one home (install FM_TASKS_AXI_PACKAGE)" >&2; exit 1; }
+  [ "$backend" != fleet-tasks ] || { fm_tasks_axi_has_home_scope && fm_tasks_axi_at_floor; } \
+    || { echo "error: this home keeps its backlog in Fleet Tasks, but its tasks-axi is older than $FM_TASKS_AXI_MIN or cannot keep to one home (install FM_TASKS_AXI_PACKAGE)" >&2; exit 1; }
   [ -n "$home" ] && [ "$home" != main ] || { echo "error: this home's .fm-secondmate-home marker holds no secondmate id" >&2; exit 1; }
   printf '%s %s\n' "$backend" "$home"
   exit 0

@@ -114,10 +114,21 @@ case "$FM_TASKS_AXI_CHECK_REASON_MEMO" in
   *) FM_TASKS_AXI_CHECK_REASON_MEMO= ;;
 esac
 
+# One tasks-axi probe, bounded to 10 seconds where the caller sourced
+# bin/fm-timeout-lib.sh (bin/fm-backlog-transition-lib.sh does), since a
+# fleet-tasks call probes before its own bounded read and may hold a lock.
+fm_tasks_axi_probe() {  # <tasks-axi args...>
+  if declare -F fm_run_timed >/dev/null; then
+    fm_run_timed 10 tasks-axi "$@"
+  else
+    tasks-axi "$@"
+  fi
+}
+
 fm_tasks_axi_version_parts() {
   local output
   command -v tasks-axi >/dev/null 2>&1 || return 1
-  output=$(tasks-axi --version 2>/dev/null) || return 1
+  output=$(fm_tasks_axi_probe --version 2>/dev/null) || return 1
   printf '%s\n' "$output" |
     sed -n 's/.*\([0-9][0-9]*\)\.\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2 \3/p' |
     head -1
@@ -215,7 +226,7 @@ fm_tasks_axi_done_has_words_file() {
 fm_tasks_axi_has_home_scope() {
   local output
   command -v tasks-axi >/dev/null 2>&1 || return 1
-  output=$(tasks-axi show --help 2>&1) || return 1
+  output=$(fm_tasks_axi_probe show --help 2>&1) || return 1
   printf '%s\n' "$output" | grep -F -- '--any-home' >/dev/null
 }
 

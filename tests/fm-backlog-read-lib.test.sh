@@ -1017,6 +1017,19 @@ test_an_unscoped_tasks_axi_is_refused_before_any_call() {
   out=$(wrapper_run "$home" ready) && fail "a tasks-axi below the floor listed a fleet-tasks home's ready rows: $out"
   assert_contains "$out" 'is older than' "the stale-build refusal did not say why: $out"
   [ ! -s "$log" ] || fail "a tasks-axi below the floor ran a command: $(cat "$log")"
+  # A markdown home whose command names fleet-tasks reaches the same store, and
+  # a receiver asked which backlog it keeps must not take a row it cannot read.
+  out=$(wrapper_run "$home" ready --backend markdown) || fail "a stale build's read of the frozen file was refused: $out"
+  : > "$log"
+  fm_test_tasks_toml "$home/.tasks.toml"
+  out=$(wrapper_run "$home" ready --backend fleet-tasks) && fail "a stale build read the store from a markdown home: $out"
+  assert_contains "$out" 'is older than' "the named-backend refusal did not say why: $out"
+  [ ! -s "$log" ] || fail "a stale build ran a named fleet-tasks command: $(cat "$log")"
+  printf 'backend = "fleet-tasks"\n' > "$home/.tasks.toml"
+  printf 'ios\n' > "$home/.fm-secondmate-home"
+  out=$(PATH="$home/fakebin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-backlog-receive.sh" --backend 2>&1) \
+    && fail "a receiver with a stale build offered to take a handoff: $out"
+  assert_contains "$out" 'is older than' "the receiver's refusal did not say why: $out"
   pass "every fleet-tasks call refuses a tasks-axi without the home scope or below the floor, and probes a swapped build again"
 }
 

@@ -1885,23 +1885,24 @@ guard_frozen_markdown() {  # <the command line as given>
   local verb=${1:-}
   [ "${FM_BACKLOG_AXI_BACKEND:-}" = fleet-tasks ] || return 0
   case "$verb" in '' | list | show | view | ready) return 0 ;; esac
-  names_markdown_backend "$@" || return 0
+  names_backend markdown "$@" || return 0
   fail "$(fm_tasks_axi_markdown_frozen_reason "$DATA/backlog.md")"
 }
 
-# Whether the command line names the markdown backend (`--backend markdown` or
-# `--backend=markdown`).
-names_markdown_backend() {  # <the command line as given>
-  local arg value_next=0
+# Whether the command line names backend <name> (`--backend <name>` or
+# `--backend=<name>`).
+names_backend() {  # <name> <the command line as given>
+  local name=$1 arg value_next=0
+  shift
   for arg in "$@"; do
     if [ "$value_next" = 1 ]; then
-      [ "$arg" != markdown ] || return 0
+      [ "$arg" != "$name" ] || return 0
       value_next=0
       continue
     fi
     case "$arg" in
       --backend) value_next=1 ;;
-      --backend=markdown) return 0 ;;
+      --backend="$name") return 0 ;;
     esac
   done
   return 1
@@ -1915,9 +1916,15 @@ if ! fm_backlog_tasks_axi_addressing "$DATA"; then
   # the home scope). A command naming the markdown backend never reaches the
   # store, so a write to the frozen file is refused for that and a read of it
   # still runs, whatever tasks-axi is installed.
-  if [ "${FM_BACKLOG_AXI_BACKEND:-}" != fleet-tasks ] || ! names_markdown_backend "$@"; then
+  if [ "${FM_BACKLOG_AXI_BACKEND:-}" != fleet-tasks ] || ! names_backend markdown "$@"; then
     fail "${FM_BACKLOG_TRANSITION_ERROR:-data directory cannot be resolved: $DATA}"
   fi
+fi
+
+# A command naming fleet-tasks on a home that does not select it reaches the
+# same store, so its tasks-axi passes the same check.
+if [ "${FM_BACKLOG_AXI_BACKEND:-}" != fleet-tasks ] && names_backend fleet-tasks "$@"; then
+  fm_backlog_fleet_tasks_scoped "$FM_BACKLOG_AXI_ROOT" || fail "this tasks-axi cannot be used with Fleet Tasks"
 fi
 
 if [ -n "$FM_BACKLOG_AXI_FILE" ]; then
