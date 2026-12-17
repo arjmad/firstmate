@@ -573,9 +573,9 @@ stage_body() {  # <body>
 # set it; `due|batch|asked <id> [<value>|-]` sets or clears its own column
 # alone (command_row_field).
 # A column the caller passed its own --meta for is left to it. Owner is not
-# mirrored: the store derives it from the lane (a captain-lane row is
-# arjun's, a ready, inbox or active row the fleet's) and refuses an owner
-# edit that disagrees.
+# mirrored: the store derives it from the lane (a needs_you row is arjun's; a
+# ready, running, intake, noticed or ideas row the fleet's) and refuses an
+# owner edit that disagrees.
 fleet_column_of() {  # <due|batch|asked>
   case "$1" in
     due) printf due_at ;;

@@ -751,7 +751,7 @@ if tasks-axi update --help 2>&1 | grep -q -- '--meta' && tasks-axi show --help 2
   printf '{"tasks": [%s, %s, %s, %s, %s, %s, %s]}\n' \
     "$(store_row ft-a ready ship '{"body":"Ship it.\n\njade-request: j-7\nDue: 2026-12-20\nBatch: wk51\n\nOwner: fleet","due_at":"2026-12-20","batch_tag":"wk51","asked_person":"sapna"}')" \
     "$(store_row ft-b parked task '{"options_json":{"note":"handed off to secondmate ios, closes when it reports the outcome","hold_kind":"external"}}')" \
-    "$(store_row ft-cap captain captain '{"owner":"arjun","options_json":{"ask":"Which?"}}')" \
+    "$(store_row ft-cap needs_you captain '{"owner":"arjun","options_json":{"ask":"Which?"}}')" \
     "$(store_row ft-idea ready idea)" \
     "$(store_row ft-other parked task '{"options_json":{"note":"handed off to secondmate design, closes when it reports the outcome","hold_kind":"external"}}')" \
     "$(store_row ft-p ready task)" "$(store_row ft-q ready task '{"blocked_by":["ft-p"]}')" \

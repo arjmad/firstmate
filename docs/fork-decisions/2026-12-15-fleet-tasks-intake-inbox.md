@@ -1,4 +1,5 @@
 2026-12-15: Arjun approved publishing and installing `fleet-tasks-v9` in T3 ("yes approved land all ur fixes").
+The [2026-12-16 lanes v2 record](2026-12-16-fleet-tasks-lanes-v2.md) replaces this install source and the lane name.
 This replaces the [v8 install source](2026-12-13-fleet-tasks-client.md) and keeps its existing capability checks.
 Decision: the noticed queue's intake hold keeps its row in Fleet Tasks' `inbox` lane, as the [intake lane record](2026-12-10-noticed-intake-lane.md) intended.
 Why: v8 moved every undated `external` hold to `parked`, so a newly filed idea left Launchpad's Intake view and its snooze rules; 29 ideas were there on 2026-12-15.
@@ -8,5 +9,5 @@ The release archive has SHA-256 `7a7eebb767159351065e6b9cd98cdf24dc6171c6806377a
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| Pin the v9 release for new installs and upgrade instructions | `FM_TASKS_AXI_PACKAGE` and `TASKS_AXI_INSTALL` | `bin/fm-tasks-axi-lib.sh`, `tests/fm-bootstrap.test.sh` | carried | 35a1b8e6 |
-| A newly filed idea on a fleet-tasks home stays in `inbox` with its intake note | `tests/fm-noticed.test.sh` (`test_a_fleet_tasks_idea_stays_in_inbox`, `write_fleet_tasks_stub`) | none | carried | 35a1b8e6 |
+| Pin the v9 release for new installs and upgrade instructions | `FM_TASKS_AXI_PACKAGE` and `TASKS_AXI_INSTALL` | `bin/fm-tasks-axi-lib.sh`, `tests/fm-bootstrap.test.sh` | superseded by the 2026-12-16 lanes v2 record | 35a1b8e6 |
+| A newly filed idea on a fleet-tasks home stays in `inbox` with its intake note | `tests/fm-noticed.test.sh` | none | superseded by the 2026-12-16 lanes v2 record | 35a1b8e6 |

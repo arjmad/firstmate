@@ -39,7 +39,7 @@ make_hanging_tasks_axi() {  # <fakebin>
 #!/usr/bin/env bash
 set -u
 case "${1:-}" in
-  --version) printf '%s\n' '0.2.6'; exit 0 ;;
+  --version) printf '%s\n' '0.2.7'; exit 0 ;;
   update)
     [ "${2:-}" = --help ] || exit 0
     printf '%s\n' 'usage: tasks-axi update <id> [flags]' '  --body-file <path>' '  --archive-body'
@@ -285,7 +285,7 @@ cat > "$MIG_FAKEBIN/tasks-axi" <<'SH'
 #!/usr/bin/env bash
 set -u
 case "${1:-}" in
-  --version) printf '%s\n' '0.2.6'; exit 0 ;;
+  --version) printf '%s\n' '0.2.7'; exit 0 ;;
   show)
     [ -z "${2:-}" ] && { printf 'code: NOT_FOUND\n' >&2; exit 1; }
     # Only the prefixed migrated candidates wedge; the exact and legacy ids

@@ -3,14 +3,20 @@
 # tasks-axi fork. Run as `python3 -I tests/assets/fleet-tasks-stub.py <tasks.json>
 # <port-file> <request-log>`; it serves on an ephemeral loopback port, which
 # it writes to <port-file>, and never reaches a real Fleet Tasks service.
+# It knows only the 11 v2 lanes (LANES), as the store's lane check does: a
+# legacy name is 400 lane_renamed, naming what replaced it, and any other
+# unknown name 400 invalid_lane, as a ?lane= filter, a lane to write or an
+# expected_lane, and it refuses to start on a fixture row in any other lane.
 # It serves GET /api/tasks (rows filtered by ?lane= and ?home=, where `main`
 # reads the rows with no home and a blank one is 400 invalid_home) and GET /api/tasks/<id>
 # as {task, claim, deps, events}, and the superuser writes the store's rules
 # allow: POST /api/tasks files a new row in the lane apps/tasks gives it (409
 # conflict on a taken id, its `home` stored as below); POST /api/tasks/<id>/edit merges the editable fields (a `home` of
-# `main` or none is stored as null, as apps/tasks stores it); /lane moves a
-# row (409 lane_mismatch off its expected_lane; the captain lane sets owner
-# arjun); /answer closes, releases or defers a captain call; /evidence-close
+# `main` or none is stored as null, as apps/tasks stores it; 409 lane_mismatch
+# off its expected_lane); /lane moves a row (409 lane_mismatch off its
+# expected_lane, 409 use_claim into running; the needs_you lane sets owner
+# arjun and an action_type; an idea he has not approved is closed or readied
+# only with captain_words); /answer closes, releases or defers a captain call; /evidence-close
 # closes an open captain call that is not an idea on typed evidence (kind
 # recorded-answer, mate-answer or pr-merged, else 400 invalid_evidence_kind;
 # a blank source is 400 evidence_source_required; 409 already_closed or
@@ -18,7 +24,7 @@
 # open row as the store's assertCanClose allows (409 already_closed or
 # lane_mismatch; a captain call or an idea needs captain_words; a ship row
 # needs a PR, commit or reason, and a scout row a report or reason). A
-# captain call (captain lane, kind captain or owner arjun) leaves the captain
+# captain call (needs_you lane, kind captain or owner arjun) leaves the needs_you
 # lane, or is answered, only with captain_words (400 captain_words_required),
 # as rule (c) says. Every request is logged as one JSON line with its method,
 # path, body and x-fleet-* and Authorization headers. Claims follow the
@@ -41,6 +47,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
 
 TASKS, PORT_FILE, LOG = sys.argv[1], sys.argv[2], sys.argv[3]
+LANES = ("intake", "ready", "running", "needs_you", "waiting", "scheduled",
+         "parked", "noticed", "ideas", "done", "dropped")
+RENAMED = {"inbox": ["intake", "noticed", "ideas"], "active": ["running"], "captain": ["needs_you"]}
 EDITABLE = ("title", "body", "priority", "repo", "owner", "due_at", "batch_tag",
             "asked_person", "options_json", "home")
 
@@ -59,8 +68,18 @@ def save(data):
         json.dump(data, fh)
 
 
+def lane_error(lane):
+    """The 400 body the store answers a lane it does not have, or None."""
+    if lane in RENAMED:
+        return {"error": "lane_renamed", "lane": lane, "renamed_to": RENAMED[lane],
+                "message": "the %s lane was renamed; use %s" % (lane, ", ".join(RENAMED[lane]))}
+    if lane and lane not in LANES:
+        return {"error": "invalid_lane", "message": "unknown lane: %s" % lane}
+    return None
+
+
 def captain_call(row):
-    return row["lane"] == "captain" or row["kind"] == "captain" or row.get("owner") == "arjun"
+    return row["lane"] == "needs_you" or row["kind"] == "captain" or row.get("owner") == "arjun"
 
 
 def has_words(body):
@@ -93,22 +112,27 @@ class Handler(BaseHTTPRequestHandler):
             return
         stamp = "2026-12-10T12:00:00.000Z"
         # apps/tasks normalizeNewTask: a superuser files into ready, a noticed
-        # or idea row enters inbox, and a captain row (kind captain or owner
-        # arjun) enters the captain lane, owned by arjun.
-        kind = body.get("kind") or ("captain" if body.get("lane") == "captain" else "task")
-        owner = body.get("owner") or ("arjun" if kind == "captain" or body.get("lane") == "captain" else "fleet")
+        # or idea row enters intake whatever lane or owner it names, and a
+        # captain row (kind captain or owner arjun) enters the needs_you lane,
+        # owned by arjun.
+        kind = body.get("kind") or ("captain" if body.get("lane") == "needs_you" else "task")
+        owner = body.get("owner") or ("arjun" if kind == "captain" or body.get("lane") == "needs_you" else "fleet")
         lane = body.get("lane") or "ready"
-        if kind in ("noticed", "idea") and lane in ("ready", "active"):
-            lane = "inbox"
-        if (kind == "captain" or owner == "arjun") and lane in ("ready", "inbox"):
-            lane = "captain"
-        if lane == "captain":
+        if lane == "running":
+            self.reply(400, {"error": "use_start_active", "message": "cannot create a task in running"})
+            return
+        if (kind == "captain" or owner == "arjun") and lane in ("ready", "intake", "noticed", "ideas"):
+            lane = "needs_you"
+        if lane == "needs_you":
             owner = "arjun"
+        if kind in ("noticed", "idea"):
+            lane, owner = "intake", "fleet"
         row = {"id": body.get("id"), "legacy_id": None, "title": body.get("title"),
                "body": body.get("body") or "", "lane": lane,
                "kind": kind, "repo": body.get("repo"),
                "domain": body.get("domain") or "fleet", "priority": body.get("priority") or "p2",
-               "owner": owner, "options_json": body.get("options_json"),
+               "owner": owner, "action_type": "decision" if lane == "needs_you" else None,
+               "options_json": body.get("options_json"),
                "created_by": "operator", "created_at": stamp, "updated_at": stamp, "wake_at": None,
                "due_at": body.get("due_at"), "asked_person": body.get("asked_person"),
                "batch_tag": body.get("batch_tag"), "claim": None, "home": stored_home(body.get("home"))}
@@ -129,6 +153,9 @@ class Handler(BaseHTTPRequestHandler):
             if home is not None and not home.strip():
                 self.reply(400, {"error": "invalid_home", "message": "home filter must not be blank"})
                 return
+            if lane_error(lane):
+                self.reply(400, lane_error(lane))
+                return
             rows = [t for t in load()["tasks"]
                     if (t["lane"] == lane if lane else t["lane"] not in ("done", "dropped"))
                     and (home is None or t.get("home") == stored_home(home))]
@@ -148,8 +175,13 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length).decode() if length else ""
         self.record(raw)
+        body = json.loads(raw or "{}")
+        refused = lane_error(body.get("lane")) or lane_error(body.get("expected_lane"))
+        if refused:
+            self.reply(400, refused)
+            return
         if urlparse(self.path).path == "/api/tasks":
-            self.create(json.loads(raw or "{}"))
+            self.create(body)
             return
         parts = urlparse(self.path).path.split("/")
         if len(parts) != 5 or parts[1:3] != ["api", "tasks"] or parts[4] not in (
@@ -161,7 +193,6 @@ class Handler(BaseHTTPRequestHandler):
         if row is None:
             self.reply(404, {"error": "not_found", "message": "task not found"})
             return
-        body = json.loads(raw or "{}")
         expected = self.headers.get("x-fleet-expected-home")
         if expected is not None and not expected.strip():
             self.reply(400, {"error": "invalid_home", "message": "x-fleet-expected-home must not be blank"})
@@ -179,6 +210,9 @@ class Handler(BaseHTTPRequestHandler):
         if parts[4] == "done" and not self.claim_closes(data, row, body):
             return
         if parts[4] == "edit":
+            if body.get("expected_lane") and body["expected_lane"] != row["lane"]:
+                self.reply(409, {"error": "lane_mismatch", "message": "lane moved"})
+                return
             if "owner" in body and row.get("owner") == "arjun" and body["owner"] != "arjun" and not has_words(body):
                 self.reply(400, words_needed)
                 return
@@ -202,6 +236,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if body.get("reason"):
                 proof["reason"] = body["reason"]
+            if has_words(body):
+                proof["captain_words"] = body["captain_words"]
             row.update(lane="done", closed_at="2026-12-10T12:00:00.000Z",
                        proof_json={**(row.get("proof_json") or {}), **proof})
         elif parts[4] == "evidence-close":
@@ -227,13 +263,21 @@ class Handler(BaseHTTPRequestHandler):
             if body.get("expected_lane") and body["expected_lane"] != row["lane"]:
                 self.reply(409, {"error": "lane_mismatch", "message": "lane moved"})
                 return
-            if captain_call(row) and body["lane"] != "captain" and not has_words(body):
+            if body["lane"] == "running":
+                self.reply(409, {"error": "use_claim", "message": "use claim to enter running lane"})
+                return
+            his_idea = row["kind"] == "idea" and (
+                body["lane"] in ("done", "dropped") or (body["lane"] == "ready" and not row.get("idea_approved")))
+            if ((captain_call(row) and body["lane"] != "needs_you") or his_idea) and not has_words(body):
                 self.reply(400, words_needed)
                 return
+            if his_idea and body["lane"] == "ready":
+                row["idea_approved"] = True
             row["lane"] = body["lane"]
             row["wake_at"] = body.get("wake_at")
-            if body["lane"] == "captain":
+            if body["lane"] == "needs_you":
                 row["owner"] = "arjun"
+                row["action_type"] = row.get("action_type") or "decision"
         else:
             if not captain_call(row):
                 self.reply(409, {"error": "not_captain_call", "message": "not a captain call"})
@@ -280,7 +324,7 @@ class Handler(BaseHTTPRequestHandler):
             data["seq"] = data.get("seq", 0) + 1
             gen = "gen%d" % data["seq"]
             gens[row["id"]] = gen
-            row["lane"] = "active"
+            row["lane"] = "running"
             row["claim"] = {"claimed_by": self.headers.get("x-fleet-actor"), "lease_expires_at": lease()}
             save(data)
             self.reply(200, {"task": row, "claim": dict(row["claim"], generation=gen)})
@@ -323,6 +367,9 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
 
+unknown = ["%s in %s" % (t["id"], t["lane"]) for t in load()["tasks"] if t["lane"] not in LANES]
+if unknown:
+    sys.exit("fleet-tasks-stub: the store has no such lane: " + ", ".join(unknown))
 server = HTTPServer(("127.0.0.1", 0), Handler)
 with open(PORT_FILE, "w", encoding="utf-8") as fh:
     fh.write(str(server.server_address[1]))

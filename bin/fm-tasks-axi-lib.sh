@@ -49,17 +49,21 @@
 # `evidence-close` command that closes a captain call on recorded evidence
 # (bin/fm-captain-hold.sh fleet_tasks_evidence_close), only for a
 # home that resolves fleet-tasks, so it never changes the compatibility
-# verdict above. The fleet-tasks-v1 to -v9 releases all say 0.2.6, so
-# FM_TASKS_AXI_MIN cannot tell them apart; only v2 and later have `answer`,
+# verdict above. v10 (0.2.7) speaks Fleet Tasks' 11 v2 lanes and is the floor:
+# an older build reads `needs_you`, `ideas` and `running` rows as ready work,
+# so every fleet-tasks call refuses one too (fm_tasks_axi_at_floor, through
+# bin/fm-backlog-transition-lib.sh fm_backlog_fleet_tasks_scoped).
+# The fleet-tasks-v1 to -v9 releases all say 0.2.6, so the floor refuses them
+# all and cannot tell them apart; only v2 and later have `answer`,
 # only v3 and later have --words-file on `done`, only v4 and later have
 # `renew`, and only v6 and later scope a home (their `show --help` lists
 # --any-home, the one read past it; an older build ignores
 # TASKS_AXI_FLEET_TASKS_HOME and reads and writes every home's rows), and only
 # v7 and later have `evidence-close`. Probe those commands and flags.
 # v8 files scoped blockers with the task and keeps a transfer receipt.
-# v9 keeps the noticed queue's intake hold in the inbox lane, in one edit that
-# needs a server accepting `expected_lane` (apps PR 156). The help of v8 and v9
-# is identical to v7, so verify the installed release by checksum. Only v5 and later
+# v9 keeps the noticed queue's intake hold in the store's triage lane, in one
+# edit that needs a server accepting `expected_lane` (apps PR 156). The help of
+# v8 and v9 is identical to v7, so verify the installed release by checksum. Only v5 and later
 # bring a deferred captain call back before its date (an undated `hold --kind
 # captain`); it shows no help-text marker, so nothing probes it: an older build
 # refuses that hold, and bin/fm-captain-hold.sh fails without changing the call.
@@ -92,9 +96,9 @@
 # Both layers are bounded by process lifetime, so a tasks-axi install or upgrade
 # is picked up by the next process rather than being cached to disk.
 
-FM_TASKS_AXI_MIN=0.2.6
+FM_TASKS_AXI_MIN=0.2.7
 # shellcheck disable=SC2034  # read by bin/fm-bootstrap.sh, which sources this file
-FM_TASKS_AXI_PACKAGE=https://github.com/arjmad/tasks-axi/releases/download/fleet-tasks-v9/tasks-axi-0.2.6.tgz
+FM_TASKS_AXI_PACKAGE=https://github.com/arjmad/tasks-axi/releases/download/fleet-tasks-v10/tasks-axi-0.2.7.tgz
 
 FM_TASKS_AXI_COMPATIBLE_MEMO=${FM_TASKS_AXI_COMPATIBLE:-}
 unset FM_TASKS_AXI_COMPATIBLE
@@ -132,14 +136,10 @@ fm_tasks_axi_compatible() {
   return 1
 }
 
-fm_tasks_axi_compatible_probe() {
+# Whether the installed build's version is FM_TASKS_AXI_MIN or newer.
+fm_tasks_axi_at_floor() {
   local parts major minor patch extra
   local min_major min_minor min_patch min_extra
-  local missing
-  # Every failing path leaves the version reason behind, so a caller rendering
-  # the requirement text never derives it a second time; the passing path below
-  # replaces it with the capability result.
-  FM_TASKS_AXI_CHECK_REASON_MEMO=version
   parts=$(fm_tasks_axi_version_parts) || return 1
   [ -n "$parts" ] || return 1
   IFS=' ' read -r major minor patch extra <<< "$parts"
@@ -148,22 +148,28 @@ fm_tasks_axi_compatible_probe() {
   [ -n "$major" ] && [ -n "$minor" ] && [ -n "$patch" ] && [ -z "$extra" ] || return 1
   IFS='.' read -r min_major min_minor min_patch min_extra <<< "$FM_TASKS_AXI_MIN"
   [ -n "$min_major" ] && [ -n "$min_minor" ] && [ -n "$min_patch" ] && [ -z "$min_extra" ] || return 1
-  if [ "$major" -gt "$min_major" ] ||
+  [ "$major" -gt "$min_major" ] ||
     { [ "$major" -eq "$min_major" ] && [ "$minor" -gt "$min_minor" ]; } ||
-    { [ "$major" -eq "$min_major" ] && [ "$minor" -eq "$min_minor" ] && [ "$patch" -ge "$min_patch" ]; }; then
-    # Both probes run before either result decides the verdict, so the reason
-    # names every missing capability rather than the first one reached.
-    missing=
-    fm_tasks_axi_update_has_archive_body || missing=update-archive-body
-    fm_tasks_axi_mv_has_multi_id || missing="${missing:+$missing,}mv-multi-id"
-    if [ -n "$missing" ]; then
-      FM_TASKS_AXI_CHECK_REASON_MEMO=$missing
-      return 1
-    fi
-    FM_TASKS_AXI_CHECK_REASON_MEMO=compatible
-    return 0
+    { [ "$major" -eq "$min_major" ] && [ "$minor" -eq "$min_minor" ] && [ "$patch" -ge "$min_patch" ]; }
+}
+
+fm_tasks_axi_compatible_probe() {
+  local missing
+  # A failed floor check leaves the version reason behind, so a caller rendering
+  # the requirement text never derives it a second time; the passing path below
+  # replaces it with the capability result.
+  FM_TASKS_AXI_CHECK_REASON_MEMO=version
+  fm_tasks_axi_at_floor || return 1
+  # Both probes run before either result decides the verdict, so the reason
+  # names every missing capability rather than the first one reached.
+  missing=
+  fm_tasks_axi_update_has_archive_body || missing=update-archive-body
+  fm_tasks_axi_mv_has_multi_id || missing="${missing:+$missing,}mv-multi-id"
+  if [ -n "$missing" ]; then
+    FM_TASKS_AXI_CHECK_REASON_MEMO=$missing
+    return 1
   fi
-  return 1
+  FM_TASKS_AXI_CHECK_REASON_MEMO=compatible
 }
 
 fm_tasks_axi_update_has_archive_body() {

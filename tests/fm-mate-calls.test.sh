@@ -592,7 +592,7 @@ test_a_store_mates_own_call_stands_aside() {
   store="$TMP_ROOT/homes-store"
   mkdir -p "$store"
   jq -cn '{tasks: [{id: "elsewhere-call", legacy_id: null, title: "A third home call", body: "Owner: arjun",
-    lane: "captain", kind: "captain", repo: "sample", domain: "fleet", priority: "p1", owner: "arjun",
+    lane: "needs_you", kind: "captain", repo: "sample", domain: "fleet", priority: "p1", owner: "arjun",
     options_json: {ask: "Which?", hold_kind: "captain"}, home: "design", created_by: "operator",
     created_at: "2026-12-10T12:00:00.000Z", updated_at: "2026-12-10T12:00:00.000Z", wake_at: null,
     due_at: null, asked_person: null, batch_tag: null, claim: null}]}' > "$store/tasks.json"
@@ -610,7 +610,7 @@ test_a_store_mates_own_call_stands_aside() {
     --title "Ship the homes PR?" --reason "PR needs his word" --kind reversible --options 'Ship it|Hold it' \
     --recommend 'Ship it' --ask 'Ship the homes PR now?' --repo sample >/dev/null \
     || fail "the store mate could not hold its call"
-  [ "$(jq -c '.tasks[] | select(.id == "homes-call") | [.home, .lane]' "$store/tasks.json")" = '["homes-mate","captain"]' ] \
+  [ "$(jq -c '.tasks[] | select(.id == "homes-call") | [.home, .lane]' "$store/tasks.json")" = '["homes-mate","needs_you"]' ] \
     || fail "the store mate's call is not its own captain row: $(jq -c '.tasks[] | select(.id == "homes-call")' "$store/tasks.json")"
   before=$(wc -l < "$store/requests.log")
   out=$(run_sync "$main" FLEET_TASKS_TOKEN=test-operator-token TASKS_AXI_FLEET_TASKS_URL="$url") \

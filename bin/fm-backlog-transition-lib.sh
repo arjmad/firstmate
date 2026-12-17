@@ -341,7 +341,7 @@ fm_backlog_tasks_axi_addressing() {  # <data-dir>
     FM_BACKLOG_AXI_FILE=$(fm_backlog_file "$data") || return 1
   fi
   [ "$backend" != fleet-tasks ] || fm_backlog_fleet_tasks_client "$root" || {
-    FM_BACKLOG_TRANSITION_ERROR="the tasks-axi on PATH cannot keep to one firstmate home (install FM_TASKS_AXI_PACKAGE)"
+    FM_BACKLOG_TRANSITION_ERROR="the tasks-axi on PATH is older than ${FM_TASKS_AXI_MIN:-the required version} or cannot keep to one firstmate home (install FM_TASKS_AXI_PACKAGE)"
     return 2
   }
 }
@@ -419,9 +419,12 @@ fm_secondmate_marker_id() {  # <root>
 }
 
 # Whether the tasks-axi on PATH keeps to one home (fm_tasks_axi_has_home_scope:
-# its `show --help` lists --any-home); a build that does not is named on
-# stderr. A pass for one build (its path, and the size and inode change time
-# of the file it links to, which any reinstall changes) is kept in
+# its `show --help` lists --any-home) and is FM_TASKS_AXI_MIN or newer
+# (fm_tasks_axi_at_floor: an older build does not know the store's lanes, so it
+# lists a captain call, an idea or a running row as ready); a build that fails
+# either is named on stderr. A pass for one build (its path, the size and inode
+# change time of the file it links to, which any reinstall changes, and the
+# floor it passed, so a raised floor probes it again) is kept in
 # FM_TASKS_AXI_HOME_SCOPE_OK for this process and its children and in
 # <root>/state/.tasks-axi-home-scope when that directory exists, so a home
 # probes a build once, not on every call; a failure is never kept.
@@ -437,7 +440,7 @@ fm_backlog_fleet_tasks_scoped() {  # <root>
   else
     stamp=$(stat -L -c '%s:%Z' "$bin" 2>/dev/null) || stamp=
   fi
-  key="$bin:$stamp"
+  key="$bin:$stamp:${FM_TASKS_AXI_MIN:-}"
   dir=${1%/}/state
   cache="$dir/.tasks-axi-home-scope"
   if [ -n "$stamp" ]; then
@@ -449,6 +452,10 @@ fm_backlog_fleet_tasks_scoped() {  # <root>
   fi
   if ! fm_tasks_axi_has_home_scope; then
     printf 'fm-backlog: the tasks-axi at %s cannot keep to one firstmate home (its show --help lists no --any-home), so it would read and write every home'"'"'s Fleet Tasks rows as this one'"'"'s; install FM_TASKS_AXI_PACKAGE\n' "$bin" >&2
+    return 1
+  fi
+  if ! fm_tasks_axi_at_floor; then
+    printf 'fm-backlog: the tasks-axi at %s is older than %s, so it would misread this store'"'"'s lanes and list a captain call or a running row as ready; install FM_TASKS_AXI_PACKAGE\n' "$bin" "${FM_TASKS_AXI_MIN:-the required version}" >&2
     return 1
   fi
   [ -n "$stamp" ] || return 0
@@ -488,8 +495,9 @@ fm_backlog_fleet_tasks_scoped() {  # <root>
 # docs/fork-decisions/2026-12-11-fleet-tasks-homes.md). A marker that cannot
 # be read exports a blank home, which tasks-axi refuses rather than read every
 # home. A tasks-axi without the home scope ignores that variable and would read
-# and write every home's rows as this home's, so the client refuses it, and
-# the call fails (fm_backlog_fleet_tasks_scoped).
+# and write every home's rows as this home's, so the client refuses it, as it
+# refuses one below FM_TASKS_AXI_MIN, and the call fails
+# (fm_backlog_fleet_tasks_scoped).
 fm_backlog_fleet_tasks_client() {  # <root>
   fm_backlog_fleet_tasks_scoped "$1" || return 1
   export TASKS_AXI_BACKEND=fleet-tasks

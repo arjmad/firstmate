@@ -148,7 +148,7 @@ list_help() {
 }
 case "${1:-}" in
   --version|-v|-V)
-    printf '%s\n' '0.2.6'
+    printf '%s\n' '0.2.7'
     exit 0
     ;;
   update)

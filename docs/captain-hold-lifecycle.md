@@ -216,7 +216,7 @@ Replay then retires the record.
 
 ### Known retained-delivery gaps
 
-Two retained-delivery gaps remain bounded by tasks-axi 0.2.6.
+Two retained-delivery gaps remain bounded by tasks-axi 0.2.7.
 They are recorded for separate upstream work rather than representing defects introduced by this branch.
 
 - A retained local-only delivery cannot reach the row.

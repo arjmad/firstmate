@@ -1414,138 +1414,6 @@ keep-or-drop: idea-bundle (snoozed 3 times: ask him keep or drop)" "$out" "the t
   pass "snooze counts once a day and asks keep or drop from the third; only his answer builds, keeps, skips or drops"
 }
 
-# A stand-in for Fleet Tasks' HTTP API (apps/tasks) as a superuser token sees
-# it, run as `python3 -I <stub> <tasks.json> <port-file> <request-log>`: GET
-# /api/tasks (open rows, or ?lane=) and GET /api/tasks/<id>; POST
-# /api/tasks/<id>/edit merges the editable fields, /lane moves a row and /done
-# closes it. It keeps the store's Ideas rule (policy.js assertCanClose and
-# assertCanMoveLane): an idea closes, or leaves inbox for ready, only with
-# captain_words (400 captain_words_required), which a close records in its
-# proof. Every POST is logged as one JSON line with its path and body.
-write_fleet_tasks_stub() {  # <path>
-  cat > "$1" <<'PY'
-import json
-import sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
-from urllib.parse import parse_qs, urlparse
-
-TASKS, PORT_FILE, LOG = sys.argv[1], sys.argv[2], sys.argv[3]
-EDITABLE = ("title", "body", "priority", "repo", "owner", "due_at", "batch_tag",
-            "asked_person", "options_json")
-
-
-def load():
-    with open(TASKS, encoding="utf-8") as fh:
-        return json.load(fh)
-
-
-def has_words(body):
-    return isinstance(body.get("captain_words"), str) and body["captain_words"].strip() != ""
-
-
-class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *_args):
-        pass
-
-    def reply(self, status, obj):
-        data = json.dumps(obj).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-    def do_GET(self):
-        url = urlparse(self.path)
-        rows = load()["tasks"]
-        if url.path == "/api/tasks":
-            lane = parse_qs(url.query).get("lane", [None])[0]
-            rows = [t for t in rows if (t["lane"] == lane if lane else t["lane"] not in ("done", "dropped"))]
-            self.reply(200, {"count": len(rows), "tasks": rows})
-            return
-        parts = url.path.split("/")
-        row = next((t for t in rows if len(parts) == 4 and t["id"] == parts[3]), None)
-        if row is None:
-            self.reply(404, {"error": "not_found", "message": "task not found"})
-            return
-        self.reply(200, {"task": row, "claim": None, "deps": [], "events": []})
-
-    def do_POST(self):
-        length = int(self.headers.get("Content-Length") or 0)
-        raw = self.rfile.read(length).decode() if length else ""
-        with open(LOG, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"path": self.path, "body": json.loads(raw or "{}")}) + "\n")
-        parts = urlparse(self.path).path.split("/")
-        data = load()
-        body = json.loads(raw or "{}")
-        if urlparse(self.path).path == "/api/tasks":
-            kind = body.get("kind") or "task"
-            row = {
-                "id": body.get("id") or "ft-new",
-                "legacy_id": None,
-                "title": body.get("title") or "",
-                "body": body.get("body") or "",
-                "lane": "inbox" if kind in ("idea", "noticed") else (body.get("lane") or "ready"),
-                "kind": kind,
-                "repo": body.get("repo"),
-                "domain": body.get("domain") or "fleet",
-                "priority": body.get("priority") or "p2",
-                "owner": body.get("owner") or "fleet",
-                "options_json": body.get("options_json"),
-                "proof_json": None,
-                "created_by": "operator",
-                "created_at": "2026-10-27T12:00:00.000Z",
-                "updated_at": "2026-10-27T12:00:00.000Z",
-                "wake_at": None,
-                "due_at": None,
-                "claim": None,
-            }
-            data["tasks"].append(row)
-            with open(TASKS, "w", encoding="utf-8") as fh:
-                json.dump(data, fh)
-            self.reply(201, {"task": row, "claim": None, "deduped": False})
-            return
-        row = next((t for t in data["tasks"] if len(parts) == 5 and t["id"] == parts[3]), None)
-        if row is None:
-            self.reply(404, {"error": "not_found", "message": "task not found"})
-            return
-        words_needed = {"error": "captain_words_required", "message": "captain_words required"}
-        idea = row["kind"] == "idea"
-        if parts[4] == "edit":
-            for key in EDITABLE:
-                if key in body:
-                    row[key] = body[key]
-        elif parts[4] == "lane":
-            if body.get("expected_lane") and body["expected_lane"] != row["lane"]:
-                self.reply(409, {"error": "lane_mismatch", "message": "lane moved"})
-                return
-            leaves_triage = body["lane"] in ("done", "dropped") or (body["lane"] == "ready" and row["lane"] == "inbox")
-            if idea and leaves_triage and not has_words(body):
-                self.reply(400, words_needed)
-                return
-            row["lane"] = body["lane"]
-        elif parts[4] == "done":
-            if idea and not has_words(body):
-                self.reply(400, words_needed)
-                return
-            row.update(lane="done", closed_at="2026-10-27T12:00:00.000Z")
-            if has_words(body):
-                row["proof_json"] = {"captain_words": body["captain_words"]}
-        else:
-            self.reply(404, {"error": "not_found", "message": "no route"})
-            return
-        with open(TASKS, "w", encoding="utf-8") as fh:
-            json.dump(data, fh)
-        self.reply(200, {"task": row})
-
-
-server = HTTPServer(("127.0.0.1", 0), Handler)
-with open(PORT_FILE, "w", encoding="utf-8") as fh:
-    fh.write(str(server.server_address[1]))
-server.serve_forever()
-PY
-}
-
 FT_STUB_PID=''
 stop_fleet_tasks_stub() {
   [ -z "$FT_STUB_PID" ] || kill "$FT_STUB_PID" 2>/dev/null
@@ -1559,7 +1427,7 @@ trap 'stop_fleet_tasks_stub; fm_test_cleanup' EXIT
 # them. A markdown home's answers (test_snooze_and_answer_follow_his_word)
 # pass no words flag, which its tasks-axi would refuse.
 test_a_fleet_tasks_answer_carries_his_words() {
-  local home stub dir i=0 out url idea rows='' words_tmp
+  local home dir i=0 out url idea lane rows='' words_tmp
   if ! command -v python3 >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1 \
     || ! tasks-axi "done" --help 2>&1 | grep -q -- '--words-file' \
     || ! tasks-axi show --help 2>&1 | grep -q -- --any-home; then
@@ -1573,9 +1441,13 @@ test_a_fleet_tasks_answer_carries_his_words() {
   fm_fake_exit0 "$(fm_fakebin "$home")" tmux treehouse no-mistakes gh gh-axi
   dir="$TMP_ROOT/ft-stub"
   mkdir -p "$dir"
-  for idea in idea-ft-skip idea-ft-drop idea-ft-build; do
-    rows="$rows${rows:+,}$(jq -cn --arg id "$idea" \
-      '{id: $id, legacy_id: null, title: "Idea \($id)", body: "Noticed 2026-10-20 by t1.", lane: "inbox",
+  # His answer lands wherever the Gardener left the idea: still in intake, or
+  # on the ideas shelf.
+  for idea in idea-ft-skip:intake idea-ft-drop:ideas idea-ft-build:ideas; do
+    lane=${idea#*:}
+    idea=${idea%%:*}
+    rows="$rows${rows:+,}$(jq -cn --arg id "$idea" --arg lane "$lane" \
+      '{id: $id, legacy_id: null, title: "Idea \($id)", body: "Noticed 2026-10-20 by t1.", lane: $lane,
         kind: "idea", repo: null, domain: "fleet", priority: "p2", owner: "fleet",
         options_json: {note: "intake: waits for the Monday triage"}, proof_json: null,
         created_by: "operator", created_at: "2026-10-20T12:00:00.000Z",
@@ -1583,9 +1455,7 @@ test_a_fleet_tasks_answer_carries_his_words() {
   done
   printf '{"tasks": [%s]}\n' "$rows" > "$dir/tasks.json"
   : > "$dir/requests.log"
-  stub="$dir/stub.py"
-  write_fleet_tasks_stub "$stub"
-  python3 -I "$stub" "$dir/tasks.json" "$dir/port" "$dir/requests.log" &
+  python3 -I "$ROOT/tests/assets/fleet-tasks-stub.py" "$dir/tasks.json" "$dir/port" "$dir/requests.log" &
   FT_STUB_PID=$!
   while [ ! -s "$dir/port" ] && [ "$i" -lt 100 ]; do
     sleep 0.05
@@ -1610,9 +1480,9 @@ test_a_fleet_tasks_answer_carries_his_words() {
     "$(jq -r '[.tasks[] | .lane] | join(" ")' "$dir/tasks.json")" "the store rows did not land in their lanes"
   assert_equals "Not now" "$(jq -r '.tasks[] | select(.id == "idea-ft-skip") | .proof_json.captain_words' "$dir/tasks.json")" \
     "the skip's close did not record his words"
-  assert_equals "Drop it" "$(jq -r 'select(.path | endswith("/idea-ft-drop/done")) | .body.captain_words' "$dir/requests.log")" \
+  assert_equals "Drop it" "$(jq -r 'select(.path | endswith("/idea-ft-drop/done")) | .body | fromjson | .captain_words' "$dir/requests.log")" \
     "the drop's close did not carry his words"
-  assert_equals "Build it" "$(jq -r 'select(.path | endswith("/idea-ft-build/lane")) | .body.captain_words' "$dir/requests.log")" \
+  assert_equals "Build it" "$(jq -r 'select(.path | endswith("/idea-ft-build/lane")) | .body | fromjson | .captain_words' "$dir/requests.log")" \
     "the build's lift did not carry his words"
   assert_contains "$(jq -r '.tasks[] | select(.id == "idea-ft-build") | .body' "$dir/tasks.json")" \
     "Intake answer 2026-10-27: build - Build it" "the build did not record his words in the body too"
@@ -1620,25 +1490,23 @@ test_a_fleet_tasks_answer_carries_his_words() {
   pass "on a fleet-tasks home his skip, drop and build reach the store with his words"
 }
 
-test_a_fleet_tasks_idea_stays_in_inbox() {
-  local home stub dir i=0 out url
+test_a_fleet_tasks_idea_stays_in_intake() {
+  local home dir i=0 out url
   if ! command -v python3 >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1 \
     || ! tasks-axi show --help 2>&1 | grep -q -- --any-home; then
-    echo "skip: fleet-tasks inbox test needs python3, jq and a home-scoped tasks-axi"
+    echo "skip: fleet-tasks intake test needs python3, jq and a home-scoped tasks-axi"
     return 0
   fi
-  home="$TMP_ROOT/ft-inbox"
+  home="$TMP_ROOT/ft-intake"
   mkdir -p "$home/data" "$home/state" "$home/config" "$home/projects"
   printf 'backend = "fleet-tasks"\n' > "$home/.tasks.toml"
   printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
   fm_fake_exit0 "$(fm_fakebin "$home")" tmux treehouse no-mistakes gh gh-axi
-  dir="$TMP_ROOT/ft-inbox-stub"
+  dir="$TMP_ROOT/ft-intake-stub"
   mkdir -p "$dir"
   printf '{"tasks": []}\n' > "$dir/tasks.json"
   : > "$dir/requests.log"
-  stub="$dir/stub.py"
-  write_fleet_tasks_stub "$stub"
-  python3 -I "$stub" "$dir/tasks.json" "$dir/port" "$dir/requests.log" &
+  python3 -I "$ROOT/tests/assets/fleet-tasks-stub.py" "$dir/tasks.json" "$dir/port" "$dir/requests.log" &
   FT_STUB_PID=$!
   while [ ! -s "$dir/port" ] && [ "$i" -lt 100 ]; do
     sleep 0.05
@@ -1648,21 +1516,21 @@ test_a_fleet_tasks_idea_stays_in_inbox() {
   url="http://127.0.0.1:$(cat "$dir/port")"
   out=$(TASKS_AXI_FLEET_TASKS_URL="$url" FLEET_TASKS_TOKEN=test-operator-token \
     TASKS_AXI_FLEET_TASKS_SESSION=fm-noticed-test \
-    noticed "$home" file idea keep-in-inbox --title "Keep ideas in inbox" --why "So Launchpad intake sees them" --from t1 2>&1) \
+    noticed "$home" file idea keep-in-intake --title "Keep ideas in intake" --why "So Launchpad intake sees them" --from t1 2>&1) \
     || fail "filing an idea on a fleet-tasks home failed: $out"
   stop_fleet_tasks_stub
-  assert_equals "filed: idea-keep-in-inbox" "$out" "idea filing output differed"
-  assert_equals "inbox" "$(jq -r '.tasks[] | select(.id == "idea-keep-in-inbox") | .lane' "$dir/tasks.json")" \
-    "idea landed outside inbox on a fleet-tasks home"
-  assert_contains "$(jq -r '.tasks[] | select(.id == "idea-keep-in-inbox") | .options_json.note' "$dir/tasks.json")" \
+  assert_equals "filed: idea-keep-in-intake" "$out" "idea filing output differed"
+  assert_equals "intake" "$(jq -r '.tasks[] | select(.id == "idea-keep-in-intake") | .lane' "$dir/tasks.json")" \
+    "idea landed outside intake on a fleet-tasks home"
+  assert_contains "$(jq -r '.tasks[] | select(.id == "idea-keep-in-intake") | .options_json.note' "$dir/tasks.json")" \
     "intake: waits for the Monday triage" "intake hold note was lost"
-  pass "on a fleet-tasks home a newly filed idea stays in inbox with its intake metadata"
+  pass "on a fleet-tasks home a newly filed idea stays in intake with its intake metadata"
 }
 
 test_a_call_item_waits_in_intake_and_never_dispatches
 test_intake_is_no_captain_call
 test_a_fleet_tasks_answer_carries_his_words
-test_a_fleet_tasks_idea_stays_in_inbox
+test_a_fleet_tasks_idea_stays_in_intake
 test_snooze_and_answer_follow_his_word
 test_a_new_row_naming_a_known_path_gets_a_similar_hint
 test_a_new_row_naming_a_known_case_closed_or_mate_row_gets_a_similar_hint
