@@ -362,7 +362,7 @@ SCRATCH_QUIET_MINUTES=$((${SCRATCH_DAYS:-0} * 1440))
 NONTEXT_QUIET_MINUTES=$((${NONTEXT_DAYS:-0} * 1440))
 
 [ -d "$DATA" ] || exit 0
-DATA=$(cd "$DATA" && pwd) || exit 0  # archiving works from another folder
+DATA=$(CDPATH='' cd "$DATA" && pwd) || exit 0  # archiving works from another folder
 
 # measure_data: data/'s size and each top-level entry's, in KiB, from one du,
 # and whether data/ is over the size trigger.
@@ -593,7 +593,8 @@ media_candidates() {  # <dir>
 archive_sizes() {
   local dir=$1 kib file rel to partial
   [ -n "$ARCHIVE_DIR" ] || return 0
-  # The time counts from the first copy, not from the backlog reads before it.
+  # The time counts from the first copy, so slow backlog reads never use it up,
+  # but a session-start run also starts none after 90 seconds in all.
   ARCHIVE_STARTED=${ARCHIVE_STARTED:-$SECONDS}
   : > "$WORK/archived" && : > "$WORK/moved" || return 1
   (
@@ -601,7 +602,7 @@ archive_sizes() {
     while IFS="$(printf '\t')" read -r kib file; do
       # A session start waits for this run: what does not fit in the time goes
       # at a later one.
-      [ $((SECONDS - ARCHIVE_STARTED)) -lt "$ARCHIVE_SECONDS" ] || break
+      [ $((SECONDS - ARCHIVE_STARTED)) -lt "$ARCHIVE_SECONDS" ] && [ "$SECONDS" -lt $((ARCHIVE_SECONDS * 2)) ] || break
       [ -f "$file" ] && [ ! -L "$file" ] || continue
       rel=${file#"$dir"/}
       to="./${dir##*/}/$rel"
@@ -624,7 +625,7 @@ archive_sizes() {
       fi
     done < "$WORK/sizes"
     sync
-    [ -d "$ARCHIVE_DIR" ] && [ "$(cd "$ARCHIVE_DIR" && pwd -P)" = "$(pwd -P)" ]
+    [ -d "$ARCHIVE_DIR" ] && [ "$(CDPATH='' cd "$ARCHIVE_DIR" && pwd -P)" = "$(pwd -P)" ]
   ) || { echo "warning: the archive folder stopped answering; nothing is removed from $dir" >&2; return 1; }
   [ -s "$WORK/archived" ] || return 1
   # The note keeps brief.md's age, so it never makes the task look busy.
@@ -633,8 +634,9 @@ archive_sizes() {
   mv "$WORK/archived" "$WORK/sizes"
 }
 
+# Needs Perl: a plain `sync` can hide a write error, so without Perl a home with
+# an archive folder keeps its files.
 flush_file() {  # <file>: its bytes are on the disk, not only in memory
-  command -v perl >/dev/null 2>&1 || { sync; return; }
   perl -MIO::Handle -e 'open(my $f, "+<", $ARGV[0]) or exit 1; $f->sync or exit 1' "$1"
 }
 

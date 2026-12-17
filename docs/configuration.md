@@ -979,6 +979,7 @@ It keeps Markdown, plain text, HTML, TOML, YAML, SVG, status logs, other kinds i
 It does not exempt finals, so file a deliverable to Drive or a repository within the N days, or set an archive folder.
 The optional local, gitignored `config/data-archive-dir` file holds the absolute path of an archive folder; with it, this part and [media retention](#task-media-retention-configdata-media-retention-days) move each file to `<folder>/<task>/<its path in the task>` instead of deleting it.
 Every copy is compared before its original goes, `data/<task>/moved-files.txt` lists where each file went, and while the folder is missing or not writable, as when a disk is unplugged, neither part runs.
+Give each home its own archive folder, since task ids repeat between homes; the copy check needs Perl, and without it the files stay.
 To pause the part, remove `config/data-nontext-retention-days`: without that file the bootstrap never runs it.
 Removing only `config/data-archive-dir` makes it delete again, so leave that file in place while a disk is being replaced.
 Neither file is inherited by secondmate homes.
