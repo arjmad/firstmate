@@ -205,7 +205,9 @@ place_day_record() {  # <name> <text>
 }
 
 # Move the errands of every missed place day (see the header), one scan at a
-# time. Returns 1 when the step could not read or finish what it had to do.
+# time. Returns 1 when the step could not read or finish what it had to do, and
+# 2 when another scan is in it: that scan goes on to the overdue rows itself,
+# and waking for a row it is moving would be false.
 move_missed_place_days() {  # <now>
   local status=0
   if ! command -v jq >/dev/null 2>&1; then
@@ -214,7 +216,10 @@ move_missed_place_days() {  # <now>
     return 1
   fi
   load_wake_lib || return 1
-  fm_lock_try_acquire "$STATE/.place-days.lock" || return 0
+  if ! fm_lock_try_acquire "$STATE/.place-days.lock"; then
+    [ -z "${FM_LOCK_HELD_PID:-}" ] || return 2
+    return 1
+  fi
   place_days_step "$1" || status=1
   fm_lock_release "$STATE/.place-days.lock"
   return "$status"
@@ -222,7 +227,7 @@ move_missed_place_days() {  # <now>
 
 PLACE_DAYS_TOLD=''
 place_days_step() {  # <now>
-  local now=$1 today listing plan verb a b c d noted words out id status=0
+  local now=$1 today listing plan verb a b c d noted words out id rc ask status=0
   local -a only=()
   today=$(date -d "@$now" +%Y-%m-%d 2>/dev/null || date -r "$now" +%Y-%m-%d) || return 1
   listing=$(FM_TASKS_AXI_TIMEOUT=${FM_TASKS_AXI_TIMEOUT:-15} \
@@ -242,7 +247,9 @@ place_days_step() {  # <now>
           || status=1
         ;;
       deadline)
-        place_day_tell "deadline:$a:$c" "place day missed: $a ($b) is due $c, before his next day there, $d, so it was not moved. Make it its own call: clear its tag with bin/fm-tasks-axi.sh batch $a -, and ask him for a day before $c" \
+        ask="ask him for a day no later than $c"
+        [[ ! "$c" < "$today" ]] || ask="ask him what to do now that $c has passed"
+        place_day_tell "deadline:$a:$c" "place day missed: $a ($b) is due $c, before his next day there, $d, so it was not moved. Read the row first; while it still has that tag and due date, clear its tag with bin/fm-tasks-axi.sh batch $a - so it is its own call, and $ask" \
           || status=1
         ;;
       move)
@@ -252,10 +259,15 @@ place_days_step() {  # <now>
         printf '%s\n' \
           "Standing rule, Arjun 2026-11-10 (errands by place): a missed day moves the whole list to his next day there with defer-batch and no question." \
           "Moved by firstmate under that rule, not by a new answer: the $a day $b passed, and his next day there is $c." > "$words"
-        if ! out=$(fm_run_timed "$PLACE_DAY_MOVE_SECS" env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+        rc=0
+        out=$(fm_run_timed "$PLACE_DAY_MOVE_SECS" env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
           FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-captain-hold.sh" \
-          defer-batch "$a" --until "$c" --decision-file "$words" --missed-by "$today" "${only[@]}" 2>&1); then
-          place_day_tell "failed:$a:$b" "place day missed: moving $a from $b to $c failed and is tried again each hour: $(printf '%s' "$out" | tr '\n\t' '  ' | cut -c1-300)" \
+          defer-batch "$a" --until "$c" --decision-file "$words" --missed-by "$today" "${only[@]}" 2>&1) || rc=$?
+        if [ "$rc" != 0 ]; then
+          # Cut off between a markdown row's new date and its record, a move is
+          # not retried: the row reads as dated ahead.
+          [ "$rc" != 124 ] || out="timed out after ${PLACE_DAY_MOVE_SECS}s; a row of $d that already shows $c with no Captain deferral line for it needs fm-captain-hold.sh defer <id> --until $c with the 2026-11-10 rule as the words. $out"
+          place_day_tell "failed:$a:$b" "place day missed: moving $a from $b to $c failed and is tried again each hour: $(printf '%s' "$out" | tr '\n\t' '  ' | cut -c1-500)" \
             || status=1
         fi
         rm -f -- "$words"
@@ -283,10 +295,10 @@ cmd_scan() {
     *) return 0 ;;
   esac
   [ -z "$FM_BACKLOG_AXI_FILE" ] || [ -f "$FM_BACKLOG_AXI_FILE" ] || return 0
-  move_missed_place_days "$now" || {
-    place_status=1
-    printf 'fm-backlog-overdue: the missed place days could not be checked; the next scan tries again\n' >&2
-  }
+  move_missed_place_days "$now" || place_status=$?
+  [ "$place_status" != 2 ] || return 0
+  [ "$place_status" = 0 ] \
+    || printf 'fm-backlog-overdue: the missed place days could not be checked; the next scan tries again\n' >&2
   listing=$(FM_TASKS_AXI_TIMEOUT=${FM_TASKS_AXI_TIMEOUT:-15} \
     fm_backlog_row_list "$DATA" --state queued --limit 1000000 --fields hold_until,held,blocked 2>&1) \
     || die "backlog read failed: $(printf '%s\n' "$listing" | sed -n '1p')"

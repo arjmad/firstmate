@@ -424,7 +424,46 @@ test_place_deadline_on_a_place_day_and_a_failed_wake() {
   assert_contains "$out" "overdue place-day:deadline:lapsed:2026-10-21" "a lost wake was remembered as told"
   assert_contains "$(cat "$home/state/.wake-queue")" "clear its tag with bin/fm-tasks-axi.sh batch lapsed -" \
     "the wake did not say how to make the row its own call"
+  assert_contains "$(cat "$home/state/.wake-queue")" "what to do now that 2026-10-21 has passed" \
+    "the wake asked for a day before a deadline that has passed"
   pass "a missed deadline is reported on a place day too, and a wake that could not be queued is tried again"
+}
+
+test_place_step_runs_in_one_scan_at_a_time() {
+  local home out holder
+  home=$(new_home place-lock)
+  printf 'office thu\n' > "$home/config/place-days"
+  add_errand "$home" missed office 2026-10-22
+  sleep 300 &
+  holder=$!
+  mkdir -p "$home/state/.place-days.lock"
+  printf '%s\n' "$holder" > "$home/state/.place-days.lock/pid"
+  out=$(place_scan "$home" 2026-10-25 2>&1) || { kill "$holder"; fail "a second scan failed: $out"; }
+  kill "$holder"
+  wait "$holder" 2>/dev/null
+  assert_equals '' "$out" "a second scan woke for rows the first one was moving"
+  assert_equals 2026-10-22 "$(until_of "$home" missed)" "a second scan moved a row"
+  out=$(place_scan "$home" 2026-10-25) || fail "the scan after a dead holder failed: $out"
+  assert_equals 2026-10-29 "$(until_of "$home" missed)" "a dead holder's lock stopped the move"
+  pass "a second scan leaves the place days and the overdue rows to the one running, and a dead one blocks nothing"
+}
+
+# The state a time limit can leave on a markdown row: the new date saved, its
+# record not yet written.
+test_place_move_cut_off_before_its_record() {
+  local home out words
+  home=$(new_home place-cut)
+  words="$home/words.txt"
+  printf 'The rule.\n' > "$words"
+  add_errand "$home" cut office 2026-10-31
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-tasks-axi.sh" show cut --full)
+  assert_contains "$out" "hold_until: 2026-10-31" "the fixture does not carry the new date"
+  assert_not_contains "$out" "Captain deferral:" "the fixture already had a record"
+  out=$(FM_HOME="$home" FM_CAPTAIN_HOLD_NOW=2026-10-25T05:00:00Z "$ROOT/bin/fm-captain-hold.sh" defer cut \
+    --until 2026-10-31 --decision-file "$words" 2>&1) || fail "the repair the wake names failed: $out"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-tasks-axi.sh" show cut --full)
+  assert_contains "$out" "Captain deferral: until 2026-10-31" "the repair wrote no record"
+  pass "a row moved without its record gets the record from the defer the timeout wake names"
 }
 
 # The live shape: the tag only in the store's batch_tag column, and no date on
@@ -535,6 +574,8 @@ test_place_row_keeps_its_own_deadline
 test_place_move_never_undoes_a_newer_date
 test_place_row_brought_back_early_stays
 test_place_deadline_on_a_place_day_and_a_failed_wake
+test_place_step_runs_in_one_scan_at_a_time
+test_place_move_cut_off_before_its_record
 test_fleet_tasks_place_day_moves_after_the_row_wakes
 test_hung_client_probe_fails_the_scan
 test_home_without_backlog_is_silent
