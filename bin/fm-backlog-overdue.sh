@@ -129,7 +129,7 @@ cmd_scan() {
   fm_backlog_tasks_axi_addressing "$DATA"
   case $? in
     0) ;;
-    2) die "backlog backend unresolved: ${FM_BACKLOG_TRANSITION_ERROR:-unknown}" ;;
+    2 | 124) die "backlog backend unresolved: ${FM_BACKLOG_TRANSITION_ERROR:-unknown}" ;;
     *) return 0 ;;
   esac
   [ -z "$FM_BACKLOG_AXI_FILE" ] || [ -f "$FM_BACKLOG_AXI_FILE" ] || return 0

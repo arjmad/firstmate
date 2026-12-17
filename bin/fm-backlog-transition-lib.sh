@@ -324,6 +324,9 @@ fm_backlog_source_present() {  # <data-dir> <authorized-data-dir> [root authoriz
 # - the bound wrapper execs, so a nested subshell here would add a process
 # layer between tasks-axi and the caller, which the lock-holding callers'
 # interruption contract counts on not existing.
+# It fails with 2 when the backend or its client is unusable, 124 when the
+# client did not answer a probe within its bound, and 1 for an unusable
+# data directory or backlog file.
 fm_backlog_tasks_axi_addressing() {  # <data-dir>
   FM_BACKLOG_AXI_FILE=
   FM_BACKLOG_AXI_BACKEND=
