@@ -2275,7 +2275,12 @@ forwarding_repark_unfinished() {  # <hold-kind> <shown-body>
 }
 
 close_answered() {  # <task-id> <release-0-or-1>
-  close_answered_row "$@" || return
+  local status
+  # No `||` here: it would switch errexit off inside close_answered_row for a
+  # caller that runs this with errexit on.
+  close_answered_row "$@"
+  status=$?
+  [ "$status" -eq 0 ] || return "$status"
   resume_paused_workers
 }
 

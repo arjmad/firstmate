@@ -179,8 +179,7 @@ resume=queued" "$(cat "$home/state/wait-1.paused-on")" "the queued worker keeps 
 
   # A worker that pauses frees a slot for one already queued.
   answer_call "$home" call-2
-  record_queued=$(sed -n 2p "$home/state/wait-2.paused-on")
-  assert_equals "resume=queued" "$record_queued" "the second answer also finds every slot taken"
+  assert_equals "resume=queued" "$(sed -n 2p "$home/state/wait-2.paused-on")" "the second answer also finds every slot taken"
   waiting_ship "$home" ship-2
   hold_call "$home" call-3 ship-2
   [ ! -e "$home/state/wait-2.paused-on" ] || fail "a pause did not hand its slot to the queued worker"
