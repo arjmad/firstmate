@@ -75,7 +75,7 @@ Do not mention a filed item in your next reply, unless it is a NOW item or bears
 ## Monday: sweep and triage
 
 The jobs launcher's Monday `[open-items]` note dispatches the open-items sweep scout.
-Add eleven duties to that scout's brief:
+Add nine duties to that scout's brief:
 
 - **Noticed re-check.** Re-check every open noticed item (`bin/fm-noticed.sh list noticed`) against live state.
   Firstmate closes one fixed elsewhere with `bin/fm-noticed.sh close <id> --evidence <what fixed it>`, fixes a routine one under Acting first, and carries to the triage any item still broken 7 days or more after its `created` date that needs his call, with the recommended fix.
@@ -97,6 +97,10 @@ Add eleven duties to that scout's brief:
   When the script fails or is missing, return that line as `usage summary unavailable: <reason>` instead.
 - **Brain inbox.** Check that the brain's `inbox/` holds only `README.md` and `attachments/`, and return one line naming each note still there; firstmate files every such note that Monday in one brain PR beside the Drive 00.01 Inbox proposal, under the owner rule in the brain's `inbox/README.md` Triage (https://github.com/arjmad/brain/pull/84).
 - **Effort split.** Run this home's `bin/fm-effort-split.sh` by its absolute path (Arjun, 2026-11-27, `docs/fork-decisions/2026-11-27-effort-class-split.md`) and return the one line it prints, last week's shipped work by `Class:` line against the target; when it fails, return `effort split unavailable: <reason>` instead.
+
+Two more duties belong to each Monday sweep.
+A scout's brief gives it no write to the backlog, so the scout returns the rows and counts and firstmate makes every close and fold itself.
+
 - **Old P1 mail.** Each Monday sweep also works the P1 mail items older than three days by hand, oldest first (added 2026-11-10; Arjun, 2026-11-10, audit board card "Give P1 mail a clock?": "Leave it"; P1 keeps no clock).
 - **Lean backlog.** Each Monday sweep also keeps the backlog lean so the startup digest stays small (added 2026-11-22; Arjun, helm context discussion, "Lean backlog, no code"): close stale or duplicate ready and noticed rows whose fact no longer holds, fold repeated `rk-canary-*` rows into one per check, and report the held and ready counts before and after.
 
@@ -104,7 +108,7 @@ That week's finite `open-items-sweep-MMDD` backlog row is where the result reach
 Open it with the health review's scorecard line, then a "Handled for you" list: one line per `fixed` or `dropped` row of `bin/fm-noticed.sh unseen`, naming the item, what changed or why it was dropped, and the PR URL of a fix, followed by the sweep's usage and effort split lines.
 Then bring only the items from `unseen` and the sweep that need his call, the health review's rulings among them, each with a recommendation and a one-tap answer and each passing idea in one line, and park everything else.
 An intake item (`bin/fm-noticed.sh intake`) comes inside this one call, never as a call of its own: each passing idea and each `--call` item still needing him as build or skip, and each row whose ask reads `keep-or-drop` as its one keep-or-drop question instead.
-Record each answer he gives with `bin/fm-noticed.sh answer <id> build|skip|keep|drop --words "<his words>"`, and each brought item he left unanswered with `bin/fm-noticed.sh snooze <id>...`, whose `keep-or-drop:` line names the item next week asks keep or drop (`--help` owns the count).
+After the triage is sent, record each answer he gives with `bin/fm-noticed.sh answer <id> build|skip|keep|drop --words "<his words>"`, and each brought item he left unanswered with `bin/fm-noticed.sh snooze <id>...`, whose `keep-or-drop:` line names the item next week asks keep or drop (`--help` owns the count).
 Then add a "Waiting 2+ weeks" section (Arjun, 2026-11-11, rule 3): one line per call `bin/fm-noticed.sh waiting` prints, a call held 14 days with no date, each with Keep, Drop or a date.
 No call is re-asked or closed by itself: Keep leaves it in its group, Drop closes it through `bin/fm-captain-hold.sh answer`, and a date defers it through `defer`, each only on his answer.
 Close each triage in this order, so each item shows there once (added 2026-11-27, audit 11-26 a7-10):
@@ -113,7 +117,8 @@ Close each triage in this order, so each item shows there once (added 2026-11-27
 2. Run `bin/fm-noticed.sh shown <id>...` for every unseen item the triage covered, brought or parked.
 3. Run `bin/fm-noticed.sh waiting --shown <id>...` for every waiting call it listed.
 4. Read back `bin/fm-noticed.sh unseen`: it lists nothing the triage covered.
-   Only then close that week's `open-items-sweep-MMDD` row.
+   Only then is that week's `open-items-sweep-MMDD` row finished: close it, or leave it closed when the sweep scout's teardown closed it at report time.
+   When a step above did not finish, reopen that row and name the step, so an unfinished triage stays open work.
 
 The Atlas board itself still builds only when he asks.
 

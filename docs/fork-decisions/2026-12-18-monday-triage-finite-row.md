@@ -9,4 +9,4 @@ No upstream proposal: the noticed queue is this fork's own patch.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| The Monday triage is named by the week's `open-items-sweep-MMDD` row; the skill gains the old P1 mail and lean backlog duties and the close order | `.agents/skills/noticed-queue/SKILL.md` (Monday: sweep and triage), `.agents/skills/noticed-queue/references/feedback-loop.md` (Weekly health review, Scorecard), `bin/fm-noticed.sh` (header comment) | none (fork-only script and skill) | carried | 35a1b8e6 |
+| The Monday triage is named by the week's `open-items-sweep-MMDD` row; the skill gains the old P1 mail and lean backlog duties, which firstmate applies from the scout's returned lists, and the close order, which reopens the week's row when a step did not finish | `.agents/skills/noticed-queue/SKILL.md` (Monday: sweep and triage), `.agents/skills/noticed-queue/references/feedback-loop.md` (Weekly health review, Scorecard), `bin/fm-noticed.sh` (header comment) | none (fork-only script and skill) | carried | 35a1b8e6 |
