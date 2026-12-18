@@ -43,8 +43,8 @@
 # then on its `noticed` or `ideas` shelf once triage routes it there, with the
 # same hold. Only this
 # script writes the hold (FM_TASKS_AXI_CALLER=fm-noticed), and only the
-# Monday triage brings an intake item to the captain, inside its one
-# triage-weekly call. Each triage that brings an item and gets no answer for
+# Monday triage brings an intake item to the captain, inside that week's one
+# open-items-sweep-MMDD row. Each triage that brings an item and gets no answer for
 # it records a snooze (`snooze`), one `Intake snoozed <date>.` body line; from
 # the third snooze since its last keep, its one question becomes keep or
 # drop (no longer build or skip), and each later triage carries that same

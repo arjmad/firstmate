@@ -22,11 +22,11 @@ Each item fixes a class, never one instance: a check (a test, a lint, a canary c
 Each names its class, at least two dated instances as evidence, the fix, and whether it is routine or a ruling under the noticed-queue skill's Acting first.
 An item that is one instance is not an item: it goes to the noticed re-check instead.
 Firstmate files each routine item as fleet work and ships it under Acting first, and lists it in the triage's "Handled for you" once it lands.
-Each ruling goes on his Monday list in the `triage-weekly` row, with a recommendation and a one-tap answer.
+Each ruling goes on his Monday list in that week's `open-items-sweep-MMDD` row, with a recommendation and a one-tap answer.
 
 ## Scorecard
 
-One scorecard line opens every review: the `triage-weekly` row each Monday, and each deep sweep's board.
+One scorecard line opens every review: that week's `open-items-sweep-MMDD` row each Monday, and each deep sweep's board.
 `bin/fm-scorecard.sh` prints the numbers this home's records hold (its header owns how each is counted): the queued backlog against its cap, rows filed in 7 days and older than 30, the calls on Arjun, the rows that came back and the first sightings waiting, and the newest audit board's recurrence and retire against machinery counts.
 The sweep adds two numbers from their owners:
 
