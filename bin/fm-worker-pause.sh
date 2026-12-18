@@ -68,6 +68,10 @@
 set -u
 
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; }
+# Help is answered before any library is sourced, so it touches no home.
+case "${1:-}" in
+  -h | --help | help) usage; exit 0 ;;
+esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
@@ -359,7 +363,6 @@ EOF
 }
 
 case "${1:-}" in
-  -h | --help | help) usage ;;
   pause) shift; command_pause "$@" ;;
   resume) shift; command_resume "$@" ;;
   sweep) shift; command_sweep "$@" ;;
