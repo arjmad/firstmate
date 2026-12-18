@@ -625,6 +625,19 @@ if [ -n "$TARGET_SELECTOR" ] && [ -n "$TARGET_META" ] && [ "$(fm_meta_get "$TARG
   TARGET_TASK_ID=$(fm_send_id_from_meta "$TARGET_META")
 fi
 
+# A worker paused on a captain call holds no worker slot
+# (bin/fm-worker-pause.sh), and a steer would put it to work without one, so a
+# text send to it is refused before anything is recorded or closed. Its resume
+# takes the slot back, or says every slot is taken. A special key is not a
+# steer and passes.
+if [ -n "$TARGET_SELECTOR" ] && [ -n "$TARGET_META" ] && [ "${1:-}" != "--key" ]; then
+  PAUSED_TASK_ID=$(fm_send_id_from_meta "$TARGET_META")
+  if [ -s "$STATE/$PAUSED_TASK_ID.paused-on" ]; then
+    echo "error: $PAUSED_TASK_ID is paused on a captain call and holds no worker slot; nothing was sent. Run bin/fm-worker-pause.sh resume $PAUSED_TASK_ID first: it resumes the worker when its call is settled and a slot is free, and exits 75 while every slot is taken." >&2
+    exit 1
+  fi
+fi
+
 # Validate the answerer-closes request before any durable mutation or send: the
 # target must have a task ledger in THIS home, the send must carry an answer
 # message, and every named key must be open right now in that ledger per the

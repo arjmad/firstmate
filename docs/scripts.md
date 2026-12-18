@@ -19,7 +19,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-home-summary-refresh.sh` | Atomically publish this home's structured summary ledger                         |
 | `fm-fleet-ledger.sh`     | Append the opt-in fleet activity ledger's records ([contract](fleet-ledger.md))      |
 | `fm-ft-lease-renew.sh` | Renew this home's Fleet Tasks claim leases at each watcher heartbeat, and retire a claim the store reports gone |
-| `fm-worker-pause.sh` | Record a worker that waits on a captain call as paused, so it holds no worker slot, and give it a slot back when its call is settled and one is free |
+| `fm-worker-pause.sh` | Record a worker that waits on a captain call as paused, so it holds no worker slot and is not steered, and resume it once its calls are settled and a slot is free |
 | `fm-ft-orphans.sh` | Report rows filed only in Fleet Tasks that this markdown backlog lacks; read-only, and its retired `--file` refuses |
 | `fm-fleet-view.sh`       | Render the fleet snapshot as a human Markdown view; `--compact` prints one line per worker, secondmate child and live captain call |
 | `fm-bearings-snapshot.sh` | Project the bounded remote-ledger fleet snapshot to compact TOON; `--include-prs` adds live GitHub enrichment |

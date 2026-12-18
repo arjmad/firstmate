@@ -22,7 +22,7 @@
 # Usage:
 #   fm-captain-hold.sh hold <task-id> --reason <reason> \
 #     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--until YYYY-MM-DD] [--due YYYY-MM-DD] \
-#     [--batch place:<name>|board:<task-id>] [--kind reversible|arjun-only] \
+#     [--pause-origin] [--batch place:<name>|board:<task-id>] [--kind reversible|arjun-only] \
 #     [--options '<A>|<B>[|<C>]' [--recommend <option>]] [--ask <question>] [--keep-choices] \
 #     [--secondmate <secondmate-id> --secondmate-key captain-hold-<task-id>-<n>]
 #   fm-captain-hold.sh choices <task-id> (--options '<A>|<B>[|<C>]' [--recommend <option>] [--ask <question>] | --ask <question>)
@@ -105,11 +105,14 @@
 # is invented for a call that has none (fork patch,
 # docs/fork-decisions/2026-11-20-captain-call-due-is-a-real-deadline.md). A
 # title opening with a `[YYYY-MM-DD]` date is refused when creating a row.
-# With `--origin` naming a worker of this home whose status log holds an open
-# decision, an undated `hold` also pauses that worker on the call, and every
-# close or release of a call resumes the workers paused on it
-# (bin/fm-worker-pause.sh owns the record and the slot rule; fork patch,
-# docs/fork-decisions/2026-12-17-paused-workers-free-slot.md).
+# `--pause-origin` says the `--origin` worker can do nothing until this call
+# is answered: once the call is held, that worker is recorded as paused on it
+# and holds no worker slot until `bin/fm-worker-pause.sh resume` gives it one
+# back (that script owns the record and the slot rule; fork patch,
+# docs/fork-decisions/2026-12-17-paused-workers-free-slot.md). It needs
+# `--origin`, is refused with `--until` (a deferred call is not waited on) and
+# when the origin is the held task itself (a held work item's worker is torn
+# down or works on), each before anything is written.
 # `--batch` records the row's `Batch:` tag (the same line `fm-tasks-axi.sh
 # batch` writes), which groups a board's members (`board:<task-id>`) or one
 # place's errands (`place:<name>`). A call's group comes only from that tag,
@@ -1768,12 +1771,13 @@ command_hold() {
   local existing_hold_kind='' existing_held='' existing_until='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
   local decision_kind='' existing_reason='' due='' recorded_due batch='' recorded_batch
   local options='' options_given=0 recommend='' recommend_given=0 ask='' ask_given=0 keep_choices=0 claim
-  local mate='' mate_key='' bound
+  local mate='' mate_key='' bound pause_origin=0 pause_worker=''
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --keep-choices) keep_choices=1 ;;
+      --pause-origin) pause_origin=1 ;;
       --secondmate) shift; mate=${1:-} ;;
       --secondmate-key) shift; mate_key=${1:-} ;;
       --title) shift; title=${1:-} ;;
@@ -1821,6 +1825,15 @@ command_hold() {
       "$ask_given" "$ask"
   if [ -n "$origin" ]; then
     validate_slug origin-id "$origin"
+  fi
+  if [ "$pause_origin" = 1 ]; then
+    [ -n "$origin" ] || fail "--pause-origin needs --origin <worker-id>, the worker that waits on this call"
+    [ -z "$until" ] || fail "--pause-origin cannot accompany --until: a call deferred to a date is not waited on"
+    [ "$origin" != "$id" ] || fail "--pause-origin cannot pause $id on itself: hold a separate task for the call and name the worker with --origin"
+    # The worker is named by its record in this home, before the backlog
+    # resolves the origin's row identity.
+    [ -f "$STATE/$origin.meta" ] || fail "--pause-origin: $origin has no worker record in this home, so there is no worker to pause"
+    pause_worker=$origin
   fi
   if [ -n "$until" ]; then
     case "$until" in
@@ -2048,28 +2061,17 @@ command_hold() {
   publish_parent_hold "$id" "$occurrence" needs-decision "$reason" "$until"
   if [ -n "$origin" ]; then
     write_hold_origin "$id" "$(show_field "$show" body)" "$origin" || exit $?
-    # A live call's origin worker that waits on it holds no worker slot.
-    [ -n "$until" ] || pause_waiting_origin "$origin" "$id"
+  fi
+  # --pause-origin: the origin's worker waits on this call and holds no worker
+  # slot (bin/fm-worker-pause.sh owns the record and the slot rule). Its line
+  # goes to stderr. The call is already held, so a pause that fails is named
+  # and the hold still succeeds.
+  if [ "$pause_origin" = 1 ]; then
+    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+      "$SCRIPT_DIR/fm-worker-pause.sh" pause "$pause_worker" --on "$id" </dev/null >&2 \
+      || printf 'fm-captain-hold: %s is held, but %s was not paused and keeps its worker slot; see the line above\n' "$id" "$pause_worker" >&2
   fi
   printf '%s\n' "$id"
-}
-
-# bin/fm-worker-pause.sh owns the pause record, which worker waits, and the
-# slot rule. Its lines go to stderr, and it never fails the hold or the answer:
-# the call itself is already recorded.
-pause_waiting_origin() {  # <origin-id> <call-id>
-  [ -x "$SCRIPT_DIR/fm-worker-pause.sh" ] || return 0
-  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
-    "$SCRIPT_DIR/fm-worker-pause.sh" pause "$1" --on "$2" --if-waiting </dev/null >&2 || true
-}
-
-# A closed or released call no longer holds its paused workers: each takes its
-# slot back, or is queued for one, and the line says which.
-resume_paused_workers() {
-  [ -x "$SCRIPT_DIR/fm-worker-pause.sh" ] || return 0
-  ls "$STATE"/*.paused-on >/dev/null 2>&1 || return 0
-  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
-    "$SCRIPT_DIR/fm-worker-pause.sh" sweep </dev/null >&2 || true
 }
 
 # An open Fleet Tasks captain call takes a resolution only with his own words
@@ -2275,16 +2277,6 @@ forwarding_repark_unfinished() {  # <hold-kind> <shown-body>
 }
 
 close_answered() {  # <task-id> <release-0-or-1>
-  local status
-  # No `||` here: it would switch errexit off inside close_answered_row for a
-  # caller that runs this with errexit on.
-  close_answered_row "$@"
-  status=$?
-  [ "$status" -eq 0 ] || return "$status"
-  resume_paused_workers
-}
-
-close_answered_row() {  # <task-id> <release-0-or-1>
   local mate body reason
   # A Fleet Tasks captain call closes or releases only through his answer,
   # relayed with his words (fleet_tasks_answer), or closes on the typed

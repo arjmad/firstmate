@@ -6,9 +6,10 @@
 # Every case drives the real scripts against a throwaway home with real
 # state/*.meta worker records. The cap is the real config/intake-spill
 # `workers` declaration read through bin/fm-intake-spill.sh, the captain calls
-# are real backlog rows held and answered through bin/fm-captain-hold.sh, and
-# the Fleet Tasks cases run the real tasks-axi against
-# tests/assets/fleet-tasks-stub.py, so no case reaches a real store.
+# are real backlog rows held and answered through bin/fm-captain-hold.sh, the
+# refused steer is the real bin/fm-send.sh, and the Fleet Tasks cases run the
+# real tasks-axi against tests/assets/fleet-tasks-stub.py, so no case reaches
+# a real store.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -67,22 +68,17 @@ capped_home() {  # <name>
 ships() {  # <home> <prefix> <count>
   local i=1
   while [ "$i" -le "$3" ]; do
-    fm_write_meta "$1/state/$2-$i.meta" "kind=ship" "project=$1/projects/alpha"
+    fm_write_meta "$1/state/$2-$i.meta" "window=firstmate:fm-$2-$i" "kind=ship" "project=$1/projects/alpha"
     i=$((i + 1))
   done
 }
 
-# A worker that told firstmate it waits on the captain.
-waiting_ship() {  # <home> <id>
-  fm_write_meta "$1/state/$2.meta" "kind=ship" "project=$1/projects/alpha"
-  printf 'needs-decision [key=q1] [on=captain] [at=1797500000]: pick A or B; choices A|B; recommend A\n' \
-    > "$1/state/$2.status"
-}
-
-hold_call() {  # <home> <call-id> <origin-id>
-  run_captain "$1" hold "$2" --title "Choose for $3" --reason "A or B" --kind reversible \
-    --options 'A|B' --recommend A --repo sample --origin "$3" 2>> "$1/hold.err" >/dev/null \
-    || fail "could not hold $2: $(cat "$1/hold.err")"
+hold_call() {  # <home> <call-id> <origin-id> [extra hold flags...]
+  local home=$1 call=$2 origin=$3
+  shift 3
+  run_captain "$home" hold "$call" --title "Choose for $call" --reason "A or B" --kind reversible \
+    --options 'A|B' --recommend A --repo sample --origin "$origin" "$@" 2>> "$home/hold.err" >/dev/null \
+    || fail "could not hold $call: $(cat "$home/hold.err")"
 }
 
 answer_call() {  # <home> <call-id>
@@ -91,20 +87,24 @@ answer_call() {  # <home> <call-id>
     || fail "could not answer $2: $(cat "$1/answer.err")"
 }
 
+send_to() {  # <home> <id> <text>
+  PATH="$1/fakebin:$PATH" FM_HOME="$1" FM_STATE_OVERRIDE="$1/state" FM_DATA_OVERRIDE="$1/data" \
+    FM_CONFIG_OVERRIDE="$1/config" "$ROOT/bin/fm-send.sh" "$2" "$3"
+}
+
 test_paused_workers_hold_no_slot() {
   local home out
   home=$(capped_home counts)
   ships "$home" ship 5
-  waiting_ship "$home" wait-1
-  waiting_ship "$home" wait-2
+  ships "$home" wait 2
   out=$(spill "$home") || fail "the placement check failed"
   assert_contains "$out" "workers: 7 (at 6 spills)" "every worker record counts before any pause"
   assert_contains "$out" "spill: yes" "seven working workers pass the cap"
 
-  hold_call "$home" call-1 wait-1
-  hold_call "$home" call-2 wait-2
+  hold_call "$home" call-1 wait-1 --pause-origin
+  hold_call "$home" call-2 wait-2 --pause-origin
   assert_contains "$(cat "$home/hold.err")" "paused: wait-1 waits on call-1 and holds no worker slot" "the hold says it paused its origin"
-  [ "$(cat "$home/state/wait-2.paused-on")" = call-2 ] || fail "the hold kept no pause record for its waiting origin"
+  [ "$(cat "$home/state/wait-2.paused-on")" = call-2 ] || fail "the hold kept no pause record for its origin"
   assert_equals 5 "$(run_tool "$home" active-workers)" "two paused workers leave five active"
   out=$(spill "$home")
   assert_contains "$out" "workers: 5 (at 6 spills)" "the cap counts the working workers only"
@@ -115,8 +115,8 @@ test_paused_workers_hold_no_slot() {
   assert_contains "$out" "workers: 6 (at 6 spills)" "six active beside two paused is the cap"
   assert_contains "$out" "spill: yes" "a seventh active worker is refused a slot here"
   assert_contains "$out" "6 worker records reach the 6-worker threshold" "the refusal names the count"
-  assert_equals "wait-1 call-1 paused
-wait-2 call-2 paused" "$(run_tool "$home" list)" "the list names each paused worker and its call"
+  assert_equals "wait-1 call-1
+wait-2 call-2" "$(run_tool "$home" list)" "the list names each paused worker and its call"
 
   # A record with no worker behind it lowers nothing.
   printf 'call-1\n' > "$home/state/gone.paused-on"
@@ -125,94 +125,104 @@ wait-2 call-2 paused" "$(run_tool "$home" list)" "the list names each paused wor
   pass "six active workers and two paused ones fit the cap of six, and a seventh active one does not"
 }
 
-test_only_a_waiting_origin_pauses() {
-  local home
+test_a_pause_is_asked_for() {
+  local home rc args
   home=$(capped_home origins)
   ships "$home" busy 1
-  : > "$home/state/busy-1.status"
-  printf 'working [at=1797500000]: building\n' > "$home/state/busy-1.status"
   hold_call "$home" call-busy busy-1
-  [ ! -e "$home/state/busy-1.paused-on" ] || fail "a worker with no open decision was paused"
-  assert_contains "$(cat "$home/hold.err")" "kept: busy-1 has no open decision" "the hold says why the worker keeps its slot"
-  hold_call "$home" call-none no-such-worker
-  [ ! -e "$home/state/no-such-worker.paused-on" ] || fail "an origin with no worker record was paused"
-  waiting_ship "$home" wait-1
-  run_captain "$home" hold call-later --title "Choose later" --reason "A or B" --kind reversible \
-    --repo sample --origin wait-1 --until 2099-01-01 >/dev/null 2>&1 || fail "could not hold the dated call"
-  [ ! -e "$home/state/wait-1.paused-on" ] || fail "a call deferred to a date paused its origin"
-  pass "a hold pauses only an origin worker that waits, on a call that is live"
+  [ ! -e "$home/state/busy-1.paused-on" ] || fail "a hold without --pause-origin paused its origin"
+  for args in "--pause-origin" "--origin busy-1 --pause-origin --until 2099-01-01" "--origin no-such-worker --pause-origin"; do
+    rc=0
+    # shellcheck disable=SC2086 # each flag set is a word list.
+    run_captain "$home" hold call-bad --title "Choose" --reason "A or B" --kind reversible --repo sample $args \
+      >/dev/null 2> "$home/bad.err" || rc=$?
+    [ "$rc" -ne 0 ] || fail "hold accepted: $args"
+    assert_contains "$(cat "$home/bad.err")" "--pause-origin" "the refusal names the flag ($args)"
+  done
+  rc=0
+  run_captain "$home" hold busy-1 --title "Choose" --reason "A or B" --kind reversible --repo sample \
+    --origin busy-1 --pause-origin >/dev/null 2> "$home/bad.err" || rc=$?
+  [ "$rc" -ne 0 ] || fail "hold paused a worker on its own row"
+  if grep -q 'call-bad\|^- \[ \] busy-1 ' "$home/data/backlog.md"; then fail "a refused --pause-origin wrote a row"; fi
+  [ -z "$(find "$home/state" -name '*.paused-on')" ] || fail "a refused --pause-origin left a pause record"
+  rc=0
+  run_tool "$home" pause no-such-worker --on call-busy >/dev/null 2>&1 || rc=$?
+  expect_code 1 "$rc" "a pause with no worker record is refused"
+  pass "a worker is paused only when the hold asks for it, on a live call that is not its own row"
 }
 
 test_resume_queues_at_the_cap() {
   local home out rc
   home=$(capped_home resume)
   ships "$home" ship 6
-  waiting_ship "$home" wait-1
-  waiting_ship "$home" wait-2
-  hold_call "$home" call-1 wait-1
-  hold_call "$home" call-2 wait-2
+  ships "$home" wait 2
+  hold_call "$home" call-1 wait-1 --pause-origin
+  hold_call "$home" call-2 wait-2 --pause-origin
+  hold_call "$home" call-2b wait-2 --pause-origin
   assert_equals 6 "$(run_tool "$home" active-workers)" "six active beside two paused"
+  assert_equals "call-2
+call-2b" "$(cat "$home/state/wait-2.paused-on")" "a worker that waits on two calls records both"
+
+  # A paused worker is not steered, and one whose call is open is not resumed.
+  rc=0
+  out=$(send_to "$home" wait-1 "carry on" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a paused worker was steered"
+  assert_contains "$out" "wait-1 is paused on a captain call and holds no worker slot; nothing was sent" "the refused steer says why"
+  [ ! -d "$home/state/wait-1.inbox" ] || fail "a refused steer still wrote the worker's inbox"
+  rc=0
+  out=$(run_tool "$home" resume wait-1 2>&1) || rc=$?
+  expect_code 1 "$rc" "a resume while the call is open is refused"
+  assert_contains "$out" "wait-1 still waits on call-1" "the refusal names the open call"
 
   # His answer arrives while all six slots are taken: the worker stays paused.
   answer_call "$home" call-1
-  assert_contains "$(cat "$home/answer.err")" \
-    "WORKER_PAUSE: wait-1: its call call-1 is settled, but 6 active workers reach this home's cap of 6 (config/intake-spill workers), so it stays paused and warm" \
-    "the answer says the worker is queued for a slot"
-  assert_equals "call-1
-resume=queued" "$(cat "$home/state/wait-1.paused-on")" "the queued worker keeps its record"
-  assert_equals 6 "$(run_tool "$home" active-workers)" "a queued resume takes no seventh slot"
   rc=0
   out=$(run_tool "$home" resume wait-1) || rc=$?
   expect_code 75 "$rc" "a resume at the cap is deferred"
-  assert_contains "$out" "queued: wait-1 stays paused" "the deferral names the worker"
-  assert_equals "" "$(run_tool "$home" sweep)" "a sweep with every slot taken changes nothing and repeats nothing"
-  assert_equals 6 "$(run_tool "$home" active-workers)" "a sweep at the cap takes no seventh slot"
+  assert_contains "$out" "queued: wait-1 stays paused: 6 active workers reach this home's cap of 6 (config/intake-spill workers)" \
+    "the deferral names the cap"
+  [ -f "$home/state/wait-1.paused-on" ] || fail "a queued worker lost its pause record"
+  assert_equals 6 "$(run_tool "$home" active-workers)" "a queued resume takes no seventh slot"
+  rc=0
+  send_to "$home" wait-1 "carry on" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "a queued worker was steered past the cap"
+  rc=0
+  run_tool "$home" resume wait-1 --force >/dev/null || rc=$?
+  expect_code 75 "$rc" "--force does not pass the cap"
 
-  # A slot frees: the queued worker takes it, and the one still waiting does not.
+  # A slot frees: the queued worker takes it.
   rm -f "$home/state/ship-1.meta"
-  out=$(run_tool "$home" sweep)
-  assert_equals "WORKER_PAUSE: wait-1: its call call-1 is settled and it holds a worker slot again; steer it on" "$out" \
-    "the freed slot goes to the queued worker"
+  out=$(run_tool "$home" resume wait-1) || fail "the resume into a free slot failed"
+  assert_equals "resumed: wait-1 holds a worker slot; steer it on" "$out" "the freed slot goes to the queued worker"
   [ ! -e "$home/state/wait-1.paused-on" ] || fail "the resumed worker kept its pause record"
-  [ -f "$home/state/wait-2.paused-on" ] || fail "a worker whose call is still open was resumed"
   assert_equals 6 "$(run_tool "$home" active-workers)" "the resumed worker fills the cap again"
 
-  # A worker that pauses frees a slot for one already queued.
-  answer_call "$home" call-2
-  assert_equals "resume=queued" "$(sed -n 2p "$home/state/wait-2.paused-on")" "the second answer also finds every slot taken"
-  waiting_ship "$home" ship-2
-  hold_call "$home" call-3 ship-2
-  [ ! -e "$home/state/wait-2.paused-on" ] || fail "a pause did not hand its slot to the queued worker"
-  [ "$(cat "$home/state/ship-2.paused-on")" = call-3 ] || fail "the pausing worker kept no record"
+  # A worker that waits on two calls resumes only when both are settled.
+  rm -f "$home/state/ship-2.meta"
+  answer_call "$home" call-2b
+  rc=0
+  out=$(run_tool "$home" resume wait-2 2>&1) || rc=$?
+  expect_code 1 "$rc" "one answered call of two does not resume the worker"
+  assert_contains "$out" "wait-2 still waits on call-2" "the refusal names the call still open"
+  assert_equals call-2 "$(cat "$home/state/wait-2.paused-on")" "the settled call left the record"
+  assert_equals 5 "$(run_tool "$home" active-workers)" "the worker still holds no slot"
+  out=$(run_tool "$home" resume wait-2 --force) || fail "a forced resume into a free slot failed"
+  assert_contains "$out" "resumed: wait-2 holds a worker slot" "--force resumes a worker that goes on without the answer"
   assert_equals 6 "$(run_tool "$home" active-workers)" "six active workers at every step"
-
-  # The watcher's sweep wakes firstmate for a worker it resumed.
-  answer_call "$home" call-3
-  rm -f "$home/state/ship-3.meta"
-  out=$(run_tool "$home" sweep --wake)
-  assert_contains "$out" "WORKER_PAUSE: ship-2: its call call-3 is settled and it holds a worker slot again" "the heartbeat sweep resumes it"
-  grep -q 'check: worker resumed: ship-2' "$home/state/.wake-queue" 2>/dev/null \
-    || fail "the heartbeat sweep queued no wake for the worker it resumed"
-
-  # A torn-down worker's record goes with it.
-  printf 'call-9\n' > "$home/state/ship-4.paused-on"
-  rm -f "$home/state/ship-4.meta"
-  run_tool "$home" sweep >/dev/null
-  [ ! -e "$home/state/ship-4.paused-on" ] || fail "a pause record outlived its worker"
-  pass "a worker whose call is answered while six are active stays paused until a slot frees, and the cap of six active holds"
+  pass "a worker whose call is answered while six are active stays paused and unsteered until a slot frees, and the cap of six active holds"
 }
 
 test_no_cap_resumes_at_once() {
   local home
   home=$(make_home uncapped)
-  waiting_ship "$home" wait-1
-  hold_call "$home" call-1 wait-1
+  ships "$home" wait 1
+  hold_call "$home" call-1 wait-1 --pause-origin
   [ -f "$home/state/wait-1.paused-on" ] || fail "an uncapped home did not record the pause"
   answer_call "$home" call-1
-  assert_contains "$(cat "$home/answer.err")" "WORKER_PAUSE: wait-1: its call call-1 is settled and it holds a worker slot again" \
-    "with no declared cap the answer resumes the worker"
-  [ ! -e "$home/state/wait-1.paused-on" ] || fail "the answered worker stayed paused in an uncapped home"
-  assert_equals "resumed: wait-1 holds a worker slot" "$(run_tool "$home" resume wait-1)" "resuming a worker that is not paused is a no-op"
+  assert_equals "resumed: wait-1 holds a worker slot; steer it on" "$(run_tool "$home" resume wait-1)" \
+    "with no declared cap the resume is immediate"
+  assert_equals "resumed: wait-1 holds a worker slot (it was not paused)" "$(run_tool "$home" resume wait-1)" \
+    "resuming a worker that is not paused is a no-op"
   pass "a home with no declared worker cap resumes a paused worker as soon as its call is answered"
 }
 
@@ -296,7 +306,9 @@ test_fleet_tasks_claim_is_paused_and_resumed() {
   assert_equals '{"generation":"gen1","lease_minutes":1440}' "$(stub_posts /ft-0101/heartbeat)" "a paused claim's lease is renewed"
   assert_equals '"ft-0102"' "$(stub_row ft-0101 .claim.paused_on)" "the renewal leaves the pause in place"
 
-  out=$(fleet_tool "$home" resume ft-0101 2> "$err") || fail "the resume failed: $(cat "$err")"
+  # The call is still open in the store, so only a forced resume goes on.
+  if fleet_tool "$home" resume ft-0101 >/dev/null 2>&1; then fail "a resume while the store's call is open was taken"; fi
+  out=$(fleet_tool "$home" resume ft-0101 --force 2> "$err") || fail "the resume failed: $(cat "$err")"
   assert_contains "$out" "resumed: ft-0101 holds a worker slot" "the resume is confirmed"
   assert_equals null "$(stub_row ft-0101 .claim.paused_on)" "the store's claim is resumed"
   assert_equals '{"generation":"gen1"}' "$(stub_posts /ft-0101/resume)" "the resume names the kept generation"
@@ -337,7 +349,7 @@ SH
   assert_contains "$(cat "$err")" "this tasks-axi has no pause command" "the missing command is named once"
   assert_equals 0 "$(fleet_tool "$home" active-workers)" "the slot is free without the store"
   assert_equals "" "$(stub_posts /pause)" "no pause was sent to the store"
-  out=$(fleet_tool "$home" resume ft-0201 2> "$err") || fail "a tasks-axi without resume failed the resume: $(cat "$err")"
+  out=$(fleet_tool "$home" resume ft-0201 --force 2> "$err") || fail "a tasks-axi without resume failed the resume: $(cat "$err")"
   assert_contains "$out" "resumed: ft-0201 holds a worker slot" "the local resume still lands"
   assert_equals "" "$(cat "$err")" "a resume the store cannot take is not an error"
   assert_equals "" "$(stub_posts /resume)" "no resume was sent to the store"
@@ -349,7 +361,7 @@ SH
 }
 
 test_paused_workers_hold_no_slot
-test_only_a_waiting_origin_pauses
+test_a_pause_is_asked_for
 test_resume_queues_at_the_cap
 test_no_cap_resumes_at_once
 test_fleet_tasks_claim_is_paused_and_resumed

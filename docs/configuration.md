@@ -1892,7 +1892,7 @@ short 15
 ```
 
 `load` spills while the machine's 5-minute load average is above the number, `workers` spills once this home holds that many active workers, and at least one of them is required.
-A worker that waits on a captain call is paused and holds no slot under `workers`: the count leaves it out, so the home admits another worker in its place, and when the call is settled the paused worker takes a slot back only if one is free, else it stays paused and warm until one frees ([`bin/fm-worker-pause.sh`](../bin/fm-worker-pause.sh) owns the record, the count and the resume).
+A worker firstmate paused on a captain call (`bin/fm-captain-hold.sh hold --origin <worker-id> --pause-origin`) holds no slot under `workers`: the count leaves it out, so the home admits another worker in its place, and `bin/fm-send.sh` refuses to steer it. `bin/fm-worker-pause.sh resume <worker-id>` gives it a slot back once its calls are settled and one is free; at the cap it exits 75 and the worker stays paused and warm until a slot frees ([`bin/fm-worker-pause.sh`](../bin/fm-worker-pause.sh) owns the record, the count and the resume).
 `load` needs a remote `to` secondmate, because a local one shares this machine's load.
 `short` is optional: work expected to take fewer minutes stays in the main home even when a scope fits, because a handoff costs more than it saves, but it still spills while the home is past a threshold.
 Without the file, placement follows secondmate scope alone.

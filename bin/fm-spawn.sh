@@ -3088,6 +3088,9 @@ if [ "$PLACEMENT_OVERRIDE_SET" -eq 1 ] && [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != 
 fi
 ORCA_LAUNCH_ENV_ENABLED=0
 ORCA_LAUNCH_ENV_ARGS=
+# A relaunched worker works on its brief, so it holds a worker slot again
+# whatever it waited on before (bin/fm-worker-pause.sh owns the record).
+[ "$RELAUNCH" -ne 1 ] || rm -f -- "$STATE/$ID.paused-on"
 if [ "$RELAUNCH" -eq 0 ]; then
   mkdir -p "$STATE" || {
     echo "error: could not create parent state directory" >&2
