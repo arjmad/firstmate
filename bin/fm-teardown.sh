@@ -5377,6 +5377,13 @@ teardown_lane_freed_wake() {
     || echo "warning: teardown $ID freed a lane but could not queue main's lane-freed wake; run bin/fm-tasks-axi.sh ready yourself" >&2
 }
 teardown_lane_freed_wake || true
+# The record this teardown removed held a worker slot, or a pause record of its
+# own: bin/fm-worker-pause.sh retires that record and gives the freed slot to a
+# worker queued for one, and its `WORKER_PAUSE:` line says which to steer on.
+if [ "$KIND" != secondmate ] && ls "$STATE"/*.paused-on >/dev/null 2>&1; then
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$SCRIPT_DIR/fm-worker-pause.sh" sweep </dev/null || true
+fi
 # Whatever the finished task noticed outside its work, or an idea it had, is
 # filed here as a backlog row, at the one step every ending passes (fork
 # patches, docs/fork-decisions/2026-10-27-noticed-queue.md and

@@ -18,6 +18,8 @@ The agent performs the semantic inventory because scripts must not infer captain
 Every unresolved question that belongs to the captain and is discovered while producing, reading, presenting, or ending an investigation or visual review must be carried by a captain-held task in the authoritative backlog of the home that owns the originating work before that work or review may be treated as complete.
 For a Lavish board-backed handoff, pass the reply through `bin/fm-procevent-lavish.sh arm --agent-reply-file` before appending the status; the adapter owns version-specific acceptance ordering.
 Prefer holding the work item the question gates over minting a new row; create a new task only when no work item exists to hold.
+When a live worker waits on the call, pass `--origin <worker-id>`: the hold then pauses that worker, so it holds no worker slot while it waits, and prints `paused:` on stderr.
+After the call is closed or released, steer the worker on only once a `WORKER_PAUSE: <worker-id>: ... holds a worker slot again` line names it; a line that says it stays paused means every slot is taken, and it resumes when one frees (`bin/fm-worker-pause.sh` owns the rule).
 The originating investigation or review is never its own inventory entry, so hold a separate task for the call and pass `--origin <origin-id>` so `complete` can check it.
 Put the question and its options in the hold reason, and keep one held task per genuine gate: a multi-question review is one held task pointing at its report, not a row per question. Represent that task with exactly one board card that consolidates its questions and options; never fan one task id into duplicate same-key cards.
 Register or re-hold through `bin/fm-captain-hold.sh hold`, which is idempotent per task id.

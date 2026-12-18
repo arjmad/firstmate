@@ -4604,6 +4604,29 @@ $out
 EOF
 }
 
+# Paused workers at the heartbeat. A worker paused on a captain call holds no
+# worker slot (bin/fm-worker-pause.sh owns the record and the rule), and a call
+# answered outside this home's own answer path, or a slot freed while a worker
+# was queued for one, is settled here. The sweep queues its own
+# `check: worker resumed:` wake for each worker that took its slot back; its
+# lines also go to the triage log. A home with no pause record makes no call.
+worker_pause_tick() {
+  local out line rc=0
+  ls "$STATE"/*.paused-on >/dev/null 2>&1 || return 0
+  out=$(fm_run_timed 60 env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$SCRIPT_DIR/fm-worker-pause.sh" sweep --wake 2>&1 </dev/null) || rc=$?
+  case "$rc" in
+    0) ;;
+    124) triage_log "paused-worker sweep did not finish within its 60s bound; the next heartbeat retries" ;;
+    *) triage_log "paused-worker sweep exited with status $rc; the next heartbeat retries" ;;
+  esac
+  while IFS= read -r line; do
+    [ -z "$line" ] || triage_log "$line"
+  done <<EOF
+$out
+EOF
+}
+
 RECONCILE_REQUEST_PID=
 reconcile_requests_pending() {
   local request
@@ -5748,6 +5771,7 @@ EOF
   if [ "$(age_of "$STATE/.last-heartbeat")" -ge "$hb" ]; then
     residue_sweep_tick
     lease_renew_tick
+    worker_pause_tick
     if [ "$hygiene_enabled" = 1 ] && [ -e "$hygiene_running" ]; then
       hygiene_owner=$(cat "$hygiene_running" 2>/dev/null || true)
       IFS=$'\t' read -r hygiene_pid hygiene_started <<< "$hygiene_owner"

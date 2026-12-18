@@ -105,6 +105,11 @@
 # is invented for a call that has none (fork patch,
 # docs/fork-decisions/2026-11-20-captain-call-due-is-a-real-deadline.md). A
 # title opening with a `[YYYY-MM-DD]` date is refused when creating a row.
+# With `--origin` naming a worker of this home whose status log holds an open
+# decision, an undated `hold` also pauses that worker on the call, and every
+# close or release of a call resumes the workers paused on it
+# (bin/fm-worker-pause.sh owns the record and the slot rule; fork patch,
+# docs/fork-decisions/2026-12-17-paused-workers-free-slot.md).
 # `--batch` records the row's `Batch:` tag (the same line `fm-tasks-axi.sh
 # batch` writes), which groups a board's members (`board:<task-id>`) or one
 # place's errands (`place:<name>`). A call's group comes only from that tag,
@@ -2043,8 +2048,28 @@ command_hold() {
   publish_parent_hold "$id" "$occurrence" needs-decision "$reason" "$until"
   if [ -n "$origin" ]; then
     write_hold_origin "$id" "$(show_field "$show" body)" "$origin" || exit $?
+    # A live call's origin worker that waits on it holds no worker slot.
+    [ -n "$until" ] || pause_waiting_origin "$origin" "$id"
   fi
   printf '%s\n' "$id"
+}
+
+# bin/fm-worker-pause.sh owns the pause record, which worker waits, and the
+# slot rule. Its lines go to stderr, and it never fails the hold or the answer:
+# the call itself is already recorded.
+pause_waiting_origin() {  # <origin-id> <call-id>
+  [ -x "$SCRIPT_DIR/fm-worker-pause.sh" ] || return 0
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$SCRIPT_DIR/fm-worker-pause.sh" pause "$1" --on "$2" --if-waiting </dev/null >&2 || true
+}
+
+# A closed or released call no longer holds its paused workers: each takes its
+# slot back, or is queued for one, and the line says which.
+resume_paused_workers() {
+  [ -x "$SCRIPT_DIR/fm-worker-pause.sh" ] || return 0
+  ls "$STATE"/*.paused-on >/dev/null 2>&1 || return 0
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$SCRIPT_DIR/fm-worker-pause.sh" sweep </dev/null >&2 || true
 }
 
 # An open Fleet Tasks captain call takes a resolution only with his own words
@@ -2250,6 +2275,11 @@ forwarding_repark_unfinished() {  # <hold-kind> <shown-body>
 }
 
 close_answered() {  # <task-id> <release-0-or-1>
+  close_answered_row "$@" || return
+  resume_paused_workers
+}
+
+close_answered_row() {  # <task-id> <release-0-or-1>
   local mate body reason
   # A Fleet Tasks captain call closes or releases only through his answer,
   # relayed with his words (fleet_tasks_answer), or closes on the typed

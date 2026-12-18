@@ -42,9 +42,10 @@
 #   load <number>        spill while this machine's 5-minute load average is
 #                        above <number>; needs a remote `to`, because a local
 #                        secondmate shares this machine's load
-#   workers <count>      spill while this home holds at least <count> worker
-#                        records (fm-afk-contract.sh live-workers: every
-#                        state/*.meta that is not a secondmate)
+#   workers <count>      spill while this home holds at least <count> active
+#                        workers (fm-worker-pause.sh active-workers: every
+#                        state/*.meta that is not a secondmate, less the
+#                        workers paused on a captain call, which hold no slot)
 #   short <minutes>      work expected to take under <minutes> stays in this
 #                        home even when a secondmate scope fits, because a
 #                        handoff costs more than it saves; printed for
@@ -236,7 +237,8 @@ if [ "$spill_declared" = 0 ]; then
 else
   load=$(measure_load) || load=
   [[ "$load" =~ ^[0-9]+([.][0-9]+)?$ ]] || load=
-  workers=$(FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" live-workers 2>/dev/null) || workers=
+  workers=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" FM_DATA_OVERRIDE="$DATA" \
+    "$SCRIPT_DIR/fm-worker-pause.sh" active-workers 2>/dev/null) || workers=
   [[ "$workers" =~ ^[0-9]+$ ]] || die "cannot count this home's worker records in $STATE"
 
   spill=no

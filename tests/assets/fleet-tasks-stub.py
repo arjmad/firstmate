@@ -33,7 +33,12 @@
 # /heartbeat (which extends the lease), /release and /done on a claimed row
 # (409 claim_generation_mismatch); /done naming a generation on a row with no
 # claim is 409 claim_lost, and a claim the fixture marks "gone" answers
-# /heartbeat with 409 not_claimed. A row the fixture lists under
+# /heartbeat with 409 not_claimed. /pause marks a live claim with the open
+# needs_you row it waits on (`paused_on`; 404 not_found, 400 self_pause, 409
+# not_needs_you or home_mismatch for a target the store refuses) and /resume
+# takes the mark off, each naming the generation like /heartbeat; a write that
+# takes a call out of the needs_you lane clears the mark on every claim paused
+# on it, and the lease is untouched by all three. A row the fixture lists under
 # `lose_answer` has its next edit applied and then answered 500, once, as a
 # store that committed an edit and lost its answer would, and one listed
 # under `fail_edit` has every edit answered 500 unapplied. A by-id write whose
@@ -185,7 +190,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         parts = urlparse(self.path).path.split("/")
         if len(parts) != 5 or parts[1:3] != ["api", "tasks"] or parts[4] not in (
-                "edit", "lane", "answer", "evidence-close", "claim", "heartbeat", "done", "release"):
+                "edit", "lane", "answer", "evidence-close", "claim", "heartbeat", "pause", "resume",
+                "done", "release"):
             self.reply(404, {"error": "not_found", "message": "no route"})
             return
         data = load()
@@ -204,9 +210,10 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(500, {"error": "internal", "message": "the edit failed"})
             return
         words_needed = {"error": "captain_words_required", "message": "captain_words required"}
-        if parts[4] in ("claim", "heartbeat", "release"):
+        if parts[4] in ("claim", "heartbeat", "pause", "resume", "release"):
             self.claims(data, row, parts[4], body)
             return
+        was_call = row["lane"] == "needs_you"
         if parts[4] == "done" and not self.claim_closes(data, row, body):
             return
         if parts[4] == "edit":
@@ -296,6 +303,10 @@ class Handler(BaseHTTPRequestHandler):
                 row.update(lane="done", closed_at="2026-12-10T12:00:00.000Z")
             row["proof_json"] = {"captain_decision": body.get("decision"),
                                  "captain_words": body["captain_words"]}
+        if was_call and row["lane"] != "needs_you":
+            for other in data["tasks"]:
+                if (other.get("claim") or {}).get("paused_on") == row["id"]:
+                    other["claim"]["paused_on"] = None
         lost = data.get("lose_answer") or []
         if parts[4] == "edit" and row["id"] in lost:
             lost.remove(row["id"])
@@ -338,6 +349,33 @@ class Handler(BaseHTTPRequestHandler):
                 claim["lease_expires_at"] = lease()
                 save(data)
                 self.reply(200, {"claim": dict(claim, generation=gen, session_ref="s")})
+            return
+        if action in ("pause", "resume"):
+            if not claim or claim.get("gone"):
+                conflict("not_claimed")
+                return
+            if body.get("generation") != gen:
+                conflict("claim_generation_mismatch")
+                return
+            if action == "pause":
+                target = next((t for t in data["tasks"] if t["id"] == body.get("paused_on")), None)
+                if target is None:
+                    self.reply(404, {"error": "not_found", "message": "pause target not found"})
+                    return
+                if target["id"] == row["id"]:
+                    self.reply(400, {"error": "self_pause", "message": "a task cannot pause on itself"})
+                    return
+                if target["lane"] != "needs_you":
+                    conflict("not_needs_you")
+                    return
+                if target.get("home") != row.get("home"):
+                    conflict("home_mismatch")
+                    return
+                claim["paused_on"] = target["id"]
+            else:
+                claim["paused_on"] = None
+            save(data)
+            self.reply(200, {"claim": dict(claim, generation=gen, session_ref="s")})
             return
         # release
         if not claim:
