@@ -98,8 +98,8 @@ Add nine duties to that scout's brief:
 - **Brain inbox.** Check that the brain's `inbox/` holds only `README.md` and `attachments/`, and return one line naming each note still there; firstmate files every such note that Monday in one brain PR beside the Drive 00.01 Inbox proposal, under the owner rule in the brain's `inbox/README.md` Triage (https://github.com/arjmad/brain/pull/84).
 - **Effort split.** Run this home's `bin/fm-effort-split.sh` by its absolute path (Arjun, 2026-11-27, `docs/fork-decisions/2026-11-27-effort-class-split.md`) and return the one line it prints, last week's shipped work by `Class:` line against the target; when it fails, return `effort split unavailable: <reason>` instead.
 
-Two more duties belong to each Monday sweep; add both to that scout's brief as well.
-A scout's brief gives it no write to the backlog, so for the lean backlog it compares the ready and noticed rows and returns the rows to close or fold and the held and ready counts, and firstmate makes every close and fold itself.
+Two more duties belong to each Monday sweep, and firstmate owns both.
+For the lean backlog only, add one read to that scout's brief, which gives it no write to the backlog: it compares the ready and noticed rows and returns the rows to close or fold, and firstmate makes every close and fold itself and takes the held and ready counts before and after.
 
 - **Old P1 mail.** Each Monday sweep also works the P1 mail items older than three days by hand, oldest first (added 2026-11-10; Arjun, 2026-11-10, audit board card "Give P1 mail a clock?": "Leave it"; P1 keeps no clock).
 - **Lean backlog.** Each Monday sweep also keeps the backlog lean so the startup digest stays small (added 2026-11-22; Arjun, helm context discussion, "Lean backlog, no code"): close stale or duplicate ready and noticed rows whose fact no longer holds, fold repeated `rk-canary-*` rows into one per check, and report the held and ready counts before and after.
@@ -118,7 +118,7 @@ Close each triage in this order, so each item shows there once (added 2026-11-27
 4. Read back `bin/fm-noticed.sh unseen`: it lists nothing the triage covered.
    Only then is that week's `open-items-sweep-MMDD` row finished: close it, or leave it closed when the sweep scout's teardown closed it at report time.
 
-After the triage is sent, record each answer he gives with `bin/fm-noticed.sh answer <id> build|skip|keep|drop --words "<his words>"`, and each brought item he left unanswered with `bin/fm-noticed.sh snooze <id>...`, whose `keep-or-drop:` line names the item next week asks keep or drop (`--help` owns the count).
+After the triage is sent, record each answer he gives on an intake item with `bin/fm-noticed.sh answer <id> build|skip|keep|drop --words "<his words>"`, and each brought intake item he left unanswered with `bin/fm-noticed.sh snooze <id>...`, whose `keep-or-drop:` line names the item next week asks keep or drop (`--help` owns the count).
 
 The Atlas board itself still builds only when he asks.
 
