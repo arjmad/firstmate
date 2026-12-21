@@ -621,8 +621,8 @@ test_direct_merge_syncs_a_named_project() {
   expect_code 0 "$RC" "direct-sync: the merge should land: $(cat "$case_dir/stderr")"
   [ "$(git -C "$case_dir/svc-live" rev-parse HEAD)" = "$commit" ] \
     || fail "direct-sync: the live checkout did not move: $(cat "$case_dir/stdout")"
-  [ "$(tail -n 1 "$case_dir/stdout")" = "live check: svc live $case_dir/svc-live: holds $commit" ] \
-    || fail "direct-sync: the last line does not prove the checkout: $(cat "$case_dir/stdout")"
+  assert_grep "live check: svc live $case_dir/svc-live: holds $commit" "$case_dir/stdout" "direct-sync: no line proves the checkout"
+  assert_grep "live: firstmate's scheduled sync" "$case_dir/stdout" "direct-sync: the command was not printed"
   # Repeating an interrupted run syncs again and merges nothing.
   git -C "$case_dir/svc-live" reset -q --hard HEAD~1
   direct_forge_now_merged "$case_dir"
