@@ -2065,8 +2065,10 @@ Then launch a supported harness from the checkout; [AGENTS.md](../AGENTS.md) tak
 **Claude Code**
 
 ```sh
-claude
+claude --name firstmate
 ```
+
+`--name` titles the helm `firstmate` in the Claude app's Remote Control list and the `/resume` picker, beside the crew Firstmate launches under their own task ids.
 
 **Grok**
 
