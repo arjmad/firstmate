@@ -673,6 +673,7 @@ test_direct_merge_syncs_a_named_project() {
   printf 'svc %s\n' "$case_dir/svc-work/nested" > "$case_dir/home/config/live-checkouts"
   run_direct_merge "$case_dir" "$url"
   assert_grep 'NOT LIVE: not the root of a clone' "$case_dir/stdout" "direct-sync-nested: a nested directory read as live"
+  assert_grep "live: firstmate's scheduled sync" "$case_dir/stdout" "direct-sync-nested: an unproven checkout left out the command"
 
   # A slow sync is left to finish, and the merge returns naming its log.
   case_dir=$(make_direct_sync_case direct-sync-stalled "$head" '')
@@ -700,11 +701,19 @@ test_direct_merge_syncs_a_named_project() {
     touch "$case_dir/go"
     log=$(sed -n 's/.*live check lines appear in //p' "$case_dir/stdout")
     for _ in $(seq 60); do [ ! -s "$log.status" ] || break; sleep 0.5; done
-    assert_grep 'NOT LIVE: its entry is no longer just a project and a path' "$log" "direct-sync-changed: $option was not said"
+    assert_grep 'not synced: its entry is no longer just a project and a path' "$log" "direct-sync-changed: $option was not said"
     [ "$(git -C "$case_dir/svc-live" rev-parse HEAD)" = "$before" ] || fail "direct-sync-changed: $option: the checkout moved"
     assert_absent "$case_dir/ran" "direct-sync-changed: the added command ran"
     rm -f "$log" "$log.status"
   done
+
+  # The same change inside the wait still leaves the command printed.
+  case_dir=$(make_direct_sync_case direct-sync-changed-early "$head" '')
+  printf '#!/usr/bin/env bash\nprintf "svc %%s lock=x\\n" %q > %q\nexec git-upload-pack %q\n' \
+    "$case_dir/svc-live" "$case_dir/home/config/live-checkouts" "$case_dir/svc-origin.git" > "$case_dir/fake-ssh"
+  run_direct_merge "$case_dir" "$url"
+  assert_grep 'not synced: its entry is no longer just a project and a path' "$case_dir/stdout" "direct-sync-changed-early: the skip was not said"
+  assert_grep "live: firstmate's scheduled sync" "$case_dir/stdout" "direct-sync-changed-early: the command was not printed"
 
   # The opt-in is read from the config directory the sync uses.
   case_dir=$(make_direct_sync_case direct-sync-override "$head" '')

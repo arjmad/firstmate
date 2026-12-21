@@ -189,7 +189,7 @@
 # only a project whose live-checkouts entries are each just a project and a path
 # is synced. Any other is declined with exit 3 before anything is fetched or
 # moved, and an entry given more while the project clone was fetched is left
-# untouched and reads NOT LIVE: a post-update command can deploy or
+# untouched and reads "not synced": a post-update command can deploy or
 # restart a service and a capture runs commands of its own, which a merge does
 # not start by itself.
 # Usage: fm-fleet-sync.sh [<project-dir-or-name> | --settle-capture <project-dir-or-name> | --scheduled | --scheduled-interval]
@@ -1836,7 +1836,7 @@ sync_live_checkouts() {
     [ -z "$only" ] || [ "$project" = "$only" ] || continue
     # The entry can have changed since plain_live_entries read it.
     if [ -n "$only" ] && [ -n "$LIVE_EXPECT" ] && [ -n "$rest" ]; then
-      echo "live check: $project live $path: NOT LIVE: its entry is no longer just a project and a path, so it was left untouched"
+      echo "live check: $project live $path: not synced: its entry is no longer just a project and a path, so it was left untouched"
       continue
     fi
     lock="" capture="" capture_start="" running="" post_update=""

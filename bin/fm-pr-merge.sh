@@ -3542,9 +3542,9 @@ direct_sync_enabled() {  # <project>
   return 1
 }
 
-# Sync one project and print what the sync said. Status 1 when the sync
-# declined it, could not be started or has not finished, so the caller also
-# prints the command.
+# Sync one project and print what the sync said. Status 0 only when the sync
+# finished and every live checkout it names holds the commit; otherwise 1, so
+# the caller also prints the command.
 direct_sync_project() {  # <clone>
   local name=${1##*/} log pid rc='' waited=0
   log=$(mktemp "${TMPDIR:-/tmp}/fm-direct-sync.XXXXXX") || return 1
@@ -3577,6 +3577,11 @@ direct_sync_project() {  # <clone>
   cat "$log"
   [ "$rc" = 0 ] \
     || printf 'live: the sync of %s failed (exit %s), so a live checkout with no live check line above is unproven; the merge itself landed\n' "$name" "$rc"
+  if [ "$rc" != 0 ] || ! grep -q '^live check: .*: holds ' "$log" \
+    || grep -qE '^live check: .*: (NOT LIVE|not synced): ' "$log"; then
+    rm -f "$log" "$log.status"
+    return 1
+  fi
   rm -f "$log" "$log.status"
 }
 

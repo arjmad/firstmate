@@ -967,6 +967,7 @@ Blank lines and `#` comments are ignored, and an absent file syncs none.
 The sync runs only when the pull request merged into the clone's default branch, and it ends with one `live check:` line per live checkout that says whether the checkout holds the merge commit.
 Only a project whose `config/live-checkouts` entries are each just a project and a path is synced; one with a post-update command, a capture or any other option keeps the printed command, because that run can deploy, restart a service or run commands on live edits.
 The merge waits `FM_DIRECT_SYNC_WAIT` seconds for the sync, 300 by default, then leaves it running and names its log.
+Unless the sync finished and every live checkout holds the merge commit, the merge also prints the command.
 [`fm-pr-merge.sh`'s header](../bin/fm-pr-merge.sh) owns the rules; the file is not inherited by secondmate homes.
 
 ## Scheduled fleet sync (config/fleet-sync-interval)
