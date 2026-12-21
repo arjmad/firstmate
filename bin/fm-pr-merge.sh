@@ -52,7 +52,7 @@
 # ($FM_CONFIG_OVERRIDE, else $FM_HOME/config; one projects/ directory name per
 # line, blank lines and # comments ignored), when the pull request merged into the
 # clone's default branch. For such a project the sync's own lines come
-# before the live: line, run with FM_FLEET_SYNC_EXPECT=<merge commit> so each live
+# after the live: line, run with FM_FLEET_SYNC_EXPECT=<merge commit> so each live
 # checkout ends with a "live check:" line. The sync declines a project with a
 # live checkout that has a post-update command, a capture or any other option,
 # or with none at all, and the live: line then stands alone.
@@ -3542,9 +3542,8 @@ direct_sync_enabled() {  # <project>
   return 1
 }
 
-# Sync one project and print what the sync said. The caller prints the command
-# whatever happened here, so nothing has to judge whether the sync covered every
-# live checkout.
+# Sync one project and print what the sync said. The caller has already
+# printed the command, so nothing that goes wrong here can lose it.
 direct_sync_project() {  # <clone>
   local name=${1##*/} log pid rc='' waited=0
   log=$(mktemp "${TMPDIR:-/tmp}/fm-direct-sync.XXXXXX") || return 0
@@ -3617,14 +3616,6 @@ direct_print_live() {  # <base-branch>
       [ -z "$default" ] || break
       ! git -C "$dir" show-ref --verify --quiet "refs/heads/$branch" || default=$branch
     done
-    if [ -n "$base" ] && [ "$base" = "$default" ] && direct_sync_enabled "${dir##*/}"; then
-      # A merge command that failed after the forge merged gets here still
-      # holding the merge locks, which a sync must not sit on.
-      fm_afk_contract_lock_release || true
-      [ -z "$MERGE_CONTROL_LOCK" ] || fm_lock_release "$MERGE_CONTROL_LOCK" || true
-      MERGE_CONTROL_LOCK=
-      direct_sync_project "$dir"
-    fi
     cmd=
     [ "$FM_HOME" -ef "$SCRIPT_DIR/.." ] || cmd=$(printf 'FM_HOME=%q ' "$FM_HOME")
     [ -z "${FM_PROJECTS_OVERRIDE:-}" ] || cmd="$cmd$(printf 'FM_PROJECTS_OVERRIDE=%q ' "$FM_PROJECTS_OVERRIDE")"
@@ -3637,6 +3628,15 @@ direct_print_live() {  # <base-branch>
       printf 'live: %s: %s\n' "$when" "$cmd"
     else
       printf 'live: %s: %s (incomplete: whether this clone'"'"'s default branch is the base branch could not be read)\n' "$when" "$cmd"
+    fi
+    if [ -n "$base" ] && [ "$base" = "$default" ] && direct_sync_enabled "${dir##*/}"; then
+      # A merge command that failed after the forge merged gets here still
+      # holding the merge locks, which a sync must not sit on.
+      fm_afk_contract_lock_release || true
+      [ -z "$MERGE_CONTROL_LOCK" ] || fm_lock_release "$MERGE_CONTROL_LOCK" || true
+      MERGE_CONTROL_LOCK=
+      # "|| true" also keeps set -e off inside: the merge has landed.
+      direct_sync_project "$dir" || true
     fi
   done
   [ "$found" = true ] \

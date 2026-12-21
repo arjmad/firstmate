@@ -621,7 +621,8 @@ test_direct_merge_syncs_a_named_project() {
   expect_code 0 "$RC" "direct-sync: the merge should land: $(cat "$case_dir/stderr")"
   [ "$(git -C "$case_dir/svc-live" rev-parse HEAD)" = "$commit" ] \
     || fail "direct-sync: the live checkout did not move: $(cat "$case_dir/stdout")"
-  assert_grep "live check: svc live $case_dir/svc-live: holds $commit" "$case_dir/stdout" "direct-sync: no line proves the checkout"
+  [ "$(tail -n 1 "$case_dir/stdout")" = "live check: svc live $case_dir/svc-live: holds $commit" ] \
+    || fail "direct-sync: the last line does not prove the checkout: $(cat "$case_dir/stdout")"
   assert_grep "live: firstmate's scheduled sync" "$case_dir/stdout" "direct-sync: the command was not printed"
   # Repeating an interrupted run syncs again and merges nothing.
   git -C "$case_dir/svc-live" reset -q --hard HEAD~1
@@ -689,6 +690,17 @@ test_direct_merge_syncs_a_named_project() {
   for _ in $(seq 60); do [ ! -s "$log.status" ] || break; sleep 0.5; done
   assert_grep "live check: svc live $case_dir/svc-live: holds $commit" "$log" "direct-sync-stalled: the sync did not finish by itself"
   rm -f "$log" "$log.status"
+
+  # Losing the sync's log costs neither the command nor the exit status.
+  case_dir=$(make_direct_sync_case direct-sync-lost-log "$head" '')
+  mkdir -p "$case_dir/tmp"
+  printf '#!/usr/bin/env bash\nrm -f %q/fm-direct-sync.*\nwhile [ ! -e %q ]; do sleep 0.2; done\nexit 1\n' \
+    "$case_dir/tmp" "$case_dir/go" > "$case_dir/fake-ssh"
+  TMPDIR="$case_dir/tmp" FM_DIRECT_SYNC_WAIT=2 run_direct_merge "$case_dir" "$url"
+  touch "$case_dir/go"
+  expect_code 0 "$RC" "direct-sync-lost-log: the merge should land: $(cat "$case_dir/stderr")"
+  assert_grep "live: firstmate's scheduled sync" "$case_dir/stdout" "direct-sync-lost-log: the command was not printed"
+  assert_grep 'live: the sync of svc is still running' "$case_dir/stdout" "direct-sync-lost-log: the running sync was not said"
 
   # An entry given a command or a lock during the fetch leaves the checkout be.
   for option in 'touch ../ran' 'lock=x'; do
