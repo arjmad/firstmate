@@ -186,8 +186,8 @@
 # merge, ends the single-project form with one line per live checkout of that
 # project: "live check: <project> live <path>: holds <commit>" when its HEAD
 # contains the commit, else "live check: ...: NOT LIVE: <reason>". With it set,
-# a live checkout that has a post-update command is left untouched and reads
-# NOT LIVE, naming this script as the way to sync it: such a run can deploy or
+# a project any of whose live checkouts has a post-update command is declined
+# with exit 3 before anything is fetched or moved: such a run can deploy or
 # restart a service, which a merge does not start by itself.
 # Usage: fm-fleet-sync.sh [<project-dir-or-name> | --settle-capture <project-dir-or-name> | --scheduled | --scheduled-interval]
 # The single-project form accepts either a path (absolute, or relative to the
@@ -1873,10 +1873,6 @@ sync_live_checkouts() {
       continue
     fi
     cmd=$rest
-    if [ -n "$only" ] && [ -n "$LIVE_EXPECT" ] && [ -n "$cmd" ]; then
-      echo "live check: $project live $path: NOT LIVE: it has a post-update command, so a merge does not sync it; run bin/fm-fleet-sync.sh $project"
-      continue
-    fi
     sync_live_checkout "$project" "$path" "$lock" "$capture" "$cmd" "$wait_secs" "$running" "$capture_start" "$post_update"
     [ -z "$only" ] || [ -z "$LIVE_EXPECT" ] || report_live_expect
     # A TERM deferred by this checkout's fast-forward ends the run before the
@@ -1886,7 +1882,25 @@ sync_live_checkouts() {
   done < "$LIVE_CHECKOUTS_FILE"
 }
 
+# live_command_configured <project>: whether any live-checkouts entry of the
+# project ends in a post-update command, past the options sync_live_checkouts
+# reads.
+live_command_configured() {
+  [ -f "$LIVE_CHECKOUTS_FILE" ] || return 1
+  awk -v project="$1" '
+    $1 == project {
+      for (i = 3; i <= NF && $i ~ /^(lock|capture|capture-start|running|post-update)=/; i++) { }
+      if (i <= NF) found = 1
+    }
+    END { exit !found }
+  ' "$LIVE_CHECKOUTS_FILE"
+}
+
 if [ $# -eq 1 ]; then
+  if [ -n "$LIVE_EXPECT" ]; then
+    expect_dir=$(resolve_project_arg "$1")
+    ! live_command_configured "${expect_dir##*/}" || exit 3
+  fi
   sync_project "$(resolve_project_arg "$1")"
   [ "$FF_TERM_PENDING" -eq 0 ] || exit 143
   sync_live_checkouts "$(project_label)" "$LIVE_LOCK_WAIT_SECS"

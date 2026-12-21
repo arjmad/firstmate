@@ -614,7 +614,7 @@ make_direct_sync_case() {  # <name> <head> <post-update command>
 }
 
 test_direct_merge_syncs_a_named_project() {
-  local before case_dir commit head=d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7 url=https://github.com/example/repo/pull/63
+  local before case_dir commit log head=d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7 url=https://github.com/example/repo/pull/63
   case_dir=$(make_direct_sync_case direct-sync "$head" '')
   commit=$(cat "$case_dir/merge-commit")
   run_direct_merge "$case_dir" "$url"
@@ -647,7 +647,17 @@ test_direct_merge_syncs_a_named_project() {
   expect_code 0 "$RC" "direct-sync-command: the merge should land: $(cat "$case_dir/stderr")"
   [ "$(git -C "$case_dir/svc-live" rev-parse HEAD)" = "$before" ] || fail "direct-sync-command: the checkout moved"
   assert_absent "$case_dir/ran" "direct-sync-command: a merge ran the post-update command"
-  assert_grep 'NOT LIVE: it has a post-update command' "$case_dir/stdout" "direct-sync-command: the owed sync was not named"
+  assert_grep "fm-fleet-sync.sh $case_dir/home/projects/svc" "$case_dir/stdout" "direct-sync-command: the owed command was not printed in full"
+  assert_no_grep 'live check:' "$case_dir/stdout" "direct-sync-command: a declined project was checked"
+  # Nor is it moved through a project clone that is the live checkout itself.
+  mv "$case_dir/home/projects/svc" "$case_dir/svc-same"
+  ln -s "$case_dir/svc-same" "$case_dir/home/projects/svc"
+  printf 'svc %s lock=x touch ../ran\n' "$case_dir/svc-same" > "$case_dir/home/config/live-checkouts"
+  before=$(git -C "$case_dir/svc-same" rev-parse HEAD)
+  direct_forge_now_merged "$case_dir"
+  run_direct_merge "$case_dir" "$url"
+  expect_code 0 "$RC" "direct-sync-same: the repeat should succeed: $(cat "$case_dir/stderr")"
+  [ "$(git -C "$case_dir/svc-same" rev-parse HEAD)" = "$before" ] || fail "direct-sync-same: the project pass moved the live checkout"
 
   # A plain directory inside a clone never answers with that clone's HEAD.
   case_dir=$(make_direct_sync_case direct-sync-nested "$head" '')
@@ -656,12 +666,19 @@ test_direct_merge_syncs_a_named_project() {
   run_direct_merge "$case_dir" "$url"
   assert_grep 'NOT LIVE: not the root of a clone' "$case_dir/stdout" "direct-sync-nested: a nested directory read as live"
 
-  # A stalled fetch ends at the bound, and the merge still reads as landed.
+  # A slow sync is left to finish, and the merge returns naming its log.
   case_dir=$(make_direct_sync_case direct-sync-stalled "$head" '')
-  printf '#!/usr/bin/env bash\nexec sleep 120\n' > "$case_dir/fake-ssh"
-  FM_DIRECT_SYNC_TIMEOUT=2 run_direct_merge "$case_dir" "$url"
+  commit=$(cat "$case_dir/merge-commit")
+  printf '#!/usr/bin/env bash\nwhile [ ! -e %q ]; do sleep 0.2; done\nexec git-upload-pack %q\n' \
+    "$case_dir/go" "$case_dir/svc-origin.git" > "$case_dir/fake-ssh"
+  FM_DIRECT_SYNC_WAIT=2 run_direct_merge "$case_dir" "$url"
   expect_code 0 "$RC" "direct-sync-stalled: the merge should land: $(cat "$case_dir/stderr")"
-  assert_grep 'live: the sync of svc failed or ran out of time' "$case_dir/stdout" "direct-sync-stalled: the stall was not said"
+  assert_grep 'live: the sync of svc is still running' "$case_dir/stdout" "direct-sync-stalled: the slow sync was not said"
+  touch "$case_dir/go"
+  log=$(sed -n 's/.*live check lines appear in //p' "$case_dir/stdout")
+  for _ in $(seq 60); do [ ! -s "$log.status" ] || break; sleep 0.5; done
+  assert_grep "live check: svc live $case_dir/svc-live: holds $commit" "$log" "direct-sync-stalled: the sync did not finish by itself"
+  rm -f "$log" "$log.status"
 
   # The opt-in is read from the config directory the sync uses.
   case_dir=$(make_direct_sync_case direct-sync-override "$head" '')

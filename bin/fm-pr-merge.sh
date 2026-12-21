@@ -53,9 +53,11 @@
 # line, blank lines and # comments ignored), when the pull request merged into the
 # clone's default branch. For such a project the sync's own lines replace the
 # live: line, run with FM_FLEET_SYNC_EXPECT=<merge commit> so each live
-# checkout ends with a "live check:" line; it leaves a live checkout that has
-# a post-update command untouched. The sync is stopped after
-# FM_DIRECT_SYNC_TIMEOUT seconds (default 300). An already-merged pull request syncs
+# checkout ends with a "live check:" line. The sync declines a project whose
+# live checkouts have a post-update command, and the live: line stands for it.
+# This run waits FM_DIRECT_SYNC_WAIT seconds (default 300) and never stops the
+# sync, since stopping one midway can leave a checkout half written: a slower
+# one runs on, and the live: line names its log. An already-merged pull request syncs
 # the same way, so an interrupted run can be repeated. Nothing the sync prints
 # or returns changes this run's exit status: the merge has landed.
 # Already merged: a pull request GitHub reads as merged is not refused as not
@@ -3539,6 +3541,43 @@ direct_sync_enabled() {  # <project>
   return 1
 }
 
+# Sync one project and print what the sync said. Status 1 when the sync
+# declined it, or could not be started, so the caller prints the command.
+direct_sync_project() {  # <clone>
+  local name=${1##*/} log pid rc='' waited=0
+  log=$(mktemp "${TMPDIR:-/tmp}/fm-direct-sync.XXXXXX") || return 1
+  # Its own process group and no terminal, so ending this run leaves it alone.
+  pid=$(
+    export FM_HOME FM_FLEET_SYNC_EXPECT="${DIRECT_PR_COMMIT:-unknown}"
+    set -m
+    # shellcheck disable=SC2016  # expands in the child shell
+    nohup bash -c '"$1" "$2"; echo $? > "$3"' fm-direct-sync \
+      "$SCRIPT_DIR/fm-fleet-sync.sh" "$1" "$log.status" </dev/null >"$log" 2>&1 &
+    echo $!
+  ) || return 1
+  while [ ! -s "$log.status" ] && [ "$waited" -lt "${FM_DIRECT_SYNC_WAIT:-300}" ]; do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+    waited=$((waited + 1))
+  done
+  if [ ! -s "$log.status" ] && kill -0 "$pid" 2>/dev/null; then
+    cat "$log"
+    printf 'live: the sync of %s is still running after %ss (pid %s) and was left to finish; NOT LIVE until its live check lines appear in %s\n' \
+      "$name" "$waited" "$pid" "$log"
+    return 0
+  fi
+  rc=$(cat "$log.status" 2>/dev/null) || rc=unknown
+  if [ "$rc" = 3 ]; then
+    rm -f "$log" "$log.status"
+    return 1
+  fi
+  printf 'live: synced %s, as config/direct-merge-sync names it\n' "$name"
+  cat "$log"
+  [ "$rc" = 0 ] \
+    || printf 'live: the sync of %s failed (exit %s), so a live checkout with no live check line above is unproven; the merge itself landed\n' "$name" "$rc"
+  rm -f "$log" "$log.status"
+}
+
 # How the merged change goes live in this home. Only a project that
 # config/direct-merge-sync names is synced here; for any other nothing is run,
 # fetched, or waited for. One line per project under projects/ that is
@@ -3582,15 +3621,7 @@ direct_print_live() {  # <base-branch>
       fm_afk_contract_lock_release || true
       [ -z "$MERGE_CONTROL_LOCK" ] || fm_lock_release "$MERGE_CONTROL_LOCK" || true
       MERGE_CONTROL_LOCK=
-      printf 'live: syncing %s now, as config/direct-merge-sync names it\n' "${dir##*/}"
-      # The grace lets a fast-forward that has started finish.
-      (
-        # shellcheck source=bin/fm-timeout-lib.sh
-        . "$SCRIPT_DIR/fm-timeout-lib.sh"
-        export FM_HOME FM_FLEET_SYNC_EXPECT="${DIRECT_PR_COMMIT:-unknown}"
-        fm_exec_timed "${FM_DIRECT_SYNC_TIMEOUT:-300}" 30 "$SCRIPT_DIR/fm-fleet-sync.sh" "$dir" </dev/null
-      ) || printf 'live: the sync of %s failed or ran out of time (exit %s), so a live checkout with no live check line above is unproven; the merge itself landed\n' "${dir##*/}" "$?"
-      continue
+      ! direct_sync_project "$dir" || continue
     fi
     cmd=
     [ "$FM_HOME" -ef "$SCRIPT_DIR/.." ] || cmd=$(printf 'FM_HOME=%q ' "$FM_HOME")
