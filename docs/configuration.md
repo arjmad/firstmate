@@ -937,7 +937,7 @@ A live checkout gets the same never-forced guards as a clone: anything dirty, ah
 A held `lock=` path defers the checkout, after a short bounded wait in the single-project form and without waiting in the whole-fleet form.
 The post-update command runs once for each new HEAD and is retried on the next sync after a failure, whose `STUCK:` line ends with the command's last few output lines.
 After a merge, `bin/fm-pr-merge.sh` follows each post-update run that succeeded during its sync with a `post-merge:` line that says the deploy, and any restart it makes, is already done, so a worker steered after the merge only checks the live result; a failed, still-running, or skipped run gets no such line, and its absence confirms no deploy.
-A merge from a direct session, which has no task, runs no sync: on GitHub its last lines name firstmate's scheduled sync and the `bin/fm-fleet-sync.sh` command that syncs each clone of the repository now, and [`fm-pr-merge.sh`'s header](../bin/fm-pr-merge.sh) owns those lines.
+A merge from a direct session, which has no task, runs no sync unless [`config/direct-merge-sync`](#direct-merge-sync-configdirect-merge-sync) names the project: on GitHub its last lines name firstmate's scheduled sync and the `bin/fm-fleet-sync.sh` command that syncs each clone of the repository now, and [`fm-pr-merge.sh`'s header](../bin/fm-pr-merge.sh) owns those lines.
 A sync that finds the command still running from another sync starts no second run and reports `activating:` with that run's pid and start time instead of `STUCK:`.
 A `running=<pid-file>` entry extends that to a run fleet-sync did not start: it names the file the command's own one-at-a-time guard writes its pid to, and while that pid is a live process that started no later than the file was written (with a second of slack for clock rounding), the sync reports the same `activating:` line instead of `STUCK:`.
 A run still alive after `FM_LIVE_POST_UPDATE_STUCK_SECS` (default an hour) reports `STUCK:` once, naming its pid and start time, and is left running.
@@ -959,6 +959,14 @@ An entry naming the Firstmate home itself is refused, because Firstmate updates 
 
 The list names host paths and is not inherited by secondmate homes.
 [`fm-fleet-sync.sh`'s header](../bin/fm-fleet-sync.sh) owns the exact guards, lock wait, capture rules, and post-update and capture records under `state/live-checkouts/`.
+
+## Direct merge sync (config/direct-merge-sync)
+
+The optional local, gitignored `config/direct-merge-sync` file names the projects, one `projects/` directory name per line, that a direct session's GitHub merge syncs at once instead of only printing the command.
+Blank lines and `#` comments are ignored, and an absent file syncs none.
+The sync runs only when the pull request merged into the clone's default branch, and it ends with one `live check:` line per live checkout that says whether the checkout holds the merge commit and its post-update command succeeded there, not what a service serves.
+Leave out a project whose post-update command can restart the session that merges it.
+[`fm-pr-merge.sh`'s header](../bin/fm-pr-merge.sh) owns the rules; the file is not inherited by secondmate homes.
 
 ## Scheduled fleet sync (config/fleet-sync-interval)
 

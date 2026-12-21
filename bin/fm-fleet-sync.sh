@@ -182,6 +182,12 @@
 # non-blank, non-# line of $FM_HOME/config/fleet-sync-interval, else
 # FM_FLEET_SYNC_INTERVAL, else 1800; "off" or 0 disables it, and a value below
 # 300 is raised to 300.
+# FM_FLEET_SYNC_EXPECT=<full commit>, set by bin/fm-pr-merge.sh after a direct
+# merge, ends the single-project form with one line per live checkout of that
+# project: "live check: <project> live <path>: holds <commit>" when its HEAD
+# contains the commit and any post-update command has succeeded for that HEAD,
+# else "live check: ...: NOT LIVE: <reason>". It reads only, and proves the
+# checkout and its command, not what a service serves.
 # Usage: fm-fleet-sync.sh [<project-dir-or-name> | --settle-capture <project-dir-or-name> | --scheduled | --scheduled-interval]
 # The single-project form accepts either a path (absolute, or relative to the
 # caller's cwd) or a bare "<name>"/"projects/<name>" form, resolved against
@@ -209,6 +215,9 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 LIVE_CHECKOUTS_FILE="$CONFIG/live-checkouts"
 LIVE_RECORDS="$STATE/live-checkouts"
+# Kept out of the environment the capture and post-update commands inherit.
+LIVE_EXPECT=${FM_FLEET_SYNC_EXPECT:-}
+unset FM_FLEET_SYNC_EXPECT
 # Absolute, because a capture opens its log and status from the checkout.
 case "$LIVE_RECORDS" in /*) ;; *) LIVE_RECORDS="$PWD/$LIVE_RECORDS" ;; esac
 # shellcheck source=bin/fm-lock-lib.sh
@@ -1779,6 +1788,30 @@ sync_live_checkout() {
   run_post_update "$cmd" "$moved"
 }
 
+# report_live_expect <post-update command>: the "live check:" line for the
+# checkout sync_live_checkout just handled (see FM_FLEET_SYNC_EXPECT above).
+report_live_expect() {
+  local cmd=$1 want=$LIVE_EXPECT head record
+  if ! [[ "$want" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "live check: $label: NOT LIVE: the merge commit is unknown, so nothing could be compared"
+    return 0
+  fi
+  head=$(git -C "$PROJ" rev-parse HEAD 2>/dev/null) || head=""
+  if [ -z "$head" ] || ! git -C "$PROJ" merge-base --is-ancestor "$want" "$head" 2>/dev/null; then
+    echo "live check: $label: NOT LIVE: HEAD ${head:-unreadable} does not contain $want"
+    return 0
+  fi
+  if [ -n "$cmd" ]; then
+    proj_abs=$(cd "$PROJ" && pwd -P)
+    record=$(cat "$LIVE_RECORDS/$(live_record_key)" 2>/dev/null) || record=""
+    if [ "$record" != "$head" ]; then
+      echo "live check: $label: NOT LIVE: the checkout holds $want, but its post-update command has not succeeded at $head"
+      return 0
+    fi
+  fi
+  echo "live check: $label: holds $want"
+}
+
 # sync_live_checkouts <project-or-empty> <lock-wait-secs>: sync the configured
 # live checkouts for one project, or every entry when the project is empty.
 sync_live_checkouts() {
@@ -1842,6 +1875,7 @@ sync_live_checkouts() {
     fi
     cmd=$rest
     sync_live_checkout "$project" "$path" "$lock" "$capture" "$cmd" "$wait_secs" "$running" "$capture_start" "$post_update"
+    [ -z "$only" ] || [ -z "$LIVE_EXPECT" ] || report_live_expect "$cmd"
     # A TERM deferred by this checkout's fast-forward ends the run before the
     # next one, as after a project (see run_fast_forward); a checkout with a
     # post-update command already exited before running it.

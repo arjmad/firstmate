@@ -586,6 +586,77 @@ live: firstmate's scheduled sync, when its watcher is running, every 600s as con
   pass "fm-pr-merge ends a GitHub direct merge with how the change goes live, for clone roots of the repository only, and runs nothing"
 }
 
+# config/direct-merge-sync: a direct merge syncs the projects it names at once.
+make_direct_sync_case() {  # <name> <head> <post-update command>
+  local case_dir work origin
+  case_dir=$(make_direct_case "$1" "$2")
+  record_direct_review "$case_dir" "$2"
+  work="$case_dir/svc-work" origin="$case_dir/svc-origin.git"
+  mkdir -p "$case_dir/home/projects"
+  fm_git_init_commit "$work"
+  git -C "$work" branch -M main
+  git clone --quiet --bare "$work" "$origin"
+  git clone --quiet "file://$origin" "$case_dir/home/projects/svc"
+  git clone --quiet "file://$origin" "$case_dir/svc-live"
+  # The clone reads as the pull request's repository and fetches the fixture.
+  git -C "$case_dir/home/projects/svc" config remote.origin.url git@github.com:example/repo.git
+  printf '#!/usr/bin/env bash\nexec git-upload-pack %q\n' "$origin" > "$case_dir/fake-ssh"
+  chmod +x "$case_dir/fake-ssh"
+  git -C "$case_dir/home/projects/svc" config core.sshCommand "$case_dir/fake-ssh"
+  printf 'merged change\n' > "$work/merged.txt"
+  git -C "$work" add merged.txt
+  git -C "$work" commit -qm merged
+  git -C "$work" push -q "file://$origin" main
+  git -C "$work" rev-parse HEAD > "$case_dir/merge-commit"
+  printf 'svc %s %s\n' "$case_dir/svc-live" "$3" > "$case_dir/home/config/live-checkouts"
+  printf '# pilot\n\nsvc\n' > "$case_dir/home/config/direct-merge-sync"
+  printf '%s\n' "$case_dir"
+}
+
+test_direct_merge_syncs_a_named_project() {
+  local case_dir commit head=d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7 url=https://github.com/example/repo/pull/63
+  case_dir=$(make_direct_sync_case direct-sync "$head" '')
+  commit=$(cat "$case_dir/merge-commit")
+  run_direct_merge "$case_dir" "$url"
+  expect_code 0 "$RC" "direct-sync: the merge should land: $(cat "$case_dir/stderr")"
+  [ "$(git -C "$case_dir/svc-live" rev-parse HEAD)" = "$commit" ] \
+    || fail "direct-sync: the live checkout did not move: $(cat "$case_dir/stdout")"
+  [ "$(tail -n 1 "$case_dir/stdout")" = "live check: svc live $case_dir/svc-live: holds $commit" ] \
+    || fail "direct-sync: the last line does not prove the checkout: $(cat "$case_dir/stdout")"
+  # Repeating an interrupted run syncs again and merges nothing.
+  git -C "$case_dir/svc-live" reset -q --hard HEAD~1
+  direct_forge_now_merged "$case_dir"
+  : > "$case_dir/gh.log"
+  run_direct_merge "$case_dir" "$url"
+  expect_code 0 "$RC" "direct-sync-again: the repeat should succeed: $(cat "$case_dir/stderr")"
+  assert_no_grep 'pr merge ' "$case_dir/gh.log" "direct-sync-again: the repeat merged"
+  assert_grep "live check: svc live $case_dir/svc-live: holds $commit" "$case_dir/stdout" "direct-sync-again: no live check"
+
+  # A held checkout and a failed command are said plainly; the merge stands.
+  case_dir=$(make_direct_sync_case direct-sync-dirty "$head" '')
+  printf 'edit\n' > "$case_dir/svc-live/merged.txt"
+  run_direct_merge "$case_dir" "$url"
+  expect_code 0 "$RC" "direct-sync-dirty: the merge should land: $(cat "$case_dir/stderr")"
+  assert_grep "live check: svc live $case_dir/svc-live: NOT LIVE: HEAD " "$case_dir/stdout" "direct-sync-dirty: read as live"
+  [ "$(cat "$case_dir/svc-live/merged.txt")" = edit ] || fail "direct-sync-dirty: the live edit was lost"
+  case_dir=$(make_direct_sync_case direct-sync-failed "$head" 'exit 3')
+  run_direct_merge "$case_dir" "$url"
+  expect_code 0 "$RC" "direct-sync-failed: the merge should land: $(cat "$case_dir/stderr")"
+  assert_grep 'NOT LIVE: the checkout holds ' "$case_dir/stdout" "direct-sync-failed: a failed command read as live"
+
+  # The command sees no expected commit; an unnamed project still only prints.
+  case_dir=$(make_direct_sync_case direct-sync-command "$head" 'printf "%s" "${FM_FLEET_SYNC_EXPECT-unset}" > ../seen')
+  run_direct_merge "$case_dir" "$url"
+  [ "$(cat "$case_dir/seen")" = unset ] || fail "direct-sync-command: the command inherited the expected commit"
+  assert_grep "live check: svc live $case_dir/svc-live: holds " "$case_dir/stdout" "direct-sync-command: a deployed checkout read as not live"
+  case_dir=$(make_direct_sync_case direct-sync-unnamed "$head" '')
+  printf 'svc-other\n' > "$case_dir/home/config/direct-merge-sync"
+  run_direct_merge "$case_dir" "$url"
+  assert_grep "live: firstmate's scheduled sync" "$case_dir/stdout" "direct-sync-unnamed: the command was not printed"
+  assert_no_grep 'live check:' "$case_dir/stdout" "direct-sync-unnamed: an unnamed project was synced"
+  pass "fm-pr-merge syncs and checks a project config/direct-merge-sync names after a direct merge"
+}
+
 # The task form, and a GitLab or Forgejo direct run, end as they did.
 test_direct_landing_leaves_the_other_forms_alone() {
   local case_dir
@@ -3491,6 +3562,7 @@ test_direct_session_leaves_task_prs_and_captain_calls_alone
 test_direct_already_merged_pr_reports_what_landed
 test_direct_merge_reports_the_forge_read_back
 test_direct_merge_says_how_the_change_goes_live
+test_direct_merge_syncs_a_named_project
 test_direct_landing_leaves_the_other_forms_alone
 test_verified_merge_records_pr_and_head
 test_later_rulings_are_listed_without_blocking_the_merge

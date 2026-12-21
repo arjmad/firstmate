@@ -45,9 +45,16 @@
 #
 # Direct landing (fork patch, docs/fork-decisions/2026-12-07-direct-merge-lands.md),
 # the GitHub direct form only; a GitLab or Forgejo direct run is as above.
-# This script activates nothing: bin/fm-fleet-sync.sh owns that, as its
-# scheduled form and as fm-fleet-sync.sh <project>, so a direct run only says
-# what landed and how it goes live.
+# bin/fm-fleet-sync.sh owns activation, as its scheduled form and as
+# fm-fleet-sync.sh <project>. A direct run says what landed and how it goes
+# live, and starts that sync only for a project named in the optional
+# $FM_HOME/config/direct-merge-sync (one projects/ directory name per line,
+# blank lines and # comments ignored), when the pull request merged into the
+# clone's default branch. For such a project the sync's own lines replace the
+# live: line, run with FM_FLEET_SYNC_EXPECT=<merge commit> so each live
+# checkout ends with a "live check:" line. An already-merged pull request syncs
+# the same way, so an interrupted run can be repeated. Nothing the sync prints
+# or returns changes this run's exit status: the merge has landed.
 # Already merged: a pull request GitHub reads as merged is not refused as not
 # open. The run submits nothing, prints "merged: <url> head <sha> merge
 # <commit>", notes that this run ran no landed-work check for it and writes
@@ -100,7 +107,8 @@
 # the base branch. When the default branch cannot be read the line ends
 # "(incomplete: ...)". With no such project the line is "live: no
 # project in this home is cloned from <repo>; nothing here activates it". The
-# lines are information: nothing is run, fetched, or waited for.
+# lines are information: nothing is run, fetched, or waited for, except the
+# sync of a project config/direct-merge-sync names.
 #
 # Merge method on GitHub defaults to --squash when the caller passes none of
 # --squash, --merge, --rebase, or --method after the optional -- separator.
@@ -3517,8 +3525,20 @@ direct_origin_repo() {
   printf '%s\n' "$u" | tr '[:upper:]' '[:lower:]'
 }
 
-# How the merged change goes live in this home, as information only: nothing
-# is run, fetched, or waited for. One line per project under projects/ that is
+# Whether config/direct-merge-sync names this project (see the header).
+direct_sync_enabled() {  # <project>
+  local line
+  [ -f "$FM_HOME/config/direct-merge-sync" ] || return 1
+  while read -r line || [ -n "$line" ]; do
+    case "$line" in ''|'#'*) continue ;; esac
+    [ "$line" != "$1" ] || return 0
+  done < "$FM_HOME/config/direct-merge-sync"
+  return 1
+}
+
+# How the merged change goes live in this home. Only a project that
+# config/direct-merge-sync names is synced here; for any other nothing is run,
+# fetched, or waited for. One line per project under projects/ that is
 # the root of its own work tree (git discovery walks up, so a plain directory
 # would answer for the repository that encloses it) and whose origin, as git
 # resolves it with url.<base>.insteadOf applied, is the pull request's
@@ -3553,6 +3573,18 @@ direct_print_live() {  # <base-branch>
       [ -z "$default" ] || break
       ! git -C "$dir" show-ref --verify --quiet "refs/heads/$branch" || default=$branch
     done
+    if [ -n "$base" ] && [ "$base" = "$default" ] && direct_sync_enabled "${dir##*/}"; then
+      # A merge command that failed after the forge merged gets here still
+      # holding the merge locks, which a sync must not sit on.
+      fm_afk_contract_lock_release || true
+      [ -z "$MERGE_CONTROL_LOCK" ] || fm_lock_release "$MERGE_CONTROL_LOCK" || true
+      MERGE_CONTROL_LOCK=
+      printf 'live: syncing %s now, as config/direct-merge-sync names it\n' "${dir##*/}"
+      FM_HOME="$FM_HOME" FM_FLEET_SYNC_EXPECT="${DIRECT_PR_COMMIT:-unknown}" \
+        "$SCRIPT_DIR/fm-fleet-sync.sh" "$dir" </dev/null \
+        || printf 'live: the sync of %s ended with an error, so read its lines above; the merge itself landed\n' "${dir##*/}"
+      continue
+    fi
     cmd=
     [ "$FM_HOME" -ef "$SCRIPT_DIR/.." ] || cmd=$(printf 'FM_HOME=%q ' "$FM_HOME")
     [ -z "${FM_PROJECTS_OVERRIDE:-}" ] || cmd="$cmd$(printf 'FM_PROJECTS_OVERRIDE=%q ' "$FM_PROJECTS_OVERRIDE")"
@@ -4048,8 +4080,8 @@ esac
 # outcome while its existing poll remains armed.
 outcome_rc=0
 if [ "$DIRECT" = true ] && [ "$PROVIDER" = github ]; then
-  # No firstmate task records it, so no outcome is reported to supervision and
-  # nothing is synced: the lines say what landed and how it goes live.
+  # No firstmate task records it, so no outcome is reported to supervision:
+  # the lines say what landed and how it goes live, or the sync that ran.
   direct_print_merged
 elif [ "$DIRECT" = true ]; then
   printf 'merged: %s from a direct session; no firstmate task records it, so no outcome is reported to supervision and no live checkout is synced\n' "$URL"
