@@ -614,7 +614,7 @@ make_direct_sync_case() {  # <name> <head> <post-update command>
 }
 
 test_direct_merge_syncs_a_named_project() {
-  local before case_dir commit log head=d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7 url=https://github.com/example/repo/pull/63
+  local before case_dir commit log option head=d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7 url=https://github.com/example/repo/pull/63
   case_dir=$(make_direct_sync_case direct-sync "$head" '')
   commit=$(cat "$case_dir/merge-commit")
   run_direct_merge "$case_dir" "$url"
@@ -683,14 +683,28 @@ test_direct_merge_syncs_a_named_project() {
   expect_code 0 "$RC" "direct-sync-stalled: the merge should land: $(cat "$case_dir/stderr")"
   assert_grep 'live: the sync of svc is still running' "$case_dir/stdout" "direct-sync-stalled: the slow sync was not said"
   assert_grep "live: firstmate's scheduled sync" "$case_dir/stdout" "direct-sync-stalled: the command was not printed"
-  # A command added meanwhile is not run: the entries were read once.
-  printf 'svc %s touch ../ran\n' "$case_dir/svc-live" > "$case_dir/home/config/live-checkouts"
   touch "$case_dir/go"
   log=$(sed -n 's/.*live check lines appear in //p' "$case_dir/stdout")
   for _ in $(seq 60); do [ ! -s "$log.status" ] || break; sleep 0.5; done
   assert_grep "live check: svc live $case_dir/svc-live: holds $commit" "$log" "direct-sync-stalled: the sync did not finish by itself"
-  assert_absent "$case_dir/ran" "direct-sync-stalled: a command added during the sync ran"
   rm -f "$log" "$log.status"
+
+  # An entry given a command or a lock during the fetch leaves the checkout be.
+  for option in 'touch ../ran' 'lock=x'; do
+    case_dir=$(make_direct_sync_case "direct-sync-changed-${option%%[ =]*}" "$head" '')
+    before=$(git -C "$case_dir/svc-live" rev-parse HEAD)
+    printf '#!/usr/bin/env bash\nwhile [ ! -e %q ]; do sleep 0.2; done\nexec git-upload-pack %q\n' \
+      "$case_dir/go" "$case_dir/svc-origin.git" > "$case_dir/fake-ssh"
+    FM_DIRECT_SYNC_WAIT=2 run_direct_merge "$case_dir" "$url"
+    printf 'svc %s %s\n' "$case_dir/svc-live" "$option" > "$case_dir/home/config/live-checkouts"
+    touch "$case_dir/go"
+    log=$(sed -n 's/.*live check lines appear in //p' "$case_dir/stdout")
+    for _ in $(seq 60); do [ ! -s "$log.status" ] || break; sleep 0.5; done
+    assert_grep 'NOT LIVE: its entry is no longer just a project and a path' "$log" "direct-sync-changed: $option was not said"
+    [ "$(git -C "$case_dir/svc-live" rev-parse HEAD)" = "$before" ] || fail "direct-sync-changed: $option: the checkout moved"
+    assert_absent "$case_dir/ran" "direct-sync-changed: the added command ran"
+    rm -f "$log" "$log.status"
+  done
 
   # The opt-in is read from the config directory the sync uses.
   case_dir=$(make_direct_sync_case direct-sync-override "$head" '')

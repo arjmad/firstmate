@@ -9,4 +9,4 @@ No upstream proposal: the direct form is this fork's own patch.
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
 | A GitHub direct merge syncs the projects `config/direct-merge-sync` names | `bin/fm-pr-merge.sh` (`direct_sync_enabled`, `direct_sync_project`, `direct_print_live`), `docs/configuration.md`, `tests/fm-pr-merge.test.sh` (`make_direct_sync_case`, `test_direct_merge_syncs_a_named_project`) | same files | carried | ed7ea46a |
-| `FM_FLEET_SYNC_EXPECT` ends the single-project sync with a `live check:` line per live checkout | `bin/fm-fleet-sync.sh` (`report_live_expect`, `pin_plain_live_entries`, `sync_live_checkouts`) | `bin/fm-fleet-sync.sh` | carried | ed7ea46a |
+| `FM_FLEET_SYNC_EXPECT` ends the single-project sync with a `live check:` line per live checkout | `bin/fm-fleet-sync.sh` (`report_live_expect`, `plain_live_entries`, `sync_live_checkouts`) | `bin/fm-fleet-sync.sh` | carried | ed7ea46a |
