@@ -2,4 +2,4 @@
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| Select the guide by request, mode or escalation kind | `AGENTS.md`, `.agents/skills/afk/SKILL.md` | Section 8 and away guide description | carried | 35a1b8e6 |
+| Select the guide by request, mode or escalation kind | `AGENTS.md`, `.agents/skills/afk/SKILL.md` | Section 8 and away guide description | carried | ed7ea46a |

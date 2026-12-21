@@ -5,4 +5,4 @@ No upstream proposal yet: upstream's index carries the same copy and could take 
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| The trigger index skill points at the skill descriptions instead of copying them | `.agents/skills/agent-skill-trigger-index/SKILL.md` | same file | carried | 35a1b8e6 |
+| The trigger index skill points at the skill descriptions instead of copying them | `.agents/skills/agent-skill-trigger-index/SKILL.md` | same file | carried | ed7ea46a |

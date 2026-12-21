@@ -2,4 +2,4 @@
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| Document the sole dispatch template, normal sync and inherited review model | `docs/configuration.md`, `.agents/skills/operational-home-layout/SKILL.md` | Crew dispatch configuration and operational home file list | carried | 35a1b8e6 |
+| Document the sole dispatch template, normal sync and inherited review model | `docs/configuration.md`, `.agents/skills/operational-home-layout/SKILL.md` | Crew dispatch configuration and operational home file list | carried | ed7ea46a |

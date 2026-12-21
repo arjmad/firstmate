@@ -5,4 +5,5 @@ A line under test that never runs still fails with the same message.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| Probe the restarted shell, then wait for each line's output and the new directory in the real-Herdr smoke test | `tests/fm-backend-herdr-smoke.test.sh` (`wait_capture`) | `tests/fm-backend-herdr-smoke.test.sh` | carried | 35a1b8e6 |
+| Probe the restarted shell before the first `send_text_line`, then wait for that line's output | `tests/fm-backend-herdr-smoke.test.sh` (the readiness probe and the first send) | upstream's #9159 readiness probe and `wait_for_capture_text` | upstreamed | ed7ea46a |
+| Wait for each later line's output and the new directory in the real-Herdr smoke test | `tests/fm-backend-herdr-smoke.test.sh` (`wait_capture`, the `send_literal` and `cd` cases) | `tests/fm-backend-herdr-smoke.test.sh` | conflicted | ed7ea46a |

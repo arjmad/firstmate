@@ -47,6 +47,9 @@ if [ "${1:-}" = "--help" ]; then
   exit 0
 fi
 [ -z "${QUOTA_AXI_ARGS:-}" ] || printf '%s\n' "$*" >> "$QUOTA_AXI_ARGS"
+if [ -n "${QUOTA_AXI_ARGS_LOG:-}" ]; then
+  printf '<%s>\n' "$@" >> "$QUOTA_AXI_ARGS_LOG"
+fi
 case "${QUOTA_AXI_MALFORMED:-}" in
   schema)
     printf '{"schemaVersion":4,"providers":[]}\n'
@@ -209,6 +212,26 @@ printf '%s\n' "$out" | grep -qx 'status: exhausted' \
 printf '%s\n' "$out" | grep -qx 'quota: quota' \
   || fail "default aggregate poll did not use the aggregate source"
 ok "poll accepts its documented defaults"
+
+# Both timed and untimed polls must scope reads; aggregate polls keep every
+# provider but agy (fm_quota_axi_read_providers).
+for timeout in timed untimed; do
+  args_log="$LAB/args-$timeout"
+  timeout_args=()
+  [ "$timeout" = untimed ] || timeout_args=(--timeout 1)
+  out=$(QUOTA_AXI_ARGS_LOG="$args_log" QUOTA_AXI_COUNT="$args_log.count" PATH="$FAKEBIN:$PATH" \
+    "$BIN/fm-procevent-quota.sh" poll --provider claude ${timeout_args[@]+"${timeout_args[@]}"} --threshold 100)
+  printf '%s\n' "$out" | grep -qx 'status: low' || fail "$timeout claude poll did not report low quota"
+  [ "$(cat "$args_log")" = "$(printf '<%s>\n' --json --provider claude)" ] \
+    || fail "$timeout provider poll did not request only claude"
+  : > "$args_log"
+  out=$(QUOTA_AXI_ARGS_LOG="$args_log" QUOTA_AXI_EXHAUSTED_DETAIL=1 QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" \
+    "$BIN/fm-procevent-quota.sh" poll --provider '' ${timeout_args[@]+"${timeout_args[@]}"})
+  printf '%s\n' "$out" | grep -qx 'status: exhausted' || fail "$timeout aggregate poll did not report exhaustion"
+  [ "$(cat "$args_log")" = "$(printf '<%s>\n' --json --provider claude,codex,cursor)" ] \
+    || fail "$timeout aggregate poll did not request every provider but agy"
+done
+ok "timed and untimed polls scope named providers and preserve aggregate reads"
 
 out=$(QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" "$BIN/fm-procevent-quota.sh" poll --interval 0.01 --threshold 10 --provider codex --timeout 1)
 printf '%s\n' "$out" | grep -qx 'status: exhausted' || fail "provider watch did not report exhaustion"
@@ -501,20 +524,26 @@ printf '%s\n' "$out" | grep -Fq 'incompatible' \
   || fail "expected exactly four version launches across the slow streak, got $(cat "$VERSION_COUNT" 2>/dev/null)"
 ok "later slow version probe reports timeout not incompatible"
 
-# agy: the poll's read names every provider but agy, timed or not, and stays
-# bare only when the home declares agy's API-key mode.
+# agy: the aggregate poll's read names every provider but agy, timed or not,
+# and stays bare only when the home declares agy's API-key mode; a provider
+# watch names only its own provider.
 ARGS="$LAB/args"
 for timeout in 1 ''; do
   rm -f "$COUNT" "$ARGS"
+  QUOTA_AXI_ARGS="$ARGS" QUOTA_AXI_EXHAUSTED_DETAIL=1 QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" \
+    "$BIN/fm-procevent-quota.sh" poll --interval 0.01 ${timeout:+--timeout "$timeout"} >/dev/null
+  [ "$(head -1 "$ARGS")" = '--json --provider claude,codex,cursor' ] \
+    || fail "aggregate poll read ${timeout:+(timed) }did not name every provider but agy: $(cat "$ARGS")"
+  rm -f "$COUNT" "$ARGS"
   QUOTA_AXI_ARGS="$ARGS" QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" \
     "$BIN/fm-procevent-quota.sh" poll --interval 0.01 --threshold 10 --provider codex ${timeout:+--timeout "$timeout"} >/dev/null
-  [ "$(head -1 "$ARGS")" = '--json --provider claude,codex,cursor' ] \
-    || fail "poll read ${timeout:+(timed) }did not name every provider but agy: $(cat "$ARGS")"
+  [ "$(head -1 "$ARGS")" = '--json --provider codex' ] \
+    || fail "codex poll read ${timeout:+(timed) }did not name only codex: $(cat "$ARGS")"
 done
 rm -f "$COUNT" "$ARGS"
-FM_AGY_API_KEY_MODE=1 QUOTA_AXI_ARGS="$ARGS" QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" \
-  "$BIN/fm-procevent-quota.sh" poll --interval 0.01 --threshold 10 --provider codex --timeout 1 >/dev/null
-[ "$(head -1 "$ARGS")" = '--json' ] || fail "API-key mode did not keep the poll read bare: $(cat "$ARGS")"
+FM_AGY_API_KEY_MODE=1 QUOTA_AXI_ARGS="$ARGS" QUOTA_AXI_EXHAUSTED_DETAIL=1 QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" \
+  "$BIN/fm-procevent-quota.sh" poll --interval 0.01 --timeout 1 >/dev/null
+[ "$(head -1 "$ARGS")" = '--json' ] || fail "API-key mode did not keep the aggregate poll read bare: $(cat "$ARGS")"
 ok "the poll never names agy unless the home declares API-key mode"
 
 for sub in arm poll; do

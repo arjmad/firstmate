@@ -27,14 +27,15 @@
 # retire     Stop the aggregate watch, or the matching provider watch when
 #            --provider is supplied, and retire the registration.
 #
-# The canonical source id is `quota` for the aggregate tracked provider.
-# A provider named with --provider sets the tracked provider and the source id
-# becomes `quota-<provider>`.
+# With --provider, each poll asks quota-axi for only that provider so it
+# does not consume other providers' rate limits. The source id is
+# `quota-<provider>`. Without a provider, the aggregate watch (`quota`)
+# requests every provider fm_quota_axi_read_providers lists, which leaves out
+# agy outside API-key mode.
 #
 # Snapshots may be quota-axi schema 5 or 6 (bin/fm-quota-axi-lib.sh owns the
-# validator). Both watches read every matching account row independently,
-# without combining quotas. A --provider watch restricts those rows to the
-# requested provider; details preserve each row's accountKey when present.
+# validator). Both watches evaluate each matching account row independently,
+# without combining quotas. Details preserve each row's accountKey when present.
 set -u
 
 usage() {
@@ -117,8 +118,10 @@ valid_percent() {
 }
 
 # quota_json [timeout]
-# Run `quota-axi --json` bounded by the given timeout, with the --provider list
-# fm_quota_axi_read_providers prints so the poll never starts agy.
+# Run `quota-axi --json` bounded by the given timeout. A --provider watch asks
+# for only its provider (arm and poll already refused agy outside API-key
+# mode); the aggregate watch passes the --provider list
+# fm_quota_axi_read_providers prints, so the poll never starts agy.
 # Exit status: 0 prints JSON; 1 timed out; 2 missing; 3 incompatible; 4 other failure.
 # A missing or incompatible quota-axi is an error condition, not a signal to fire.
 # Callers tolerate a bounded streak of 1/4 before going terminal; 2/3 stay distinct.
@@ -128,6 +131,7 @@ valid_percent() {
 # unsupported or unparseable version string.
 quota_json() {
   local timeout=${1:-} output providers rc=0
+  local -a provider_args=()
   if ! command -v quota-axi >/dev/null 2>&1; then
     return 2
   fi
@@ -142,8 +146,13 @@ quota_json() {
     fi
     fm_quota_axi_version_compatible "$output" || return 3
     rc=0
-    providers=$(fm_quota_axi_read_providers "$CONFIG" "$timeout")
-    output=$(fm_run_timed "$timeout" quota-axi --json ${providers:+--provider "$providers"} 2>/dev/null </dev/null) || rc=$?
+    if [ -n "$PROVIDER" ]; then
+      provider_args=(--provider "$PROVIDER")
+    else
+      providers=$(fm_quota_axi_read_providers "$CONFIG" "$timeout")
+      [ -z "$providers" ] || provider_args=(--provider "$providers")
+    fi
+    output=$(fm_run_timed "$timeout" quota-axi --json ${provider_args[@]+"${provider_args[@]}"} 2>/dev/null </dev/null) || rc=$?
     if [ "$rc" -ne 0 ]; then
       if fm_timed_out "$rc"; then
         return 1
@@ -155,8 +164,13 @@ quota_json() {
     output=$(quota-axi --version 2>/dev/null </dev/null) || rc=$?
     [ "$rc" -eq 0 ] || return 4
     fm_quota_axi_version_compatible "$output" || return 3
-    providers=$(fm_quota_axi_read_providers "$CONFIG")
-    output=$(quota-axi --json ${providers:+--provider "$providers"} 2>/dev/null </dev/null) || return 4
+    if [ -n "$PROVIDER" ]; then
+      provider_args=(--provider "$PROVIDER")
+    else
+      providers=$(fm_quota_axi_read_providers "$CONFIG")
+      [ -z "$providers" ] || provider_args=(--provider "$providers")
+    fi
+    output=$(quota-axi --json ${provider_args[@]+"${provider_args[@]}"} 2>/dev/null </dev/null) || return 4
   fi
   printf '%s\n' "$output"
 }

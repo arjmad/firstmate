@@ -1423,7 +1423,9 @@ cmd_intake() {
     show=$("$TASKS" show "$id" --full 2>/dev/null) || { echo "fm-noticed: could not read $id" >&2; exit 1; }
     [ "$(hold_record "$show")" = intake ] || continue
     snoozes=$(intake_snoozes "$(shown_field "$show" body)")
-    ask=build-or-skip
+    # Quoted: with the session-lock library's `build` in scope, ShellCheck
+    # reads a bare build-or-skip as arithmetic (SC2100).
+    ask='build-or-skip'
     [ "$snoozes" -lt "$INTAKE_SNOOZE_LIMIT" ] || ask=keep-or-drop
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$(shown_field "$show" kind)" "$(shown_field "$show" created)" \
       "$(intake_call "$(shown_field "$show" hold_reason)")" "$snoozes" "$ask" "$(shown_field "$show" title)"

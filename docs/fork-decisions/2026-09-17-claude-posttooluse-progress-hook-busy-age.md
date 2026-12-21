@@ -2,4 +2,4 @@ PR: #23
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| Claude PostToolUse progress hook for the busy-age bound | `bin/fm-spawn.sh` | same file, `AGENTS.md`, `harness-adapters` Claude reference | carried | 35a1b8e6 |
+| Claude PostToolUse progress hook for the busy-age bound | `bin/fm-spawn.sh` | same file, `AGENTS.md`, `harness-adapters` Claude reference | carried | ed7ea46a |

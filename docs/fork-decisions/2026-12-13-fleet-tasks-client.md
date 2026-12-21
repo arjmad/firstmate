@@ -6,4 +6,4 @@ The release archive has SHA-256 `6277923bd08aab03fb1e20d87f59aa410fa58b889c52d22
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| Pin the v8 release for new installs and upgrade instructions | `FM_TASKS_AXI_PACKAGE` and `TASKS_AXI_INSTALL` | `bin/fm-tasks-axi-lib.sh`, `tests/fm-bootstrap.test.sh` | carried | 35a1b8e6 |
+| Pin the v8 release for new installs and upgrade instructions | `FM_TASKS_AXI_PACKAGE` and `TASKS_AXI_INSTALL` | `bin/fm-tasks-axi-lib.sh`, `tests/fm-bootstrap.test.sh` | carried | ed7ea46a |

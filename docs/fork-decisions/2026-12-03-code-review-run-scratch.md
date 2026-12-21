@@ -8,4 +8,4 @@ No upstream proposal: the review is fork machinery.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| A review run's scratch, the reviewer's included, lives in one directory the run removes at exit | `bin/fm-code-review.sh` (header, `code_review_run_dir`, `code_review_checkout`, `code_review_run`), `tests/fm-code-review.test.sh` | none (fork-only script) | carried | 35a1b8e6 |
+| A review run's scratch, the reviewer's included, lives in one directory the run removes at exit | `bin/fm-code-review.sh` (header, `code_review_run_dir`, `code_review_checkout`, `code_review_run`), `tests/fm-code-review.test.sh` | none (fork-only script) | carried | ed7ea46a |

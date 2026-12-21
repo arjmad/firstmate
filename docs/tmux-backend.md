@@ -93,7 +93,9 @@ The submit acknowledgement and away-mode supervisor-pane busy guard below still 
 The supervisor guard selects only the detected primary harness's signature rather than a global union of vendor patterns.
 
 `bin/fm-tmux-lib.sh` owns exact type-and-submit mechanics.
-It types a message once and retries Enter only until the composer clears.
+Before invoking that core, the tmux adapter requires exact target membership, including for legacy tasks without a bound pane.
+A failed membership check returns `send-failed` without typing or pressing Enter, preventing a vanished window name from prefix-matching a live sibling.
+The core types a message once and retries Enter only until the composer clears.
 Only a proven empty composer is a positive delivery acknowledgement.
 On a Claude pane it follows the Claude composer proof that [`herdr-backend.md`](herdr-backend.md#claude-composer-proof) owns: nothing is typed onto a leftover draft, and Enter waits until the composer shows exactly the typed text.
 Delivery there needs a read of a cleared composer, so neither the turn-started busy-footer confirmation nor the queued-Enter conversion applies to a Claude pane.
