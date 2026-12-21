@@ -3,5 +3,5 @@ Upstream sizes that slice from a second clock read after setting the deadline, s
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| The first T3 wait slice takes the whole budget, never one cut by a clock tick | `bin/fm-t3-mcp.mjs` (`waitRun`) | `bin/fm-t3-mcp.mjs` | carried | 35a1b8e6 |
-| Run the fractional-poll event-wait test under a clock that ticks 1 ms per read | `tests/fm-backend-t3code.test.sh` (`test_fractional_poll_event_wait`) | `tests/fm-backend-t3code.test.sh` | carried | 35a1b8e6 |
+| The first T3 wait slice takes the whole budget, never one cut by a clock tick | `bin/fm-t3-mcp.mjs` (`waitRun`) | `bin/fm-t3-mcp.mjs` | carried | ed7ea46a |
+| Run the fractional-poll event-wait test under a clock that ticks 1 ms per read | `tests/fm-backend-t3code.test.sh` (`test_fractional_poll_event_wait`) | `tests/fm-backend-t3code.test.sh` | carried | ed7ea46a |

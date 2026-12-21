@@ -9,4 +9,4 @@ This is a fork-specific rollout.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| Skip the draft hold under a distinct name only after protection | `.github/workflows/ci.yml`, `tests/fm-ci-workflow.test.sh`, `CONTRIBUTING.md` | same files | carried | 35a1b8e6 |
+| Skip the draft hold under a distinct name only after protection | `.github/workflows/ci.yml`, `tests/fm-ci-workflow.test.sh`, `CONTRIBUTING.md` | same files | carried | ed7ea46a |

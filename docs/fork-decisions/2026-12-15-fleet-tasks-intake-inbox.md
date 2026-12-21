@@ -9,5 +9,5 @@ The release archive has SHA-256 `7a7eebb767159351065e6b9cd98cdf24dc6171c6806377a
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| Pin the v9 release for new installs and upgrade instructions | `FM_TASKS_AXI_PACKAGE` and `TASKS_AXI_INSTALL` | `bin/fm-tasks-axi-lib.sh`, `tests/fm-bootstrap.test.sh` | superseded by the 2026-12-16 lanes v2 record | 35a1b8e6 |
-| A newly filed idea on a fleet-tasks home stays in `inbox` with its intake note | `tests/fm-noticed.test.sh` | none | superseded by the 2026-12-16 lanes v2 record | 35a1b8e6 |
+| Pin the v9 release for new installs and upgrade instructions | `FM_TASKS_AXI_PACKAGE` and `TASKS_AXI_INSTALL` | `bin/fm-tasks-axi-lib.sh`, `tests/fm-bootstrap.test.sh` | superseded by the 2026-12-16 lanes v2 record | ed7ea46a |
+| A newly filed idea on a fleet-tasks home stays in `inbox` with its intake note | `tests/fm-noticed.test.sh` | none | superseded by the 2026-12-16 lanes v2 record | ed7ea46a |

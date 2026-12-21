@@ -8,4 +8,4 @@ This change leaves existing worker limits and host placement rules in place.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| Limit supervision to Firstmate's crew and keep ownership with the operator that accepted the request | `AGENTS.md` | Section 1 supervisor scope | carried | 35a1b8e6 |
+| Limit supervision to Firstmate's crew and keep ownership with the operator that accepted the request | `AGENTS.md` | Section 1 supervisor scope | carried | ed7ea46a |

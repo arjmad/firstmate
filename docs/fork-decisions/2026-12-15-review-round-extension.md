@@ -38,5 +38,5 @@ A tier change at the cap gets its full review from the granted round.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| Grant one pull request one more review round on a recorded captain decision | `bin/fm-code-review.sh` (`code_review_extend`, `code_review_extensions`), `bin/fm_review_loop.py` (`approval`, `extensions`, `plan`), `tests/fm-code-review.test.sh` (`test_review_round_extension`), `tests/test_review_loop.py` | none | carried | 35a1b8e6 |
-| Say when an approved extension applies and how to grant it | `docs/task-lifecycle.md`, `docs/scripts.md`, `docs/fork-decisions/2026-12-12-bounded-review.md`, `.agents/skills/crewmate-delivery-protocol/SKILL.md` | `docs/scripts.md` | carried | 35a1b8e6 |
+| Grant one pull request one more review round on a recorded captain decision | `bin/fm-code-review.sh` (`code_review_extend`, `code_review_extensions`), `bin/fm_review_loop.py` (`approval`, `extensions`, `plan`), `tests/fm-code-review.test.sh` (`test_review_round_extension`), `tests/test_review_loop.py` | none | carried | ed7ea46a |
+| Say when an approved extension applies and how to grant it | `docs/task-lifecycle.md`, `docs/scripts.md`, `docs/fork-decisions/2026-12-12-bounded-review.md`, `.agents/skills/crewmate-delivery-protocol/SKILL.md` | `docs/scripts.md` | carried | ed7ea46a |
