@@ -48,11 +48,14 @@
 # bin/fm-fleet-sync.sh owns activation, as its scheduled form and as
 # fm-fleet-sync.sh <project>. A direct run says what landed and how it goes
 # live, and starts that sync only for a project named in the optional
-# $FM_HOME/config/direct-merge-sync (one projects/ directory name per line,
-# blank lines and # comments ignored), when the pull request merged into the
+# direct-merge-sync file of the config directory the sync reads
+# ($FM_CONFIG_OVERRIDE, else $FM_HOME/config; one projects/ directory name per
+# line, blank lines and # comments ignored), when the pull request merged into the
 # clone's default branch. For such a project the sync's own lines replace the
 # live: line, run with FM_FLEET_SYNC_EXPECT=<merge commit> so each live
-# checkout ends with a "live check:" line. An already-merged pull request syncs
+# checkout ends with a "live check:" line; it leaves a live checkout that has
+# a post-update command untouched. The sync is stopped after
+# FM_DIRECT_SYNC_TIMEOUT seconds (default 300). An already-merged pull request syncs
 # the same way, so an interrupted run can be repeated. Nothing the sync prints
 # or returns changes this run's exit status: the merge has landed.
 # Already merged: a pull request GitHub reads as merged is not refused as not
@@ -3527,12 +3530,12 @@ direct_origin_repo() {
 
 # Whether config/direct-merge-sync names this project (see the header).
 direct_sync_enabled() {  # <project>
-  local line
-  [ -f "$FM_HOME/config/direct-merge-sync" ] || return 1
+  local line file="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/direct-merge-sync"
+  [ -f "$file" ] || return 1
   while read -r line || [ -n "$line" ]; do
     case "$line" in ''|'#'*) continue ;; esac
     [ "$line" != "$1" ] || return 0
-  done < "$FM_HOME/config/direct-merge-sync"
+  done < "$file"
   return 1
 }
 
@@ -3580,9 +3583,13 @@ direct_print_live() {  # <base-branch>
       [ -z "$MERGE_CONTROL_LOCK" ] || fm_lock_release "$MERGE_CONTROL_LOCK" || true
       MERGE_CONTROL_LOCK=
       printf 'live: syncing %s now, as config/direct-merge-sync names it\n' "${dir##*/}"
-      FM_HOME="$FM_HOME" FM_FLEET_SYNC_EXPECT="${DIRECT_PR_COMMIT:-unknown}" \
-        "$SCRIPT_DIR/fm-fleet-sync.sh" "$dir" </dev/null \
-        || printf 'live: the sync of %s ended with an error, so read its lines above; the merge itself landed\n' "${dir##*/}"
+      # The grace lets a fast-forward that has started finish.
+      (
+        # shellcheck source=bin/fm-timeout-lib.sh
+        . "$SCRIPT_DIR/fm-timeout-lib.sh"
+        export FM_HOME FM_FLEET_SYNC_EXPECT="${DIRECT_PR_COMMIT:-unknown}"
+        fm_exec_timed "${FM_DIRECT_SYNC_TIMEOUT:-300}" 30 "$SCRIPT_DIR/fm-fleet-sync.sh" "$dir" </dev/null
+      ) || printf 'live: the sync of %s failed or ran out of time (exit %s), so a live checkout with no live check line above is unproven; the merge itself landed\n' "${dir##*/}" "$?"
       continue
     fi
     cmd=

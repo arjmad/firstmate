@@ -964,8 +964,9 @@ The list names host paths and is not inherited by secondmate homes.
 
 The optional local, gitignored `config/direct-merge-sync` file names the projects, one `projects/` directory name per line, that a direct session's GitHub merge syncs at once instead of only printing the command.
 Blank lines and `#` comments are ignored, and an absent file syncs none.
-The sync runs only when the pull request merged into the clone's default branch, and it ends with one `live check:` line per live checkout that says whether the checkout holds the merge commit and its post-update command succeeded there, not what a service serves.
-Leave out a project whose post-update command can restart the session that merges it.
+The sync runs only when the pull request merged into the clone's default branch, and it ends with one `live check:` line per live checkout that says whether the checkout holds the merge commit.
+A live checkout with a post-update command is left untouched and reads `NOT LIVE` with the command that syncs it, because that run can deploy or restart a service.
+The sync is stopped after `FM_DIRECT_SYNC_TIMEOUT` seconds, 300 by default.
 [`fm-pr-merge.sh`'s header](../bin/fm-pr-merge.sh) owns the rules; the file is not inherited by secondmate homes.
 
 ## Scheduled fleet sync (config/fleet-sync-interval)

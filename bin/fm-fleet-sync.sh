@@ -185,9 +185,10 @@
 # FM_FLEET_SYNC_EXPECT=<full commit>, set by bin/fm-pr-merge.sh after a direct
 # merge, ends the single-project form with one line per live checkout of that
 # project: "live check: <project> live <path>: holds <commit>" when its HEAD
-# contains the commit and any post-update command has succeeded for that HEAD,
-# else "live check: ...: NOT LIVE: <reason>". It reads only, and proves the
-# checkout and its command, not what a service serves.
+# contains the commit, else "live check: ...: NOT LIVE: <reason>". With it set,
+# a live checkout that has a post-update command is left untouched and reads
+# NOT LIVE, naming this script as the way to sync it: such a run can deploy or
+# restart a service, which a merge does not start by itself.
 # Usage: fm-fleet-sync.sh [<project-dir-or-name> | --settle-capture <project-dir-or-name> | --scheduled | --scheduled-interval]
 # The single-project form accepts either a path (absolute, or relative to the
 # caller's cwd) or a bare "<name>"/"projects/<name>" form, resolved against
@@ -1788,26 +1789,24 @@ sync_live_checkout() {
   run_post_update "$cmd" "$moved"
 }
 
-# report_live_expect <post-update command>: the "live check:" line for the
-# checkout sync_live_checkout just handled (see FM_FLEET_SYNC_EXPECT above).
+# report_live_expect: the "live check:" line for the checkout
+# sync_live_checkout just handled (see FM_FLEET_SYNC_EXPECT above).
 report_live_expect() {
-  local cmd=$1 want=$LIVE_EXPECT head record
+  local want=$LIVE_EXPECT head top
   if ! [[ "$want" =~ ^[0-9a-f]{40}$ ]]; then
     echo "live check: $label: NOT LIVE: the merge commit is unknown, so nothing could be compared"
+    return 0
+  fi
+  # As require_clone_root: a plain directory answers for its enclosing clone.
+  top=$(git -C "$PROJ" rev-parse --show-toplevel 2>/dev/null) || top=""
+  if [ -z "$top" ] || ! [ "$top" -ef "$PROJ" ]; then
+    echo "live check: $label: NOT LIVE: not the root of a clone"
     return 0
   fi
   head=$(git -C "$PROJ" rev-parse HEAD 2>/dev/null) || head=""
   if [ -z "$head" ] || ! git -C "$PROJ" merge-base --is-ancestor "$want" "$head" 2>/dev/null; then
     echo "live check: $label: NOT LIVE: HEAD ${head:-unreadable} does not contain $want"
     return 0
-  fi
-  if [ -n "$cmd" ]; then
-    proj_abs=$(cd "$PROJ" && pwd -P)
-    record=$(cat "$LIVE_RECORDS/$(live_record_key)" 2>/dev/null) || record=""
-    if [ "$record" != "$head" ]; then
-      echo "live check: $label: NOT LIVE: the checkout holds $want, but its post-update command has not succeeded at $head"
-      return 0
-    fi
   fi
   echo "live check: $label: holds $want"
 }
@@ -1874,8 +1873,12 @@ sync_live_checkouts() {
       continue
     fi
     cmd=$rest
+    if [ -n "$only" ] && [ -n "$LIVE_EXPECT" ] && [ -n "$cmd" ]; then
+      echo "live check: $project live $path: NOT LIVE: it has a post-update command, so a merge does not sync it; run bin/fm-fleet-sync.sh $project"
+      continue
+    fi
     sync_live_checkout "$project" "$path" "$lock" "$capture" "$cmd" "$wait_secs" "$running" "$capture_start" "$post_update"
-    [ -z "$only" ] || [ -z "$LIVE_EXPECT" ] || report_live_expect "$cmd"
+    [ -z "$only" ] || [ -z "$LIVE_EXPECT" ] || report_live_expect
     # A TERM deferred by this checkout's fast-forward ends the run before the
     # next one, as after a project (see run_fast_forward); a checkout with a
     # post-update command already exited before running it.

@@ -2,6 +2,7 @@
 [2026-12-07-direct-merge-lands.md](2026-12-07-direct-merge-lands.md) had a direct merge only print the sync command, so a change stayed off until a session ran it or firstmate's watcher did, and the watcher was down for 26 hours on 2026-12-17 to 12-19.
 Decision: for a project `config/direct-merge-sync` names, a GitHub direct merge runs `bin/fm-fleet-sync.sh` for that clone at once.
 The merge script still judges nothing itself, which is where the first 2026-12-07 version failed: the sync owns every guard and also prints whether each live checkout holds the merge commit.
+A live checkout with a post-update command is left to the existing sync: its receipts, detached runs and overlapping runs need their own proof, which is a later step.
 Every project the file does not name keeps the 2026-12-07 behavior, and the task form is unchanged.
 No upstream proposal: the direct form is this fork's own patch.
 

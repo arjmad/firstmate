@@ -614,7 +614,7 @@ make_direct_sync_case() {  # <name> <head> <post-update command>
 }
 
 test_direct_merge_syncs_a_named_project() {
-  local case_dir commit head=d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7 url=https://github.com/example/repo/pull/63
+  local before case_dir commit head=d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7 url=https://github.com/example/repo/pull/63
   case_dir=$(make_direct_sync_case direct-sync "$head" '')
   commit=$(cat "$case_dir/merge-commit")
   run_direct_merge "$case_dir" "$url"
@@ -632,23 +632,45 @@ test_direct_merge_syncs_a_named_project() {
   assert_no_grep 'pr merge ' "$case_dir/gh.log" "direct-sync-again: the repeat merged"
   assert_grep "live check: svc live $case_dir/svc-live: holds $commit" "$case_dir/stdout" "direct-sync-again: no live check"
 
-  # A held checkout and a failed command are said plainly; the merge stands.
+  # A held checkout is said plainly; the merge stands.
   case_dir=$(make_direct_sync_case direct-sync-dirty "$head" '')
   printf 'edit\n' > "$case_dir/svc-live/merged.txt"
   run_direct_merge "$case_dir" "$url"
   expect_code 0 "$RC" "direct-sync-dirty: the merge should land: $(cat "$case_dir/stderr")"
   assert_grep "live check: svc live $case_dir/svc-live: NOT LIVE: HEAD " "$case_dir/stdout" "direct-sync-dirty: read as live"
   [ "$(cat "$case_dir/svc-live/merged.txt")" = edit ] || fail "direct-sync-dirty: the live edit was lost"
-  case_dir=$(make_direct_sync_case direct-sync-failed "$head" 'exit 3')
-  run_direct_merge "$case_dir" "$url"
-  expect_code 0 "$RC" "direct-sync-failed: the merge should land: $(cat "$case_dir/stderr")"
-  assert_grep 'NOT LIVE: the checkout holds ' "$case_dir/stdout" "direct-sync-failed: a failed command read as live"
 
-  # The command sees no expected commit; an unnamed project still only prints.
-  case_dir=$(make_direct_sync_case direct-sync-command "$head" 'printf "%s" "${FM_FLEET_SYNC_EXPECT-unset}" > ../seen')
+  # A checkout with a post-update command is neither moved nor deployed.
+  case_dir=$(make_direct_sync_case direct-sync-command "$head" 'touch ../ran')
+  before=$(git -C "$case_dir/svc-live" rev-parse HEAD)
   run_direct_merge "$case_dir" "$url"
-  [ "$(cat "$case_dir/seen")" = unset ] || fail "direct-sync-command: the command inherited the expected commit"
-  assert_grep "live check: svc live $case_dir/svc-live: holds " "$case_dir/stdout" "direct-sync-command: a deployed checkout read as not live"
+  expect_code 0 "$RC" "direct-sync-command: the merge should land: $(cat "$case_dir/stderr")"
+  [ "$(git -C "$case_dir/svc-live" rev-parse HEAD)" = "$before" ] || fail "direct-sync-command: the checkout moved"
+  assert_absent "$case_dir/ran" "direct-sync-command: a merge ran the post-update command"
+  assert_grep 'NOT LIVE: it has a post-update command' "$case_dir/stdout" "direct-sync-command: the owed sync was not named"
+
+  # A plain directory inside a clone never answers with that clone's HEAD.
+  case_dir=$(make_direct_sync_case direct-sync-nested "$head" '')
+  mkdir -p "$case_dir/svc-work/nested"
+  printf 'svc %s\n' "$case_dir/svc-work/nested" > "$case_dir/home/config/live-checkouts"
+  run_direct_merge "$case_dir" "$url"
+  assert_grep 'NOT LIVE: not the root of a clone' "$case_dir/stdout" "direct-sync-nested: a nested directory read as live"
+
+  # A stalled fetch ends at the bound, and the merge still reads as landed.
+  case_dir=$(make_direct_sync_case direct-sync-stalled "$head" '')
+  printf '#!/usr/bin/env bash\nexec sleep 120\n' > "$case_dir/fake-ssh"
+  FM_DIRECT_SYNC_TIMEOUT=2 run_direct_merge "$case_dir" "$url"
+  expect_code 0 "$RC" "direct-sync-stalled: the merge should land: $(cat "$case_dir/stderr")"
+  assert_grep 'live: the sync of svc failed or ran out of time' "$case_dir/stdout" "direct-sync-stalled: the stall was not said"
+
+  # The opt-in is read from the config directory the sync uses.
+  case_dir=$(make_direct_sync_case direct-sync-override "$head" '')
+  mkdir -p "$case_dir/other-config"
+  cp "$case_dir/home/config/live-checkouts" "$case_dir/other-config/"
+  FM_CONFIG_OVERRIDE="$case_dir/other-config" run_direct_merge "$case_dir" "$url"
+  assert_no_grep 'live check:' "$case_dir/stdout" "direct-sync-override: the default config opted in another config's checkouts"
+
+  # An unnamed project still only prints.
   case_dir=$(make_direct_sync_case direct-sync-unnamed "$head" '')
   printf 'svc-other\n' > "$case_dir/home/config/direct-merge-sync"
   run_direct_merge "$case_dir" "$url"
