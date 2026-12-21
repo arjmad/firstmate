@@ -76,8 +76,10 @@ test_inbox_note_wakes_fast_under_15s_poll() {
   elapsed=$((t1 - t0))
   [ "$elapsed" -lt 4500 ] \
     || fail "fm-inbox.sh note took ${elapsed}ms despite config/watch-fast-wake (FM_POLL=15)"
-  assert_contains "$(cat "$out")" "check: rearm-resurface" \
-    "inbox fast wake did not emit expected rearm-resurface wake"
+  # The fork's recovery names queued main work ("check: queued work: ...") and
+  # keeps the generic reason only when nothing waits for main.
+  grep -Eq '^check: (rearm-resurface|queued work: .+)$' "$out" \
+    || fail "inbox fast wake did not emit the expected recovery wake: $(cat "$out")"
   assert_present "$dir/physical/.watch-doorbell" "inbox did not publish a token through the state symlink"
   pass "config/watch-fast-wake: inbox wakes a 15s-poll watcher through a state symlink (${elapsed}ms)"
 }
@@ -103,7 +105,8 @@ test_inbox_note_interrupts_signal_grace() {
   wait_for_exit "$FAST_WATCH_PID" 12 || fail "inbox note did not interrupt signal grace"
   elapsed=$(($(now_ms) - t0))
   [ "$elapsed" -lt 1000 ] || fail "inbox note took ${elapsed}ms during signal grace"
-  assert_contains "$(cat "$out")" "check: rearm-resurface" "inbox wake was not delivered"
+  grep -Eq '^check: (rearm-resurface|queued work: .+)$' "$out" \
+    || fail "inbox wake was not delivered: $(cat "$out")"
   assert_absent "$state/.seen-cdx_status" "inbox wake consumed the unsettled Codex status"
   pass "config/watch-fast-wake: inbox note interrupts crew settling (${elapsed}ms)"
 }

@@ -403,8 +403,9 @@ test_env_override_without_flag_file_across_generated_commands() {
   local dir="$TMP_ROOT/env-override" home proj proj_grok wt_codex wt_grok fakebin launch_log grok_home
   local brief_cmd launch codex_notify_cmd grok_hook token
   home="$dir/home"
-  proj="$dir/project"
-  proj_grok="$dir/project-grok"
+  # The fork spawns only from a clone directly under the home's projects/.
+  proj="$home/projects/project"
+  proj_grok="$home/projects/project-grok"
   wt_codex="$dir/wt-codex"
   wt_grok="$dir/wt-grok"
   grok_home="$dir/grok-home"
@@ -520,7 +521,7 @@ test_pi_and_omp_marker_rings_after_idle() {
   fakebin=$(make_spawn_fakebin "$dir/fake" gh-axi gh pi omp)
   for harness in pi omp; do
     home="$dir/$harness/home"
-    proj="$dir/$harness/project"
+    proj="$home/projects/project"
     wt="$dir/$harness/wt"
     id="$harness-fast"
     fm_test_spawn_home "$home"
