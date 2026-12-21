@@ -651,7 +651,9 @@ test_herdr_ring_submits_its_own_truncated_doorbell() {
   agent=claude; lower_rule=1; screen=$transcript_screen; drop_enter="$dir/dropped-enter"
   : > "$log"; printf '%s' "$prefix" > "$composer"
   ring_herdr || fail "a lost Enter should trigger a confirmed retry"
-  [ "$(sed -n '/^ENTER$/,$p' "$log")" = $'ENTER\nREAD\nENTER\n'"SUBMIT: $prefix" ] \
+  # The fork's ring reads the composer once more after the retry, so a doorbell
+  # still held there returns 4 rather than 0.
+  [ "$(sed -n '/^ENTER$/,$p' "$log")" = $'ENTER\nREAD\nENTER\n'"SUBMIT: $prefix"$'\nREAD' ] \
     && [ ! -s "$composer" ] || fail "the retry must read back the composer between Enters: $(cat "$log")"
   pass "inbox: Herdr Claude recovers a wrapped or clipped doorbell and leaves other input untouched"
 }
