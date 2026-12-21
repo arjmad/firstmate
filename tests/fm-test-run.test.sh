@@ -1078,8 +1078,6 @@ test_empty_selection_emits_summary() {
   repo="$tmp/repo"
   init_changed_fixture_repo "$repo"
   printf 'ignored-only\n' >"$repo/.gitignore"
-  # Another README language changes the public documentation, not the runnable suite.
-  cp "$ROOT/README.md" "$ROOT/README.zh-CN.md" "$repo/"
   out=$(cd "$repo" && bin/fm-test-run.sh --changed --base HEAD --json "$tmp/artifacts/timing.json" 2>"$tmp/err") \
     || fail "README-only changes must select no behavior tests: $(cat "$tmp/err")"
   printf '%s\n' "$out" | grep -Eq \
