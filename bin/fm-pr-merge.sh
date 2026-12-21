@@ -53,8 +53,9 @@
 # line, blank lines and # comments ignored), when the pull request merged into the
 # clone's default branch. For such a project the sync's own lines replace the
 # live: line, run with FM_FLEET_SYNC_EXPECT=<merge commit> so each live
-# checkout ends with a "live check:" line. The sync declines a project whose
-# live checkouts have a post-update command, and the live: line stands for it.
+# checkout ends with a "live check:" line. The sync declines a project with a
+# live checkout that has a post-update command, a capture or any other option,
+# or with none at all, and the live: line stands for it.
 # This run waits FM_DIRECT_SYNC_WAIT seconds (default 300) and never stops the
 # sync, since stopping one midway can leave a checkout half written: a slower
 # one runs on, and the live: line names its log. An already-merged pull request syncs
@@ -3542,7 +3543,8 @@ direct_sync_enabled() {  # <project>
 }
 
 # Sync one project and print what the sync said. Status 1 when the sync
-# declined it, or could not be started, so the caller prints the command.
+# declined it, could not be started or has not finished, so the caller also
+# prints the command.
 direct_sync_project() {  # <clone>
   local name=${1##*/} log pid rc='' waited=0
   log=$(mktemp "${TMPDIR:-/tmp}/fm-direct-sync.XXXXXX") || return 1
@@ -3564,14 +3566,14 @@ direct_sync_project() {  # <clone>
     cat "$log"
     printf 'live: the sync of %s is still running after %ss (pid %s) and was left to finish; NOT LIVE until its live check lines appear in %s\n' \
       "$name" "$waited" "$pid" "$log"
-    return 0
+    return 1
   fi
   rc=$(cat "$log.status" 2>/dev/null) || rc=unknown
   if [ "$rc" = 3 ]; then
     rm -f "$log" "$log.status"
     return 1
   fi
-  printf 'live: synced %s, as config/direct-merge-sync names it\n' "$name"
+  printf 'live: ran the sync of %s, as config/direct-merge-sync names it; its live check lines are the result\n' "$name"
   cat "$log"
   [ "$rc" = 0 ] \
     || printf 'live: the sync of %s failed (exit %s), so a live checkout with no live check line above is unproven; the merge itself landed\n' "$name" "$rc"

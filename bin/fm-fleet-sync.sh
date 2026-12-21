@@ -186,9 +186,11 @@
 # merge, ends the single-project form with one line per live checkout of that
 # project: "live check: <project> live <path>: holds <commit>" when its HEAD
 # contains the commit, else "live check: ...: NOT LIVE: <reason>". With it set,
-# a project any of whose live checkouts has a post-update command is declined
-# with exit 3 before anything is fetched or moved: such a run can deploy or
-# restart a service, which a merge does not start by itself.
+# only a project whose live-checkouts entries are each just a project and a path
+# is synced, from one reading of that file. Any other is declined with exit 3
+# before anything is fetched or moved: a post-update command can deploy or
+# restart a service and a capture runs commands of its own, which a merge does
+# not start by itself.
 # Usage: fm-fleet-sync.sh [<project-dir-or-name> | --settle-capture <project-dir-or-name> | --scheduled | --scheduled-interval]
 # The single-project form accepts either a path (absolute, or relative to the
 # caller's cwd) or a bare "<name>"/"projects/<name>" form, resolved against
@@ -219,6 +221,7 @@ LIVE_RECORDS="$STATE/live-checkouts"
 # Kept out of the environment the capture and post-update commands inherit.
 LIVE_EXPECT=${FM_FLEET_SYNC_EXPECT:-}
 unset FM_FLEET_SYNC_EXPECT
+LIVE_PINNED=""
 # Absolute, because a capture opens its log and status from the checkout.
 case "$LIVE_RECORDS" in /*) ;; *) LIVE_RECORDS="$PWD/$LIVE_RECORDS" ;; esac
 # shellcheck source=bin/fm-lock-lib.sh
@@ -1815,7 +1818,7 @@ report_live_expect() {
 # live checkouts for one project, or every entry when the project is empty.
 sync_live_checkouts() {
   local only=$1 wait_secs=$2 line project path lock capture capture_start running post_update cmd rest token n=0
-  [ -f "$LIVE_CHECKOUTS_FILE" ] || return 0
+  [ -n "$LIVE_PINNED" ] || [ -f "$LIVE_CHECKOUTS_FILE" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
     line=${line#"${line%%[![:space:]]*}"}
@@ -1879,27 +1882,27 @@ sync_live_checkouts() {
     # next one, as after a project (see run_fast_forward); a checkout with a
     # post-update command already exited before running it.
     [ "$FF_TERM_PENDING" -eq 0 ] || exit 143
-  done < "$LIVE_CHECKOUTS_FILE"
+  done < <(if [ -n "$LIVE_PINNED" ]; then printf '%s\n' "$LIVE_PINNED"; else cat "$LIVE_CHECKOUTS_FILE"; fi)
 }
 
-# live_command_configured <project>: whether any live-checkouts entry of the
-# project ends in a post-update command, past the options sync_live_checkouts
-# reads.
-live_command_configured() {
+# pin_plain_live_entries <project>: read the project's live-checkouts entries
+# once into LIVE_PINNED, for sync_live_checkouts to use in place of the file.
+# Status 1 unless there is one and each is only a project and a path.
+pin_plain_live_entries() {
   [ -f "$LIVE_CHECKOUTS_FILE" ] || return 1
-  awk -v project="$1" '
-    $1 == project {
-      for (i = 3; i <= NF && $i ~ /^(lock|capture|capture-start|running|post-update)=/; i++) { }
-      if (i <= NF) found = 1
-    }
-    END { exit !found }
-  ' "$LIVE_CHECKOUTS_FILE"
+  LIVE_PINNED=$(awk -v project="$1" '
+    $1 == project { print; n++; if (NF != 2) other = 1 }
+    END { exit !(n && !other) }
+  ' "$LIVE_CHECKOUTS_FILE")
 }
 
 if [ $# -eq 1 ]; then
   if [ -n "$LIVE_EXPECT" ]; then
     expect_dir=$(resolve_project_arg "$1")
-    ! live_command_configured "${expect_dir##*/}" || exit 3
+    if ! pin_plain_live_entries "${expect_dir##*/}"; then
+      echo "live check: ${expect_dir##*/}: not synced: only a project whose live-checkouts entries are each just a project and a path is synced by a merge"
+      exit 3
+    fi
   fi
   sync_project "$(resolve_project_arg "$1")"
   [ "$FF_TERM_PENDING" -eq 0 ] || exit 143

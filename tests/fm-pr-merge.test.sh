@@ -658,6 +658,14 @@ test_direct_merge_syncs_a_named_project() {
   run_direct_merge "$case_dir" "$url"
   expect_code 0 "$RC" "direct-sync-same: the repeat should succeed: $(cat "$case_dir/stderr")"
   [ "$(git -C "$case_dir/svc-same" rev-parse HEAD)" = "$before" ] || fail "direct-sync-same: the project pass moved the live checkout"
+  # An option alone, or no entry, is declined too.
+  printf 'svc %s capture=skills/:true\n' "$case_dir/svc-live" > "$case_dir/home/config/live-checkouts"
+  run_direct_merge "$case_dir" "$url"
+  assert_no_grep 'live: ran the sync' "$case_dir/stdout" "direct-sync-option: a capture entry was synced"
+  assert_grep "live: firstmate's scheduled sync" "$case_dir/stdout" "direct-sync-option: the command was not printed"
+  rm -f "$case_dir/home/config/live-checkouts"
+  run_direct_merge "$case_dir" "$url"
+  assert_no_grep 'live: ran the sync' "$case_dir/stdout" "direct-sync-no-entry: a project with no live checkout read as synced"
 
   # A plain directory inside a clone never answers with that clone's HEAD.
   case_dir=$(make_direct_sync_case direct-sync-nested "$head" '')
@@ -674,10 +682,14 @@ test_direct_merge_syncs_a_named_project() {
   FM_DIRECT_SYNC_WAIT=2 run_direct_merge "$case_dir" "$url"
   expect_code 0 "$RC" "direct-sync-stalled: the merge should land: $(cat "$case_dir/stderr")"
   assert_grep 'live: the sync of svc is still running' "$case_dir/stdout" "direct-sync-stalled: the slow sync was not said"
+  assert_grep "live: firstmate's scheduled sync" "$case_dir/stdout" "direct-sync-stalled: the command was not printed"
+  # A command added meanwhile is not run: the entries were read once.
+  printf 'svc %s touch ../ran\n' "$case_dir/svc-live" > "$case_dir/home/config/live-checkouts"
   touch "$case_dir/go"
   log=$(sed -n 's/.*live check lines appear in //p' "$case_dir/stdout")
   for _ in $(seq 60); do [ ! -s "$log.status" ] || break; sleep 0.5; done
   assert_grep "live check: svc live $case_dir/svc-live: holds $commit" "$log" "direct-sync-stalled: the sync did not finish by itself"
+  assert_absent "$case_dir/ran" "direct-sync-stalled: a command added during the sync ran"
   rm -f "$log" "$log.status"
 
   # The opt-in is read from the config directory the sync uses.
