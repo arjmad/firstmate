@@ -2325,6 +2325,57 @@ SH
   pass "a verified base merge needs a delta review, and one mixed with a fix or a hand resolution a full review"
 }
 
+# A capture rewrites its one commit and force-pushes, so the reviewed head
+# is no ancestor of the fix. That capture gets a counted full review with
+# its open blockers; any other author's rewrite still goes to the owner.
+test_review_loop_capture_force_push() {
+  local dir work id author old
+  for author in capture codex; do
+    dir=$(make_case "loop-rewrite-$author" bin/tool.sh)
+    make_claude "$dir"
+    make_codex "$dir"
+    work=$dir/remote-work
+    git -C "$work" diff HEAD~1 HEAD > "$dir/diff"
+    printf '\140\140\140json\n[{"file":"bin/tool.sh","line":1,"severity":"blocking","summary":"wrong","failure_scenario":"prints new"}]\n\140\140\140\n' > "$dir/claude-out"
+    printf '\140\140\140json\n[]\n\140\140\140\n' > "$dir/codex-out"
+    CODEX_HOME="$dir/codex-login" run_review "$dir" "$URL" --author "$author"
+    expect_code 0 "$RC" "rewrite-$author: the first review failed $ERR"
+    id=$(jq -r '.[0].body | capture("^\\[(?<id>[0-9-]+claude-1)\\]").id' "$dir/inline.json")
+    printf '\140\140\140json\n[]\n\140\140\140\n' > "$dir/claude-out"
+    old=$(cat "$dir/head")
+    echo 'echo fixed' >> "$work/bin/tool.sh"
+    git -C "$work" -c user.name=t -c user.email=t@example.com commit -q --amend -am rewritten
+    git -C "$work" push -qf "$dir/remote.git" HEAD:refs/pull/12/head
+    # The forge drops the replaced commit, so the review's clone cannot read it.
+    git -C "$dir/remote.git" reflog expire --expire=now --all
+    git -C "$dir/remote.git" gc -q --prune=now
+    ! git -C "$dir/remote.git" cat-file -e "$old^{commit}" 2>/dev/null \
+      || fail "rewrite-$author: the remote still holds the replaced commit $old"
+    git -C "$work" rev-parse HEAD > "$dir/head"
+    git -C "$work" diff HEAD~1 HEAD > "$dir/diff"
+    CODEX_HOME="$dir/codex-login" run_review "$dir" "$URL" --author "$author"
+    if [ "$author" = codex ]; then
+      expect_code 1 "$RC" "rewrite-codex: a rewritten history was reviewed"
+      assert_contains "$ERR" 'unverified ancestry or empty delta, owner decision required' "rewrite-codex: the rewrite did not go to the owner"
+      continue
+    fi
+    expect_code 0 "$RC" "rewrite-capture: the rewritten capture did not run $ERR"
+    assert_contains "$OUT" '"action":"full"' "rewrite-capture: the rewritten capture was not a full review"
+    assert_no_grep 'Follow-up. Only the changes since' "$dir/claude.prompt" "rewrite-capture: the full review was limited to a delta"
+    assert_grep 'a capture replaced the reviewed commit' "$dir/claude.prompt" "rewrite-capture: the prompt gives the wrong reason for a full review"
+    for prompt in claude codex; do
+      assert_grep '+echo fixed' "$dir/$prompt.prompt" "rewrite-capture: the $prompt full review lacks the fix"
+      assert_grep '+echo new' "$dir/$prompt.prompt" "rewrite-capture: the $prompt full review lacks the reviewed change"
+      assert_grep "$id" "$dir/$prompt.prompt" "rewrite-capture: the $prompt full review was not shown the open blocker"
+    done
+    run_case "$dir" plan "$URL" --author capture
+    assert_contains "$OUT" '"rounds":2' "rewrite-capture: the full review did not spend a round"
+    run_case "$dir" record "$URL" --author capture --answer "$id" "the fix prints fixed after new"
+    expect_code 0 "$RC" "rewrite-capture: the full review was not recordable $ERR"
+  done
+  pass "a rewritten capture gets a counted full review, and another author's rewrite goes to the owner"
+}
+
 # A tier change below the cap runs a fresh full review by the new tier's
 # reviewers, which spends a round and keeps the earlier open blockers.
 test_review_loop_tier_change() {
@@ -2568,6 +2619,7 @@ test_review_loop_pilot
 test_review_round_extension
 test_review_loop_safety
 test_review_loop_tier_change
+test_review_loop_capture_force_push
 test_review_loop_publication
 test_review_base_update
 test_review_pair_cancel

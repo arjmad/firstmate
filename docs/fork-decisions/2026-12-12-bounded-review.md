@@ -52,6 +52,7 @@ The record must reference the latest complete run for the current tier, author, 
 A bounded record requires the exact current head, since identical patch IDs can affect different locations.
 After a rebase onto a newer base, plan again: the whole change gets a fresh full review.
 History rewritten at an unchanged tier and merge base escalates when the previous head is no longer an ancestor.
+A capture is the exception: it force-pushes one fresh commit on each run, so its rewrite gets a fresh full review that consumes a round and leaves earlier blockers open (firstmate, 2026-12-20).
 Oversized patches fall back to the head commit. All bounded coverage still requires the same merge base.
 Before posting success, recheck the target branch, merge base, diff and head.
 A refused merge can retry only on the same branch and head after checking review coverage again.
@@ -63,7 +64,7 @@ A change to the standard or high tier below the round limit needs one fresh full
 That review consumes a round and leaves earlier blockers open.
 A moved head with a new merge base gets the same full review when it is not the safe base update above, such as a fix pushed together with a merge of the base, a conflict resolved in that merge, or a rebase (the owner, 2026-12-16: "Yes, review it all again").
 A change to the low tier needs no review, but an open blocker still requires owner attention.
-Unproven ancestry at an unchanged tier and merge base, a changed author or target branch, incomplete published runs and exhausted rounds require owner attention.
+Unproven ancestry at an unchanged tier and merge base outside a capture, a changed author or target branch, incomplete published runs and exhausted rounds require owner attention.
 Status, publish and merge recognize bounded evidence without the original environment.
 For ordinary PRs a plain record retry can republish an existing legacy review.
 If the only missing item is the gate statement, add it before planning.

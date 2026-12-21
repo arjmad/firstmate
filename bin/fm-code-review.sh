@@ -616,6 +616,7 @@ case ${1:-} in
 esac
 CODE_REVIEW_LOOP_DIFF=
 CODE_REVIEW_LOOP_SCOPE=
+CODE_REVIEW_LOOP_REWRITTEN=
 CODE_REVIEW_RESUMED=0
 CODE_REVIEW_LOOP_PLAN=
 CODE_REVIEW_LOOP_PROOF=
@@ -755,6 +756,14 @@ code_review_loop_target() {  # <head> <merge-base> <tier-head>
     if code_review_clone_git merge-base --is-ancestor "$previous" "$1" &&
       ! code_review_clone_git diff --quiet "$previous" "$1"; then
       CODE_REVIEW_LOOP_SCOPE=$previous
+    elif [ "$CODE_REVIEW_AUTHOR" = capture ] &&
+      ! code_review_clone_git merge-base --is-ancestor "$previous" "$1"; then
+      # A capture force-pushes one fresh commit, so a fix never descends
+      # from the reviewed head, which the clone may no longer even hold.
+      # Review the whole change again; the planner has already applied the
+      # round limit as for any follow-up.
+      action=full
+      CODE_REVIEW_LOOP_REWRITTEN=1
     else
       action=escalate
       CODE_REVIEW_LOOP_PLAN=$(jq '.reason="unverified ancestry or empty delta"' <<< "$CODE_REVIEW_LOOP_PLAN") || return 1
@@ -1512,11 +1521,13 @@ code_review_run() {
     echo "error: the head of $FM_PR_URL moved from $tier_head to $CODE_REVIEW_LOCAL_HEAD after its review tier was read, so no review ran; run the review again" >&2
     return 1
   fi
-  # A delta names its scope. A full review after a tier change or a base
-  # update covers the whole change, and still reads the blockers that earlier rounds left open.
+  # A delta names its scope. A full review after a tier change, a base
+  # update or a rewritten capture covers the whole change, and still reads the blockers that earlier rounds left open.
   local followup=
   if [ -n "$CODE_REVIEW_LOOP_SCOPE" ]; then
     followup="Follow-up. Only the changes since $CODE_REVIEW_LOOP_SCOPE are in scope. Trace related callers, tests and dependencies as needed to verify the fixes."
+  elif [ -n "$CODE_REVIEW_LOOP_REWRITTEN" ] && jq -e '.open | length > 0' <<< "$CODE_REVIEW_LOOP_PLAN" >/dev/null; then
+    followup="Full review again, because a capture replaced the reviewed commit, so no delta is provable. The whole change is in scope."
   elif [ "$CODE_REVIEW_LOOP" = pilot ] && jq -e '.open | length > 0' <<< "$CODE_REVIEW_LOOP_PLAN" >/dev/null; then
     followup="Full review again, because the review tier changed or the branch took in base changes with no provable delta. The whole change is in scope."
   fi
