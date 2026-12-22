@@ -136,7 +136,7 @@ The T3 schedule "Monday ideas · one search, best three" owns the weekly search 
 It files what passes the bar in Fleet Tasks and brings it to Arjun in its own T3 report, where he answers.
 Those rows carry no intake hold, so the Monday triage does not list them and `fm-noticed.sh answer` does not apply.
 That T3 thread applies his answer the same turn with the Fleet Tasks tool `backlog_move_lane`, his exact words in `captain_words`: build moves the row to ready, skip to dropped, and it adds the dated answer to the row body.
-When a new sighting matches one of these rows, in any lane, never run `fm-noticed.sh file` on it; add the dated evidence to that row's body with `backlog_edit` and `expected_lane`, and change nothing else.
+When a new sighting matches one of these rows, in any lane, never run `fm-noticed.sh file` on it; read the row fresh, append `Seen again YYYY-MM-DD: <evidence>` to its body with `backlog_edit` and `expected_lane`, and change nothing else.
 
 ## Review
 
