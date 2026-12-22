@@ -182,6 +182,14 @@
 # non-blank, non-# line of $FM_HOME/config/fleet-sync-interval, else
 # FM_FLEET_SYNC_INTERVAL, else 1800; "off" or 0 disables it, and a value below
 # 300 is raised to 300.
+# FM_FLEET_SYNC_EXPECT=<full commit>, as the command bin/fm-pr-merge.sh prints
+# after a direct merge sets it, changes nothing about a single-project sync and
+# ends it with one line per live checkout of that project, read after the sync:
+# "live check: <project> live <path>: holds <commit>" when its HEAD contains the
+# commit, else "live check: ...: NOT LIVE: <reason>". The line speaks of the
+# checkout's HEAD only; a post-update command's own line above says how that
+# went. Other forms, --settle-capture included, ignore it, and no exit status
+# depends on it.
 # Usage: fm-fleet-sync.sh [<project-dir-or-name> | --settle-capture <project-dir-or-name> | --scheduled | --scheduled-interval]
 # The single-project form accepts either a path (absolute, or relative to the
 # caller's cwd) or a bare "<name>"/"projects/<name>" form, resolved against
@@ -209,6 +217,9 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 LIVE_CHECKOUTS_FILE="$CONFIG/live-checkouts"
 LIVE_RECORDS="$STATE/live-checkouts"
+# Kept out of the environment the capture and post-update commands inherit.
+LIVE_EXPECT=${FM_FLEET_SYNC_EXPECT:-}
+unset FM_FLEET_SYNC_EXPECT
 # Absolute, because a capture opens its log and status from the checkout.
 case "$LIVE_RECORDS" in /*) ;; *) LIVE_RECORDS="$PWD/$LIVE_RECORDS" ;; esac
 # shellcheck source=bin/fm-lock-lib.sh
@@ -1849,10 +1860,47 @@ sync_live_checkouts() {
   done < "$LIVE_CHECKOUTS_FILE"
 }
 
+# report_live_expect <project>: the "live check:" lines (see
+# FM_FLEET_SYNC_EXPECT above). It only reads.
+report_live_expect() {
+  local only=$1 line project path rest dir top head at found=no
+  if [ -f "$LIVE_CHECKOUTS_FILE" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      # Split as sync_live_checkouts splits, so both name the same path.
+      line=${line#"${line%%[![:space:]]*}"}
+      project=${line%%[[:space:]]*}
+      rest=${line#"$project"}
+      rest=${rest#"${rest%%[![:space:]]*}"}
+      path=${rest%%[[:space:]]*}
+      [ "$project" = "$only" ] && [ -n "$path" ] || continue
+      found=yes
+      at="live check: $project live $path"
+      dir=$(expand_home "$path")
+      # As require_clone_root: a plain directory answers for its enclosing clone.
+      top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || top=""
+      if ! [[ "$LIVE_EXPECT" =~ ^[0-9a-f]{40}$ ]]; then
+        echo "$at: NOT LIVE: FM_FLEET_SYNC_EXPECT is not a full commit, so nothing was compared"
+      elif [ -z "$top" ] || ! [ "$top" -ef "$dir" ]; then
+        echo "$at: NOT LIVE: not the root of a clone"
+      elif ! head=$(git -C "$dir" rev-parse --verify -q HEAD 2>/dev/null); then
+        echo "$at: NOT LIVE: HEAD is unreadable"
+      elif git -C "$dir" merge-base --is-ancestor "$LIVE_EXPECT" "$head" 2>/dev/null; then
+        echo "$at: holds $LIVE_EXPECT"
+      else
+        echo "$at: NOT LIVE: HEAD $head does not contain $LIVE_EXPECT"
+      fi
+    done < "$LIVE_CHECKOUTS_FILE"
+  fi
+  [ "$found" = yes ] || echo "live check: $only: no live checkout is configured, so none was checked"
+}
+
 if [ $# -eq 1 ]; then
   sync_project "$(resolve_project_arg "$1")"
   [ "$FF_TERM_PENDING" -eq 0 ] || exit 143
-  sync_live_checkouts "$(project_label)" "$LIVE_LOCK_WAIT_SECS"
+  only=$(project_label)
+  sync_live_checkouts "$only" "$LIVE_LOCK_WAIT_SECS"
+  # Not in the settle form: fm-capture-land.sh reads its lines as outcomes.
+  [ -z "$LIVE_EXPECT" ] || [ "$SETTLE_CAPTURE" = 1 ] || report_live_expect "$only"
   exit 0
 fi
 

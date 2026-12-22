@@ -88,7 +88,8 @@
 # git remote get-url resolves it (url.<base>.insteadOf applied), is the pull
 # request's host and path in lower case:
 #   live: firstmate's scheduled sync, when its watcher is running, every <N>s
-#     as configured, or now: [FM_HOME=<home>] <home>/bin/fm-fleet-sync.sh <clone>
+#     as configured, or now: [FM_HOME=<home>] [FM_FLEET_SYNC_EXPECT=<merge commit>]
+#     <home>/bin/fm-fleet-sync.sh <clone>
 # where N is fm-fleet-sync.sh --scheduled-interval, 0 reading as the scheduled
 # sync being off, and <clone> is the clone's absolute path. The command is
 # shell-quoted and carries FM_HOME when this home is not the script's own
@@ -3524,8 +3525,10 @@ direct_origin_repo() {
 # resolves it with url.<base>.insteadOf applied, is the pull request's
 # repository. The command names the clone by its absolute path, shell-quoted,
 # and carries this home's FM_HOME and projects override when the sync would
-# not find them by itself. A sync refreshes a clone's default branch, so for a
-# base branch other than that a note says that sync alone will not carry it.
+# not find them by itself, and the merge commit when it is known, so the sync
+# ends by saying whether each live checkout holds it. A sync refreshes a
+# clone's default branch, so for a base branch other than that a note says that
+# sync alone will not carry it.
 direct_print_live() {  # <base-branch>
   local base=${1:-} projects="${FM_PROJECTS_OVERRIDE:-$FM_HOME/projects}" want dir top origin interval
   local found=false cmd default when branch
@@ -3556,6 +3559,7 @@ direct_print_live() {  # <base-branch>
     cmd=
     [ "$FM_HOME" -ef "$SCRIPT_DIR/.." ] || cmd=$(printf 'FM_HOME=%q ' "$FM_HOME")
     [ -z "${FM_PROJECTS_OVERRIDE:-}" ] || cmd="$cmd$(printf 'FM_PROJECTS_OVERRIDE=%q ' "$FM_PROJECTS_OVERRIDE")"
+    [ -z "${DIRECT_PR_COMMIT:-}" ] || cmd="${cmd}FM_FLEET_SYNC_EXPECT=$DIRECT_PR_COMMIT "
     cmd="$cmd$(printf '%q %q' "$SCRIPT_DIR/fm-fleet-sync.sh" "$dir")"
     if [ -n "$base" ] && [ -n "$default" ] && [ "$base" != "$default" ]; then
       # Still the command: a live checkout of this project may follow the base.
