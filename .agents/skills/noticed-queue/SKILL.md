@@ -133,7 +133,8 @@ An idea that fails a test stays filed and unshown; its next sighting may bring t
 ## Weekly idea search
 
 The T3 schedule "Monday ideas · one search, best three" owns the weekly search and its rotation since 2026-12-22 (Arjun), so dispatch no exploration scout.
-It files what passes the bar in Fleet Tasks itself; treat those rows as any other intake idea.
+It files what passes the bar in Fleet Tasks and brings it to Arjun in its own T3 report, where he answers.
+Those rows carry no intake hold, so the Monday triage does not list them; leave them to T3.
 
 ## Review
 
