@@ -2512,7 +2512,8 @@ test_review_loop_publication() {
   make_claude "$dir"
   make_codex "$dir"
   printf '\140\140\140json\n[]\n\140\140\140\n' > "$dir/claude-out"
-  cp "$dir/claude-out" "$dir/codex-out"
+  # A note holds nothing, so it does not stop the retry below from resuming.
+  printf '\140\140\140json\n[{"file":"bin/tool.sh","line":1,"severity":"nit","summary":"rare"}]\n\140\140\140\n' > "$dir/codex-out"
   CODEX_HOME="$dir/codex-login" run_review "$dir" "$URL" --author capture
   expect_code 0 "$RC" "loop: capture reviewer failure $ERR"
   [ "$(jq length "$dir/comments.json")" = 2 ] || fail "loop: capture lacks both reports"

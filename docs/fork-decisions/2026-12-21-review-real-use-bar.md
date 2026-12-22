@@ -9,11 +9,11 @@ Replaying the old and new prompts at the first-reviewed commit of eight past pul
 Four more pull requests not used to tune the wording fell from 40 to 21.
 The severity value stays `nit`, which the bounded review already does not count as a blocker, and a finding with no severity blocks.
 A note goes in the reviewer's run comment, opens no thread and needs no answer.
-The `posted:` line counts blocking findings only, so a review that holds only notes lets an unattended skill capture land.
+The `posted:` line counts blocking findings only, so a review that holds only notes lets an unattended skill capture land, at once or when an interrupted landing resumes.
 The ten-round limit, both families on the high tier and every check are unchanged.
 This amends [the 2026-11-10 focus](2026-11-10-code-review-focus.md) and [the 2026-11-13 posting](2026-11-13-code-review-posts-findings.md) records.
 
 | What | Files or functions | Upstream code touched | Status | Last checked sync |
 | --- | --- | --- | --- | --- |
-| The review prompt carries the bar, and only blocking findings post as threads and count in the `posted:` line | `bin/fm-code-review.sh` (`code_review_focus`, `code_review_prompt`, `code_review_post_findings`, `code_review_run`, `code_review_notes`, `code_review_render_run`, header), `tests/fm-code-review.test.sh` | none (fork-only script) | carried | ed7ea46a |
+| The review prompt carries the bar, and only blocking findings post as threads and count in the `posted:` line | `bin/fm-code-review.sh` (`code_review_focus`, `code_review_prompt`, `code_review_post_findings`, `code_review_run`, `code_review_notes`, `code_review_render_run`, `code_review_record`, header), `bin/fm_review_loop.py` (`plan`), `tests/fm-code-review.test.sh`, `tests/test_review_loop.py` | none (fork-only script) | carried | ed7ea46a |
 | The worker's steps, the merge refusal and the capture recovery ask for answers to blocking findings only | `.agents/skills/crewmate-delivery-protocol/SKILL.md`, `docs/task-lifecycle.md` (Code review before merge), `bin/fm-pr-merge.sh` (unreviewed refusal message), `bin/fm-capture-land.sh` (`review_capture`) | `bin/fm-pr-merge.sh`, `docs/task-lifecycle.md` | carried | ed7ea46a |

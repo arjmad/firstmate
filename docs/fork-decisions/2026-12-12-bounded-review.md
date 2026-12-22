@@ -33,7 +33,7 @@ Automated skill captures use `--author capture` because several models may have 
 They require both reviewers even at standard risk, including when the caller selects legacy mode.
 Capture landing requires capture authorship in status, record and the merge wrapper.
 A generic review, including a legacy one, cannot stand in for the capture pair.
-If recording was interrupted, a retry can reuse a complete capture review with no findings and no open blockers.
+If recording was interrupted, a retry can reuse a complete capture review with no blocking finding, whatever notes it holds.
 Before posting findings the launcher posts a publication marker.
 A missing run report after that marker requires an owner decision.
 

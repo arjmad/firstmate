@@ -2077,7 +2077,7 @@ code_review_expected_head() {  # <head> <expected head or empty>
 
 code_review_record() {  # <note> <carry 0|1> <gate statement> [<expected head>]
   local note=$1 carry=$2 gate=$3 expected=${4:-} status=0 head head0='' body marker ids stmt by='' who author pair names=''
-  local line="Code review: a merge-gate review ran on this diff; each finding is posted inline and was fixed or answered in its thread."
+  local line="Code review: a merge-gate review ran on this diff; each blocking finding is posted inline and was fixed or answered in its thread, and any note stands in the run comment."
   # A carry binds the diff it fingerprints, the head it measures, and the head
   # it records to one push: the head is read before and after both. The
   # `review` status a record needing nothing new publishes is bound the same
@@ -2186,7 +2186,7 @@ code_review_record() {  # <note> <carry 0|1> <gate statement> [<expected head>]
     for pair in $who; do
       names="${names:+$names and }$(code_review_family_label "${pair%%:*}") \`${pair#*:}\`"
     done
-    line="Code review: the merge-gate review by $names (the author's family: $(code_review_family_label "$author")) ran on this diff; each finding is posted inline and was fixed or answered in its thread."
+    line="Code review: the merge-gate review by $names (the author's family: $(code_review_family_label "$author")) ran on this diff; each blocking finding is posted inline and was fixed or answered in its thread, and any note stands in the run comment."
   fi
   if [ "$stmt" = 1 ]; then
     marker="$marker
