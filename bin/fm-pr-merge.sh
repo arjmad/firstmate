@@ -2983,7 +2983,7 @@ print_code_review_commands() {  # [<fm-code-review status line>]
   model=$(FM_CONFIG_OVERRIDE="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
     bash -c '. "$1/fm-dod-lib.sh" && fm_dod_code_review_model' _ "$SCRIPT_DIR" 2>/dev/null) \
     || model=claude-opus-5-5
-  printf 'error: give it its code review: run %s plan %s --author <family> first. Stop for the owner on escalate. For full or delta run %s review %s --model %s --author <family>, using the actual author family. Rerun plan after every review and push, and follow its step_back before you fix or answer each finding. For covered, then run %s record %s%s, adding --expected-head <current-sha> and one --answer ID "reason and verification" per open blocker. Confirm publication before merging.\n' \
+  printf 'error: give it its code review: run %s plan %s --author <family> first. Stop for the owner on escalate. For full or delta run %s review %s --model %s --author <family>, using the actual author family. Rerun plan after every review and push, and follow its step_back before you fix or answer each blocking finding. For covered, then run %s record %s%s, adding --expected-head <current-sha> and one --answer ID "reason and verification" per open blocker. Confirm publication before merging.\n' \
     "$SCRIPT_DIR/fm-code-review.sh" "$URL" "$SCRIPT_DIR/fm-code-review.sh" "$URL" "${model:-claude-opus-5-5}" "$SCRIPT_DIR/fm-code-review.sh" "$URL" "$gate" >&2
 }
 

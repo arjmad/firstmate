@@ -218,6 +218,13 @@ class ReviewLoop(unittest.TestCase):
         partial = comment("3-3", family="codex", tier="high")
         self.assertEqual(decide(partial, a)["action"], "escalate")
 
+    def test_a_run_that_holds_only_notes_is_clean(self):
+        note = comment()
+        note["body"] = note["body"].replace("blockers=1", "blockers=0")
+        result = decide(note)
+        self.assertEqual((result["action"], result["clean"], result["open"]), ("covered", True, {}))
+        self.assertFalse(decide(comment())["clean"])
+
     def test_interleaved_complete_pairs_keep_their_own_evidence(self):
         a, b, c, d = [comment(run, family=f, tier="high")
                       for f in ("codex", "claude") for run in ("1-1", "2-2")]

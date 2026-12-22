@@ -19,7 +19,7 @@
 #      (fork patch, docs/fork-decisions/2026-12-07-capture-land-review.md):
 #      `review` on the home's pinned model, then `record` bound to the head
 #      checked above, which publishes the `review` status, only when the review
-#      posted no finding; anything else stops before the merge with the record In
+#      posted no blocking finding; anything else stops before the merge with the record In
 #      flight and its reason as the last line, and a re-run on a PR whose
 #      record is posted goes straight to the merge;
 #      then merges only through bin/fm-pr-merge.sh, whose every guard (green at the
@@ -126,7 +126,7 @@ pr_fields() {
 
 # The code review bin/fm-pr-merge.sh requires (header step 4). A pull request
 # bin/fm-code-review.sh reads as unreviewed gets its headless review on the
-# home's pinned model, and only a run that posted no finding is recorded, with
+# home's pinned model, and only a run that posted no blocking finding is recorded, with
 # --expected-head binding the record to the head checked above, so a push
 # during the review is never recorded. Anything else stops here with the record
 # in flight and its reason first on the last line, which
@@ -153,7 +153,7 @@ review_why() {  # <exit>
 }
 review_capture() {
   local line rc=0 n
-  local recovery="first run fm-code-review.sh plan $URL --author capture, escalate if it says so and follow its step_back; then answer each finding in its thread; after a push run fm-code-review.sh review $URL --author capture and plan again; only when covered run fm-code-review.sh record $URL --author capture --expected-head <reviewed-head> with --answer ID 'reason and verification' for each open blocker"
+  local recovery="first run fm-code-review.sh plan $URL --author capture, escalate if it says so and follow its step_back; then answer each blocking finding in its thread; after a push run fm-code-review.sh review $URL --author capture and plan again; only when covered run fm-code-review.sh record $URL --author capture --expected-head <reviewed-head> with --answer ID 'reason and verification' for each open blocker"
   REVIEW_ERR=$(mktemp "${TMPDIR:-/tmp}/fm-capture-land-review.XXXXXX") || not_landed "could not make a scratch file"
   review_cli status "$URL" || rc=$?
   case "$rc" in
@@ -171,7 +171,7 @@ review_capture() {
   [ "$n" = 0 ] || not_landed "code review posted $n finding(s) on $URL; $recovery"
   rc=0
   review_cli record "$URL" --expected-head "$PR_HEAD" \
-    --note "capture land: the unattended gate review posted no finding" || rc=$?
+    --note "capture land: the unattended gate review posted no blocking finding" || rc=$?
   [ "$rc" = 0 ] || not_landed "code review record failed: $(review_why "$rc"); $recovery"
 }
 

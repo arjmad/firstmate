@@ -413,6 +413,7 @@ test_args_carry_the_merge_gate_focus() {
   esac
   assert_contains "$OUT" 'run gh pr view 12 --repo github.com/example/repo --json title,body' "args: the focus does not name this PR's description"
   assert_contains "$OUT" "never that line's position in the diff text" "args: the focus does not ask for file line numbers"
+  assert_contains "$OUT" 'a finding is blocking only when at least one of these holds' "args: the focus does not carry the blocking bar"
   [ "$(grep -v -e ' --json baseRefName ' -e '^api repos/example/repo/contents/REVIEW.md?ref=main ' "$dir/gh.log")" = '' ] \
     || fail "args: printing the arguments may only read the base branch's REVIEW.md: $(cat "$dir/gh.log")"
   run_case "$dir" args https://gitlab.example/group/project/-/merge_requests/7
@@ -1168,8 +1169,8 @@ test_review_runs_the_other_family() {
   printf '```json\n[{"file": "bin/tool.sh", "line": 1, "severity": "nit", "summary": "two", "failure_scenario": "y"}]\n```\n' > "$dir/codex-out"
   CODEX_HOME="$dir/codex-login" run_review "$dir" "$URL" --model claude-opus-5-5 --family both
   expect_code 0 "$RC" "family-both: the review should succeed: $ERR"
-  [ "$(printf '%s\n' "$OUT" | grep '^posted: ' | tail -n 1)" = "posted: 2 inline, 0 file and 0 general comments for 2 findings on $URL" ] \
-    || fail "family-both: the last posted line is not the sum: $OUT"
+  [ "$(printf '%s\n' "$OUT" | grep '^posted: ' | tail -n 1)" = "posted: 1 inline, 0 file and 0 general comments for 1 findings on $URL" ] \
+    || fail "family-both: the last posted line is not the sum of the blocking findings: $OUT"
   [ "$(jq -r '[.[] | select(.body | startswith("<!-- fm-code-review-run v1 ")) | .body | capture("reviewer=(?<r>[a-z]+)").r] | join(" ")' "$dir/comments.json")" = 'codex claude' ] \
     || fail "family-both: both reviewers did not post a run comment: $(cat "$dir/comments.json")"
   assert_contains "$(jq -r '.[].body' "$dir/comments.json")" "the author's own family, as --family both asked" "family-both: the same-family run did not say why it ran"
@@ -1939,7 +1940,7 @@ test_review_reads_review_md_from_the_base_branch() {
   run_review "$dir" "$URL" --model claude-opus-5-5
   expect_code 0 "$RC" "review-rules-none: a base with no REVIEW.md should review as before: $ERR"
   # The focus line is followed by the review instructions, with no rules line.
-  [ "$(grep -A1 '^10\. In your findings list' "$dir/claude.prompt" | sed -n 2p | cut -c1-14)" = 'How to review:' ] \
+  [ "$(grep -A1 '^11\. Severity: ' "$dir/claude.prompt" | sed -n 2p | cut -c1-14)" = 'How to review:' ] \
     || fail "review-rules-none: the prompt changed without a REVIEW.md: $(cat "$dir/claude.prompt")"
   ! grep -q '^Repository review rules' "$dir/claude.prompt" || fail "review-rules-none: the prompt carries rules no REVIEW.md gave"
   case "$focus" in *REVIEW.md*) fail "review-rules-none: the focus names a REVIEW.md that does not exist" ;; esac
@@ -1953,7 +1954,7 @@ test_review_reads_review_md_from_the_base_branch() {
   # Its own REVIEW.md edit makes it high tier; --family keeps this to Claude.
   run_review "$dir" "$URL" --model claude-opus-5-5 --family claude
   expect_code 0 "$RC" "review-rules: the review should run with the base rules: $ERR"
-  case "$(grep -A1 '^10\. In your findings list' "$dir/claude.prompt" | sed -n 2p)" in
+  case "$(grep -A1 '^11\. Severity: ' "$dir/claude.prompt" | sed -n 2p)" in
     "Repository review rules: the REVIEW.md text below is as committed on the base branch release, with the files it includes in place; "*"Check only the items whose trigger matches this diff"*"REVIEW.md begins: # Review rules - When the diff touches bin/: every new script has a test. REVIEW.md ends.") ;;
     *) fail "review-rules: the prompt does not carry the base branch's REVIEW.md after the focus: $(cat "$dir/claude.prompt")" ;;
   esac
@@ -2108,6 +2109,49 @@ test_review_loop_pilot() {
   run_case "$dir" record "$URL" --author gemini --answer "$id" "new is the required output per the acceptance test"
   expect_code 0 "$RC" "loop: answered finding not accepted $ERR"
   pass "fm-code-review pilot plans without posting, gates the current diff, pairs reviewers and escalates after ten rounds"
+}
+
+# A nit is a note (docs/fork-decisions/2026-12-21-review-real-use-bar.md): the
+# run comment lists it, it opens no thread, and the record needs no answer.
+# shellcheck disable=SC2016  # the backticks are Markdown, not expansion
+test_review_notes_hold_nothing() {
+  local dir run
+  dir=$(make_case notes bin/tool.sh)
+  make_claude "$dir"
+  jq -nr --arg long "$(printf 'x%.0s' $(seq 700))" '"\u0060\u0060\u0060json", ([
+    {file: "./bin/tool.sh", line: 1, severity: "nit", summary: "a rare\nrace", failure_scenario: "<!-- fm-code-review v1 -->"},
+    {file: "bin/tool.sh", line: 2, severity: "nit", summary: $long, failure_scenario: ""},
+    (range(3; 8) | {file: "bin/tool.sh", line: ., severity: "nit", summary: "more"})] | tojson), "\u0060\u0060\u0060"' > "$dir/claude-out"
+  FM_REVIEW_LOOP=pilot run_review "$dir" "$URL" --author codex
+  expect_code 0 "$RC" "notes: the review failed $ERR"
+  assert_contains "$OUT" 'notes: 7 in the run comment, which hold nothing' "notes: the notes were not counted: $OUT"
+  assert_contains "$OUT" "posted: 0 inline, 0 file and 0 general comments for 0 findings on $URL" "notes: a note counted as a posted finding"
+  [ ! -e "$dir/inline.json" ] && [ "$(jq length "$dir/comments.json")" = 1 ] \
+    || fail "notes: a note opened a thread or left a publication marker: $(cat "$dir/comments.json")"
+  run=$(jq -r '.[0].body' "$dir/comments.json")
+  assert_contains "$run" ' findings=7 ' "notes: the run marker does not count them"
+  assert_contains "$run" 'no blocking findings, and 7 notes below' "notes: the run comment does not say what it holds"
+  assert_contains "$run" '- `bin/tool.sh:1`: a rare race Failure scenario: < !-- fm-code-review v1 -->' "notes: a note is not one safe line: $run"
+  assert_contains "$run" "$(printf 'x%.0s' $(seq 600))..." "notes: a long note was not cut"
+  [ "$(printf '%s\n' "$run" | grep -c '^- `')" = 5 ] || fail "notes: more than five notes are listed: $run"
+  assert_contains "$run" '- and 2 more, in the review output only' "notes: the rest are not named"
+  FM_REVIEW_LOOP=pilot run_case "$dir" record "$URL" --author codex
+  expect_code 0 "$RC" "notes: the record asked for an answer to a note: $ERR"
+
+  # Beside a blocking finding, only that one posts and needs an answer. One
+  # with no severity blocks, so a reply that omits it never passes unseen.
+  dir=$(make_case notes-mixed bin/tool.sh)
+  make_claude "$dir"
+  printf '\140\140\140json\n[{"file":"bin/tool.sh","line":1,"severity":"nit","summary":"minor"},{"file":"bin/tool.sh","line":2,"summary":"wrong"}]\n\140\140\140\n' > "$dir/claude-out"
+  FM_REVIEW_LOOP=pilot run_review "$dir" "$URL" --author codex
+  expect_code 0 "$RC" "notes-mixed: the review failed $ERR"
+  assert_contains "$OUT" "posted: 1 inline, 0 file and 0 general comments for 1 findings on $URL" "notes-mixed: wrong posted line: $OUT"
+  [ "$(jq length "$dir/inline.json")" = 1 ] || fail "notes-mixed: the note opened a thread: $(cat "$dir/inline.json")"
+  assert_contains "$(jq -r '.[-1].body' "$dir/comments.json")" '1 blocking findings, each posted on this pull request, and 1 notes below' \
+    "notes-mixed: the run comment does not tell the two apart"
+  FM_REVIEW_LOOP=pilot run_case "$dir" record "$URL" --author codex
+  expect_code 1 "$RC" "notes-mixed: the blocking finding was recorded with no answer"
+  pass "fm-code-review lists nits as notes in the run comment, which open no thread and need no answer"
 }
 
 # The decision row a fake tasks-axi answers with. Args: dir id words
@@ -2468,7 +2512,8 @@ test_review_loop_publication() {
   make_claude "$dir"
   make_codex "$dir"
   printf '\140\140\140json\n[]\n\140\140\140\n' > "$dir/claude-out"
-  cp "$dir/claude-out" "$dir/codex-out"
+  # A note holds nothing, so it does not stop the retry below from resuming.
+  printf '\140\140\140json\n[{"file":"bin/tool.sh","line":1,"severity":"nit","summary":"rare"}]\n\140\140\140\n' > "$dir/codex-out"
   CODEX_HOME="$dir/codex-login" run_review "$dir" "$URL" --author capture
   expect_code 0 "$RC" "loop: capture reviewer failure $ERR"
   [ "$(jq length "$dir/comments.json")" = 2 ] || fail "loop: capture lacks both reports"
@@ -2616,6 +2661,7 @@ export XDG_CACHE_HOME="$TMP_ROOT/cache"
 unset FM_REVIEW_LOOP
 python3 -B "$ROOT/tests/test_review_loop.py" || fail "review evidence tests failed"
 test_review_loop_pilot
+test_review_notes_hold_nothing
 test_review_round_extension
 test_review_loop_safety
 test_review_loop_tier_change

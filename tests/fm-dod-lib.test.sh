@@ -1013,7 +1013,7 @@ test_pr_based_dod_carries_the_code_review_step() {
     # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
     assert_grep '`<review script> review <pr-url> --model <model>' "$proto" "$mode: the protocol does not run the review through the script on the pinned model"
     assert_grep 'Do not invoke a review in your own session instead' "$proto" "$mode: the protocol lets the worker run the review on its own session's model"
-    assert_grep 'then posts each finding to the PR itself' "$proto" "$mode: the protocol does not say the script posts the findings"
+    assert_grep 'then posts each blocking finding to the PR itself' "$proto" "$mode: the protocol does not say the script posts the findings"
     # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
     assert_grep 'append `blocked:` naming its error instead of done' "$proto" "$mode: a failed review must block delivery"
     # shellcheck disable=SC2016

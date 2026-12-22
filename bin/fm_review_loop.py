@@ -284,8 +284,8 @@ def plan(runs, author, tier, base, head, diff, merge=None, update_from="", extra
             and first["base"] == base)
     if same and first["merge"] == merge and first["diff"] == diff and first["head"] == head:
         # An interrupted capture may resume only when every report for
-        # this revision is clean, including nonblocking findings.
-        clean = all(int(r["count"]) == 0 for rows in reversed(runs)
+        # this revision holds no blocker. Notes hold nothing, as in a fresh run.
+        clean = all(int(r["blockers"]) == 0 for rows in reversed(runs)
                     if revision(rows[0]) == revision(first) for r in rows)
         return dict(result, action="covered", run=first["run"],
                     recorded=bool(first.get("recorded")),
