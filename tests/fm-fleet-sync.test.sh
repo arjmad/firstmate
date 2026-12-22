@@ -1069,6 +1069,14 @@ live check: expect live $live/sub: NOT LIVE: not the root of a clone" "each live
 
   out=$(FM_FLEET_SYNC_EXPECT=abc run_sync "$home" expect)
   assert_contains "$out" "live check: expect live $live: NOT LIVE: FM_FLEET_SYNC_EXPECT is not a full commit" "a short commit proves nothing"
+  # Rows are split as the sync splits them, a CRLF ending included.
+  printf '  expect\t%s\r\n' "$live" > "$home/config/live-checkouts"
+  out=$(FM_FLEET_SYNC_EXPECT=$want run_sync "$home" expect)
+  assert_contains "$out" "live check: expect live $live: holds $want" "a CRLF row checks the path the sync used"
+  # fm-capture-land.sh reads the settle form's lines as outcomes.
+  out=$(FM_FLEET_SYNC_EXPECT=$want run_sync "$home" --settle-capture expect)
+  assert_contains "$out" "expect live $live: " "the settle form still syncs the checkout"
+  assert_not_contains "$out" "live check:" "the settle form adds no live check"
   live_config "$home" "other $live"
   out=$(FM_FLEET_SYNC_EXPECT=$want run_sync "$home" expect)
   assert_contains "$out" "live check: expect: no live checkout is configured" "a project with no live checkout is not called live"

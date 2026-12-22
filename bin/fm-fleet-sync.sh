@@ -188,7 +188,8 @@
 # "live check: <project> live <path>: holds <commit>" when its HEAD contains the
 # commit, else "live check: ...: NOT LIVE: <reason>". The line speaks of the
 # checkout's HEAD only; a post-update command's own line above says how that
-# went. Other forms ignore it, and no exit status depends on it.
+# went. Other forms, --settle-capture included, ignore it, and no exit status
+# depends on it.
 # Usage: fm-fleet-sync.sh [<project-dir-or-name> | --settle-capture <project-dir-or-name> | --scheduled | --scheduled-interval]
 # The single-project form accepts either a path (absolute, or relative to the
 # caller's cwd) or a bare "<name>"/"projects/<name>" form, resolved against
@@ -1862,9 +1863,15 @@ sync_live_checkouts() {
 # report_live_expect <project>: the "live check:" lines (see
 # FM_FLEET_SYNC_EXPECT above). It only reads.
 report_live_expect() {
-  local only=$1 project path dir top head at found=no
+  local only=$1 line project path rest dir top head at found=no
   if [ -f "$LIVE_CHECKOUTS_FILE" ]; then
-    while read -r project path _ || [ -n "$project" ]; do
+    while IFS= read -r line || [ -n "$line" ]; do
+      # Split as sync_live_checkouts splits, so both name the same path.
+      line=${line#"${line%%[![:space:]]*}"}
+      project=${line%%[[:space:]]*}
+      rest=${line#"$project"}
+      rest=${rest#"${rest%%[![:space:]]*}"}
+      path=${rest%%[[:space:]]*}
       [ "$project" = "$only" ] && [ -n "$path" ] || continue
       found=yes
       at="live check: $project live $path"
@@ -1892,7 +1899,8 @@ if [ $# -eq 1 ]; then
   [ "$FF_TERM_PENDING" -eq 0 ] || exit 143
   only=$(project_label)
   sync_live_checkouts "$only" "$LIVE_LOCK_WAIT_SECS"
-  [ -z "$LIVE_EXPECT" ] || report_live_expect "$only"
+  # Not in the settle form: fm-capture-land.sh reads its lines as outcomes.
+  [ -z "$LIVE_EXPECT" ] || [ "$SETTLE_CAPTURE" = 1 ] || report_live_expect "$only"
   exit 0
 fi
 
