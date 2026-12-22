@@ -4,6 +4,9 @@ A finding is blocking when it shows in normal use, when it could lose money, rea
 Why: the prompt called a hang, a race and a dead process "ordinary triggers", against his 2026-12-17 ruling that a failure nobody has seen in real work does not hold a change (the fleet's `docs/risk-tiers.md`).
 Those pull requests took 890 rounds, one review took 2 to 3 minutes, and the repeat rounds took about 127 hours; about 58% of the 3,315 blocking findings were below the new bar, by a model's labels that matched a hand sort on 86 of 100.
 A replay of the same rounds under the bar gave 625 rounds and 69 hours, and missed 81 findings that show in normal use, 8 of them about money, customers or data; a three-round cap saved about as much and missed 175 and 21.
+The prompt also names the invented starts reviewers used, such as an altered total or a restored old copy, because the first wording left them blocking.
+Replaying the old and new prompts at the first-reviewed commit of eight past pull requests, with posting blocked, cut blocking findings from 45 to 22 and kept the real catches checked by hand: payroll names dropped, a receipt counted twice and a deadline read a day early.
+Four more pull requests not used to tune the wording fell from 40 to 21.
 The severity value stays `nit`, which the bounded review already does not count as a blocker, and a finding with no severity blocks.
 A note goes in the reviewer's run comment, opens no thread and needs no answer.
 The `posted:` line counts blocking findings only, so a review that holds only notes lets an unattended skill capture land.

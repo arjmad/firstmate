@@ -1940,7 +1940,7 @@ test_review_reads_review_md_from_the_base_branch() {
   run_review "$dir" "$URL" --model claude-opus-5-5
   expect_code 0 "$RC" "review-rules-none: a base with no REVIEW.md should review as before: $ERR"
   # The focus line is followed by the review instructions, with no rules line.
-  [ "$(grep -A1 '^10\. In your findings list' "$dir/claude.prompt" | sed -n 2p | cut -c1-14)" = 'How to review:' ] \
+  [ "$(grep -A1 '^11\. Severity: ' "$dir/claude.prompt" | sed -n 2p | cut -c1-14)" = 'How to review:' ] \
     || fail "review-rules-none: the prompt changed without a REVIEW.md: $(cat "$dir/claude.prompt")"
   ! grep -q '^Repository review rules' "$dir/claude.prompt" || fail "review-rules-none: the prompt carries rules no REVIEW.md gave"
   case "$focus" in *REVIEW.md*) fail "review-rules-none: the focus names a REVIEW.md that does not exist" ;; esac
@@ -1954,7 +1954,7 @@ test_review_reads_review_md_from_the_base_branch() {
   # Its own REVIEW.md edit makes it high tier; --family keeps this to Claude.
   run_review "$dir" "$URL" --model claude-opus-5-5 --family claude
   expect_code 0 "$RC" "review-rules: the review should run with the base rules: $ERR"
-  case "$(grep -A1 '^10\. In your findings list' "$dir/claude.prompt" | sed -n 2p)" in
+  case "$(grep -A1 '^11\. Severity: ' "$dir/claude.prompt" | sed -n 2p)" in
     "Repository review rules: the REVIEW.md text below is as committed on the base branch release, with the files it includes in place; "*"Check only the items whose trigger matches this diff"*"REVIEW.md begins: # Review rules - When the diff touches bin/: every new script has a test. REVIEW.md ends.") ;;
     *) fail "review-rules: the prompt does not carry the base branch's REVIEW.md after the focus: $(cat "$dir/claude.prompt")" ;;
   esac

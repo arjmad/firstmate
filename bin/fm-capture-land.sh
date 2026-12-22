@@ -19,7 +19,7 @@
 #      (fork patch, docs/fork-decisions/2026-12-07-capture-land-review.md):
 #      `review` on the home's pinned model, then `record` bound to the head
 #      checked above, which publishes the `review` status, only when the review
-#      posted no finding; anything else stops before the merge with the record In
+#      posted no blocking finding; anything else stops before the merge with the record In
 #      flight and its reason as the last line, and a re-run on a PR whose
 #      record is posted goes straight to the merge;
 #      then merges only through bin/fm-pr-merge.sh, whose every guard (green at the
@@ -126,7 +126,7 @@ pr_fields() {
 
 # The code review bin/fm-pr-merge.sh requires (header step 4). A pull request
 # bin/fm-code-review.sh reads as unreviewed gets its headless review on the
-# home's pinned model, and only a run that posted no finding is recorded, with
+# home's pinned model, and only a run that posted no blocking finding is recorded, with
 # --expected-head binding the record to the head checked above, so a push
 # during the review is never recorded. Anything else stops here with the record
 # in flight and its reason first on the last line, which
