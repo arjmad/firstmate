@@ -40,9 +40,13 @@
 # request's title and description and carries firstmate's merge-gate focus
 # (fork patch, docs/fork-decisions/2026-11-10-code-review-focus.md): it skips
 # the finding kinds authors declined (cleanup, altitude, test quality,
-# hardening for states nothing produces, intended behavior, pre-existing code)
-# and keeps full recall on correctness bugs and wrong instructions, and it asks
-# for line numbers of the file, not of the diff text. `review` then posts each
+# hardening for states nothing produces, intended behavior, pre-existing code),
+# asks for line numbers of the file, not of the diff text, and sets the bar for
+# a blocking finding (fork patch,
+# docs/fork-decisions/2026-12-21-review-real-use-bar.md): it shows in normal
+# use, could cost money, reach a customer, leak private data or destroy data,
+# or has already happened. Any other finding is a nit, a note the run comment
+# lists and nobody has to answer. `review` then posts each blocking
 # finding itself (fork patch,
 # docs/fork-decisions/2026-11-13-code-review-posts-findings.md) from the JSON
 # findings block the reviewer ends its reply with, labeled with the reviewer,
@@ -176,8 +180,10 @@
 #       reads only the clone and the tools it runs. Both get the fleet core
 #       render ($FM_REVIEW_CORE, by default
 #       ~/.config/fleet/agent-guidance/review-core.md; absent, a warning).
-#       It prints the reply, posts each finding of its JSON findings block,
-#       prints one `posted:` line, and posts the run comment; with two
+#       It prints the reply, posts each blocking finding of its JSON findings
+#       block, prints a `notes:` line when it holds nits and one `posted:` line
+#       that counts blocking findings only (bin/fm-capture-land.sh reads it),
+#       and posts the run comment, which lists the nits; with two
 #       reviewers a last `posted:` line gives the sum. A bounded review
 #       ends with a `next:` line, because its own plan predates its findings.
 #       --author sets the author's family. Only legacy mode accepts a --family override.
@@ -473,17 +479,18 @@ code_review_has_table() {
 # because the skill folds its arguments into one review-target line anyway.
 code_review_focus() {
   cat <<EOF
-Merge-gate focus for this review: the author must fix or answer in writing every finding you report, and many past findings here were declined. These rules remove the kinds of finding that authors decline; they do not raise the bar for a real defect. Keep hunting correctness bugs and wrong instructions with full recall, and report every one that survives the rules below; spend the room these rules free on correctness: before you finish, go over each changed function, each removed line, and each changed procedure step once more for a defect you have not listed.
+Merge-gate focus for this review: catch the defects that matter and let the rest go. The author must fix or answer in writing every blocking finding, and each fix costs another review round; rule 11 says which findings block. Look for those with full recall: before you finish, go over each changed function, each removed line, and each changed procedure step once more for a blocking defect you have not listed.
 1. A finding is something that makes code, configuration, or an executed document (a skill, procedure, agent contract, or record that an agent acts on) do the wrong thing in ordinary use, or a document statement that is false and would lead its reader to a wrong action. For a document agents follow step by step, an agent applying a step literally is ordinary use, so a step that omits, contradicts, or misstates what the rest of the system requires is a finding even when a general rule elsewhere says otherwise.
 2. Skip the cleanup, altitude, and preference angles entirely: duplication or reuse of a helper, simplification, refactoring, naming, wording, line wrapping, style, a fix at a different depth, and cost or speed unless it makes something fail or time out in ordinary use.
 3. Skip test-quality findings (a weak, flaky, or missing test, an unfaithful stub, a misleading test label) unless a test now passes while the behavior it covers is broken.
-4. Skip defensive hardening (a fallback, validation, or a guard) for an input, platform, tool version, or future caller that nothing in the repository shows occurs; when the finding needs such a trigger, look for its producer or caller first and drop it if there is none. A network call that hangs or fails, another process or a concurrent run, a stuck or dead process, and records or state written before this change are ordinary triggers, not speculative ones.
+4. Skip defensive hardening (a fallback, validation, or a guard) for an input, platform, tool version, or future caller that nothing in the repository shows occurs; when the finding needs such a trigger, look for its producer or caller first and drop it if there is none. A hang, a failed network call, a concurrent run, a dead process, and state written before this change do occur, but rule 11 decides whether such a finding blocks.
 5. Read the pull request's title and description before judging intent: the review prompt quotes them, or else run gh pr view $FM_PR_NUMBER --repo $FM_PR_HOST/$FM_PR_OWNER/$FM_PR_REPO --json title,body. Behavior that the description, or a spec, decision, or record it cites, states as intended is not a finding unless it breaks something that text does not account for.
 6. Before you report that something is missing or unguarded, check the callers, wrappers, and owning documents outside the changed lines; drop it only when you can cite the code or step that already prevents the failure on the path this change affects.
 7. Report a problem in unchanged code only when this diff introduces it, exposes it, or makes it reachable.
 8. A clear violation of a written rule in a CLAUDE.md or AGENTS.md that governs the changed file is still a finding when you can quote the rule and the line that breaks it.
 9. Do not report what the repository's own gate already enforces (its ./check.sh, with its lint, format, type, and document-size checks; with no ./check.sh, the static checks its pull-request CI workflows run on the changed code before merge), nor anything in generated files or lockfiles.
 10. In your findings list, file is a path in the repository and line is a line number in that file as the pull request's head commit has it, never that line's position in the diff text or in command output you numbered: take it from the hunk header's + start, or from the head's own copy of the file, and check that the numbered line holds the code you mean. When a line this diff shows fits the finding, use that line.
+11. Severity: a finding is blocking only when at least one of these holds. (a) It shows when the change is used in its normal, intended way, which includes an agent following a document's ordinary steps. (b) Its result could lose money, show or send a customer something wrong, expose private data or a secret, or destroy data that has no other copy; its failure scenario must then name each step from the trigger to that result. (c) The repository or the pull request records that this failure has already happened in real work. Every other finding is a nit, however real it is: one that needs a crash or an interruption at one moment, a race, a hang, a network or tool failure, a rare input, an unusual order of events, or a rollback. This bar also sets the severity of a finding under a REVIEW.md item. Report at most three nits, the most useful ones; they hold nothing and nobody has to answer them.
 EOF
 }
 
@@ -491,8 +498,8 @@ CODE_REVIEW_POSTED_INLINE=0
 CODE_REVIEW_POSTED_FILE=0
 CODE_REVIEW_POSTED_GENERAL=0
 CODE_REVIEW_LOCAL_HEAD=
-# Posts each finding of a JSON findings array file as an inline comment on
-# the PR's head. When GitHub refuses that (a line outside the diff), the
+# Posts each blocking finding of a JSON findings array file (any severity but
+# nit, a missing one included) as an inline comment on the PR's head. When GitHub refuses that (a line outside the diff), the
 # finding becomes a comment on the file, which keeps a thread, and when GitHub
 # refuses that too (a file outside the diff), a general PR comment; both name
 # its file and line. A `<!--` in the reviewer's text becomes `< !--`, so a
@@ -522,8 +529,10 @@ code_review_post_findings() {  # <findings-file>
     line=$(printf '%s' "$finding" | jq -r '.line // "" | tostring')
     body=$(printf '%s' "$finding" | jq -r '[(.summary // "" | tostring), (.failure_scenario // "" | tostring | select(. != "") | "Failure scenario: " + .)] | map(select(. != "")) | join("\n\n")')
     severity=$(printf '%s' "$finding" | jq -r '.severity // "" | tostring')
+    # A nit is a note: the run comment lists it, and it opens no thread.
+    [ "$severity" != nit ] || continue
     [ -z "$CODE_REVIEW_LABEL" ] || body="**${CODE_REVIEW_LABEL}**${severity:+ ($severity)}: $body"
-    if [ "$CODE_REVIEW_LOOP" = pilot ] && [ "$severity" != nit ]; then
+    if [ "$CODE_REVIEW_LOOP" = pilot ]; then
       body="[$CODE_REVIEW_RUN_ID-$CODE_REVIEW_REVIEWER-$blocker] $body"
       blocker=$((blocker + 1))
     fi
@@ -1299,7 +1308,7 @@ EOF
     code_review_focus
     [ -z "$2" ] || printf '%s\n' "$2"
     cat <<EOF
-How to review: read the whole change, then the surrounding code of each changed function, its callers, and the documents that own the behavior it changes. Check each candidate finding against the code before you report it, and drop it when you can cite the code or step that already prevents the failure. Severity: blocking for a defect that makes the change do the wrong thing in ordinary use or breaks a caller; nit for the rest, reported sparingly.
+How to review: read the whole change, then the surrounding code of each changed function, its callers, and the documents that own the behavior it changes. Check each candidate finding against the code before you report it, and drop it when you can cite the code or step that already prevents the failure. Severity: blocking or nit, as rule 11 of the focus says.
 Reply: end your reply with one fenced json block, the list of findings, or the empty list when there are none. Each finding is an object with these keys: file (a path in the repository), line (a line number in that file at the head commit), severity (blocking or nit), summary (the defect in one or two sentences), and failure_scenario (concrete inputs or state, and the wrong result they produce).
 EOF
   } > "$1"
@@ -1453,7 +1462,7 @@ CODE_REVIEW_LABEL=
 # review shows on the pull request too and `record` can name its reviewer.
 code_review_run() {
   local tier reviewers family model out findings prompt rules core rc=0 now n base posted='' run tier_head
-  local total_inline=0 total_file=0 total_general=0 total=0 nrev=0
+  local total_inline=0 total_file=0 total_general=0 total=0 nrev=0 blocking
   code_review_run_dir || { echo "error: could not make the review's scratch directory, so no review ran" >&2; return 1; }
   # The tier as status reads it, at a head read first, which the checkout
   # below must still find, so a push in between never gets this tier's review.
@@ -1571,7 +1580,7 @@ $CODE_REVIEW_TARGET"
         "$CODE_REVIEW_BASE" "$CODE_REVIEW_MERGE_BASE" "$CODE_REVIEW_LOOP_DIFF" < "$findings") || return 1
       CODE_REVIEW_LOOP_PROOF+=$'\n'
       n=$(jq length "$findings") || return 1
-      code_review_render_run "$family" "$model" "$n" "$tier" > "$CODE_REVIEW_RUN/$family.report" || return 1
+      code_review_render_run "$family" "$model" "$n" "$tier" "$findings" > "$CODE_REVIEW_RUN/$family.report" || return 1
       if [ "$(wc -c < "$CODE_REVIEW_RUN/$family.report")" -gt 65536 ]; then
         echo "error: review report too large, no findings posted" >&2
         return 1
@@ -1591,9 +1600,10 @@ $CODE_REVIEW_TARGET"
     fi
   fi
   # A failed inline or final publication must leave evidence before a retry.
-  # Do not create a marker on model failures or when no findings will post.
+  # Do not create a marker on model failures or when no findings will post;
+  # notes post only inside the run comments.
   local has_findings
-  has_findings=$(jq -s 'any(.[]; length > 0)' "$CODE_REVIEW_RUN"/*.findings) || return 1
+  has_findings=$(jq -s 'any(.[][]; .severity != "nit")' "$CODE_REVIEW_RUN"/*.findings) || return 1
   if [ "$CODE_REVIEW_LOOP" = pilot ] && [ "$has_findings" = true ]; then
     printf '<!-- fm-code-review-publishing v1 run=%s -->\nPosting findings for %s. Missing run reports require owner reconciliation.\n' \
       "$CODE_REVIEW_RUN_ID" "$CODE_REVIEW_LOCAL_HEAD" |
@@ -1610,7 +1620,9 @@ $CODE_REVIEW_TARGET"
     CODE_REVIEW_REVIEWER=$family
     code_review_post_findings "$findings" || rc=1
     n=$(jq 'length' "$findings")
-    echo "posted: $CODE_REVIEW_POSTED_INLINE inline, $CODE_REVIEW_POSTED_FILE file and $CODE_REVIEW_POSTED_GENERAL general comments for $n findings on $FM_PR_URL"
+    blocking=$(jq '[.[] | select(.severity != "nit")] | length' "$findings")
+    [ "$blocking" = "$n" ] || echo "notes: $((n - blocking)) in the run comment, which hold nothing"
+    echo "posted: $CODE_REVIEW_POSTED_INLINE inline, $CODE_REVIEW_POSTED_FILE file and $CODE_REVIEW_POSTED_GENERAL general comments for $blocking findings on $FM_PR_URL"
     if [ "$rc" -ne 0 ]; then
       echo "error: a finding could not be posted; the review output is above" >&2
       return 1
@@ -1619,7 +1631,7 @@ $CODE_REVIEW_TARGET"
     total_inline=$((total_inline + CODE_REVIEW_POSTED_INLINE))
     total_file=$((total_file + CODE_REVIEW_POSTED_FILE))
     total_general=$((total_general + CODE_REVIEW_POSTED_GENERAL))
-    total=$((total + n))
+    total=$((total + blocking))
   done
   # A caller reads the last posted: line, so with two reviewers it is the sum.
   [ "$nrev" -lt 2 ] || echo "posted: $total_inline inline, $total_file file and $total_general general comments for $total findings on $FM_PR_URL"
@@ -1647,7 +1659,7 @@ $CODE_REVIEW_TARGET"
         < "$CODE_REVIEW_RUN/$family.report" >/dev/null || return 1
       continue
     fi
-    code_review_render_run "$family" "$model" "$n" "$tier" |
+    code_review_render_run "$family" "$model" "$n" "$tier" "$CODE_REVIEW_RUN/$family.findings" |
       gh pr comment "$FM_PR_NUMBER" --repo "$FM_PR_OWNER/$FM_PR_REPO" --body-file - >/dev/null \
       || echo "warning: the run comment of the $family review did not post on $FM_PR_URL; the review and its findings stand, but a record names the reviewer of the pull request's last posted run comment, if any" >&2
   done
@@ -1656,11 +1668,28 @@ $CODE_REVIEW_TARGET"
   [ "$CODE_REVIEW_LOOP" != pilot ] || echo "next: run plan again before you fix or answer these findings"
 }
 
-# Format one reviewer's run comment: a marker `record` reads, then one line a
-# person reads.
-code_review_render_run() {  # <family> <model> <findings> <tier>
-  local found="no findings" against
-  [ "$3" = 0 ] || found="$3 findings, each posted on this pull request"
+# The notes of a findings file (its nits) as a Markdown list, the first five,
+# each on one line of at most 600 characters; nothing when it has none. A
+# `<!--` in the reviewer's text becomes `< !--`, as in a posted finding.
+code_review_notes() {  # <findings-file>
+  jq -r --arg top "${CODE_REVIEW_CHECKOUT:+$CODE_REVIEW_CHECKOUT/}" '
+    [.[] | select(.severity == "nit")] | select(length > 0)
+    | "\nNotes, which hold nothing and need no answer:\n",
+      (.[:5][] | "- `\(.file // "?" | tostring | ltrimstr($top) | ltrimstr("./")):\(.line // "?")`: "
+        + ([.summary, .failure_scenario | values | tostring | select(. != "")] | join(" Failure scenario: ")
+           | gsub("\\s+"; " ") | if length > 600 then .[:600] + "..." else . end)
+        | gsub("<!--"; "< !--")),
+      (length - 5 | select(. > 0) | "- and \(.) more, in the review output only")' "$1"
+}
+
+# Format one reviewer's run comment: a marker `record` reads, one line a
+# person reads, then the reviewer's notes. The marker counts every finding.
+code_review_render_run() {  # <family> <model> <findings> <tier> <findings-file>
+  local found="no findings" against notes
+  notes=$(jq '[.[] | select(.severity == "nit")] | length' "$5") || return 1
+  [ "$3" = "$notes" ] || found="$(($3 - notes)) blocking findings, each posted on this pull request"
+  [ "$3" != "$notes" ] || [ "$notes" = 0 ] || found="no blocking findings"
+  [ "$notes" = 0 ] || found="$found, and $notes notes below"
   against="the other family than the author's"
   if [ "$1" = "$CODE_REVIEW_AUTHOR" ]; then
     against="the author's own family, which the high tier adds"
@@ -1672,6 +1701,7 @@ code_review_render_run() {  # <family> <model> <findings> <tier>
     "$CODE_REVIEW_RUN_ID" "$1" "$2" "$CODE_REVIEW_LOCAL_HEAD" "$3" "$CODE_REVIEW_AUTHOR" "$4" \
     "$CODE_REVIEW_LOOP_PROOF" "$(code_review_family_label "$1") \`$2\`" "${CODE_REVIEW_LOCAL_HEAD:0:12}" "$found" "$against" \
     "$(code_review_family_label "$CODE_REVIEW_AUTHOR")" "$CODE_REVIEW_AUTHOR_SOURCE" "$4" "$CODE_REVIEW_KIT"
+  code_review_notes "$5"
 }
 
 # The reviewers of the newest run comment from a trusted author, as
