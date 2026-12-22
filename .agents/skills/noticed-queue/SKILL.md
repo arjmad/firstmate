@@ -135,7 +135,8 @@ An idea that fails a test stays filed and unshown; its next sighting may bring t
 The T3 schedule "Monday ideas · one search, best three" owns the weekly search and its rotation since 2026-12-22 (Arjun), so dispatch no exploration scout.
 It files what passes the bar in Fleet Tasks and brings it to Arjun in its own T3 report, where he answers.
 Those rows carry no intake hold, so the Monday triage does not list them and `fm-noticed.sh answer` does not apply.
-That T3 thread applies his answer the same turn with the Fleet Tasks tool `backlog_move_lane`, his exact words in `captain_words`: build moves the row to ready, skip to dropped.
+That T3 thread applies his answer the same turn with the Fleet Tasks tool `backlog_move_lane`, his exact words in `captain_words`: build moves the row to ready, skip to dropped, and it adds the dated answer to the row body.
+When a new sighting matches one of these rows, in any lane, never run `fm-noticed.sh file` on it: the row is already filed and answered in T3.
 
 ## Review
 
