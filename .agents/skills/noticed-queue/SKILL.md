@@ -130,26 +130,13 @@ They come from his verdicts: he dropped all seven Atlas ideas of 2026-10-26 on q
 
 An idea that fails a test stays filed and unshown; its next sighting may bring the evidence that passes it.
 
-## Weekly exploration scout
+## Weekly idea search
 
-The same Monday note dispatches one read-only exploration scout.
-Its area rotates by ISO week number (`date -u +%V`) modulo 4:
-
-| Week mod 4 | Area |
-| --- | --- |
-| 0 | Amazon and Walmart program, fee, policy and seller-API changes |
-| 1 | Upstream features of tools the fleet uses (Claude Code, Codex, Hermes, GBrain, Shopify, Nix tools), favouring what replaces custom code |
-| 2 | Business-data blind spots: slow movers, margin leaks, returns, ad spend not paying back |
-| 3 | Code audit, one repository per turn |
-
-Competitors are not on the rotation.
-The code audit loads the `improve` skill from the skills store (`skills/improve`) and runs it at the `quick` level on one repository; its report carries the findings table and the rejected claims, it sends no notice, and firstmate files the findings as one batch.
-Its repository is the first registered project in `data/projects.md` order with no earlier audit, else the one audited longest ago; an audit is a `data/explore-audit-*/report.md`, which names its repository and commit, plus `business` at `05a4200` on 2026-11-09, audited before the rotation.
-Scaffold it with `bin/fm-brief.sh explore-<area>-<mmdd> <repo> --scout` and dispatch it like any scout on the worker account, which is the Ecomills Claude account; its budget is that one scout's share of the account's week.
-Skip the week rather than add a second scout or a paid tier, and say so once.
-The brief is read-only everywhere: no spend, no store or listing change, nothing customer-visible.
-Its findings reach Arjun only through idea capture and the Monday triage, never as a message of their own.
-Put the idea bar in its brief, so its ideas arrive already shaped to pass it.
+The T3 schedule "Monday ideas · one search, best three" owns the weekly search and its rotation since 2026-12-22 (Arjun), so dispatch no exploration scout.
+It files what passes the bar in Fleet Tasks and brings it to Arjun in its own T3 report, where he answers.
+Those rows carry no intake hold, so the Monday triage does not list them and `fm-noticed.sh answer` does not apply.
+That T3 thread applies his answer the same turn with the Fleet Tasks tool `backlog_move_lane`, his exact words in `captain_words`: build moves the row to ready, skip to dropped, and it adds the dated answer to the row body.
+When a new sighting matches one of these rows, in any lane, never run `fm-noticed.sh file` on it; read the row fresh, append `Seen again YYYY-MM-DD: <evidence>` to its body with `backlog_edit` and `expected_lane`, and change nothing else.
 
 ## Review
 
