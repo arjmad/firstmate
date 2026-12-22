@@ -551,7 +551,7 @@ test_direct_merge_says_how_the_change_goes_live() {
   # as its default, as the sync reads it.
   git -C "$case_dir/home/projects/svc" checkout -q -b feature
   git -C "$case_dir/home/projects/rel" remote add origin https://github.com/example/repo.git
-  sync=$(printf 'FM_HOME=%q %q' "$case_dir/home" "$ROOT/bin/fm-fleet-sync.sh")
+  sync=$(printf 'FM_HOME=%q FM_FLEET_SYNC_EXPECT=9999999999999999999999999999999999999999 %q' "$case_dir/home" "$ROOT/bin/fm-fleet-sync.sh")
   printf '600\n' > "$case_dir/home/config/fleet-sync-interval"
   printf 'svc %s touch ../svc-deployed\n' "$case_dir/home/projects/svc" > "$case_dir/home/config/live-checkouts"
   run_direct_merge "$case_dir" "$url"

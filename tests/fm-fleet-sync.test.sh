@@ -1043,6 +1043,38 @@ test_live_checkout_fast_forwards_and_runs_post_update_once() {
   pass "a live checkout fast-forwards and its post-update command runs once per new HEAD"
 }
 
+test_expected_commit_ends_with_live_checks() {
+  local home live stale out want before
+  home=$(new_home)
+  live=$(build_live "$home" expect)
+  # A second live checkout of the same project, dirty, so the sync leaves it.
+  stale="$home/live/expect-stale"
+  git clone -q "$(git -C "$live" remote get-url origin)" "$stale"
+  printf 'local edit\n' >> "$stale/file.txt"
+  before=$(head_sha "$stale")
+  advance_origin "$home" expect C1
+  mkdir -p "$live/sub"
+  live_config "$home" "expect $live printf '%s' \"\${FM_FLEET_SYNC_EXPECT-unset}\" > '$home/seen'" \
+    "expect $stale" "expect $live/sub" "other $live"
+
+  out=$(run_sync "$home" expect)
+  assert_not_contains "$out" "live check:" "a sync with no expected commit checks nothing"
+  rm -f "$home/seen"; advance_origin "$home" expect C2
+  want=$(git -C "$home/work-expect" rev-parse HEAD)
+  out=$(FM_FLEET_SYNC_EXPECT=$want run_sync "$home" expect)
+  assert_equals "$(printf '%s\n' "$out" | tail -n 3)" "live check: expect live $live: holds $want
+live check: expect live $stale: NOT LIVE: HEAD $before does not contain $want
+live check: expect live $live/sub: NOT LIVE: not the root of a clone" "each live checkout of the project is checked last"
+  assert_equals "$(cat "$home/seen")" unset "the post-update command does not inherit the expected commit"
+
+  out=$(FM_FLEET_SYNC_EXPECT=abc run_sync "$home" expect)
+  assert_contains "$out" "live check: expect live $live: NOT LIVE: FM_FLEET_SYNC_EXPECT is not a full commit" "a short commit proves nothing"
+  live_config "$home" "other $live"
+  out=$(FM_FLEET_SYNC_EXPECT=$want run_sync "$home" expect)
+  assert_contains "$out" "live check: expect: no live checkout is configured" "a project with no live checkout is not called live"
+  pass "a sync given the expected commit ends by saying whether each live checkout holds it"
+}
+
 test_live_checkout_first_sighting_records_without_running() {
   local home live out log
   home=$(new_home)
@@ -2325,6 +2357,7 @@ test_non_clone_dir_named_directly_never_syncs_the_enclosing_repo
 test_broken_clone_is_stuck_not_skipped
 test_symlinked_clone_still_syncs
 test_live_checkout_fast_forwards_and_runs_post_update_once
+test_expected_commit_ends_with_live_checks
 test_live_checkout_first_sighting_records_without_running
 test_live_checkout_failed_post_update_is_retried
 test_dirty_live_checkout_is_stuck_untouched
