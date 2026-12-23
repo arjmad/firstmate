@@ -23,6 +23,10 @@
 #   fm-lavish-link.sh <url>...   Print each URL in its phone-openable form.
 #   fm-lavish-link.sh            Copy stdin to stdout, rewriting every Lavish
 #                               session URL in the text.
+#   fm-lavish-link.sh --loopback-port <name> <port>
+#                               Print the loopback port that serve config
+#                               proxies https://<name>:<port> to; exit 1 when
+#                               it publishes no such tailnet-only origin.
 #
 # FM_TAILSCALE names the only tailscale CLI to use; unset, it is tailscale on
 # PATH, then the macOS app's bundled CLI. The serve read is bounded to 5 seconds.
@@ -84,6 +88,15 @@ rewrite() {
     }ge;
   '
 }
+
+if [ "${1-}" = --loopback-port ]; then
+  [ "$#" -eq 3 ] || { printf 'usage: fm-lavish-link.sh --loopback-port <name> <port>\n' >&2; exit 2; }
+  serve_map | awk -F '\t' -v name="$2" -v port="$3" '
+    $2 == tolower(name) && $3 == port { print $1; found = 1; exit }
+    END { exit !found }
+  '
+  exit
+fi
 
 if [ "$#" -gt 0 ]; then
   INPUT=$(printf '%s\n' "$@")

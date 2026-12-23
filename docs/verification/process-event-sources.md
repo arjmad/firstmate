@@ -27,6 +27,17 @@ Usage: lavish-axi poll <html-file> [--owner <label>] [--takeover] [--agent-reply
 The adapter uses `lavish-axi reply` under the source lock after arm eligibility and before listener registration on 0.1.80 and newer, and preserves poll-with-reply for older compatible versions.
 Its separate routing lookup reads the board's saved Lavish session; the adapter header owns that contract.
 
+## Why a saved Lavish link to this machine is polled over loopback
+
+Verified on 2026-12-23 on Linux with `lavish-axi` 0.1.98 and 0.1.103, each on its own session store and port, with a listener on a second local address that accepted connections and never answered:
+
+- Given that address, `lavish-axi reply` and `poll` still reached the loopback server, because the client probes both for half a second.
+- When the running server had never registered that address, the same commands stopped it and started another, so its `process_id` changed and every other board's poll was cut off.
+- Given the port of a `LAVISH_AXI_PUBLIC_URL` link (0.1.103), `poll` started a second server on that port against the same session store.
+- A server started with `LAVISH_AXI_HOST=127.0.0.1` bound only loopback and saved `http://127.0.0.1` links; one started with the variable unset also bound the Tailscale address and saved the MagicDNS name.
+
+The adapter header's ROUTING section owns the rule these facts support, and `tests/fm-procevent-lavish-route-live-e2e.test.sh` refreshes them against the installed client.
+
 ## Why an ended Lavish review is terminal
 
 Re-verified on 2026-08-01 against the same installed build.
@@ -114,6 +125,7 @@ Exercised by `tests/fm-procevent.test.sh` against a fake blocking source whose c
 | worker-owned Lavish rounds | one three-round fixture arms a board for an identity-matched task endpoint, delivers nonterminal and terminal captures directly to that task's steering inbox without a firstmate `check` wake, acknowledges each nonterminal round through a successful re-arm, rings the owner's doorbell once when the capture writes a fresh inbox note and never re-rings or resurrects a note the owner has filed into `handled/` across repeated reconciles, refuses a second armer and every early retirement, and concludes the terminal round through `handled` without another poll; focused fixtures also pin synchronous reply acceptance before modern arm returns, failed reply refusal before registration, refused-arm reply isolation, direct poll reply ordering, the legacy poll-with-reply fallback, failed re-arm rollback, one legacy reply post across transient retries, unreachable-owner refusal, interrupted conclusion recovery, and repeat acknowledgement isolation |
 | Lavish handled-status classification | an executable fixture table pins exact `feedback`, `ended`, `waiting`, and `browser_disconnected` mappings, including `browser_disconnected` to `disconnected`; the same suite proves that status is nonterminal and receives a zero-answer silence verdict |
 | session-derived Lavish routing | the three-round worker fixture starts its first listener under conflicting ambient host/port values and configuration, then recovers later listeners while that conflicting configuration remains, and proves every reply/poll uses the board's saved session endpoint; direct polls cover Unicode artifact paths, hostnames, IPv6, session endpoint changes, quiet retries, and refusal before reply consumption when session evidence is absent or invalid; spawn coverage still proves the configured opening address enters the worker launch |
+| Lavish routing to this machine | `tests/fm-procevent-lavish-route.test.sh` serves a board on loopback beside an address of this machine that accepts and never answers, and proves arm, adopt, poll, deliver-reply and end all use loopback for an http link and for the https link `tailscale serve` publishes, only after `/health` names the same session store; another store, a silent loopback and another machine's http link keep the saved address, and an https link with no proof is refused with its staged reply kept |
 | silence fails closed | the adapter's published `silent` command suppresses only an `ended` session with no queued content block or a `browser_disconnected` response, and announces a real answer, freeform prose, any recognized content block regardless of its declared count, a malformed top-level content header, a `waiting` or `missing` session, a server error, an unreadable result, and indented payload text imitating an empty content block; the `remote-reply` and `when` adapters, which implement no `silent` command, announce every result |
 | terminal retirement preserves the result | the retired source's captured output, its announced event, its handled acknowledgement, and later explicit `retire` all still behave normally |
 | registration-generation retirement | an old terminal runner preserves a concurrently replaced registration and releases ownership so the replacement runs independently; injected registration-removal failure retains a terminal claim, performs no second poll, and completes idempotently once removal recovers; a live owner retiring its own terminal source mid-capture tolerates only its transient reservation-removal failure and still removes the registration under exact ownership |
@@ -192,6 +204,7 @@ FM_EXTENSION_BINDING_SEGMENT=lifecycle-invocation-cleanup bin/fm-test-run.sh tes
 FM_EXTENSION_BINDING_SEGMENT=lifecycle-orphan-readiness bin/fm-test-run.sh tests/fm-extension-binding.test.sh
 bin/fm-test-run.sh tests/fm-procevent.test.sh
 FM_BEARINGS_LAVISH_LIVE=1 bin/fm-test-run.sh tests/fm-bearings-board-lavish-live-e2e.test.sh
+FM_LAVISH_ROUTE_LIVE=1 bin/fm-test-run.sh tests/fm-procevent-lavish-route-live-e2e.test.sh
 bin/fm-doc-audience-check.sh
 ```
 

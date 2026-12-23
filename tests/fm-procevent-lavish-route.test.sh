@@ -261,7 +261,7 @@ test_unprovable_https_link_is_refused() {
     out=$(adapter poll "$BOARD" --agent-reply-file "$REPLY") || rc=$?
     [ "$rc" -ne 0 ] || fail "$what: an https link that proves no server was polled"
     assert_contains "$out" "$origin" "$what: the refusal does not name the link"
-    assert_equals done "$(cat "$REPLY" 2>/dev/null)" "$what: the refusal consumed the staged reply"
+    assert_equals "done" "$(cat "$REPLY" 2>/dev/null)" "$what: the refusal consumed the staged reply"
     assert_no_grep '^\(poll\|reply\)' "$ROUTES" "$what: the refused link still reached lavish-axi"
     rc=0
     adapter arm "$BOARD" >/dev/null || rc=$?
