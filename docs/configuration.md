@@ -3540,7 +3540,8 @@ That writes `state/usage-warner.check.sh` and binds its bytes with `bin/fm-check
 
 `config/account-drain` is an optional local, gitignored file for a home whose helm and Claude workers draw on two Claude accounts that an outside quota watch moves between.
 It is opt-in: with no file, an unconfigured home sees no behaviour change.
-It turns on two things: the helm hands itself over when its launch line (`config/primary-harness`) moved to another account, and, when its spill switch is on, Claude ships and scouts stop while both accounts are low.
+It turns on three things: the helm hands itself over when its launch line (`config/primary-harness`) moved to another account; when its spill switch is on, Claude ships and scouts stop while both accounts are low; and a Claude merge-gate review whose account is at its usage limit runs again on each other `account.<name>` ([`bin/fm-code-review.sh`](../bin/fm-code-review.sh)).
+A home that wants only the review part sets only its `account.<name>` lines.
 This section is the single owner of the schema; [`bin/fm-account-drain.sh`](../bin/fm-account-drain.sh) owns the check, handover, and both-low mechanics.
 
 One `key=value` per line; `#` starts a comment line; the last line for a key wins.
@@ -3548,7 +3549,7 @@ One `key=value` per line; `#` starts a comment line; the last line for a key win
 | Key | Value | Effect when unset |
 | --- | --- | --- |
 | `drain_file` | Path (leading `~/` allowed) of the quota watch's JSON drain file | No both-low answer, and no second input to the move check |
-| `account.<name>` | Space-separated Claude stores that are account `<name>`: `ordinary` (no `CLAUDE_CONFIG_DIR`) or a store path | Accounts are named by their store |
+| `account.<name>` | Space-separated Claude stores that are account `<name>`: `ordinary` (no `CLAUDE_CONFIG_DIR`) or a store path. A review that moves to this account signs in from the first one | Accounts are named by their store, and a review at its usage limit fails |
 | `label.<name>` | What the captain picks in the Claude app for `<name>`, such as its sign-in address | The account name |
 | `handover_command` | The command that starts a fresh helm once the session lock frees, such as the host's existing helm autostart | The move is reported with the manual restart, and nothing ends |
 | `notify_command` | A command that takes one message as its last argument and sends it to the captain | The helm relays the line in chat |

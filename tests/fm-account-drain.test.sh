@@ -265,6 +265,21 @@ test_both_low_answers() {
   pass "fm-account-drain: both-low answers yes only for a fresh both_low with the spill on"
 }
 
+test_other_stores_names_the_other_accounts() {
+  local home
+  home=$(make_home other-stores)
+  [ "$(run_drain "$home" other-stores "$STORE_ECO/")" = ordinary ] || fail "from ecomills, the other account is main's ordinary store"
+  [ "$(run_drain "$home" other-stores ordinary)" = "$STORE_ECO" ] || fail "from main, the other account is ecomills"
+  [ "$(run_drain "$home" other-stores)" = "$STORE_ECO"$'\n'ordinary ] || fail "with no store, every account is named, in the config's order"
+  # Any store of an account's list is that account, and its first is the one named.
+  printf 'account.third=~/third-a ~/third-b\n' > "$home/config/account-drain"
+  [ "$(run_drain "$home" other-stores ordinary)" = "$HOME/third-a" ] || fail "an account is named by its first store"
+  [ -z "$(run_drain "$home" other-stores "$HOME/third-b")" ] || fail "an account never names itself"
+  rm "$home/config/account-drain"
+  [ -z "$(run_drain "$home" other-stores ordinary)" ] || fail "an unconfigured home names no other account"
+  pass "fm-account-drain: other-stores names the first store of each other account"
+}
+
 test_spawn_refuses_a_claude_ship_while_both_low() {
   local home proj id=drain-spawn-z1 out rc
   home=$(make_home spawn-refuse)
@@ -463,6 +478,7 @@ fm_test_run \
   test_check_ignores_an_older_sessions_record \
   test_marker_reports_capability \
   test_both_low_answers \
+  test_other_stores_names_the_other_accounts \
   test_spawn_refuses_a_claude_ship_while_both_low \
   test_handover_refusals_leave_the_helm_running \
   test_handover_moves_the_helm_and_workers_survive \

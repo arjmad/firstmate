@@ -8,6 +8,8 @@
 #   fm-account-drain.sh handover         end this helm and start a fresh one on the new account
 #   fm-account-drain.sh record-session   record this helm session's account (session start)
 #   fm-account-drain.sh both-low         exit 0 and print the spill when both accounts are low
+#   fm-account-drain.sh other-stores [<store>]
+#                                        print the first store of each account that is not <store>'s
 #   fm-account-drain.sh arm | disarm     register or remove state/account-drain.check.sh
 #   fm-account-drain.sh --help
 #
@@ -73,6 +75,12 @@
 # or scout on that answer and names the spill flags; the dispatch reference
 # routes those workers to the spill profile. Exit 1 means no information or not
 # low, so a missing or stale file never holds dispatch.
+#
+# other-stores answers from the config's account.<name> lines alone, in their
+# order: one line per account whose store list does not hold <store>, naming
+# its first store ("ordinary" or a path). With no <store> it names every
+# account. bin/fm-code-review.sh runs a review again on these when the account
+# it ran on is at its usage limit. It prints nothing when nothing is configured.
 #
 # The capability marker (handover_marker) is a JSON file the quota watch reads:
 # {"version":1,"home":"<FM_HOME>","capable":true|false,"t":<epoch>}. capable is
@@ -189,6 +197,29 @@ account_name() {
     done < "$CONFIG"
   fi
   printf '%s\n' "$store"
+}
+
+# cmd_other_stores [<store>]: see the header.
+cmd_other_stores() {
+  local store='' line key word first held
+  local -a words
+  configured || return 0
+  [ -z "${1:-}" ] || store=$(normalize_store "$1")
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "${line#"${line%%[![:space:]]*}"}" in '#'*) continue ;; esac
+    key=${line%%=*}
+    [ "$key" != "$line" ] || continue
+    key=$(printf '%s' "$key" | tr -d '[:space:]')
+    case "$key" in account.?*) ;; *) continue ;; esac
+    first='' held=0
+    read -r -a words <<<"${line#*=}"
+    for word in ${words[@]+"${words[@]}"}; do
+      word=$(normalize_store "$word")
+      [ -n "$first" ] || first=$word
+      [ "$word" != "$store" ] || held=1
+    done
+    [ -z "$first" ] || [ "$held" -eq 1 ] || printf '%s\n' "$first"
+  done < "$CONFIG"
 }
 
 account_label() {  # <name>: label.<name>, else the name
@@ -648,6 +679,7 @@ case "${1:-}" in
   handover) cmd_handover ;;
   record-session) cmd_record_session ;;
   both-low) cmd_both_low ;;
+  other-stores) cmd_other_stores "${2:-}" ;;
   arm) cmd_arm ;;
   disarm) cmd_disarm ;;
   _waiter)

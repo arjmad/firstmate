@@ -172,7 +172,9 @@
 #       --strict-mcp-config --disable-slash-commands` with every hook off and
 #       the user CLAUDE.md excluded, <model> defaulting to the home's pinned
 #       review model (config/code-review-model, read as the gate self-edit
-#       mode is, else claude-opus-5-5); Codex as `codex exec` at high effort
+#       mode is, else claude-opus-5-5), on the caller's Claude account and,
+#       when that one is at its usage limit, on each other account that
+#       config/account-drain names; Codex as `codex exec` at high effort
 #       on the standard tier in a CODEX_HOME of its own that links the
 #       caller's login, on config/code-review-codex-model, else the fleet's
 #       codex_sol value ($FLEET_MODE_TABLE, by default
@@ -196,7 +198,7 @@
 #       not be posted, or the head or base moved during the review (a run
 #       comment that does not post fails bounded review)
 #       (once the reviewer has run, its output is printed above the error,
-#       and nothing is retried), and 2 for a usage error or a URL that is not
+#       and nothing but a Claude usage limit is retried), and 2 for a usage error or a URL that is not
 #       a GitHub pull request. The run takes many minutes, longer than a
 #       shell tool's default time limit; a Codex run stops after 1800
 #       seconds where `timeout` is installed. Everything the run writes, the
@@ -1330,22 +1332,65 @@ code_review_family_label() {  # <family>
 # fleet core appended to the system prompt; the clone's own project files
 # still load. Its default permission mode confines its reads to the clone,
 # and a headless run denies every write. Its reply is printed and kept in
-# <out>.
-code_review_run_claude() {  # <model> <prompt> <out> <core or empty>
-  local settings rc
-  local -a piped extra=()
-  settings=$(jq -cn --arg home "$HOME/.claude/CLAUDE.md" --arg dir "${CLAUDE_CONFIG_DIR:+$CLAUDE_CONFIG_DIR/CLAUDE.md}" \
+# <out>. An empty <store> keeps the caller's own login; any other names the
+# Claude store to sign in from ("ordinary" is no CLAUDE_CONFIG_DIR), without
+# the caller's token, which would outrank it. Returns claude's exit code.
+code_review_claude_once() {  # <store or empty> <model> <prompt> <out> <core or empty>
+  local settings rc store=$1 dir=${CLAUDE_CONFIG_DIR:-}
+  local -a piped extra=() login=()
+  shift
+  if [ -n "$store" ]; then
+    login=(env -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN)
+    dir=''
+    [ "$store" = ordinary ] || { dir=$store; login+=("CLAUDE_CONFIG_DIR=$store"); }
+  fi
+  settings=$(jq -cn --arg home "$HOME/.claude/CLAUDE.md" --arg dir "${dir:+$dir/CLAUDE.md}" \
     '{disableAllHooks: true, claudeMdExcludes: ([$home, $dir] | map(select(. != "")) | unique),
       permissions: {deny: ["Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"]}}') || return 1
   [ -z "$4" ] || extra=(--append-system-prompt-file "$4")
   set +e
-  (cd "$CODE_REVIEW_CHECKOUT" && code_review_drop_repo_env && TMPDIR=$CODE_REVIEW_RUN/tmp GOTMPDIR=$CODE_REVIEW_RUN/tmp exec claude -p --model "$1" \
+  (cd "$CODE_REVIEW_CHECKOUT" && code_review_drop_repo_env && TMPDIR=$CODE_REVIEW_RUN/tmp GOTMPDIR=$CODE_REVIEW_RUN/tmp \
+    exec ${login[@]+"${login[@]}"} claude -p --model "$1" \
     --setting-sources project,local --strict-mcp-config --disable-slash-commands --no-session-persistence \
     --settings "$settings" ${extra[@]+"${extra[@]}"}) < "$2" | tee "$3"
   piped=("${PIPESTATUS[@]}")
   set -e
   rc=${piped[0]}
   [ "$rc" -ne 0 ] || rc=${piped[1]}
+  return "$rc"
+}
+
+# Whether a failed Claude run's reply says its account is at a usage limit.
+# Claude Code prints one line and exits 1: "You've hit your weekly limit ·
+# resets 5pm (America/New_York) · out of usage credits".
+code_review_claude_at_limit() {  # <out>
+  LC_ALL=C grep -Eq "^You.{1,3}ve hit your .*limit" "$1"
+}
+
+# Runs the Claude reviewer on the caller's account. When that account is at its
+# usage limit, runs the same review on each other account config/account-drain
+# names, in turn, until one is not (bin/fm-account-drain.sh other-stores). A
+# token in the environment hides which account the caller is on, so then every
+# named account is tried.
+code_review_run_claude() {  # <model> <prompt> <out> <core or empty>
+  local rc=0 store current=${CLAUDE_CONFIG_DIR:-ordinary} stores='' tried=''
+  code_review_claude_once '' "$@" || rc=$?
+  if [ "$rc" -ne 0 ] && code_review_claude_at_limit "$3"; then
+    [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}${ANTHROPIC_API_KEY:-}${ANTHROPIC_AUTH_TOKEN:-}" ] || current=''
+    stores=$("$SCRIPT_DIR/fm-account-drain.sh" other-stores "$current") || stores=''
+    while IFS= read -r store; do
+      [ -n "$store" ] || continue
+      echo "warning: this Claude account is at its usage limit, so the review runs again on the account in $store" >&2
+      tried=" on every Claude account config/account-drain names"
+      rc=0
+      code_review_claude_once "$store" "$@" || rc=$?
+      if [ "$rc" -eq 0 ] || ! code_review_claude_at_limit "$3"; then break; fi
+    done <<< "$stores"
+    if [ "$rc" -ne 0 ] && code_review_claude_at_limit "$3"; then
+      echo "error: the Claude review is at a usage limit$tried, so no finding was posted; its output is above; run the review again after the reset it names" >&2
+      return 1
+    fi
+  fi
   if [ "$rc" -ne 0 ]; then
     echo "error: the Claude review exited $rc, so no finding was posted; its output is above; run the review again" >&2
     return 1
