@@ -1429,6 +1429,7 @@ test_status_exempts_a_switch_only_pull_request() {
     store="$dir/store"
     git clone --quiet --no-checkout -b main "$dir/remote.git" "$store"
     mkdir -p "$store/scripts"
+    # shellcheck disable=SC2016 # the stand-in expands these when it runs
     printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s/switch.log"\nexit "$(cat "%s/switch-rc")"\n' "$dir" "$dir" \
       > "$store/scripts/skills-switch"
     chmod +x "$store/scripts/skills-switch"
