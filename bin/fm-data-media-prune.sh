@@ -90,7 +90,9 @@
 # run that reaches the last folder reports the whole pass, stamps
 # state/.data-retention-last, and removes the journal. A pass begun under other
 # retention days starts over. A folder that turns up behind the pass, or a task
-# torn down after its folder was finished, waits for the next one.
+# torn down after its folder was finished, waits for the next one. A kill between
+# a removal and its line leaves those files, at most 200, out of the report's
+# count; with an archive folder, moved-files.txt still names them.
 #
 # Safe beside live work. Only one real run goes at a time
 # (state/.data-retention.lock): a second by hand warns and exits, and a
@@ -286,7 +288,7 @@ SIZE_CACHE="$STATE/.data-size-cache"
 RUN_LOCK="$STATE/.data-retention.lock"
 PASS_FILE="$STATE/.data-retention-pass"
 REPORT_FILE="$STATE/.data-retention-report"
-TASK_SET_LOCK="$STATE/.task-set.lock"
+TASK_SET_LOCK=
 TRASH="$DATA/.retention-trash"
 RUN_SECONDS=1800
 SCAN_BATCH=200
@@ -466,6 +468,7 @@ take_run_lock() {
   [ "$MUTATES" -eq 1 ] && [ "$RUN_LOCK_HELD" -eq 0 ] || return 0
   # shellcheck source=bin/fm-wake-lib.sh disable=SC1091
   . "$SCRIPT_DIR/fm-wake-lib.sh"
+  TASK_SET_LOCK=$(fm_task_set_lock_path "$STATE") || exit 0
   [ -z "$SESSION_PID" ] || max=60
   while ! fm_lock_try_acquire "$RUN_LOCK"; do
     if [ "$tries" -ge "$max" ]; then
