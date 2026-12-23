@@ -241,6 +241,138 @@ test_adopted_board_retires_when_its_rows_are_archived() {
   pass "an adopted board retires once its carrying rows are closed in the backlog or the archive"
 }
 
+# A tasks-axi on PATH that logs each call to $AXI_LOG and runs the real one.
+# $AXI_BREAK spoils what `list --json` returns, the way a failed, cut or
+# partial read would.
+bulk_read_shim() {  # <home>
+  mkdir -p "$1/shim"
+  cat > "$1/shim/tasks-axi" <<SH
+#!/usr/bin/env bash
+real='$(command -v tasks-axi)'
+SH
+  cat >> "$1/shim/tasks-axi" <<'SH'
+printf '%s\n' "$*" >> "$AXI_LOG"
+case "${AXI_BREAK:-}:$1:$*" in :*) exec "$real" "$@" ;; *:list:*--json*) ;; *) exec "$real" "$@" ;; esac
+out=$("$real" "$@") || exit
+case "$AXI_BREAK" in
+  error) printf '%s\n' "$out"; exit 1 ;;
+  empty) exit 0 ;;
+  cut) printf '%s' "${out:0:$((${#out} - 40))}" ;;
+  *)
+    printf '%s\n' "$out" | node -e '
+      const doc = JSON.parse(require("node:fs").readFileSync(0, "utf8")), how = process.argv[1];
+      const last = doc.tasks[doc.tasks.length - 1];
+      if (how === "short") doc.tasks.pop();
+      else if (how === "capped") doc.total += 1;
+      else if (how === "no-count") delete doc.count;
+      else if (how === "body-object") last.body = {};
+      else delete last[how.slice(3)];
+      process.stdout.write(JSON.stringify(doc));' "$AXI_BREAK"
+    ;;
+esac
+SH
+  chmod +x "$1/shim/tasks-axi"
+}
+
+# Retire through the shim, leaving the calls it saw in <home>/axi.log.
+bulk_retire() {  # <home> [what the read breaks]
+  : > "$1/axi.log"
+  AXI_LOG="$1/axi.log" AXI_BREAK="${2-}" PATH="$1/shim:$PATH" pe "$1" retire-quiet-boards
+}
+
+# A backlog written whole, so its size costs one file write: each carrying row
+# plus <filler> closed rows that carry nothing, half of them with no body.
+bulk_backlog() {  # <home> <filler> <x| > <id> <body> [<x| > <id> <body>]...
+  local home=$1 filler=$2 open='' closed='' row i
+  shift 2
+  while [ "$#" -gt 0 ]; do
+    row="- [$1] $2 - carrying row"$'\n'"$(printf '%s\n' "$3" | sed 's/^/  /')"$'\n'
+    if [ "$1" = x ]; then closed+=$row; else open+=$row; fi
+    shift 3
+  done
+  for ((i = 0; i < filler; i++)); do
+    closed+="- [x] filler-$i - filler row"$'\n'
+    [ $((i % 2)) -eq 0 ] || closed+="  A note."$'\n'
+  done
+  printf '## In flight\n\n## Queued\n%s\n## Done\n%s' "$open" "$closed" > "$home/data/backlog.md"
+}
+
+handed() { printf 'Board handed over from %s at 2026-11-01T00:00:00Z.' "$1"; }
+
+# On Heimdall one lookup per row was over 1,000 calls and held the watcher past
+# its heartbeat, so the number of backlog calls must not follow the row count.
+test_handover_read_costs_the_same_at_any_backlog_size() {
+  local home out filler few=
+  home=$(new_home bulk-size)
+  bulk_read_shim "$home"
+  for filler in 3 60; do
+    board "$home" lavish-size "$RECENT" 'adopted_from=scout-size'
+    bulk_backlog "$home" "$filler" x call-size "$(handed scout-size)"
+    out=$(bulk_retire "$home") || fail "retire-quiet-boards failed over $filler filler rows: $out"
+    registered "$home" lavish-size && fail "a board whose row is closed stayed registered over $filler filler rows"
+    [ -n "$few" ] || few=$(wc -l < "$home/axi.log")
+  done
+  [ "$few" -gt 0 ] || fail "the shim saw no backlog call"
+  [ "$(wc -l < "$home/axi.log")" -eq "$few" ] \
+    || fail "the backlog calls grew with the rows: $few over 3 filler rows, $(wc -l < "$home/axi.log") over 60"
+  pass "the handover read makes the same number of backlog calls at any backlog size"
+}
+
+# The bulk read must retire exactly the boards a row-by-row `show --full` read
+# would. Only the set of state and origin pairs matters: no caller reads order.
+test_handover_read_matches_a_row_by_row_read() {
+  local home out long id state origin pairs origins want got
+  home=$(new_home bulk-parity)
+  bulk_read_shim "$home"
+  long=$(printf 'context "quoted" \\n back\\slash %.0s' $(seq 1 60))
+  bulk_backlog "$home" 4 \
+    x closed-1 "Captain hold board: http://x/1"$'\n\n'"$(handed scout-closed)" \
+    x closed-2 "$(handed scout-closed)" \
+    x mixed-1 "$(handed scout-mixed)" \
+    ' ' mixed-2 "$(handed scout-mixed)" \
+    x many "$(handed scout-line-a) $(handed scout-line-b)"$'\n'"$(handed scout-other)" \
+    x long-closed "$long"$'\n'"$(handed scout-long-closed)" \
+    x long-mixed-1 "$(handed scout-long-mixed)" \
+    ' ' long-mixed-2 "$long"$'\n'"$(handed scout-long-mixed)" \
+    x cut-line "Board handed over from scout-cut-line"$'\n'"at 2026-11-01T00:00:00Z."
+
+  pairs=$(FM_HOME="$home" "$ROOT/bin/fm-tasks-axi.sh" list --limit 1000000 | sed -n 's/^  \([^ ,-][^,]*\),\([^,]*\),.*/\1 \2/p' \
+    | while read -r id state; do
+        FM_HOME="$home" "$ROOT/bin/fm-tasks-axi.sh" show "$id" --full </dev/null \
+          | grep -o 'Board handed over from [A-Za-z0-9._-]* at ' | sed "s/^Board handed over from /$state /; s/ at \$//"
+      done)
+  [ "$(printf '%s\n' "$pairs" | wc -l)" -eq 10 ] || fail "the row-by-row read found other pairs than the fixture holds: $pairs"
+
+  origins='scout-closed scout-mixed scout-line-a scout-line-b scout-other scout-long-closed scout-long-mixed scout-cut-line'
+  for origin in $origins; do board "$home" "lavish-$origin" "$RECENT" "adopted_from=$origin"; done
+  out=$(bulk_retire "$home") || fail "retire-quiet-boards failed: $out"
+  want=$(for origin in $origins; do
+    state=$(printf '%s\n' "$pairs" | awk -v o="$origin" '$2 == o { print $1 }' | sort -u)
+    [ "$state" != "done" ] || printf '%s\n' "$origin"
+  done)
+  got=$(for origin in $origins; do registered "$home" "lavish-$origin" || printf '%s\n' "$origin"; done)
+  [ "$got" = "$want" ] || fail "retired boards differ from the row-by-row read: got [$got], want [$want]"
+  assert_contains "$got" "scout-long-closed" "a handover line past the list truncation point"
+  assert_contains "$got" "scout-line-b" "the second handover line on one line of a body"
+  assert_not_contains "$got" "scout-long-mixed" "an open row whose handover line is past the list truncation point"
+  pass "the handover read retires the boards a row-by-row read would, long bodies and several lines included"
+}
+
+test_a_partial_bulk_read_retires_nothing() {
+  local home out how
+  home=$(new_home bulk-partial)
+  bulk_read_shim "$home"
+  board "$home" lavish-partial "$RECENT" 'adopted_from=scout-partial'
+  bulk_backlog "$home" 2 x call-partial "$(handed scout-partial)"
+  for how in error empty cut short capped no-count no-id no-state no-body body-object; do
+    out=$(bulk_retire "$home" "$how") || fail "retire-quiet-boards failed on a '$how' read: $out"
+    registered "$home" lavish-partial || fail "a '$how' bulk read retired a board on partial evidence"
+  done
+  out=$(bulk_retire "$home") || fail "retire-quiet-boards failed: $out"
+  registered "$home" lavish-partial && fail "the same board stayed registered once the read was whole"
+  pass "a failed, cut, short or malformed bulk read retires no board"
+}
+
 # A board's cards are the forms its artifact keys with data-lavish-question
 # (fleet-html's decision-board contract). A card whose key names no settled
 # call is still waiting on the captain, so closing the parent hold the board
@@ -578,6 +710,9 @@ test_end_budget_starts_at_the_first_end
 test_failed_end_is_retried_by_the_next_sweep
 test_adopted_board_retires_when_its_rows_close
 test_adopted_board_retires_when_its_rows_are_archived
+test_handover_read_costs_the_same_at_any_backlog_size
+test_handover_read_matches_a_row_by_row_read
+test_a_partial_bulk_read_retires_nothing
 test_adopted_board_keeps_an_unanswered_card
 test_conditional_retire_matches_owned_boards
 test_sweep_leaves_a_board_rearmed_mid_sweep
