@@ -1134,18 +1134,38 @@ CODE_REVIEW_TIER_WHY=
 # own checker reads the two commits, never the pull request's copy of it, and
 # anything it cannot prove needs its review.
 code_review_switches_only() {
-  local store=${FM_SKILLS_STORE:-$HOME/code/skills} ref head base
+  local store=${FM_SKILLS_STORE:-$HOME/code/skills} ref head target dir='' rc=1
   [ "$FM_PR_OWNER/$FM_PR_REPO" = "${FM_SKILLS_REPOSITORY:-arjmad/skills}" ] || return 1
   ref=$(gh pr view "$FM_PR_NUMBER" --repo "$FM_PR_OWNER/$FM_PR_REPO" --json headRefName,isCrossRepository \
     --jq '[(.isCrossRepository | tostring), .headRefName] | @tsv') || return 1
   case $ref in "false"$'\t'"fleet/skill-switches-"?*) ;; *) return 1 ;; esac
   head=$(code_review_head) && fm_pr_head_valid "$head" && code_review_base || return 1
+  target=$CODE_REVIEW_BASE
   [ -x "$store/scripts/skills-switch" ] || return 1
-  git -C "$store" fetch --quiet --no-tags origin "$CODE_REVIEW_BASE" "refs/pull/$FM_PR_NUMBER/head" 2>/dev/null || return 1
-  base=$(git -C "$store" merge-base "origin/$CODE_REVIEW_BASE" "$head" 2>/dev/null) || return 1
-  "$store/scripts/skills-switch" --verify "$base" "$head" > /dev/null 2>&1 || return 1
-  # A push while it was read is a new change.
-  [ "$(code_review_head)" = "$head" ]
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/fm-code-review-switch.XXXXXX") || return 1
+  # A caller's repository variables (a Git hook's) must not redirect these.
+  # shellcheck disable=SC2046 # git prints one variable name a line
+  if (unset $(git rev-parse --local-env-vars) && code_review_switch_proof "$store" "$dir/proof.git" "$target" "$head") > /dev/null 2>&1; then
+    # A push or a new target while it was read is a new change.
+    CODE_REVIEW_BASE=
+    [ "$(code_review_head)" = "$head" ] && code_review_base && [ "$CODE_REVIEW_BASE" = "$target" ] && rc=0
+  fi
+  rm -rf "$dir"
+  return "$rc"
+}
+
+# The proof itself, in a scratch repository that borrows the live store's
+# objects, so the store's checkout is only read.
+code_review_switch_proof() {  # <store> <scratch repository> <target branch> <head>
+  local objects base
+  objects=$(git -C "$1" rev-parse --path-format=absolute --git-path objects) || return 1
+  git init --quiet --bare "$2" || return 1
+  printf '%s\n' "$objects" > "$2/objects/info/alternates" || return 1
+  git -C "$2" fetch --quiet --no-tags "$(git -C "$1" remote get-url origin)" \
+    "+refs/heads/$3:refs/heads/target" "+refs/pull/$FM_PR_NUMBER/head:refs/heads/change" || return 1
+  [ "$(git -C "$2" rev-parse refs/heads/change)" = "$4" ] || return 1
+  base=$(git -C "$2" merge-base refs/heads/target "$4") || return 1
+  "$1/scripts/skills-switch" --repository "$2" --verify "$base" "$4"
 }
 
 # Sets CODE_REVIEW_TIER to the pull request's review tier (see the header),

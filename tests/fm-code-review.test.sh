@@ -1417,8 +1417,8 @@ test_record_posts_once_for_the_current_diff() {
 # A Skills page switch-only pull request is exempt on the live store's word, and
 # every doubt leaves it standard.
 test_status_exempts_a_switch_only_pull_request() {
-  local dir store head base mode want repo
-  for mode in proven refused branch fork repository missing moved; do
+  local dir store head base mode want repo before
+  for mode in proven hook refused branch fork repository missing moved; do
     dir=$(make_case "switch-$mode" skills/drive/SKILL.md)
     write_table "$dir"
     make_remote "$dir" skills/drive/SKILL.md
@@ -1436,7 +1436,7 @@ test_status_exempts_a_switch_only_pull_request() {
     repo=example/repo
     want=1
     case $mode in
-      proven) want=0 ;;
+      proven|hook) want=0 ;;
       refused) echo 1 > "$dir/switch-rc" ;;
       branch) printf 'false\tfm/change\n' > "$dir/head-ref" ;;
       fork) printf 'true\tfleet/skill-switches-abc\n' > "$dir/head-ref" ;;
@@ -1444,12 +1444,19 @@ test_status_exempts_a_switch_only_pull_request() {
       missing) rm "$store/scripts/skills-switch" ;;
       moved) printf '%s\n%s\n' "$head" "$HEAD_SHA" > "$dir/heads" ;;
     esac
-    FM_SKILLS_STORE="$store" FM_SKILLS_REPOSITORY="$repo" run_case "$dir" status "$URL"
+    before=$(find "$store" -type f -not -path '*/scripts/*' -exec cksum {} + | sort)
+    if [ "$mode" = hook ]; then
+      GIT_DIR="$dir/remote-work/.git" FM_SKILLS_STORE="$store" FM_SKILLS_REPOSITORY="$repo" run_case "$dir" status "$URL"
+    else
+      FM_SKILLS_STORE="$store" FM_SKILLS_REPOSITORY="$repo" run_case "$dir" status "$URL"
+    fi
+    [ "$(find "$store" -type f -not -path '*/scripts/*' -exec cksum {} + | sort)" = "$before" ] || fail "switch-$mode: the live store changed"
+    [ -z "$(ls -A "$dir/tmp")" ] || fail "switch-$mode: a scratch repository was left behind"
     expect_code "$want" "$RC" "switch-$mode: got '$OUT' ($ERR)"
-    if [ "$mode" = proven ]; then
+    if [ "$want" = 0 ]; then
       [ "$OUT" = "exempt: $URL is low tier for review (it holds only the on and off switches Arjun applied on the Skills page), so it merges on its checks alone" ] \
         || fail "switch-proven: got '$OUT'"
-      [ "$(cat "$dir/switch.log")" = "--verify $base $head" ] || fail "switch-proven: the store was asked '$(cat "$dir/switch.log")'"
+      grep -qE -- "^--repository [^ ]*/proof\.git --verify $base $head\$" "$dir/switch.log" || fail "switch-proven: the store was asked '$(cat "$dir/switch.log")'"
     else
       assert_contains "$OUT" "is standard tier for review" "switch-$mode: got '$OUT'"
     fi
