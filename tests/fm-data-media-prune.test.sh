@@ -4,8 +4,9 @@
 # symlinks, live tasks, open backlog rows), the retention clock teardown has no
 # timestamp for, the dry-run listing, the opt-in config and its limits, the
 # separately opted-in scratch retention (clean pushed checkouts and dependency
-# folders only), the data size trigger, and its seat among
-# bin/fm-bootstrap.sh's locked MUTATING sweeps.
+# folders only), the data size trigger, how a run that is cut short goes on,
+# how it stays clear of tasks that come alive while it runs, its background
+# runs and their report, and its seat in bin/fm-bootstrap.sh.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -881,6 +882,273 @@ test_nontext_option_errors() {
   pass "nontext: contradictory options and out-of-range days exit 2, and a bad config value skips only its own part"
 }
 
+# --- runs that are cut short, and live work beside a run -----------------------
+
+# hook_commands <name>: a PATH folder whose du, find, and rm log each call to
+# $TMP_ROOT/<name>/calls and then run $TMP_ROOT/<name>/hook, when there is one,
+# with the command's name and arguments, before the real command.
+hook_commands() {
+  local dir=$TMP_ROOT/$1 c
+  mkdir -p "$dir/hooks"
+  : > "$dir/calls"
+  for c in du find rm; do
+    {
+      printf '#!/usr/bin/env bash\ndir=%q\nreal=%q\nc=%q\n' "$dir" "$(command -v "$c")" "$c"
+      cat <<'SH'
+printf '%s %s\n' "$c" "$*" >> "$dir/calls"
+[ ! -f "$dir/hook" ] || bash "$dir/hook" "$c" "$*"
+exec "$real" "$@"
+SH
+    } > "$dir/hooks/$c"
+    chmod +x "$dir/hooks/$c"
+  done
+  printf '%s\n' "$dir/hooks"
+}
+
+# run_until_killed <hooks> <home>: one due run in a process group of its own,
+# which its hook ends with `kill -KILL 0`.
+run_until_killed() {
+  ( set -m; PATH="$1:$PATH" FM_HOME="$2" bash "$PRUNE" --if-due >/dev/null 2>&1 & wait "$!" ) 2>/dev/null || true
+}
+
+# await_file <file>: wait up to 20s for <file>.
+await_file() {
+  local waited=0
+  while [ ! -e "$1" ] && [ "$waited" -lt 200 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  [ -e "$1" ]
+}
+
+# media_home <name> <task>...: a home with media retention on and each task's
+# clock already ten days old.
+media_home() {
+  local home task
+  home=$(new_home "$1")
+  shift
+  printf '7\n' > "$home/config/data-media-retention-days"
+  for task in "$@"; do
+    make_task "$home" "$task"
+    start_clock "$home" "$task"
+  done
+  printf '%s\n' "$home"
+}
+
+test_killed_run_resumes_where_it_stopped() {
+  local home hooks out task f
+  home=$(media_home resume a-task b-task c-task)
+  hooks=$(hook_commands resume)
+  # shellcheck disable=SC2016 # the hook expands these
+  printf '%s\n' 'case "$1 $2" in du*/b-task/*) kill -KILL 0 ;; esac' > "$TMP_ROOT/resume/hook"
+  run_until_killed "$hooks" "$home"
+  assert_absent "$home/data/a-task/clip.mp4" "the first run should have finished a-task before it was killed"
+  assert_present "$home/data/b-task/clip.mp4" "the first run was killed before it removed anything from b-task"
+  assert_absent "$home/state/.data-retention-last" "a killed run must not start the next 12-hour interval"
+
+  rm -f "$TMP_ROOT/resume/hook"
+  : > "$TMP_ROOT/resume/calls"
+  out=$(PATH="$hooks:$PATH" run_prune "$home" --if-due)
+  assert_no_grep "data/a-task" "$TMP_ROOT/resume/calls" "the next run looked again at a task the killed run had finished"
+  for task in a-task b-task c-task; do
+    for f in $PRUNABLE; do assert_absent "$home/data/$task/$f" "two runs should have reached $task/$f"; done
+  done
+  assert_contains "$out" "BOOTSTRAP_INFO: data media retention: removed 9 files (0 MiB) from 3 torn-down tasks" \
+    "the run that finishes the pass reports all of it: $out"
+  assert_present "$home/state/.data-retention-last" "a completed pass starts the next interval"
+  pass "resume: a run killed part-way goes on from the task it was in, and only a completed pass is recorded"
+}
+
+test_folder_that_always_cuts_a_run_short_cannot_block_the_pass() {
+  local home hooks out
+  home=$(media_home stuck a-task b-task c-task)
+  hooks=$(hook_commands stuck)
+  # shellcheck disable=SC2016 # the hook expands these
+  printf '%s\n' 'case "$1 $2" in du*/b-task/*) kill -KILL 0 ;; esac' > "$TMP_ROOT/stuck/hook"
+  run_until_killed "$hooks" "$home"
+  run_until_killed "$hooks" "$home"
+  assert_absent "$home/data/c-task/clip.mp4" "the second run should reach c-task before it tries b-task again"
+  run_until_killed "$hooks" "$home"
+  out=$(PATH="$hooks:$PATH" run_prune "$home" --if-due)
+  assert_contains "$out" "warning: data retention left data/b-task for the next pass" "the skipped folder is named: $out"
+  assert_task_untouched "$home" b-task "a pass that gave up on it"
+  assert_present "$home/state/.data-retention-last" "the pass should complete without the folder"
+  pass "resume: a folder that cuts three runs short is left to the next pass, and the rest is done"
+}
+
+test_task_that_comes_alive_during_a_run_keeps_its_files() {
+  local home hooks out how
+  for how in meta row file spawn; do
+    home=$(media_home "alive-$how" t-task)
+    hooks=$(hook_commands "alive-$how")
+    awk '{ print } /^## Queued/ { print "- [ ] t-task - Reopened (repo: x) (kind: ship) (since 2026-10-01)" }' \
+      "$home/data/backlog.md" > "$TMP_ROOT/alive-$how/reopened.md"
+    # du sizes the files a run has already decided to remove.
+    {
+      printf 'home=%q\ndir=%q\nroot=%q\nhow=%q\n' "$home" "$TMP_ROOT/alive-$how" "$ROOT" "$how"
+      cat <<'SH'
+case "$1 $2" in du*/t-task/clip.mp4*) ;; *) exit 0 ;; esac
+case "$how" in
+  meta) printf 'window=x\n' > "$home/state/t-task.meta" ;;
+  row) cp "$dir/reopened.md" "$home/data/backlog.md" ;;
+  file) printf 'new\n' > "$home/data/t-task/new.txt" ;;
+  spawn)
+    # A spawn that holds the task set now and records the task a second later.
+    FM_STATE_OVERRIDE="$home/state" bash -c '. "$1/bin/fm-wake-lib.sh"
+      fm_lock_try_acquire "$2/state/.task-set.lock" || exit 1
+      fm_lock_set_role "$2/state/.task-set.lock" task-spawn
+      : > "$3/held"
+      sleep 1
+      printf "window=x\n" > "$2/state/t-task.meta"
+      fm_lock_release "$2/state/.task-set.lock"' _ "$root" "$home" "$dir" >/dev/null 2>&1 </dev/null &
+    until [ -e "$dir/held" ]; do sleep 0.1; done
+    ;;
+esac
+SH
+    } > "$TMP_ROOT/alive-$how/hook"
+    out=$(PATH="$hooks:$PATH" run_prune "$home" --if-due)
+    assert_task_untouched "$home" t-task "a run during which the task came alive ($how)"
+    assert_not_contains "$out" "removed" "nothing was removed, so nothing is reported ($how): $out"
+  done
+  pass "live work: a task spawned, reopened, or written to between the scan and the removal keeps its files"
+}
+
+test_scratch_and_nontext_recheck_the_task_too() {
+  local home hooks
+  home=$(new_home alive-parts)
+  printf '7\n' > "$home/config/data-scratch-retention-days"
+  printf '30\n' > "$home/config/data-nontext-retention-days"
+  put "$home/data/scratch-task/brief.md" "# Task"
+  put "$home/data/scratch-task/web/package.json" '{}'
+  put "$home/data/scratch-task/web/node_modules/dep/index.js"
+  find "$home/data/scratch-task" -exec perl -e 'my $t = time - 10 * 86400; utime $t, $t, @ARGV' {} +
+  make_swept_task "$home" old-task 40 status
+  hooks=$(hook_commands alive-parts)
+  {
+    printf 'home=%q\n' "$home"
+    cat <<'SH'
+case "$1 $2" in
+  du*/scratch-task/web/node_modules*) printf 'window=x\n' > "$home/state/scratch-task.meta" ;;
+  du*/old-task/*) printf 'window=x\n' > "$home/state/old-task.meta" ;;
+esac
+SH
+  } > "$TMP_ROOT/alive-parts/hook"
+  PATH="$hooks:$PATH" run_prune "$home" --if-due >/dev/null
+  assert_present "$home/state/scratch-task.meta" "the hook should have run while the scratch part looked at the task"
+  assert_present "$home/state/old-task.meta" "the hook should have run while the non-text part looked at the task"
+  assert_present "$home/data/scratch-task/web/node_modules/dep/index.js" "a respawned task keeps its dependency folder"
+  assert_not_swept "$home" old-task "a run during which the task was respawned"
+  pass "live work: the scratch and non-text parts check the task again before they remove"
+}
+
+test_removal_holds_the_task_set_lock() {
+  local home hooks
+  home=$(media_home locked t-task)
+  hooks=$(hook_commands locked)
+  {
+    printf 'home=%q\ndir=%q\n' "$home" "$TMP_ROOT/locked"
+    cat <<'SH'
+case "$1 $2" in rm*/t-task/clip.mp4*) cat "$home/state/.task-set.lock/role" > "$dir/role" ;; esac
+SH
+  } > "$TMP_ROOT/locked/hook"
+  PATH="$hooks:$PATH" run_prune "$home" --if-due >/dev/null
+  assert_absent "$home/data/t-task/clip.mp4" "the run should remove the clip"
+  assert_equals data-retention "$(cat "$TMP_ROOT/locked/role" 2>/dev/null)" "the removal ran without the task-set lock"
+  assert_absent "$home/state/.task-set.lock" "the run left the task set locked"
+  pass "live work: files go only while the run holds the task-set lock, under a role a spawn waits out"
+}
+
+test_two_runs_never_overlap() {
+  local home hooks out pid
+  home=$(media_home overlap t-task)
+  hooks=$(hook_commands overlap)
+  {
+    printf 'dir=%q\n' "$TMP_ROOT/overlap"
+    cat <<'SH'
+case "$1 $2" in du*/t-task/clip.mp4*) ;; *) exit 0 ;; esac
+: > "$dir/reached"
+n=0
+until [ -e "$dir/go" ] || [ "$n" -ge 200 ]; do sleep 0.1; n=$((n + 1)); done
+SH
+  } > "$TMP_ROOT/overlap/hook"
+  PATH="$hooks:$PATH" run_prune "$home" --if-due > "$TMP_ROOT/overlap/first" &
+  pid=$!
+  await_file "$TMP_ROOT/overlap/reached" || fail "the first run never reached the task"
+  out=$(run_prune "$home")
+  assert_contains "$out" "warning: data retention skipped: another run is in progress" "a second run says why it did nothing: $out"
+  assert_task_untouched "$home" t-task "a second run during the first"
+  : > "$TMP_ROOT/overlap/go"
+  wait "$pid"
+  assert_absent "$home/data/t-task/clip.mp4" "the first run should finish its work"
+  pass "live work: a run that finds another in progress does nothing"
+}
+
+test_background_run_belongs_to_its_session() {
+  local home hooks out waited=0
+  home=$(media_home session t-task)
+  printf '4242\n' > "$home/state/.lock"
+  out=$(run_prune "$home" --if-due --for-session 9999)
+  assert_task_untouched "$home" t-task "a run for a session that no longer holds the lock"
+  assert_absent "$home/state/.data-retention-last" "a run that stopped must not start the next interval"
+
+  hooks=$(hook_commands session)
+  # shellcheck disable=SC2016 # the hook expands these
+  printf 'case "$1 $2" in du*/t-task/clip.mp4*) printf "9999\\n" > %q ;; esac\n' "$home/state/.lock" > "$TMP_ROOT/session/hook"
+  out=$(PATH="$hooks:$PATH" run_prune "$home" --if-due --for-session 4242)
+  assert_task_untouched "$home" t-task "a run whose session ended after the scan"
+  assert_contains "$out" "a run stopped before it reached every folder" "a stopped run says so: $out"
+  assert_absent "$home/state/.data-retention-last" "a run that stopped must not start the next interval"
+
+  printf '4242\n' > "$home/state/.lock"
+  out=$(run_prune "$home" --start 4242)
+  [ -z "$out" ] || fail "starting a background run prints nothing: $out"
+  await_file "$home/state/.data-retention-last" || fail "the background run never finished"
+  assert_absent "$home/data/t-task/clip.mp4" "the background run should do the work"
+  # The report waits for the run to let go of its lock.
+  while out=$(run_prune "$home" --report) && [ -z "$out" ] && [ "$waited" -lt 100 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  assert_contains "$out" "BOOTSTRAP_INFO: data media retention: removed 3 files" "the report carries the run's lines: $out"
+  out=$(run_prune "$home" --report)
+  [ -z "$out" ] || fail "a report is printed once: $out"
+  pass "background: a run stops when its session ends, and its lines wait for one report"
+}
+
+test_store_backlog_is_read_in_one_pass() {
+  local home fakebin out
+  home=$(new_home store)
+  rm -f "$home/data/backlog.md"
+  printf 'fleet-tasks\n' > "$home/config/tasks-axi-backend"
+  printf '30\n' > "$home/config/data-nontext-retention-days"
+  make_swept_task "$home" old-task 40 status
+  make_swept_task "$home" linked-task 40 status
+  fakebin=$(make_toolchain "$TMP_ROOT/store")
+  mv "$fakebin/tasks-axi" "$fakebin/tasks-axi-probes"
+  printf '%s\n' '{"tasks":[{"id":"row-1","state":"queued","body":""},{"id":"row-2","state":"queued","body":null},{"id":"row-3","state":"queued","body":"see data/linked-task/report.md"}]}' > "$fakebin/rows.json"
+  # A store home's rows come only from tasks-axi, whose plain list shortens a
+  # long body; row-3's link sits past the cut.
+  {
+    printf '#!/usr/bin/env bash\ndir=%q\n' "$fakebin"
+    cat <<'SH'
+printf '%s\n' "$*" >> "$dir/calls"
+case " $* " in
+  " show --help ") printf '%s\n' '  --any-home' ;;
+  *" --help "*|*" --version "*) exec "$dir/tasks-axi-probes" "$@" ;;
+  *" --json "*) cat "$dir/rows.json" ;;
+  " list "*) printf 'count: 3\ntasks[3]{id,state,kind,repo,title,closed}:\n  row-1,queued,ship,x,One,\n  row-2,queued,ship,x,Two,\n  row-3,queued,ship,x,Three,\n' ;;
+  " show "*) printf 'task:\n  id: %s\n' "$2" ;;
+esac
+SH
+  } > "$fakebin/tasks-axi"
+  chmod +x "$fakebin/tasks-axi"
+  out=$(PATH="$fakebin:$PATH" run_prune "$home" --if-due)
+  assert_swept "$home" old-task "a store home's run: $out" status
+  assert_not_swept "$home" linked-task "a store home's run, for a folder an open row links"
+  assert_equals 0 "$(grep -c '^show row-' "$fakebin/calls")" "a store home's open rows should come from one list, not a show each"
+  pass "store backlog: open rows are read in one list however many there are"
+}
+
 # --- bootstrap seat -----------------------------------------------------------
 
 make_toolchain() {  # <dir>
@@ -931,15 +1199,14 @@ run_bootstrap() {  # <fakebin> <home> [extra env...]
     env "$@" "$ROOT/bin/fm-bootstrap.sh" 2>&1
 }
 
-test_bootstrap_runs_prune_only_when_locked() {
-  local home fb out f
+test_bootstrap_never_runs_the_prune_in_a_split_start() {
+  local home fb out f line="BOOTSTRAP_INFO: data media retention: removed 5 files (1 MiB) from 1 torn-down tasks quiet over 7 days"
   home=$(new_home boot)
   fb=$(make_toolchain "$TMP_ROOT/boot")
   printf 'tmux\n' > "$home/config/backend"
   printf '7\n' > "$home/config/data-media-retention-days"
   make_task "$home" done-task
   start_clock "$home" done-task
-  # The state archive shares this locked local seat.
   mkdir -p "$home/state/inbox/handled"
   printf 'note\n' > "$home/state/inbox/handled/1790000000-old.note"
   fm_touch_epoch $(( $(date +%s) - 40 * 86400 )) "$home/state/inbox/handled/1790000000-old.note"
@@ -949,19 +1216,27 @@ test_bootstrap_runs_prune_only_when_locked() {
   assert_task_untouched "$home" done-task "the read-only session path"
   assert_present "$home/state/inbox/handled/1790000000-old.note" "the read-only session path must not archive"
 
+  # Two background runs left the same line since the last start.
+  printf '%s\n' "$line" "$line" > "$home/state/.data-retention-report"
   out=$(run_bootstrap "$fb" "$home")
-  assert_contains "$out" "BOOTSTRAP_INFO: data media retention: removed 3 files" \
-    "the locked local pass should run the prune and relay its summary: $out"
-  for f in $PRUNABLE; do
-    assert_absent "$home/data/done-task/$f" "the locked pass should remove $f"
-  done
-  assert_present "$home/data/done-task/report.md" "the locked pass must keep the report"
+  assert_task_untouched "$home" done-task "the blocking half"
+  assert_equals 1 "$(printf '%s\n' "$out" | grep -cxF "$line")" "the blocking half should print the waiting report, each line once: $out"
+  out=$(run_bootstrap "$fb" "$home")
+  assert_not_contains "$out" "data media retention" "a report is printed by one session start only: $out"
   assert_present "$home/state/inbox/handled/1790000000-old.note" "the blocking half must not archive"
   out=$(run_bootstrap "$fb" "$home" FM_BOOTSTRAP_NETWORK=only)
   assert_contains "$out" "BOOTSTRAP_INFO: state archive: moved 1 handled note(s)" \
     "the deferred half should run the state archive: $out"
   assert_absent "$home/state/inbox/handled/1790000000-old.note" "the deferred half should archive the old note"
-  pass "bootstrap: the prune runs on the locked local pass and the state archive on the deferred half"
+  assert_task_untouched "$home" done-task "the deferred half, whose bound and lease the prune would outlast,"
+  out=$(run_bootstrap "$fb" "$home" FM_BOOTSTRAP_NETWORK=all)
+  assert_contains "$out" "BOOTSTRAP_INFO: data media retention: removed 3 files" \
+    "an unsplit bootstrap, which has no background worker, should run the prune: $out"
+  for f in $PRUNABLE; do
+    assert_absent "$home/data/done-task/$f" "the unsplit bootstrap should remove $f"
+  done
+  assert_present "$home/data/done-task/report.md" "the unsplit bootstrap must keep the report"
+  pass "bootstrap: neither half of a split start runs the prune, the blocking half prints its report, and an unsplit run runs it"
 }
 
 test_dry_run_lists_media_and_removes_nothing
@@ -985,4 +1260,12 @@ test_nontext_keeps_linked_live_and_secondmate_folders
 test_nontext_unreadable_row_removes_nothing
 test_nontext_is_opt_in_on_real_runs
 test_nontext_option_errors
-test_bootstrap_runs_prune_only_when_locked
+test_killed_run_resumes_where_it_stopped
+test_folder_that_always_cuts_a_run_short_cannot_block_the_pass
+test_task_that_comes_alive_during_a_run_keeps_its_files
+test_scratch_and_nontext_recheck_the_task_too
+test_removal_holds_the_task_set_lock
+test_two_runs_never_overlap
+test_background_run_belongs_to_its_session
+test_store_backlog_is_read_in_one_pass
+test_bootstrap_never_runs_the_prune_in_a_split_start

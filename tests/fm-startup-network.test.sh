@@ -859,7 +859,44 @@ EOF
   pass "fm-startup-network: a held publish lock ends the worker inside its budget with a failed-rerun record"
 }
 
+# Data retention outlasts any bound worth giving the stage, so the worker only
+# starts it, once its own result is out, and never for a session without the lock.
+test_a_locked_worker_starts_data_retention_after_it_publishes() {
+  local rec home root log calls waited=0
+  rec=$(new_world retention-launch)
+  IFS='|' read -r home root log <<EOF
+$rec
+EOF
+  calls="$home/prune-calls"
+  rm -f "$root/bin/fm-data-media-prune.sh"
+  cat > "$root/bin/fm-data-media-prune.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s stage=%s lease=%s\n' "$*" \
+  "$(sed -n 's/^state=//p' "$FM_HOME/state/.startup-network.status")" \
+  "$([ -e "$FM_HOME/state/.lock.acquire" ] && echo held || echo free)" >> "$FM_HOME/prune-calls"
+SH
+  chmod +x "$root/bin/fm-data-media-prune.sh"
+
+  # This process outlives the digest it stands for, so its claim on the result
+  # has to run out before the worker goes on.
+  FM_SESSION_START_TIMEOUT=2 FM_FAKE_BOOTSTRAP_LOG="$log" run_stage "$home" "$root" start --locked 0 --harvest-pid $$
+  run_stage "$home" "$root" wait 30 >/dev/null || fail "the probe-only stage never settled"
+  await_pid_exit "$(sed -n 's/^pid=//p' "$home/state/.startup-network.status")" 200 \
+    || fail "the probe-only worker never exited"
+  assert_absent "$calls" "a probe-only worker started data retention"
+  printf '%s\n' $$ > "$home/state/.lock"
+  FM_SESSION_START_TIMEOUT=2 FM_FAKE_BOOTSTRAP_LOG="$log" run_stage "$home" "$root" start --locked 1 --harvest-pid $$
+  while [ ! -s "$calls" ] && [ "$waited" -lt 200 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  assert_equals "--start $$ stage=done lease=free" "$(cat "$calls" 2>/dev/null)" \
+    "retention should be started once, by the locked worker, after it published and released its lease"
+  pass "fm-startup-network: a locked worker starts data retention after its stage, and a probe-only one never does"
+}
+
 test_wait_fails_without_a_published_stage
+test_a_locked_worker_starts_data_retention_after_it_publishes
 test_start_returns_without_holding_the_callers_stdout
 test_harvest_acknowledgement_suppresses_the_wake_and_no_claim_produces_it
 test_a_claimant_crash_after_publish_still_queues_the_wake
