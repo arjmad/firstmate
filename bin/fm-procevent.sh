@@ -2084,16 +2084,18 @@ board_last_round() {  # <source-id> <adapter>
 
 # Read, in full, which adopted boards each backlog row carries: one
 # `<state> <task-id>` line per `Board handed over from <task-id> at` line that
-# `bin/fm-captain-hold.sh board-link` wrote at adoption. `list` truncates long
-# bodies, so every live row is read through `show --full`. Done retention moves
-# closed rows into the configured Done archive, which no tasks-axi read
+# `bin/fm-captain-hold.sh board-link` wrote at adoption. The live rows come from
+# one `list --json`, which returns every body in full on both backends, so the
+# number of backlog calls does not grow with the backlog; a read that is cut,
+# miscounted or missing a row's id, state or body fails whole. Done retention
+# moves closed rows into the configured Done archive, which no tasks-axi read
 # returns, so the archive's rows are read too: a checked row is `done` and any
 # other is `archived-open`. An archive that cannot be read, or whose nearest
 # existing ancestor directory cannot be searched to tell whether it exists,
 # fails the whole read rather than dropping its rows.
 board_backlog_handovers() {
-  local rows line id state body origin archive dir
-  rows=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-tasks-axi.sh" list --limit 1000000 2>/dev/null) || return 1
+  local rows archive dir
+  rows=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-tasks-axi.sh" list --limit 1000000 --json 2>/dev/null) || return 1
   archive=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-tasks-axi.sh" archive-path 2>/dev/null) || return 1
   if [ -n "$archive" ]; then
     dir=${archive%/*}
@@ -2115,21 +2117,20 @@ board_backlog_handovers() {
       }
     ' "$archive" || return 1
   fi
-  while IFS= read -r line; do
-    case "$line" in '  '[!\ -]*) ;; *) continue ;; esac
-    line=${line#  }
-    id=${line%%,*}
-    state=${line#*,}
-    state=${state%%,*}
-    body=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-tasks-axi.sh" show "$id" --full 2>/dev/null) || return 1
-    while IFS= read -r origin; do
-      origin=${origin#Board handed over from }
-      origin=${origin% at }
-      [ -n "$origin" ] && printf '%s %s\n' "$state" "$origin"
-    done < <(printf '%s\n' "$body" | grep -o 'Board handed over from [A-Za-z0-9._-]* at ' || true)
-  done <<EOF
-$rows
-EOF
+  # A row with no body carries null, which is a whole answer; an absent body is not.
+  # shellcheck disable=SC2016  # JavaScript source: node expands it, not the shell.
+  printf '%s\n' "$rows" | node -e '
+    const { count, total, tasks } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+    if (!Array.isArray(tasks) || count !== tasks.length || total !== count) process.exit(1);
+    const named = (value) => typeof value === "string" && value !== "";
+    let pairs = "";
+    for (const { id, state, body } of tasks) {
+      if (!named(id) || !named(state) || (body !== null && typeof body !== "string")) process.exit(1);
+      for (const [, origin] of (body ?? "").matchAll(/Board handed over from ([A-Za-z0-9._-]*) at /g))
+        if (origin) pairs += `${state} ${origin}\n`;
+    }
+    process.stdout.write(pairs);
+  ' 2>/dev/null || return 1
 }
 
 # Positive evidence that an adopted board's backlog rows have all closed: at
