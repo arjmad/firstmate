@@ -1279,6 +1279,83 @@ SH
   pass "fm-code-review run comments post only for a review that counts, and a record names the newest run's reviewers"
 }
 
+# A Claude account at its usage limit does not stop the review: it runs again
+# on each other account config/account-drain names, without the caller's token.
+# shellcheck disable=SC2016  # the backticks are Markdown, not expansion
+test_review_moves_to_the_other_claude_account() {
+  local dir limit
+  limit="You've hit your weekly limit · resets 5pm (America/New_York) · out of usage credits"
+  # Args: dir. A fake claude that logs its store and token, and is at its
+  # limit on every store the file at-limit names.
+  make_limited_claude() {
+    make_claude "$1"
+    mkdir -p "$1/config"
+    printf 'account.ecomills=%s\naccount.main=ordinary\n' "$1/eco" > "$1/config/account-drain"
+    printf '```json\n[]\n```\n' > "$1/claude-out"
+    printf '%s\n' "$limit" > "$1/limit"
+    cat > "$1/fakebin/claude" <<'SH'
+#!/usr/bin/env bash
+cat > /dev/null
+printf '%s token=%s\n' "${CLAUDE_CONFIG_DIR:-ordinary}" "${CLAUDE_CODE_OAUTH_TOKEN:-none}" >> "$FM_TEST_DIR/stores"
+printf '%s\n' "$@" > "$FM_TEST_DIR/claude.log"
+if grep -qxF -- "${CLAUDE_CONFIG_DIR:-ordinary}" "$FM_TEST_DIR/at-limit"; then
+  cat "$FM_TEST_DIR/limit"
+  exit 1
+fi
+cat "$FM_TEST_DIR/claude-out"
+SH
+  }
+
+  dir=$(make_case limit-store bin/tool.sh)
+  make_limited_claude "$dir"
+  printf '%s\n' "$dir/eco" > "$dir/at-limit"
+  CLAUDE_CODE_OAUTH_TOKEN='' FM_CONFIG_OVERRIDE="$dir/config" CLAUDE_CONFIG_DIR="$dir/eco" \
+    run_review "$dir" "$URL" --model claude-opus-5-5
+  expect_code 0 "$RC" "limit-store: a review at its limit must run on the other account: $ERR"
+  [ "$(cat "$dir/stores")" = "$dir/eco token=none"$'\n'"ordinary token=none" ] || fail "limit-store: ran on $(cat "$dir/stores")"
+  assert_contains "$ERR" 'at its usage limit, so the review runs again on the account in ordinary' "limit-store: the switch was not said"
+  assert_contains "$OUT" 'for 0 findings on ' "limit-store: the review did not post"
+  ! grep -qF -- "$dir/eco/CLAUDE.md" "$dir/claude.log" || fail "limit-store: the second run excluded the first store's CLAUDE.md"
+
+  # A token hides the caller's account, so every account is tried without it.
+  dir=$(make_case limit-token bin/tool.sh)
+  make_limited_claude "$dir"
+  printf 'ordinary\n%s\n' "$dir/unattended" > "$dir/at-limit"
+  CLAUDE_CODE_OAUTH_TOKEN=secret FM_CONFIG_OVERRIDE="$dir/config" CLAUDE_CONFIG_DIR="$dir/unattended" \
+    run_review "$dir" "$URL" --model claude-opus-5-5
+  expect_code 0 "$RC" "limit-token: the review must move off the token's account: $ERR"
+  [ "$(cat "$dir/stores")" = "$dir/unattended token=secret"$'\n'"$dir/eco token=none" ] || fail "limit-token: ran on $(cat "$dir/stores")"
+
+  # Every account at its limit: no finding posts and the error says so.
+  dir=$(make_case limit-all bin/tool.sh)
+  make_limited_claude "$dir"
+  printf 'ordinary\n%s\n' "$dir/eco" > "$dir/at-limit"
+  CLAUDE_CODE_OAUTH_TOKEN='' FM_CONFIG_OVERRIDE="$dir/config" CLAUDE_CONFIG_DIR='' \
+    run_review "$dir" "$URL" --model claude-opus-5-5
+  expect_code 1 "$RC" "limit-all: a review with no account left must fail"
+  assert_contains "$ERR" 'at a usage limit on every Claude account config/account-drain names' "limit-all: got '$ERR'"
+  [ "$(jq length "$dir/comments.json")" = 0 ] || fail "limit-all: something posted for a review that never ran"
+
+  # Any other failure, and a home that names no accounts, runs once.
+  dir=$(make_case limit-other-failure bin/tool.sh)
+  make_limited_claude "$dir"
+  printf 'ordinary\n' > "$dir/at-limit"
+  printf 'API Error: overloaded\n' > "$dir/limit"
+  CLAUDE_CODE_OAUTH_TOKEN='' FM_CONFIG_OVERRIDE="$dir/config" CLAUDE_CONFIG_DIR='' \
+    run_review "$dir" "$URL" --model claude-opus-5-5
+  expect_code 1 "$RC" "limit-other-failure: another failure must fail the review"
+  [ "$(wc -l < "$dir/stores" | tr -d ' ')" = 1 ] || fail "limit-other-failure: another failure was retried"
+  dir=$(make_case limit-unconfigured bin/tool.sh)
+  make_limited_claude "$dir"
+  printf 'ordinary\n' > "$dir/at-limit"
+  rm "$dir/config/account-drain"
+  CLAUDE_CODE_OAUTH_TOKEN='' FM_CONFIG_OVERRIDE="$dir/config" CLAUDE_CONFIG_DIR='' \
+    run_review "$dir" "$URL" --model claude-opus-5-5
+  expect_code 1 "$RC" "limit-unconfigured: with no other account the review must fail"
+  [ "$(wc -l < "$dir/stores" | tr -d ' ')" = 1 ] || fail "limit-unconfigured: a retry ran with no account named"
+  pass "fm-code-review review moves to the other Claude account when one is at its usage limit"
+}
+
 test_record_posts_once_for_the_current_diff() {
   local dir id
   dir=$(make_case record bin/tool.sh)
@@ -2688,6 +2765,7 @@ test_review_leaves_no_scratch
 test_review_reads_an_oversized_diff_from_its_clone
 test_review_runs_the_other_family
 test_review_run_comments_bind_the_run
+test_review_moves_to_the_other_claude_account
 test_record_posts_once_for_the_current_diff
 test_record_carry_covers_a_small_follow_up
 test_record_carry_refuses_what_it_cannot_cover
