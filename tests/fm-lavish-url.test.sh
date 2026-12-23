@@ -252,6 +252,21 @@ source_state() {  # <home> <source-id>
   run_in "$1" "$ROOT/bin/fm-procevent.sh" list 2>/dev/null | awk -v id="$2" '$1 == id { print $3; exit }'
 }
 
+test_session_url_is_printed_phone_openable() {
+  local home out fake="$TMP_ROOT/tailscale-serve"
+  home=$(make_home phone)
+  plain_page "$home/pages/shop.example.test.html"
+  cat > "$fake" <<'SH'
+#!/usr/bin/env bash
+printf '%s' '{"TCP":{"8443":{"HTTPS":true}},"Web":{"box.tail0000.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:4387"}}}}}'
+SH
+  chmod +x "$fake"
+  out=$(FM_TAILSCALE="$fake" lu "$home" snapshot "https://shop.example.test/" 2>&1) || fail "the capture failed: $out"
+  assert_equals "https://box.tail0000.ts.net:8443/session/0123456789abcdef" "$(field "$out" session-url)" \
+    "the capture printed Lavish's own address instead of the served one"
+  pass "a capture prints its session URL in the phone-openable form"
+}
+
 test_generic_url_capture_sanitizes_layers_and_arms() {
   local home out snap meta sid script_count
   home=$(make_home generic)
@@ -677,6 +692,7 @@ PYFAIL
 }
 
 fm_test_run \
+  test_session_url_is_printed_phone_openable \
   test_snapshot_reservation_failure \
   test_overlapping_captures_keep_pages_and_names_distinct \
   test_cssom_and_reserved_markup \
