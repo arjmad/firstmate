@@ -973,9 +973,11 @@ The file is a home-local preference and is not inherited by secondmate homes.
 ## Task media retention (config/data-media-retention-days)
 
 Workers leave renders, clip copies, screenshots, and disk images in `data/<task>/`, and nothing removes them after teardown.
-The optional local, gitignored `config/data-media-retention-days` file holds a whole number of days N from 1 to 3650, and the locked session-start bootstrap then removes the video, audio, and disk image files of every task that has been torn down for N days and whose `data/<task>/` has not changed in N days.
-A task counts as torn down only when it has no live record under `state/` and no open backlog row, and its N days start at the first bootstrap retention run that sees it so; a home whose backlog cannot be read removes nothing.
-The bootstrap runs media and scratch retention at most once every 12 hours, so a session start that comes sooner skips them, and a clock starts, and anything newly due goes, at the next run.
+The optional local, gitignored `config/data-media-retention-days` file holds a whole number of days N from 1 to 3650, and the data retention run then removes the video, audio, and disk image files of every task that has been torn down for N days and whose `data/<task>/` has not changed in N days.
+A task counts as torn down only when it has no live record under `state/` and no open backlog row, and its N days start at the first retention run that sees it so; a home whose backlog cannot be read removes nothing.
+Every locked session start starts the data retention run in the background once its deferred network checks are done, so retention never holds up or cuts off the digest, and the next locked session start prints what the run reported.
+Media, scratch, and non-text retention run at most once every 12 hours, so a session start that comes sooner skips them, and a clock starts, and anything newly due goes, at the next run.
+A run that is cut short leaves its place in `state/.data-retention-pass`, the next session start goes on from there, and only a pass that reached every folder starts the next 12 hours.
 Only video, audio, and disk images are removed; still images, PDFs, and exports, reports and other text files, finals, and anything inside a git checkout stay, and nothing outside this home's `data/` is touched.
 An absent file means no retention, and the file is not inherited by secondmate homes.
 Run `bin/fm-data-media-prune.sh --dry-run` to list what a run would remove today, with each file's size, without starting any task's clock; without the file it previews 7 days, and `--days <N>` previews another value.
@@ -984,7 +986,7 @@ Run `bin/fm-data-media-prune.sh --dry-run` to list what a run would remove today
 ## Task scratch retention (config/data-scratch-retention-days)
 
 Teardown deletes a task's reproducible scratch from `data/<task>/`, but tasks torn down before that rule, and checkouts pushed after their teardown, still hold it.
-The optional local, gitignored `config/data-scratch-retention-days` file holds a whole number of days N from 1 to 3650, and the locked session-start bootstrap then applies teardown's scratch rule again to every task that is torn down and whose `data/<task>/` has not changed in N days.
+The optional local, gitignored `config/data-scratch-retention-days` file holds a whole number of days N from 1 to 3650, and the data retention run then applies teardown's scratch rule again to every task that is torn down and whose `data/<task>/` has not changed in N days.
 It removes only nested checkouts that are clean, hold no stash, and have every commit on a remote-tracking branch, and dependency folders; images, PDFs, reports, binaries, and every other file stay.
 It is opted in separately from media retention, so a home that opted in to one never starts the other, and the file is not inherited by secondmate homes.
 Run `bin/fm-data-media-prune.sh --dry-run` to list what it would remove and what it keeps with the reason; without the file it previews 7 days, and `--scratch-days <N>` previews another value.
@@ -994,7 +996,7 @@ A one-off real run by hand is `bin/fm-data-media-prune.sh --scratch-days <N>` fr
 ## Task non-text retention (config/data-nontext-retention-days)
 
 A torn-down task's text is kept forever, and its other files are removed once it has been torn down for N days, under Arjun's 2026-11-21 ruling.
-The optional local, gitignored `config/data-nontext-retention-days` file holds a whole number of days N from 1 to 3650, and the locked session-start bootstrap then removes those files from every torn-down task's `data/<task>/` that has a teardown record at least N days old and no change in N days.
+The optional local, gitignored `config/data-nontext-retention-days` file holds a whole number of days N from 1 to 3650, and the data retention run then removes those files from every torn-down task's `data/<task>/` that has a teardown record at least N days old and no change in N days.
 The teardown record is the `status.log` teardown archives into the folder under [`config/status-archive`](#task-status-archive-configstatus-archive), or the closing date on the task's done backlog row, so a task with neither is skipped.
 A folder that an open backlog row links, by its id or by any path to `data/<task>`, is skipped, and a home whose backlog cannot be read removes nothing.
 It removes images, video, audio, PDFs, databases, archives, disk images, and log and data files (`.log`, `.json`, `.csv`, and the like) over 1 MiB.
@@ -1003,7 +1005,7 @@ It does not exempt finals, so file a deliverable to Drive or a repository within
 The optional local, gitignored `config/data-archive-dir` file holds the absolute path of an archive folder; with it, this part and [media retention](#task-media-retention-configdata-media-retention-days) move each file to `<folder>/<task>/<its path in the task>` instead of deleting it.
 Every copy is compared before its original goes, `data/<task>/moved-files.txt` lists where each file went, and while the folder is missing or not writable, as when a disk is unplugged, neither part runs.
 Give each home its own archive folder, since task ids repeat between homes; the copy check needs Perl, and without it the files stay.
-To pause the part, remove `config/data-nontext-retention-days`: without that file the bootstrap never runs it.
+To pause the part, remove `config/data-nontext-retention-days`: without that file the data retention run skips it.
 Removing only `config/data-archive-dir` makes it delete again, so leave that file in place while a disk is being replaced.
 Neither file is inherited by secondmate homes.
 Run `bin/fm-data-media-prune.sh --nontext` for a dry run that prints each folder's KiB it would free and why it skipped the rest, with N 30 unless the file or `--nontext-days <N>` sets it, and add `--apply` to remove them by hand from the session that holds this home's lock.
@@ -1011,9 +1013,9 @@ Run `bin/fm-data-media-prune.sh --nontext` for a dry run that prints each folder
 
 ## Data size trigger (config/data-size-trigger-mib)
 
-At every locked session start, when this home's `data/` holds more than the trigger, the bootstrap prints `BOOTSTRAP_INFO: data size:` lines naming the five largest torn-down tasks and how much of each is clean checkouts, dependency folders, images, PDFs, and other files.
+The data retention run of every locked session start measures this home's `data/`, and when it holds more than the trigger, the next locked session start prints `BOOTSTRAP_INFO: data size:` lines naming the five largest torn-down tasks and how much of each is clean checkouts, dependency folders, images, PDFs, and other files.
 The optional local, gitignored `config/data-size-trigger-mib` file holds the trigger as a whole number of MiB from 1 to 16777216; without it the trigger is 4096 MiB (4 GiB).
-Between those 12-hourly runs, the bootstrap reuses a task's line from its last run while that task's size is unchanged.
+Between the 12-hourly full runs, a run reuses a task's line from the last full one while that task's size is unchanged.
 The lines change nothing: clean checkouts and dependency folders go through task scratch retention, and images and PDFs go through task non-text retention where a home opted in, else follow the Drive rule above, one captain-approved batch at a time.
 
 ## Firstmate role (config/firstmate-role)
@@ -4576,7 +4578,7 @@ FM_SESSION_START_QUEUED_LIMIT=0   # ready queued rows (id, kind, repo, due date,
 FM_SESSION_START_ENDPOINT_TIMEOUT=10   # seconds bounding each per-task endpoint liveness read in the session-start digest (bin/fm-session-start.sh); nonpositive or invalid values fall back to 10; a read that hits the bound or dies becomes that task's own `endpoint: error` line and the digest continues; a remote secondmate's endpoint is not read there and prints `endpoint: remote`
 FM_BACKLOG_ROW_TIMEOUT_SECS=10   # seconds bounding each backlog row read (bin/fm-backlog-transition-lib.sh) and the tasks-axi replay of each captain-hold Done-archive row (bin/fm-captain-hold.sh, which stops with 124 on a replay timeout); the archive scan itself is not bounded; nonpositive or invalid values fall back to 10; the first backlog read bound hit latches the sweep so later reads return immediately, each still naming its own item
 FM_BOOTSTRAP_DETECT_ONLY=0   # internal/read-only session-start mode: skip bootstrap's mutating sweeps and print advisory TANGLE wording
-FM_BOOTSTRAP_NETWORK=all   # internal session-start phase split: all, skip (the blocking half: local steps except the history-scaled housekeeping), or only (the deferred half: network steps, then the state residue sweep and contribution and PR health arming); see bin/fm-bootstrap.sh
+FM_BOOTSTRAP_NETWORK=all   # internal session-start phase split: all, skip (the blocking half: local steps except the history-scaled housekeeping and data retention), or only (the deferred half: network steps, then the state residue sweep and contribution and PR health arming); see bin/fm-bootstrap.sh
 FM_STARTUP_NETWORK_TIMEOUT=120   # seconds bounding the deferred inactive-outcome scan plus network checks and the housekeeping after them, including the lock waits the worker makes before them; hitting it prints an actionable NETWORK_CHECKS line, and a lock a live process still holds at the deadline ends the worker with a failed-rerun record (publication and delivery are bounded by FM_SESSION_START_TIMEOUT the same way)
 FM_SECONDMATE_CONVERGENCE_TIMEOUT=75   # shared per-mate deadline in seconds for remote startup tracked-file sync and inheritance push; bin/fm-bootstrap.sh owns its scope and timeout handling
 FM_REMOTE_INHERIT_PUSH_JOBS=4   # inherited items one remote inheritance push sends at a time, 1 for strictly one after another; capped at 16 (bin/fm-remote-inherit-push.sh)

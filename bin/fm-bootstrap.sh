@@ -150,9 +150,11 @@
 #          removes and its data size trigger; it removes nothing unless
 #          config/data-media-retention-days,
 #          config/data-scratch-retention-days, or
-#          config/data-nontext-retention-days is set, runs on the local pass
-#          only with --if-due (at most every 12 hours for the retention parts),
-#          and reports through its own BOOTSTRAP_INFO lines.
+#          config/data-nontext-retention-days is set, runs with --if-due (at
+#          most every 12 hours for the retention parts), and reports through its
+#          own BOOTSTRAP_INFO lines. A split run never runs it in either half:
+#          bin/fm-startup-network.sh starts it in the background after its
+#          stage, and the blocking half prints what earlier runs reported.
 #          state_archive is bin/fm-state-archive.sh, whose header owns which
 #          old state/ records it moves to data/archive/state/ and what keeps
 #          one in place; it runs in the deferred half after
@@ -165,7 +167,8 @@
 #                 values fall back here on purpose: a typo must never silently
 #                 skip a safety sweep.
 #            skip - the blocking half: every local step except the deferred
-#                 housekeeping below, and none of the network ones. Skips
+#                 housekeeping below and data_media_prune, whose earlier report
+#                 it prints, and none of the network ones. Skips
 #                 `gh auth status`, secondmate_liveness_sweep, secondmate_sync,
 #                 secondmate_handoff_resume, fleet_sync, and that housekeeping.
 #            only - the deferred half: those network steps, then the local
@@ -175,8 +178,8 @@
 #                 the PR health monitor's and explicit PR follows' arming, which
 #                 take the same lock. No
 #                 tool detection, no version floors, no tangle check, no backlog
-#                 reconciliation, no data_media_prune, no x_mode_setup: those ran
-#                 on the blocking half.
+#                 reconciliation, no x_mode_setup: those ran on the blocking
+#                 half. No data_media_prune either (above).
 #          FM_BOOTSTRAP_DETECT_ONLY composes with it unchanged, so `only` plus
 #          detect-only is the read-only `gh auth status` probe on its own.
 #          bin/fm-startup-network.sh owns the deferral: it runs the `only` phase
@@ -1653,14 +1656,14 @@ if [ "${FM_BOOTSTRAP_DETECT_ONLY:-0}" != 1 ] && local_phase; then
       exit 1
     fi
   fi
-  # Bulky media, reproducible scratch, and non-text files of torn-down, quiet
-  # tasks under data/, each opt-in by config, and the data size trigger. It stays on this blocking
-  # pass after the reconciliation above because it deletes without the task-set
-  # lock, so it must not overlap the helm's first turn. --if-due keeps its
-  # whole-data/ retention scans to one run per 12 hours, since retention counts
-  # whole days. It exits nonzero only for an unusable configured value, which
-  # it names.
-  "$SCRIPT_DIR/fm-data-media-prune.sh" --if-due || true
+  # Data retention and the data size trigger walk all of data/, so a session
+  # start never runs them here: bin/fm-startup-network.sh starts them in the
+  # background once its stage is published, and this pass only prints what
+  # earlier background runs reported. An unsplit run has no such worker, so it
+  # runs them itself; it exits nonzero only for an unusable configured value,
+  # which it names.
+  [ ! -s "$STATE/.data-retention-report" ] || "$SCRIPT_DIR/fm-data-media-prune.sh" --report || true
+  ! network_phase || "$SCRIPT_DIR/fm-data-media-prune.sh" --if-due || true
 fi
 
 # Local detection: presence, version floors, and configuration. Nothing here

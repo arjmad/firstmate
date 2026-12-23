@@ -119,7 +119,9 @@
 # startup scan joins that worker because its local current-state reads can also
 # be slow, and so does bootstrap's local housekeeping whose cost grows with the
 # home's history (the state residue sweep and contribution arming), so a heavily
-# loaded host still prints the digest inside its bound.
+# loaded host still prints the digest inside its bound. Data retention can
+# outlast that worker too, so the worker only starts it, last, and this digest
+# prints what the previous run reported.
 # bin/fm-startup-network.sh owns that stage and its safety argument;
 # bin/fm-bootstrap.sh and bin/fm-inactive-reconcile.sh remain the owners of the
 # work itself and still run it.

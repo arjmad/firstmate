@@ -15,6 +15,8 @@
 #
 # Usage: fm-data-media-prune.sh [--dry-run] [--if-due] [--days <N>] [--scratch-days <N>]
 #        fm-data-media-prune.sh --nontext [--apply] [--nontext-days <N>]
+#        fm-data-media-prune.sh --start <session-lock-pid>
+#        fm-data-media-prune.sh --report
 #        --nontext
 #          Run only the non-text part, as a dry run unless --apply is also
 #          given: print one line per task folder it would free,
@@ -27,18 +29,27 @@
 #        --nontext-days <N>
 #          Non-text retention in whole days, 1 to 3650. Overrides the config.
 #        --if-due
-#          Run in full only when the last full --if-due run finished at least
-#          12 hours ago (state/.data-retention-last records it). A run inside
-#          that interval skips the media, scratch, and non-text parts, still clearing the
-#          clock of a task that is live again, and reuses each size-trigger
-#          line from state/.data-size-cache whose task and KiB in this run's du
+#          Run in full only when the last full --if-due pass finished at least
+#          12 hours ago (state/.data-retention-last records it), going on with
+#          one that was cut short ("A run cut short", below). A run inside
+#          that interval skips the media, scratch, and non-text parts, still
+#          clearing the clock of a task that is live again, and reuses each
+#          size-trigger line from state/.data-size-cache whose task and KiB in this run's du
 #          are unchanged. Retention is counted in whole days, so a session
 #          start that comes sooner would only repeat the last run's whole-data/
 #          walk, kept-checkout checks, and size scans: a clock starts, and
 #          anything newly due goes, at the next full run instead, so a size
-#          line is at most 12 hours stale. bin/fm-bootstrap.sh passes it; a
-#          dry run ignores it, and a run without it never reads or records
-#          either file.
+#          line is at most 12 hours stale. The background run and
+#          bin/fm-bootstrap.sh pass it; a dry run ignores it, and a run without
+#          it never reads or records any of these files.
+#        --start <session-lock-pid>
+#          Start an --if-due run in the background and return at once ("Where
+#          it runs", below). bin/fm-startup-network.sh calls it. It starts
+#          itself with --background and --for-session, which are internal.
+#        --report
+#          Print what background runs have reported since the last --report,
+#          each distinct line once, and empty state/.data-retention-report.
+#          It prints nothing while a run is in progress.
 #        --dry-run
 #          Classify exactly as a real run would, change nothing (not even the
 #          retention clocks below), and print one
@@ -55,15 +66,49 @@
 # holds the media N and config/data-scratch-retention-days the scratch N; with
 # a part's file absent and no option for it, a real run skips that part, while
 # --dry-run previews it with the default of 7 days (the non-text part has its
-# own opt-in, below). bin/fm-bootstrap.sh runs this real (not dry) as one of
-# its locked MUTATING sweeps, so the caller must already hold this home's
-# session lock; by hand, only --dry-run or --nontext without --apply is safe
-# while another live session holds it.
+# own opt-in, below). A real run belongs to the session that holds this home's
+# lock; by hand, any other session uses only --dry-run or --nontext without
+# --apply.
+#
+# Where it runs. Never on a session start's blocking path: a full run walks all
+# of data/, which took about 7 minutes in one home (2026-12-23), and a session
+# start has 120 seconds. bin/fm-startup-network.sh starts it with --start once
+# its own stage is published. The run is detached, in its own process group, at
+# low priority, bounded at 1800 seconds, and it stops when the session it was
+# started for no longer holds state/.lock. What it prints goes to
+# state/.data-retention-report, and the blocking half of the next locked session
+# start (bin/fm-bootstrap.sh) prints that and empties it, so firstmate reads
+# these lines one session start after the run. A bootstrap run by hand without
+# the phase split has no such worker and runs this in the foreground.
+#
+# A run cut short. A due --if-due run keeps state/.data-retention-pass, a
+# tab-separated journal it appends a line to as it goes: each task folder it
+# finished, each it began that had something to look at, and what it removed.
+# A later run skips the finished folders, takes those never begun next, and then
+# those a run was cut short in, so every folder is reached over successive runs;
+# one that cut 3 runs short is named in a warning and left to the next pass. The
+# run that reaches the last folder reports the whole pass, stamps
+# state/.data-retention-last, and removes the journal. A pass begun under other
+# retention days starts over. A folder that turns up behind the pass, or a task
+# torn down after its folder was finished, waits for the next one.
+#
+# Safe beside live work. Only one real run goes at a time
+# (state/.data-retention.lock): a second by hand warns and exits, and a
+# background one first gives it a minute. The slow steps, which are the scans,
+# the archive copies, and deleting a dependency folder, hold no lock. Then, for
+# at most 200 files at a time, the run reads the backlog again, takes the
+# task-set lock that a spawn or teardown takes (state/.task-set.lock, role
+# data-retention), and checks once more that the task has no live record, open
+# row, link, or young closing date and that nothing in its folder changed since
+# before the scan. Only then does it remove, or rename scratch into
+# data/.retention-trash to delete once the lock is released. A spawn waits those
+# moments out (fm_task_set_lock_try_acquire). When the backlog can no longer be
+# read, the run stops and the next one goes on.
 #
 # The size trigger is on in every home. config/data-size-trigger-mib holds a
 # whole number of MiB from 1 to 16777216 (default 4096, which is 4 GiB); data/
-# is measured with one du per run, and the backlog is read only when a part
-# needs it (--if-due above owns when a size line is reused).
+# is measured with one du per run, after any removals, and the backlog is read
+# only when a part needs it (--if-due above owns when a size line is reused).
 #
 # Output. A run that removed (or under --dry-run would remove) any media prints
 #   BOOTSTRAP_INFO: data media retention: removed <n> files (<MiB> MiB) from <m> torn-down tasks quiet over <N> days
@@ -94,8 +139,9 @@
 #
 # When a task is torn down. None of its live records exists under state/
 # (<task>.meta, <task>.status, <task>.inbox, <task>.turn-ended,
-# <task>.backlog-close), and this home's backlog, read once per run through
-# tasks-axi, holds no open row (any state but done) with its id. Teardown
+# <task>.backlog-close), and this home's backlog, read through tasks-axi at the
+# start and again before each removal, holds no open row (any state but done)
+# with its id. Teardown
 # removes those records only after its landed-work gates pass and a refused
 # teardown keeps the meta, so unlanded work and live or relaunched tasks keep
 # their files; the backlog check keeps a briefed-but-unspawned task and a task
@@ -180,9 +226,10 @@
 #     log is a fresh copy written at teardown, so its own age is the teardown
 #     time; a reused id's newer files keep the folder.
 #   - Linked: an open (any state but done) row whose id is the task, or whose
-#     text names data/<task> by any path: its block in a markdown backlog,
-#     read in one pass, else its `tasks-axi show --full`. A row that cannot be
-#     read stops the part, removing nothing.
+#     text names data/<task> by any path: its block in a markdown backlog, or
+#     its entry in `tasks-axi list --json`, each read in one pass, else its own
+#     `tasks-axi show --full`. A row that cannot be read stops the part,
+#     removing nothing.
 # As with scratch, a secondmate's folder is skipped, and so is everything inside
 # a git checkout, as for media. Only regular files go, never symlinks or
 # directories, whose extension, in any case, is one of
@@ -214,6 +261,10 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 
 DRY_RUN=0
 IF_DUE=0
+START_PID=
+BACKGROUND_PID=
+SESSION_PID=
+REPORT_ONLY=0
 DAYS=
 SCRATCH_DAYS=
 NONTEXT_ONLY=0
@@ -230,6 +281,17 @@ CLOCKS="$STATE/data-media-retention"
 RETENTION_STAMP="$STATE/.data-retention-last"
 RETENTION_INTERVAL_MINUTES=720
 SIZE_CACHE="$STATE/.data-size-cache"
+# The header's "Where it runs", "A run cut short", and "Safe beside live work"
+# own what each of these is for.
+RUN_LOCK="$STATE/.data-retention.lock"
+PASS_FILE="$STATE/.data-retention-pass"
+REPORT_FILE="$STATE/.data-retention-report"
+TASK_SET_LOCK="$STATE/.task-set.lock"
+TRASH="$DATA/.retention-trash"
+RUN_SECONDS=1800
+SCAN_BATCH=200
+HOLD_FILES=200
+MAX_CUT_TRIES=3
 
 usage() {
   sed -n '2,/^set -u$/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'
@@ -241,6 +303,17 @@ while [ $# -gt 0 ]; do
     --if-due) IF_DUE=1 ;;
     --nontext) NONTEXT_ONLY=1 ;;
     --apply) APPLY=1 ;;
+    --report) REPORT_ONLY=1 ;;
+    --start|--background|--for-session)
+      # Compared whole, never signalled: a Windows session's pid carries a tag.
+      case "${2:-}" in ''|*[[:space:]]*) echo "error: $1 needs the session lock's pid" >&2; exit 2 ;; esac
+      case "$1" in
+        --start) START_PID=$2 ;;
+        --background) BACKGROUND_PID=$2 ;;
+        *) SESSION_PID=$2 ;;
+      esac
+      shift
+      ;;
     --days|--scratch-days|--nontext-days)
       [ $# -ge 2 ] || { echo "error: $1 needs a value" >&2; exit 2; }
       case "$1" in
@@ -255,6 +328,36 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+# --- background runs and their report (header, "Where it runs") ---------------
+
+if [ -n "$START_PID" ]; then
+  # Its own process group, like the deferred startup worker's, so nothing that
+  # ends the caller's group ends the run.
+  set -m 2>/dev/null || true
+  nohup nice -n 10 "$SCRIPT_DIR/fm-data-media-prune.sh" --background "$START_PID" >/dev/null 2>&1 </dev/null &
+  exit 0
+fi
+if [ -n "$BACKGROUND_PID" ]; then
+  # Each line is recorded as it is printed, so a run that is killed loses none.
+  (FM_EXEC_TIMED_OWNER_PID=$$ fm_exec_timed "$RUN_SECONDS" 10 \
+    "$SCRIPT_DIR/fm-data-media-prune.sh" --if-due --for-session "$BACKGROUND_PID") 2>&1 </dev/null \
+    | while IFS= read -r line; do printf '%s\n' "$line" >> "$REPORT_FILE"; done
+  ! fm_timed_out "${PIPESTATUS[0]}" \
+    || echo "BOOTSTRAP_INFO: data retention: a run stopped at its ${RUN_SECONDS}s bound; the next session start continues it" >> "$REPORT_FILE"
+  exit 0
+fi
+if [ "$REPORT_ONLY" -eq 1 ]; then
+  [ -s "$REPORT_FILE" ] || exit 0
+  # shellcheck source=bin/fm-wake-lib.sh disable=SC1091
+  . "$SCRIPT_DIR/fm-wake-lib.sh"
+  # A run still writing keeps its lines for the next report.
+  fm_lock_try_acquire "$RUN_LOCK" || exit 0
+  # Emptied rather than removed: a run may be opening it to append.
+  awk '!seen[$0]++' "$REPORT_FILE" && : > "$REPORT_FILE"
+  fm_lock_release "$RUN_LOCK"
+  exit 0
+fi
 
 # config_value <file>: print the file's value with whitespace removed, nothing
 # when it is absent, and exit 2 when it is present but empty.
@@ -330,6 +433,66 @@ SIZE_MIB=$(whole_number "${SIZE_MIB:-$DEFAULT_SIZE_MIB}" "$MAX_SIZE_MIB" "the da
   echo "warning: $CONFIG/data-size-trigger-mib is not a whole number of MiB from 1 to $MAX_SIZE_MIB; using $DEFAULT_SIZE_MIB" >&2
   SIZE_MIB=$DEFAULT_SIZE_MIB
 }
+
+# --- one run at a time ---------------------------------------------------------
+
+WORK=
+TASK_SET_HELD=0
+MUTATES=1
+[ "$DRY_RUN" -eq 0 ] || MUTATES=0
+[ "$NONTEXT_ONLY" -eq 0 ] || [ "$APPLY" -eq 1 ] || MUTATES=0
+RUN_LOCK_HELD=0
+# shellcheck disable=SC2329 # the EXIT trap below calls it
+release_all() {
+  [ "$TASK_SET_HELD" -eq 0 ] || fm_lock_release "$TASK_SET_LOCK"
+  [ "$RUN_LOCK_HELD" -eq 0 ] || fm_lock_release "$RUN_LOCK"
+  [ -z "$WORK" ] || rm -rf "$WORK"
+}
+trap release_all EXIT
+
+# session_current: false once the session a background run belongs to no longer
+# holds the fleet lock. A run by hand has no session to check.
+session_current() {
+  local pid=
+  [ -n "$SESSION_PID" ] || return 0
+  { IFS= read -r pid < "$STATE/.lock"; } 2>/dev/null
+  [ "$pid" = "$SESSION_PID" ]
+}
+
+# take_run_lock: exits when another run is in progress. A background run gives a
+# run whose own session just ended a minute to notice and stop.
+take_run_lock() {
+  local tries=0 max=0
+  [ "$MUTATES" -eq 1 ] && [ "$RUN_LOCK_HELD" -eq 0 ] || return 0
+  # shellcheck source=bin/fm-wake-lib.sh disable=SC1091
+  . "$SCRIPT_DIR/fm-wake-lib.sh"
+  [ -z "$SESSION_PID" ] || max=60
+  while ! fm_lock_try_acquire "$RUN_LOCK"; do
+    if [ "$tries" -ge "$max" ]; then
+      [ -n "$SESSION_PID" ] || echo "warning: data retention skipped: another run is in progress (pid ${FM_LOCK_HELD_PID:-unknown})" >&2
+      exit 0
+    fi
+    tries=$((tries + 1))
+    sleep 1
+  done
+  RUN_LOCK_HELD=1
+}
+
+[ -d "$DATA" ] || exit 0
+DATA=$(CDPATH='' cd "$DATA" && pwd) || exit 0  # archiving works from another folder
+TRASH="$DATA/.retention-trash"
+if [ -n "$DAYS" ] || [ -n "$SCRATCH_DAYS" ] || [ -n "$NONTEXT_DAYS" ]; then
+  take_run_lock
+  if [ "$MUTATES" -eq 1 ]; then
+    # What a killed run had already renamed out of a task folder.
+    rm -rf -- "${TRASH:?}"
+    # A pass that finished but was killed before it was recorded.
+    if [ -f "$PASS_FILE" ] && [ "$(tail -n 1 "$PASS_FILE")" = finished ]; then
+      touch -r "$PASS_FILE" "$RETENTION_STAMP" && rm -f "$PASS_FILE"
+    fi
+  fi
+fi
+
 # --if-due (header): inside the interval, DUE=0 leaves both parts off; a live
 # task's clock is still cleared (CLOCK_DAYS), since that costs no scan.
 CLOCK_DAYS=$DAYS
@@ -341,15 +504,17 @@ if [ "$IF_DUE" -eq 1 ] && [ "$DRY_RUN" -eq 0 ] && [ -f "$RETENTION_STAMP" ] \
   SCRATCH_DAYS=
   NONTEXT_DAYS=
 fi
+# The summaries name these even when a part goes off below: an earlier run of
+# this pass may have removed files with it on.
+MEDIA_N=$DAYS
+SCRATCH_N=$SCRATCH_DAYS
+NONTEXT_N=$NONTEXT_DAYS
 # config/data-archive-dir (header): an archive that is not there, such as an
 # unplugged disk, stops both removing parts rather than letting them delete.
 ARCHIVE_DIR=
 if [ -e "$CONFIG/data-archive-dir" ]; then
   ARCHIVE_DIR=$(sed -n 1p "$CONFIG/data-archive-dir" 2>/dev/null)
   [ -n "$ARCHIVE_DIR" ] || ARCHIVE_DIR=empty
-  # The session start that runs this stops at 120 seconds; by hand, no limit.
-  ARCHIVE_SECONDS=45
-  [ "$IF_DUE" -eq 1 ] || ARCHIVE_SECONDS=86400
   case "$ARCHIVE_DIR" in /*) ;; *) ARCHIVE_DIR="not an absolute path: $ARCHIVE_DIR" ;; esac
   if [ ! -d "$ARCHIVE_DIR" ] || [ ! -w "$ARCHIVE_DIR" ]; then
     echo "warning: data media and non-text retention skipped: the archive folder in $CONFIG/data-archive-dir cannot be written ($ARCHIVE_DIR)" >&2
@@ -361,9 +526,6 @@ QUIET_MINUTES=$((${DAYS:-0} * 1440))
 SCRATCH_QUIET_MINUTES=$((${SCRATCH_DAYS:-0} * 1440))
 NONTEXT_QUIET_MINUTES=$((${NONTEXT_DAYS:-0} * 1440))
 
-[ -d "$DATA" ] || exit 0
-DATA=$(CDPATH='' cd "$DATA" && pwd) || exit 0  # archiving works from another folder
-
 # measure_data: data/'s size and each top-level entry's, in KiB, from one du,
 # and whether data/ is over the size trigger.
 DATA_REAL=$(cd "$DATA" && pwd -P) || exit 0
@@ -373,14 +535,18 @@ measure_data() {
   case "$DATA_KIB" in ''|*[!0-9]*) DATA_KIB=0 ;; esac
   OVER_SIZE=0
   [ "$DATA_KIB" -le $((SIZE_MIB * 1024)) ] || OVER_SIZE=1
+  # --nontext reports only its own part, never the size trigger.
+  [ "$NONTEXT_ONLY" -eq 0 ] || OVER_SIZE=0
 }
-measure_data
-# --nontext reports only its own part, never the size trigger.
-[ "$NONTEXT_ONLY" -eq 0 ] || OVER_SIZE=0
-[ -n "$CLOCK_DAYS" ] || [ -n "$SCRATCH_DAYS" ] || [ -n "$NONTEXT_DAYS" ] || [ "$OVER_SIZE" -eq 1 ] || exit 0
+# The du walks all of data/, so it comes last in a run that has other work: a
+# run cut short in it has nothing left to repeat but the du.
+if [ -z "$CLOCK_DAYS" ] && [ -z "$SCRATCH_DAYS" ] && [ -z "$NONTEXT_DAYS" ]; then
+  measure_data
+  [ "$OVER_SIZE" -eq 1 ] || exit 0
+  take_run_lock
+fi
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/fm-data-media-prune.XXXXXX") || { echo "warning: data media retention skipped: cannot create a scratch directory" >&2; exit 0; }
-trap 'rm -rf "$WORK"' EXIT
 
 # human_kib <KiB>: a size in GiB to one decimal from 1 GiB up, else in MiB.
 human_kib() {
@@ -394,35 +560,23 @@ size_line() {
     "$(human_kib "$DATA_KIB")" "$(human_kib $((SIZE_MIB * 1024)))" "$1"
 }
 
-# Open backlog ids, one per line. A backlog that cannot be read - a manual
-# backend, an absent markdown file, or a failing tasks-axi - stops the run.
+# The backlog read. backlog_skip ends a run whose first read fails; a manual
+# backend, an absent markdown file, or a failing tasks-axi all do.
 backlog_skip() {  # <why>
   echo "warning: data media retention skipped: the backlog could not be read ($1)" >&2
+  [ "$NONTEXT_ONLY" -eq 1 ] || [ -n "${OVER_SIZE:-}" ] || measure_data
+  [ -n "${OVER_SIZE:-}" ] || OVER_SIZE=0
   size_line "torn-down tasks are unknown because the backlog could not be read"
   exit 0
 }
 ! fm_backlog_backend_manual "$CONFIG" || backlog_skip "config/backlog-backend is manual"
 fm_backlog_tasks_axi_addressing "$DATA" || backlog_skip "${FM_BACKLOG_TRANSITION_ERROR:-no backlog backend}"
 [ -z "$FM_BACKLOG_AXI_FILE" ] || [ -f "$FM_BACKLOG_AXI_FILE" ] || backlog_skip "$FM_BACKLOG_AXI_FILE is missing"
-backlog_out=$(FM_TASKS_AXI_TIMEOUT=${FM_TASKS_AXI_TIMEOUT:-30} fm_backlog_row_list "$DATA" --limit 1000000 2>&1)
-backlog_status=$?
-if [ "$backlog_status" -ne 0 ] || ! printf '%s\n' "$backlog_out" | grep -q '^count: [0-9]'; then
-  backlog_skip "$(printf '%s\n' "$backlog_out" | sed -n '1p')"
-fi
 # tasks-axi quotes an id that reads as a number or keyword, such as "001".
 unquote_ids() {
   sed 's/^  "\([A-Za-z0-9._-]*\)",/  \1,/'
 }
-printf '%s\n' "$backlog_out" | unquote_ids | sed -n 's/^  \([A-Za-z0-9._-]*\),\([a-z_]*\),.*/\1 \2/p' \
-  | awk '$2 != "done" { print $1 }' | sort -u > "$WORK/open-ids"
-# Newline-framed lists, so a membership test is a case match rather than a fork.
-NL='
-'
-OPEN_IDS="$NL$(cat "$WORK/open-ids")$NL"
-
-# The non-text part's backlog reads (header): the folders open rows link, the
-# tasks with a closing date, and those whose newest one is under N + 1 whole UTC
-# days old. A read that fails turns the part off for this run.
+# A non-text read that fails turns only that part off for this run.
 nontext_off() {  # <why>
   echo "warning: data nontext retention skipped: $1" >&2
   NONTEXT_DAYS=
@@ -433,46 +587,22 @@ DAY_AWK='function dn(s,  y, m, d) {
   if (m <= 2) { y--; m += 12 }
   return 365 * y + int(y / 4) - int(y / 100) + int(y / 400) + int((153 * (m - 3) + 2) / 5) + d
 }'
+# Newline-framed lists, so a membership test is a case match rather than a fork.
+NL='
+'
+OPEN_IDS=$NL
 LINKED=$NL
 CLOSED_IDS=$NL
 YOUNG_IDS=$NL
-if [ -n "$NONTEXT_DAYS" ]; then
-  AXI_FILE_ARGS=()
-  [ -z "$FM_BACKLOG_AXI_FILE" ] || AXI_FILE_ARGS=(--file "$FM_BACKLOG_AXI_FILE")
-  : > "$WORK/linked"
-  # A markdown backlog is read once: the blocks of the rows tasks-axi listed
-  # as open. Only an open id with no block there costs its own `show`.
-  cp "$WORK/open-ids" "$WORK/unread-ids"
-  if [ -n "$FM_BACKLOG_AXI_FILE" ]; then
-    awk 'FILENAME == ARGV[1] { if ($0 != "") open[$0] = 1; next }
-      /^- \[.\] / { id = substr($0, 7); sub(/ .*/, "", id); inrow = (id in open)
-        if (inrow) print "@@" id; if (inrow) print; next }
-      inrow && ($0 == "" || $0 ~ /^[[:space:]]/) { print; next }
-      { inrow = 0 }' "$WORK/open-ids" "$FM_BACKLOG_AXI_FILE" > "$WORK/open-text" \
-      || nontext_off "the backlog file could not be read: $FM_BACKLOG_AXI_FILE"
-    grep -o 'data/[A-Za-z0-9._-][A-Za-z0-9._-]*' "$WORK/open-text" | sed 's|^data/||; s/\.*$//' >> "$WORK/linked"
-    sed -n 's/^@@//p' "$WORK/open-text" | sort -u > "$WORK/read-ids"
-    comm -23 "$WORK/open-ids" "$WORK/read-ids" > "$WORK/unread-ids"
-  fi
-  [ -n "$NONTEXT_DAYS" ] || : > "$WORK/unread-ids"
-  while IFS= read -r id; do
-    [ -n "$id" ] || continue
-    if ! row=$(cd "$FM_BACKLOG_AXI_ROOT" 2>/dev/null \
-      && FM_TASKS_AXI_TIMEOUT=${FM_TASKS_AXI_TIMEOUT:-30} fm_tasks_axi show "$id" --full ${AXI_FILE_ARGS[@]+"${AXI_FILE_ARGS[@]}"} 2>&1 </dev/null) \
-      || ! printf '%s\n' "$row" | grep -qxF -e "  id: $id" -e "  id: \"$id\""; then
-      nontext_off "open backlog row $id could not be read"
-      break
-    fi
-    # A link may be relative or absolute, and prose may end it with a period.
-    printf '%s\n' "$row" | grep -o 'data/[A-Za-z0-9._-][A-Za-z0-9._-]*' | sed 's|^data/||; s/\.*$//' >> "$WORK/linked"
-  done < "$WORK/unread-ids"
-fi
-if [ -n "$NONTEXT_DAYS" ]; then
-  if ! done_out=$(FM_TASKS_AXI_TIMEOUT=${FM_TASKS_AXI_TIMEOUT:-30} fm_backlog_row_list "$DATA" --limit 1000000 --state "done" --fields closed 2>&1) \
-    || ! printf '%s\n' "$done_out" | grep -q '^count: [0-9]'; then
-    nontext_off "the backlog's done rows could not be read"
-  fi
-fi
+SECONDMATE_IDS=$NL
+ARCHIVE_SUMS=
+
+# data_links: the folder names stdin's text links as data/<name>. A link may be
+# relative or absolute, and prose may end it with a period.
+data_links() {
+  grep -o 'data/[A-Za-z0-9._-][A-Za-z0-9._-]*' | sed 's|^data/||; s/\.*$//'
+}
+
 # closed_dates: "<id> <YYYY-MM-DD>" for each done row in a tasks-axi list.
 closed_dates() {
   unquote_ids | sed -n 's/^  \([A-Za-z0-9._-]*\),done,.*,\([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\)$/\1 \2/p'
@@ -483,6 +613,7 @@ closed_dates() {
 # and tasks-axi's own parser reads each closing date.
 archive_closed_dates() {
   local out
+  rm -rf "$WORK/archive"
   mkdir "$WORK/archive" || return 1
   printf 'backend = "markdown"\n' > "$WORK/archive/.tasks.toml" || return 1
   {
@@ -496,8 +627,50 @@ archive_closed_dates() {
   printf '%s\n' "$out" | grep -q '^count: [0-9]' || return 1
   printf '%s\n' "$out" | closed_dates
 }
-if [ -n "$NONTEXT_DAYS" ]; then
-  printf '%s\n' "$done_out" | closed_dates > "$WORK/closed"
+
+# read_linked: $WORK/linked, the folders open rows link (header). One pass reads
+# them all: the blocks of a markdown backlog, else one JSON list, which unlike
+# the plain list never shortens a row's text. Only an open id with no text there
+# costs its own `show`.
+read_linked() {
+  local id row file_args=()
+  : > "$WORK/linked"
+  : > "$WORK/read-ids"
+  if [ -n "$FM_BACKLOG_AXI_FILE" ]; then
+    file_args=(--file "$FM_BACKLOG_AXI_FILE")
+    awk 'FILENAME == ARGV[1] { if ($0 != "") open[$0] = 1; next }
+      /^- \[.\] / { id = substr($0, 7); sub(/ .*/, "", id); inrow = (id in open)
+        if (inrow) print "@@" id; if (inrow) print; next }
+      inrow && ($0 == "" || $0 ~ /^[[:space:]]/) { print; next }
+      { inrow = 0 }' "$WORK/open-ids" "$FM_BACKLOG_AXI_FILE" > "$WORK/open-text" \
+      || { nontext_off "the backlog file could not be read: $FM_BACKLOG_AXI_FILE"; return; }
+    data_links < "$WORK/open-text" >> "$WORK/linked"
+    sed -n 's/^@@//p' "$WORK/open-text" | sort -u > "$WORK/read-ids"
+  elif command -v jq >/dev/null 2>&1 \
+    && FM_TASKS_AXI_TIMEOUT=${FM_TASKS_AXI_TIMEOUT:-30} fm_backlog_row_list "$DATA" --limit 1000000 --json > "$WORK/rows.json" 2>/dev/null \
+    && jq -r '.tasks[] | select(.state != "done") | .. | strings' "$WORK/rows.json" > "$WORK/open-text" 2>/dev/null \
+    && jq -r '.tasks[] | select(.state != "done") | .id' "$WORK/rows.json" 2>/dev/null | sort -u > "$WORK/json-ids"; then
+    data_links < "$WORK/open-text" >> "$WORK/linked"
+    mv "$WORK/json-ids" "$WORK/read-ids"
+  fi
+  comm -23 "$WORK/open-ids" "$WORK/read-ids" > "$WORK/unread-ids"
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    if ! row=$(cd "$FM_BACKLOG_AXI_ROOT" 2>/dev/null \
+      && FM_TASKS_AXI_TIMEOUT=${FM_TASKS_AXI_TIMEOUT:-30} fm_tasks_axi show "$id" --full ${file_args[@]+"${file_args[@]}"} 2>&1 </dev/null) \
+      || ! printf '%s\n' "$row" | grep -qxF -e "  id: $id" -e "  id: \"$id\""; then
+      nontext_off "open backlog row $id could not be read"
+      return
+    fi
+    printf '%s\n' "$row" | data_links >> "$WORK/linked"
+  done < "$WORK/unread-ids"
+}
+
+# read_closed: $WORK/closed, each done task's closing dates (header), from the
+# list read_backlog just made and the Done archives. The archives are replayed
+# again only when their bytes changed.
+read_closed() {
+  local archive archive_rc sums archives=()
   archive=$(fm_backlog_markdown_archive "$DATA")
   archive_rc=$?
   archives=("$archive")
@@ -511,30 +684,54 @@ if [ -n "$NONTEXT_DAYS" ]; then
     archives=("$archive")
     [ "$archive" = "$DATA/done-archive.md" ] || archives+=("$DATA/done-archive.md")
   fi
-  [ "$archive_rc" -eq 0 ] || { nontext_off "the backlog's Done archive could not be located"; archives=(); }
-  for archive in "${archives[@]+"${archives[@]}"}"; do
-    if [ -f "$archive" ]; then
-      # tasks-axi will not read the archive as a backlog, so its rows are
-      # replayed under one scratch Done section, as bin/fm-captain-hold.sh
-      # does, and tasks-axi's own parser reads each closing date.
-      rm -rf "$WORK/archive"
-      if archive_closed_dates "$archive" >> "$WORK/closed"; then :; else
-        nontext_off "the backlog's Done archive could not be read: $archive"
+  [ "$archive_rc" -eq 0 ] || { nontext_off "the backlog's Done archive could not be located"; return; }
+  sums="read $(cksum "${archives[@]}" 2>&1)"
+  if [ "$sums" != "$ARCHIVE_SUMS" ]; then
+    : > "$WORK/archive-closed"
+    for archive in "${archives[@]}"; do
+      if [ -f "$archive" ]; then
+        archive_closed_dates "$archive" >> "$WORK/archive-closed" \
+          || { nontext_off "the backlog's Done archive could not be read: $archive"; return; }
+      elif [ -e "$archive" ]; then
+        nontext_off "the backlog's Done archive is not a file: $archive"
+        return
+      elif [ -d "${archive%/*}" ] && [ ! -x "${archive%/*}" ]; then
+        nontext_off "the backlog's Done archive folder cannot be searched: $archive"
+        return
       fi
-    elif [ -e "$archive" ]; then
-      nontext_off "the backlog's Done archive is not a file: $archive"
-    elif [ -d "${archive%/*}" ] && [ ! -x "${archive%/*}" ]; then
-      nontext_off "the backlog's Done archive folder cannot be searched: $archive"
-    fi
-  done
-fi
-if [ -n "$NONTEXT_DAYS" ]; then
+    done
+    ARCHIVE_SUMS=$sums
+  fi
+  { printf '%s\n' "$BACKLOG_OUT" | closed_dates; cat "$WORK/archive-closed"; } > "$WORK/closed"
+}
+
+# read_backlog: every backlog fact a removal relies on, read now: the open ids,
+# and for the non-text part the folders open rows link, the tasks with a closing
+# date, and those whose newest one is under N + 1 whole UTC days old. Returns 1
+# with BACKLOG_ERROR when the list itself cannot be read.
+read_backlog() {
+  local rc
+  BACKLOG_OUT=$(FM_TASKS_AXI_TIMEOUT=${FM_TASKS_AXI_TIMEOUT:-30} fm_backlog_row_list "$DATA" --limit 1000000 --fields closed 2>&1)
+  rc=$?
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$BACKLOG_OUT" | grep -q '^count: [0-9]'; then
+    BACKLOG_ERROR=$(printf '%s\n' "$BACKLOG_OUT" | sed -n '1p')
+    return 1
+  fi
+  printf '%s\n' "$BACKLOG_OUT" | unquote_ids | sed -n 's/^  \([A-Za-z0-9._-]*\),\([a-z_]*\),.*/\1 \2/p' \
+    | awk '$2 != "done" { print $1 }' | sort -u > "$WORK/open-ids"
+  OPEN_IDS="$NL$(cat "$WORK/open-ids")$NL"
+  # Every id data/secondmates.md names, as whole words.
+  SECONDMATE_IDS="$NL$( [ ! -f "$DATA/secondmates.md" ] || grep -o '[A-Za-z0-9._-][A-Za-z0-9._-]*' "$DATA/secondmates.md" | sort -u)$NL"
+  [ -z "$NONTEXT_DAYS" ] || read_linked
+  [ -z "$NONTEXT_DAYS" ] || read_closed
+  [ -n "$NONTEXT_DAYS" ] || return 0
   LINKED="$NL$(sort -u "$WORK/linked")$NL"
   CLOSED_IDS="$NL$(awk '{ print $1 }' "$WORK/closed" | sort -u)$NL"
   YOUNG_IDS="$NL$(awk -v today="$(date -u +%Y-%m-%d)" -v n="$NONTEXT_DAYS" "$DAY_AWK"'
     { d = dn($2); if (!($1 in last) || d > last[$1]) last[$1] = d }
     END { t = dn(today); for (id in last) if (t - last[id] < n + 1) print id }' "$WORK/closed" | sort -u)$NL"
-fi
+}
+read_backlog || backlog_skip "$BACKLOG_ERROR"
 
 task_is_live() {  # <task>
   local suffix
@@ -574,35 +771,167 @@ prune_args() {
   [ "$first" -eq 1 ] || PRUNE_ARGS+=(')' -prune -o)
 }
 
-# Media candidates under <dir>, one path per line. A name holding a newline
+# Media candidates under each <dir>, one path per line. A name holding a newline
 # splits into lines naming no regular file, which the caller skips.
-media_candidates() {  # <dir>
-  find "$1" "${PRUNE_ARGS[@]+"${PRUNE_ARGS[@]}"}" -type f \( \
+media_candidates() {  # <dir>...
+  find "$@" "${PRUNE_ARGS[@]+"${PRUNE_ARGS[@]}"}" -type f \( \
     -iname '*.mp4' -o -iname '*.mov' -o -iname '*.m4v' -o -iname '*.webm' -o -iname '*.mkv' -o -iname '*.avi' -o \
     -iname '*.mp3' -o -iname '*.wav' -o -iname '*.m4a' -o -iname '*.aac' -o -iname '*.flac' -o -iname '*.ogg' -o -iname '*.opus' -o \
     -iname '*.iso' -o -iname '*.img' -o -iname '*.raw' -o -iname '*.qcow2' -o -iname '*.vmdk' -o -iname '*.vdi' -o -iname '*.dmg' \
     \) ! -iname '*final*' -print 2>/dev/null
 }
 
+# Non-text candidates under each <dir> (header), as media_candidates.
+nontext_candidates() {  # <dir>...
+  find "$@" "${PRUNE_ARGS[@]+"${PRUNE_ARGS[@]}"}" -type f \( \
+    -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.gif' -o -iname '*.webp' -o -iname '*.heic' -o \
+    -iname '*.heif' -o -iname '*.tif' -o -iname '*.tiff' -o -iname '*.bmp' -o -iname '*.avif' -o -iname '*.ico' -o -iname '*.psd' -o \
+    -iname '*.mp4' -o -iname '*.mov' -o -iname '*.m4v' -o -iname '*.webm' -o -iname '*.mkv' -o -iname '*.avi' -o \
+    -iname '*.mp3' -o -iname '*.wav' -o -iname '*.m4a' -o -iname '*.aac' -o -iname '*.flac' -o -iname '*.ogg' -o -iname '*.opus' -o \
+    -iname '*.pdf' -o \
+    -iname '*.db' -o -iname '*.sqlite' -o -iname '*.sqlite3' -o -iname '*.db-wal' -o -iname '*.db-shm' -o \
+    -iname '*.sqlite-wal' -o -iname '*.sqlite-shm' -o -iname '*.duckdb' -o \
+    -iname '*.zip' -o -iname '*.tar' -o -iname '*.gz' -o -iname '*.tgz' -o -iname '*.bz2' -o -iname '*.xz' -o \
+    -iname '*.zst' -o -iname '*.7z' -o -iname '*.rar' -o \
+    -iname '*.iso' -o -iname '*.img' -o -iname '*.raw' -o -iname '*.qcow2' -o -iname '*.vmdk' -o -iname '*.vdi' -o -iname '*.dmg' -o \
+    \( \( -iname '*.log' -o -iname '*.json' -o -iname '*.jsonl' -o -iname '*.ndjson' -o -iname '*.csv' -o -iname '*.tsv' -o \
+    -iname '*.xml' \) -size +"$NONTEXT_FLOOR_KIB"k ! -name status.log ! -name 'status.[0-9]*.log' \) \
+    \) ! -path "*$NL*" -print 2>/dev/null
+}
+
+# --- removing (header, "Safe beside live work") -------------------------------
+
+# journal <word> <field>...: append one record to the pass (header, "A run cut
+# short"). The closing dot tells a whole record from one a kill cut in two.
+journal() {
+  local IFS=$'\t'
+  printf '%s\t.\n' "$*" >> "$JOURNAL"
+}
+
+# still_removable <dir> <task> <part>: with the task-set lock held and the
+# backlog just read, true only when everything the part checked still holds and
+# nothing under <dir> changed since $WORK/mark was made, before its scan.
+still_removable() {
+  local dir=$1 task=$2 part=$3 changed
+  session_current || { STOP=1; return 1; }
+  ! task_is_live "$task" || return 1
+  if [ "$part" != media ]; then
+    [ ! -e "$dir/children" ] || return 1
+    case "$SECONDMATE_IDS" in *"$NL$task$NL"*) return 1 ;; esac
+  fi
+  case "$part" in
+    scratch)
+      # A folder's own change counts here, since whole folders go.
+      changed=$(find "$dir" \( -type f -mmin "-$SCRATCH_QUIET_MINUTES" -o -cnewer "$WORK/mark" \) -print 2>/dev/null) || return 1
+      [ -z "$changed" ]
+      return
+      ;;
+    nontext)
+      [ -n "$NONTEXT_DAYS" ] || return 1
+      case "$LINKED$YOUNG_IDS" in *"$NL$task$NL"*) return 1 ;; esac
+      has_teardown_record "$dir" "$task" || return 1
+      changed=$NONTEXT_QUIET_MINUTES
+      ;;
+    media) changed=$QUIET_MINUTES ;;
+  esac
+  # moved-files.txt is this run's own note, written with brief.md's age.
+  changed=$(find "$dir" -type f \( -mmin "-$changed" -o -cnewer "$WORK/mark" ! -name moved-files.txt \) -print 2>/dev/null) || return 1
+  [ -z "$changed" ]
+}
+
+# removal_begin <dir> <task> <part>: read the backlog again, take the task-set
+# lock, and check the task once more. On success the lock is held and the caller
+# removes and releases at once; otherwise nothing is held and nothing may go.
+removal_begin() {
+  local tries=0
+  while :; do
+    read_backlog || {
+      echo "warning: data retention stopped: the backlog could not be read ($BACKLOG_ERROR)" >&2
+      STOP=1
+      return 1
+    }
+    # Held through a short check and an unlink, so a spawn waits it out
+    # (fm_task_set_lock_try_acquire). A busy lock means another backlog read.
+    if fm_lock_try_acquire "$TASK_SET_LOCK"; then
+      TASK_SET_HELD=1
+      fm_lock_set_role "$TASK_SET_LOCK" data-retention && break
+      removal_end
+    fi
+    tries=$((tries + 1))
+    if [ "$tries" -ge 120 ]; then
+      echo "warning: data retention left data/$2 for the next pass: another operation kept this home's task set locked" >&2
+      return 1
+    fi
+    sleep 0.5
+  done
+  still_removable "$1" "$2" "$3" && return 0
+  removal_end
+  return 1
+}
+removal_end() {
+  fm_lock_release "$TASK_SET_LOCK"
+  TASK_SET_HELD=0
+}
+
+# remove_files <dir> <part>: remove the files $WORK/sizes names, at most
+# HOLD_FILES per hold of the lock, and set REMOVED_FILES and REMOVED_KIB. With an
+# archive folder, each hold first names its files in data/<task>/moved-files.txt.
+remove_files() {
+  local dir=$1 part=$2 task=${1##*/} first=1 total kib file files hold_kib
+  REMOVED_FILES=0
+  REMOVED_KIB=0
+  total=$(awk 'END { print NR }' "$WORK/sizes")
+  while [ "$first" -le "$total" ]; do
+    sed -n "$first,$((first + HOLD_FILES - 1))p" "$WORK/sizes" > "$WORK/hold"
+    removal_begin "$dir" "$task" "$part" || return 0
+    if [ -n "$ARCHIVE_DIR" ]; then
+      # The note keeps brief.md's age, so it never makes the task look busy.
+      if ! { sed -n "$first,$((first + HOLD_FILES - 1))p" "$WORK/moved" >> "$dir/moved-files.txt" \
+        && flush_file "$dir/moved-files.txt" && touch -r "$dir/brief.md" "$dir/moved-files.txt"; }; then
+        removal_end
+        echo "warning: could not write $dir/moved-files.txt; its files stay" >&2
+        return 0
+      fi
+    fi
+    while IFS="$(printf '\t')" read -r kib file; do
+      [ -f "$file" ] && [ ! -L "$file" ] || continue
+      printf '%s\t%s\n' "$kib" "$file"
+    done < "$WORK/hold" > "$WORK/going"
+    cut -f 2- "$WORK/going" | tr '\n' '\0' | xargs -0 rm -f -- 2>/dev/null
+    removal_end
+    files=0
+    hold_kib=0
+    while IFS="$(printf '\t')" read -r kib file; do
+      if [ -e "$file" ]; then
+        echo "warning: could not remove $file" >&2
+        continue
+      fi
+      case "$kib" in ''|*[!0-9]*) kib=0 ;; esac
+      files=$((files + 1))
+      hold_kib=$((hold_kib + kib))
+    done < "$WORK/going"
+    [ "$files" -eq 0 ] || journal removed "$part" "$task" "$files" "$hold_kib"
+    REMOVED_FILES=$((REMOVED_FILES + files))
+    REMOVED_KIB=$((REMOVED_KIB + hold_kib))
+    first=$((first + HOLD_FILES))
+  done
+}
+
 # archive_sizes <dir>: with an archive folder configured, move-prepare every
-# file in $WORK/sizes: copy it there, flush the copy to the disk, compare it,
-# and name it in data/<task>/moved-files.txt. $WORK/sizes is left with only the
-# files all of that worked for; on any other failure this returns 1 and the
-# caller removes nothing. It works from inside the archive folder, so a disk
-# that drops out can never be replaced by a folder of the same name.
+# file in $WORK/sizes: copy it there, flush the copy to the disk, and compare
+# it. $WORK/sizes is left with only the files all of that worked for, and
+# $WORK/moved with a note line for each; on any other failure this returns 1 and
+# the caller removes nothing. It holds no lock, however long the copies take. It
+# works from inside the archive folder, so a disk that drops out can never be
+# replaced by a folder of the same name.
 archive_sizes() {
   local dir=$1 kib file rel to partial
   [ -n "$ARCHIVE_DIR" ] || return 0
-  # The time counts from the first copy, so slow backlog reads never use it up,
-  # but a session-start run also starts none after 90 seconds in all.
-  ARCHIVE_STARTED=${ARCHIVE_STARTED:-$SECONDS}
   : > "$WORK/archived" && : > "$WORK/moved" || return 1
   (
     cd "$ARCHIVE_DIR" || exit 1
     while IFS="$(printf '\t')" read -r kib file; do
-      # A session start waits for this run: what does not fit in the time goes
-      # at a later one.
-      [ $((SECONDS - ARCHIVE_STARTED)) -lt "$ARCHIVE_SECONDS" ] && [ "$SECONDS" -lt $((ARCHIVE_SECONDS * 2)) ] || break
+      session_current || break
       [ -f "$file" ] && [ ! -L "$file" ] || continue
       rel=${file#"$dir"/}
       to="./${dir##*/}/$rel"
@@ -628,9 +957,6 @@ archive_sizes() {
     [ -d "$ARCHIVE_DIR" ] && [ "$(CDPATH='' cd "$ARCHIVE_DIR" && pwd -P)" = "$(pwd -P)" ]
   ) || { echo "warning: the archive folder stopped answering; nothing is removed from $dir" >&2; return 1; }
   [ -s "$WORK/archived" ] || return 1
-  # The note keeps brief.md's age, so it never makes the task look busy.
-  cat "$WORK/moved" >> "$dir/moved-files.txt" && flush_file "$dir/moved-files.txt" || return 1
-  touch -r "$dir/brief.md" "$dir/moved-files.txt"
   mv "$WORK/archived" "$WORK/sizes"
 }
 
@@ -642,7 +968,8 @@ flush_file() {  # <file>: its bytes are on the disk, not only in memory
 
 # media_task <dir>: remove (or list) one torn-down, quiet task's media.
 media_task() {
-  local dir=$1 kib file task_files
+  local dir=$1 kib file task_files=0 task_kib=0
+  : > "$WORK/mark"
   # Every git checkout under the task, as a path prefix ending in /.
   find "$dir" -name .git -prune -print 2>/dev/null | sed 's|/\.git$||' > "$WORK/git-roots"
   prune_args
@@ -672,46 +999,28 @@ media_task() {
   [ -s "$WORK/remove" ] || return 0
   # One du for the task's sizes; a path du cannot read (a split name) drops out.
   tr '\n' '\0' < "$WORK/remove" | xargs -0 du -k 2>/dev/null > "$WORK/sizes"
-  [ "$DRY_RUN" -eq 1 ] || archive_sizes "$dir" || return 0
-  task_files=0
+  if [ "$DRY_RUN" -eq 0 ]; then
+    ! archive_sizes "$dir" || remove_files "$dir" media
+    return 0
+  fi
   while IFS="$(printf '\t')" read -r kib file; do
     [ -f "$file" ] && [ ! -L "$file" ] || continue
     case "$kib" in ''|*[!0-9]*) kib=0 ;; esac
-    if [ "$DRY_RUN" -eq 1 ]; then
-      printf 'would remove: %s data/%s\n' "$kib" "${file#"$DATA"/}"
-    elif ! rm -f -- "$file"; then
-      echo "warning: could not remove $file" >&2
-      continue
-    fi
+    printf 'would remove: %s data/%s\n' "$kib" "${file#"$DATA"/}"
     task_files=$((task_files + 1))
-    TOTAL_KIB=$((TOTAL_KIB + kib))
+    task_kib=$((task_kib + kib))
   done < "$WORK/sizes"
-  if [ "$task_files" -gt 0 ]; then
-    TOTAL_FILES=$((TOTAL_FILES + task_files))
-    TOTAL_TASKS=$((TOTAL_TASKS + 1))
-  fi
+  [ "$task_files" -eq 0 ] || journal removed media "${dir##*/}" "$task_files" "$task_kib"
 }
 
 # nontext_task <dir>: remove (or count) one swept task's non-text files
 # (header), outside every git checkout under it.
 nontext_task() {
   local dir=$1 kib file task_files=0 task_kib=0 total verb=freed
+  : > "$WORK/mark"
   find "$dir" -name .git -prune -print 2>/dev/null | sed 's|/\.git$||' > "$WORK/git-roots"
   prune_args
-  find "$dir" "${PRUNE_ARGS[@]+"${PRUNE_ARGS[@]}"}" -type f \( \
-    -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.gif' -o -iname '*.webp' -o -iname '*.heic' -o \
-    -iname '*.heif' -o -iname '*.tif' -o -iname '*.tiff' -o -iname '*.bmp' -o -iname '*.avif' -o -iname '*.ico' -o -iname '*.psd' -o \
-    -iname '*.mp4' -o -iname '*.mov' -o -iname '*.m4v' -o -iname '*.webm' -o -iname '*.mkv' -o -iname '*.avi' -o \
-    -iname '*.mp3' -o -iname '*.wav' -o -iname '*.m4a' -o -iname '*.aac' -o -iname '*.flac' -o -iname '*.ogg' -o -iname '*.opus' -o \
-    -iname '*.pdf' -o \
-    -iname '*.db' -o -iname '*.sqlite' -o -iname '*.sqlite3' -o -iname '*.db-wal' -o -iname '*.db-shm' -o \
-    -iname '*.sqlite-wal' -o -iname '*.sqlite-shm' -o -iname '*.duckdb' -o \
-    -iname '*.zip' -o -iname '*.tar' -o -iname '*.gz' -o -iname '*.tgz' -o -iname '*.bz2' -o -iname '*.xz' -o \
-    -iname '*.zst' -o -iname '*.7z' -o -iname '*.rar' -o \
-    -iname '*.iso' -o -iname '*.img' -o -iname '*.raw' -o -iname '*.qcow2' -o -iname '*.vmdk' -o -iname '*.vdi' -o -iname '*.dmg' -o \
-    \( \( -iname '*.log' -o -iname '*.json' -o -iname '*.jsonl' -o -iname '*.ndjson' -o -iname '*.csv' -o -iname '*.tsv' -o \
-    -iname '*.xml' \) -size +"$NONTEXT_FLOOR_KIB"k ! -name status.log ! -name 'status.[0-9]*.log' \) \
-    \) ! -path "*$NL*" -print 2>/dev/null > "$WORK/all"
+  nontext_candidates "$dir" > "$WORK/all"
   if [ -s "$WORK/git-roots" ]; then
     awk 'FILENAME == ARGV[1] { roots[++n] = $0 "/"; next }
       { for (i = 1; i <= n; i++) if (index($0, roots[i]) == 1) next; print }' \
@@ -723,21 +1032,21 @@ nontext_task() {
   total=$(du -sk "$dir" 2>/dev/null | awk '{ print $1 }')
   case "$total" in ''|*[!0-9]*) total=0 ;; esac
   tr '\n' '\0' < "$WORK/candidates" | xargs -0 du -k 2>/dev/null > "$WORK/sizes"
-  [ "$NONTEXT_DRY" -eq 1 ] || archive_sizes "$dir" || return 0
-  while IFS="$(printf '\t')" read -r kib file; do
-    [ -f "$file" ] && [ ! -L "$file" ] || continue
-    case "$kib" in ''|*[!0-9]*) kib=0 ;; esac
-    if [ "$NONTEXT_DRY" -eq 0 ] && ! rm -f -- "$file"; then
-      echo "warning: could not remove $file" >&2
-      continue
-    fi
-    task_files=$((task_files + 1))
-    task_kib=$((task_kib + kib))
-  done < "$WORK/sizes"
+  if [ "$NONTEXT_DRY" -eq 0 ]; then
+    archive_sizes "$dir" || return 0
+    remove_files "$dir" nontext
+    task_files=$REMOVED_FILES
+    task_kib=$REMOVED_KIB
+  else
+    while IFS="$(printf '\t')" read -r kib file; do
+      [ -f "$file" ] && [ ! -L "$file" ] || continue
+      case "$kib" in ''|*[!0-9]*) kib=0 ;; esac
+      task_files=$((task_files + 1))
+      task_kib=$((task_kib + kib))
+    done < "$WORK/sizes"
+    [ "$task_files" -eq 0 ] || journal removed nontext "${dir##*/}" "$task_files" "$task_kib"
+  fi
   [ "$task_files" -gt 0 ] || return 0
-  NONTEXT_FILES=$((NONTEXT_FILES + task_files))
-  NONTEXT_KIB=$((NONTEXT_KIB + task_kib))
-  NONTEXT_TASKS=$((NONTEXT_TASKS + 1))
   [ "$NONTEXT_VERBOSE" -eq 1 ] || return 0
   [ "$NONTEXT_DRY" -eq 0 ] || verb="would free"
   [ "$total" -ge "$task_kib" ] || total=$task_kib
@@ -759,6 +1068,13 @@ status_archived() {
   return 1
 }
 
+# has_teardown_record <dir> <task>: an archived status log or a closing date.
+has_teardown_record() {
+  status_archived "$1" && return 0
+  case "$CLOSED_IDS" in *"$NL$2$NL"*) return 0 ;; esac
+  return 1
+}
+
 # nontext_consider <dir> <task>: sweep one torn-down task that passes the
 # non-text part's checks (header), counting why any other is skipped.
 nontext_consider() {
@@ -766,44 +1082,51 @@ nontext_consider() {
   [ ! -e "$dir/children" ] || return 0
   case "$SECONDMATE_IDS" in *"$NL$task$NL"*) return 0 ;; esac
   case "$LINKED" in *"$NL$task$NL"*) NONTEXT_LINKED=$((NONTEXT_LINKED + 1)); return 0 ;; esac
-  if ! status_archived "$dir"; then
-    case "$CLOSED_IDS" in
-      *"$NL$task$NL"*) ;;
-      *) NONTEXT_NO_RECORD=$((NONTEXT_NO_RECORD + 1)); return 0 ;;
-    esac
-  fi
+  has_teardown_record "$dir" "$task" || { NONTEXT_NO_RECORD=$((NONTEXT_NO_RECORD + 1)); return 0; }
   case "$YOUNG_IDS" in *"$NL$task$NL"*) NONTEXT_YOUNG=$((NONTEXT_YOUNG + 1)); return 0 ;; esac
   files_quiet "$dir" "$NONTEXT_QUIET_MINUTES" || { NONTEXT_YOUNG=$((NONTEXT_YOUNG + 1)); return 0; }
   nontext_task "$dir"
 }
 
-# scratch_items <scratch-prune output>: print "<items> <KiB>" for its removed
-# (or would-remove) item lines, the per-task summary line excluded.
+# scratch_items <scratch-prune dry-run output>: "<KiB><tab><path under data/>"
+# for each item it would remove, the per-task summary line excluded.
 scratch_items() {
   printf '%s\n' "$1" | awk '
-    /^data-scratch: (removed|would remove) (checkout|node_modules|venv|dist|binary) / {
-      if (match($0, /\([0-9]+ KiB\)$/)) kib += substr($0, RSTART + 1, RLENGTH - 6)
-      n++
-    }
-    END { printf "%d %d\n", n, kib }'
+    /^data-scratch: would remove (checkout|node_modules|venv|dist) / && match($0, / \([0-9]+ KiB\)$/) {
+      kib = substr($0, RSTART + 2, RLENGTH - 7)
+      rel = substr($0, 1, RSTART - 1)
+      sub(/^data-scratch: would remove [a-z_]+ /, "", rel)
+      print kib "\t" rel
+    }'
 }
 
-# scratch_task <dir>: apply the scratch rule to one torn-down, quiet task.
+# scratch_task <dir>: apply the scratch rule to one torn-down, quiet task. The
+# rule decides without the lock, the lock covers only the recheck and a rename
+# of each item into $TRASH, and the delete, which can be slow, follows it.
 scratch_task() {
-  local out items kib
-  if [ "$DRY_RUN" -eq 1 ]; then
-    out=$("$SCRIPT_DIR/fm-data-scratch-prune.sh" --dry-run --keep-binaries "$1" </dev/null)
-    [ -z "$out" ] || printf '%s\n' "$out"
-  else
-    out=$("$SCRIPT_DIR/fm-data-scratch-prune.sh" --keep-binaries "$1" </dev/null)
+  local dir=$1 task=${1##*/} out kib rel items=0 total=0
+  : > "$WORK/mark"
+  out=$("$SCRIPT_DIR/fm-data-scratch-prune.sh" --dry-run --keep-binaries "$dir" </dev/null)
+  [ "$DRY_RUN" -eq 0 ] || [ -z "$out" ] || printf '%s\n' "$out"
+  scratch_items "$out" > "$WORK/scratch"
+  [ -s "$WORK/scratch" ] || return 0
+  if [ "$DRY_RUN" -eq 0 ]; then
+    mkdir -p "$TRASH" || { echo "warning: could not create $TRASH; data/$task keeps its scratch" >&2; return 0; }
+    removal_begin "$dir" "$task" scratch || return 0
   fi
-  read -r items kib <<EOF
-$(scratch_items "$out")
-EOF
-  [ "$items" -gt 0 ] || return 0
-  SCRATCH_ITEMS=$((SCRATCH_ITEMS + items))
-  SCRATCH_KIB=$((SCRATCH_KIB + kib))
-  SCRATCH_TASK_COUNT=$((SCRATCH_TASK_COUNT + 1))
+  while IFS="$(printf '\t')" read -r kib rel; do
+    if [ "$DRY_RUN" -eq 0 ] && ! mv -- "$DATA/$rel" "$TRASH/$items"; then
+      echo "warning: could not remove $DATA/$rel" >&2
+      continue
+    fi
+    items=$((items + 1))
+    total=$((total + kib))
+  done < "$WORK/scratch"
+  if [ "$DRY_RUN" -eq 0 ]; then
+    removal_end
+    rm -rf -- "${TRASH:?}" || echo "warning: could not empty $TRASH; the next run retries" >&2
+  fi
+  [ "$items" -eq 0 ] || journal removed scratch "$task" "$items" "$total"
 }
 
 # kib_of_files <list-file>: the summed KiB of the regular files it names.
@@ -842,48 +1165,71 @@ size_task() {
     "${dir##*/}" "$((total / 1024))" "$((ck / 1024))" "$((dep / 1024))" "$((img / 1024))" "$((pdf / 1024))" "$((other / 1024))"
 }
 
-TOTAL_FILES=0
-TOTAL_KIB=0
-TOTAL_TASKS=0
 NEW_CLOCKS=0
-SCRATCH_ITEMS=0
-SCRATCH_KIB=0
-SCRATCH_TASK_COUNT=0
-NONTEXT_FILES=0
-NONTEXT_KIB=0
-NONTEXT_TASKS=0
 NONTEXT_LINKED=0
 NONTEXT_NO_RECORD=0
 NONTEXT_YOUNG=0
-: > "$WORK/retired"
+STOP=0
 if [ -n "$DAYS" ] && [ "$DRY_RUN" -eq 0 ]; then
   mkdir -p "$CLOCKS" 2>/dev/null || { echo "warning: data media retention skipped: cannot create $CLOCKS" >&2; exit 0; }
 fi
 
-# One walk of data/ per part names the tasks holding any candidate at all, so
-# the per-task scans below run only for those.
+# --- the pass (header, "A run cut short") --------------------------------------
+
+# A due --if-due run keeps its journal in state/ so the next run can continue
+# it. One begun under other retention days starts over, keeping only the counts
+# of what it removed, which nobody has been told yet. Every other run is one
+# sitting, with a journal of its own.
+JOURNAL="$WORK/pass"
+if [ "$IF_DUE" -eq 1 ] && [ "$DRY_RUN" -eq 0 ] && [ "$DUE" -eq 1 ]; then
+  JOURNAL=$PASS_FILE
+fi
+pass_line="pass media=${DAYS:-off} scratch=${SCRATCH_DAYS:-off} nontext=${NONTEXT_DAYS:-off}"
+if [ ! -f "$JOURNAL" ] || [ "$(head -n 1 "$JOURNAL")" != "$pass_line" ]; then
+  : > "$WORK/earlier"
+  [ ! -f "$JOURNAL" ] || awk -F '\t' '$1 == "removed" && $NF == "."' "$JOURNAL" > "$WORK/earlier"
+  if ! { printf '%s\n' "$pass_line"; cat "$WORK/earlier"; } > "$JOURNAL.new" || ! mv -f "$JOURNAL.new" "$JOURNAL"; then
+    echo "warning: data retention skipped: cannot write $JOURNAL" >&2
+    exit 0
+  fi
+else
+  # Ends a record a kill cut in two; a blank line is no record.
+  printf '\n' >> "$JOURNAL"
+fi
+
+# pending_tasks: every task folder this pass has not finished, those never begun
+# first, then those a run was cut short in, so one slow folder cannot keep the
+# rest waiting. $WORK/stuck gets the ones cut short MAX_CUT_TRIES times.
+: > "$WORK/stuck"
+pending_tasks() {
+  local dir
+  for dir in "$DATA"/*/; do
+    dir=${dir%/}
+    # A name with a control character is no task id and could forge a record.
+    case "${dir##*/}" in *[[:cntrl:]]*) continue ;; esac
+    [ -d "$dir" ] && [ ! -L "$dir" ] && [ -f "$dir/brief.md" ] || continue
+    printf '%s\n' "${dir##*/}"
+  done | awk -F '\t' -v max="$MAX_CUT_TRIES" -v stuck="$WORK/stuck" '
+    FILENAME == ARGV[1] { if ($NF == ".") { if ($1 == "done") done[$2] = 1; if ($1 == "try") tries[$2]++ } next }
+    $0 in done { next }
+    tries[$0] >= max { print > stuck; next }
+    tries[$0] > 0 { cut[++n] = $0; next }
+    { print }
+    END { for (i = 1; i <= n; i++) print cut[i] }' "$JOURNAL" -
+}
+
 task_names() {  # stdin paths under data/ -> the task directory names, once each
   awk -v p="$DATA/" 'index($0, p) == 1 { r = substr($0, length(p) + 1); if (sub(/\/.*/, "", r)) print r }' | sort -u
 }
-PRUNE_ARGS=()
-MEDIA_TASKS=$NL
-[ -z "$DAYS" ] || MEDIA_TASKS="$NL$(media_candidates "$DATA" | task_names)$NL"
-# Every id data/secondmates.md names, as whole words.
-SECONDMATE_IDS="$NL$( [ ! -f "$DATA/secondmates.md" ] || grep -o '[A-Za-z0-9._-][A-Za-z0-9._-]*' "$DATA/secondmates.md" | sort -u)$NL"
-SCRATCH_TASKS=$NL
-[ -z "$SCRATCH_DAYS" ] || SCRATCH_TASKS="$NL$(find "$DATA" -mindepth 2 \( -name .git -o -type d \( -name node_modules -o -name .venv -o -name dist \) \) \
-  -prune -print 2>/dev/null | task_names)$NL"
 
-for dir in "$DATA"/*/; do
-  dir=${dir%/}
-  task=${dir##*/}
-  [ -d "$dir" ] && [ ! -L "$dir" ] && [ -f "$dir/brief.md" ] || continue
-  clock="$CLOCKS/$task.retired"
-  if task_is_live "$task"; then
-    [ -z "$CLOCK_DAYS" ] || [ "$DRY_RUN" -eq 1 ] || rm -f "$clock"
-    continue
-  fi
-  printf '%s\n' "$task" >> "$WORK/retired"
+# drop_clock <clock-file>: remove one task's retention clock.
+drop_clock() {
+  rm -f -- "${1:?}"
+}
+
+# retain_task <dir> <task>: apply every part that is on to one torn-down task.
+retain_task() {
+  local dir=$1 task=$2 clock="$CLOCKS/$2.retired"
   # Teardown never applies the scratch rule to a secondmate's data/<id>/, so
   # neither does retention: a registered secondmate, or a folder holding
   # retired children's records, is skipped.
@@ -892,20 +1238,87 @@ for dir in "$DATA"/*/; do
       if [ ! -e "$dir/children" ] && ! case "$SECONDMATE_IDS" in *"$NL$task$NL"*) true ;; *) false ;; esac \
         && files_quiet "$dir" "$SCRATCH_QUIET_MINUTES"; then
         scratch_task "$dir"
+        [ "$STOP" -eq 0 ] || return 0
       fi
       ;;
   esac
-  [ -z "$NONTEXT_DAYS" ] || nontext_consider "$dir" "$task"
-  [ -n "$DAYS" ] || continue
+  # A run that prints why it skipped folders has to look at every one of them.
+  if [ -n "$NONTEXT_DAYS" ] \
+    && { [ "$NONTEXT_VERBOSE" -eq 1 ] || case "$NONTEXT_TASKS" in *"$NL$task$NL"*) true ;; *) false ;; esac; }; then
+    nontext_consider "$dir" "$task"
+    [ "$STOP" -eq 0 ] || return 0
+  fi
+  [ -n "$DAYS" ] || return 0
   if [ ! -f "$clock" ]; then
     NEW_CLOCKS=$((NEW_CLOCKS + 1))
     [ "$DRY_RUN" -eq 1 ] || : > "$clock" || echo "warning: could not start the retention clock for $task" >&2
-    continue
+    return 0
   fi
-  case "$MEDIA_TASKS" in *"$NL$task$NL"*) ;; *) continue ;; esac
-  task_is_quiet "$dir" "$clock" || continue
+  case "$MEDIA_TASKS" in *"$NL$task$NL"*) ;; *) return 0 ;; esac
+  task_is_quiet "$dir" "$clock" || return 0
   media_task "$dir"
-done
+}
+
+# retain_batch <task>...: one walk per part over the batch names the tasks
+# holding any candidate at all, so the per-task scans run only for those.
+retain_batch() {
+  local task dir dirs=() retired=()
+  for task in "$@"; do
+    if task_is_live "$task"; then
+      [ -z "$CLOCK_DAYS" ] || [ "$DRY_RUN" -eq 1 ] || [ ! -f "$CLOCKS/$task.retired" ] || drop_clock "$CLOCKS/$task.retired"
+      journal "done" "$task"
+      continue
+    fi
+    retired+=("$task")
+    dirs+=("$DATA/$task")
+  done
+  [ "${#retired[@]}" -gt 0 ] || return 0
+  PRUNE_ARGS=()
+  MEDIA_TASKS=$NL
+  SCRATCH_TASKS=$NL
+  NONTEXT_TASKS=$NL
+  [ -z "$DAYS" ] || MEDIA_TASKS="$NL$(media_candidates "${dirs[@]}" | task_names)$NL"
+  [ -z "$NONTEXT_DAYS" ] || NONTEXT_TASKS="$NL$(nontext_candidates "${dirs[@]}" | task_names)$NL"
+  [ -z "$SCRATCH_DAYS" ] || SCRATCH_TASKS="$NL$(find "${dirs[@]}" -mindepth 1 \( -name .git -o -type d \( -name node_modules -o -name .venv -o -name dist \) \) \
+    -prune -print 2>/dev/null | task_names)$NL"
+  for task in "${retired[@]}"; do
+    session_current || { STOP=1; return 0; }
+    dir="$DATA/$task"
+    # Only a folder with something to look at can be slow enough to be cut in.
+    case "$MEDIA_TASKS$NONTEXT_TASKS$SCRATCH_TASKS" in *"$NL$task$NL"*) journal try "$task" ;; esac
+    retain_task "$dir" "$task"
+    [ "$STOP" -eq 0 ] || return 0
+    journal "done" "$task"
+  done
+}
+
+if [ -n "$DAYS" ] || [ -n "$SCRATCH_DAYS" ] || [ -n "$NONTEXT_DAYS" ]; then
+  pending_tasks > "$WORK/pending"
+  while IFS= read -r task; do
+    echo "warning: data retention left data/$task for the next pass: $MAX_CUT_TRIES runs were cut short in it" >&2
+    journal "done" "$task"
+  done < "$WORK/stuck"
+  batch=()
+  while [ "$STOP" -eq 0 ] && IFS= read -r task <&3; do
+    batch+=("$task")
+    [ "${#batch[@]}" -ge "$SCAN_BATCH" ] || continue
+    retain_batch "${batch[@]}"
+    batch=()
+  done 3< "$WORK/pending"
+  [ "$STOP" -eq 1 ] || [ "${#batch[@]}" -eq 0 ] || retain_batch "${batch[@]}"
+elif [ -n "$CLOCK_DAYS" ]; then
+  # Not due: only a live task's clock is cleared.
+  for clock in "$CLOCKS"/*.retired; do
+    task=${clock##*/}
+    task=${task%.retired}
+    [ ! -f "$clock" ] || ! task_is_live "$task" || drop_clock "$clock"
+  done
+fi
+if [ "$STOP" -eq 1 ] && [ "$JOURNAL" = "$PASS_FILE" ]; then
+  # The next run continues this pass, and the run that finishes it reports it.
+  echo "BOOTSTRAP_INFO: data retention: a run stopped before it reached every folder; the next session start continues it"
+  exit 0
+fi
 
 # A clock whose task directory is gone has nothing left to time.
 if [ -n "$DAYS" ] && [ "$DRY_RUN" -eq 0 ]; then
@@ -913,9 +1326,25 @@ if [ -n "$DAYS" ] && [ "$DRY_RUN" -eq 0 ]; then
     [ -f "$clock" ] || continue
     task=${clock##*/}
     task=${task%.retired}
-    [ -d "$DATA/$task" ] || rm -f "$clock"
+    [ -d "$DATA/$task" ] || drop_clock "$clock"
   done
 fi
+
+# What the whole pass removed, over every run it took.
+part_totals() {  # <part>: "<count> <KiB> <tasks>"
+  awk -F '\t' -v part="$1" '$1 == "removed" && $NF == "." && $2 == part {
+      n += $4; kib += $5; if (!($3 in seen)) { seen[$3] = 1; tasks++ } }
+    END { printf "%d %d %d\n", n, kib, tasks }' "$JOURNAL"
+}
+read -r TOTAL_FILES TOTAL_KIB TOTAL_TASKS <<EOF
+$(part_totals media)
+EOF
+read -r SCRATCH_ITEMS SCRATCH_KIB SCRATCH_TASK_COUNT <<EOF
+$(part_totals scratch)
+EOF
+read -r NONTEXT_FILES NONTEXT_KIB NONTEXT_TASK_COUNT <<EOF
+$(part_totals nontext)
+EOF
 
 verb=removed
 [ "$DRY_RUN" -eq 0 ] || verb="would remove"
@@ -926,16 +1355,16 @@ if [ -n "$ARCHIVE_DIR" ]; then
 fi
 if [ "$TOTAL_FILES" -gt 0 ]; then
   printf 'BOOTSTRAP_INFO: data media retention: %s %s files (%s MiB) from %s torn-down tasks quiet over %s days\n' \
-    "$took" "$TOTAL_FILES" "$((TOTAL_KIB / 1024))" "$TOTAL_TASKS" "$DAYS"
+    "$took" "$TOTAL_FILES" "$((TOTAL_KIB / 1024))" "$TOTAL_TASKS" "$MEDIA_N"
 fi
 if [ "$SCRATCH_ITEMS" -gt 0 ]; then
   printf 'BOOTSTRAP_INFO: data scratch retention: %s %s items (%s MiB) from %s torn-down tasks quiet over %s days\n' \
-    "$verb" "$SCRATCH_ITEMS" "$((SCRATCH_KIB / 1024))" "$SCRATCH_TASK_COUNT" "$SCRATCH_DAYS"
+    "$verb" "$SCRATCH_ITEMS" "$((SCRATCH_KIB / 1024))" "$SCRATCH_TASK_COUNT" "$SCRATCH_N"
 fi
 if [ "$DRY_RUN" -eq 1 ] && [ "$NEW_CLOCKS" -gt 0 ]; then
   printf 'data media retention: would start the retention clock for %s torn-down tasks\n' "$NEW_CLOCKS"
 fi
-if [ -n "$NONTEXT_DAYS" ]; then
+if [ -n "$NONTEXT_N" ]; then
   nverb=removed
   [ "$NONTEXT_DRY" -eq 0 ] || nverb="would remove"
   if [ -n "$ARCHIVE_DIR" ]; then
@@ -944,25 +1373,29 @@ if [ -n "$NONTEXT_DAYS" ]; then
   fi
   if [ "$NONTEXT_FILES" -gt 0 ]; then
     printf 'BOOTSTRAP_INFO: data nontext retention: %s %s files (%s MiB) from %s tasks torn down over %s days\n' \
-      "$nverb" "$NONTEXT_FILES" "$((NONTEXT_KIB / 1024))" "$NONTEXT_TASKS" "$NONTEXT_DAYS"
+      "$nverb" "$NONTEXT_FILES" "$((NONTEXT_KIB / 1024))" "$NONTEXT_TASK_COUNT" "$NONTEXT_N"
   fi
-  if [ "$NONTEXT_VERBOSE" -eq 1 ]; then
+  if [ "$NONTEXT_VERBOSE" -eq 1 ] && [ -n "$NONTEXT_DAYS" ]; then
     printf 'data nontext retention: skipped %s linked from an open backlog row, %s with no teardown record, %s torn down or changed within %s days\n' \
       "$NONTEXT_LINKED" "$NONTEXT_NO_RECORD" "$NONTEXT_YOUNG" "$NONTEXT_DAYS"
   fi
 fi
 
-# The size trigger, measured again when this run removed anything.
-if [ "$NONTEXT_ONLY" -eq 0 ] && [ "$DRY_RUN" -eq 0 ] && [ $((TOTAL_FILES + SCRATCH_ITEMS + NONTEXT_FILES)) -gt 0 ]; then
-  measure_data
-fi
+# The size trigger, measured after the removals.
+[ -n "${OVER_SIZE:-}" ] || measure_data
 # A full --if-due run drops the old size lines; the part below records fresh ones.
 [ "$IF_DUE" -eq 0 ] || [ "$DRY_RUN" -eq 1 ] || [ "$DUE" -eq 0 ] || rm -f "$SIZE_CACHE"
 if [ "$OVER_SIZE" -eq 1 ]; then
-  # Each torn-down task's KiB from the du above, largest first.
-  printf '%s\n' "$DU_OUT" | awk -F '\t' -v p="$DATA_REAL/" 'FILENAME == ARGV[1] { retired[$0] = 1; next }
-      index($2, p) == 1 { t = substr($2, length(p) + 1); if (t in retired) print $1 "\t" t }' "$WORK/retired" - \
-    | sort -t "$(printf '\t')" -k1,1nr -k2 | head -n "$SIZE_TASKS" > "$WORK/largest"
+  # The largest torn-down tasks and their KiB, from the du above.
+  printf '%s\n' "$DU_OUT" | awk -F '\t' -v p="$DATA_REAL/" 'index($2, p) == 1 { print $1 "\t" substr($2, length(p) + 1) }' \
+    | sort -t "$(printf '\t')" -k1,1nr -k2 > "$WORK/by-size"
+  largest=0
+  : > "$WORK/largest"
+  while [ "$largest" -lt "$SIZE_TASKS" ] && IFS="$(printf '\t')" read -r kib task; do
+    if [ ! -f "$DATA/$task/brief.md" ] || [ -L "$DATA/$task" ] || task_is_live "$task"; then continue; fi
+    printf '%s\t%s\n' "$kib" "$task" >> "$WORK/largest"
+    largest=$((largest + 1))
+  done < "$WORK/by-size"
   if [ -s "$WORK/largest" ]; then
     size_line "its largest torn-down tasks follow. Clean checkouts and dependency folders go with scratch retention (config/data-scratch-retention-days); images other than SVG and PDFs go with non-text retention (config/data-nontext-retention-days), else move to Drive only as one captain-approved batch (docs/configuration.md)"
     # An --if-due run that is not due reuses a line whose task and KiB match.
@@ -984,8 +1417,10 @@ if [ "$OVER_SIZE" -eq 1 ]; then
     size_line "no torn-down task holds any of it"
   fi
 fi
-# A full --if-due run that got this far records itself.
+# A full --if-due run that got this far records itself. The journal says so
+# first, so a kill between these lines cannot make the next run start over.
 if [ "$IF_DUE" -eq 1 ] && [ "$DRY_RUN" -eq 0 ] && [ "$DUE" -eq 1 ]; then
-  touch "$RETENTION_STAMP" 2>/dev/null || echo "warning: could not record this run in $RETENTION_STAMP" >&2
+  printf 'finished\n' >> "$PASS_FILE"
+  { touch "$RETENTION_STAMP" && rm -f "$PASS_FILE"; } 2>/dev/null || echo "warning: could not record this run in $RETENTION_STAMP" >&2
 fi
 exit 0
