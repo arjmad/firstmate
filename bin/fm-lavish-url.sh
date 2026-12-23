@@ -323,6 +323,7 @@ PYCLAIM
     rm -f -- "$snap" "$meta"
     die "the Lavish session for $snap is not listed open; refusing to arm it"
   fi
+  [ -z "$session_url" ] || session_url=$("$SCRIPT_DIR/fm-lavish-link.sh" "$session_url")
   printf 'session-url: %s\n' "${session_url:-unknown}"
   printf 'source-id: %s\n' "$sid"
 

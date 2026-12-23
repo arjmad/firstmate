@@ -464,7 +464,7 @@ family_for_basename() {
       printf '%s\n' session-bootstrap
       ;;
     fm-afk-pi-herdr-return-e2e.test.sh|\
-    fm-bearings-board-lavish-live-e2e.test.sh|\
+    fm-bearings-board-lavish-live-e2e.test.sh|fm-procevent-lavish-route-live-e2e.test.sh|\
     fm-claude-exit-confirm-live-e2e.test.sh|\
     fm-claude-stop-autoarm-live-e2e.test.sh|\
     fm-worker-hook-status-claude-live-e2e.test.sh|\

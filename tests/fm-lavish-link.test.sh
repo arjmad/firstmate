@@ -117,6 +117,17 @@ test_text_without_a_session_url_skips_tailscale() {
   pass "text with no session URL passes through without reading tailscale"
 }
 
+test_loopback_port_reads_the_same_serve_config() {
+  local out
+  out=$(run_url --loopback-port "HEIMDALL.tail0000.ts.net" 8443)
+  [ "$out" = 4387 ] || fail "the served origin's loopback port was not printed: $out"
+  out=$(run_url --loopback-port "$NAME" 4387) && fail "a port tailscale serve does not publish printed: $out"
+  out=$(run_url --loopback-port other.example 8443) && fail "another machine's origin printed: $out"
+  out=$(run_url --loopback-port "$NAME" 9443) && fail "an origin that proxies off this machine printed: $out"
+  pass "--loopback-port prints the loopback port behind a served origin and nothing for any other"
+}
+
+test_loopback_port_reads_the_same_serve_config
 test_session_url_takes_the_serve_origin
 test_other_urls_pass_through
 test_text_on_stdin_rewrites_every_session_url

@@ -123,12 +123,34 @@
 # browser_disconnected. A waiting result from this no-timeout poll means a
 # second poller was present; it is not a normal idle round. browser_disconnected
 # means the session remains open and is handled as a silent reconnect wait.
-# Before each poll attempt, resolve the artifact's saved URL from Lavish's own
-# session store (LAVISH_AXI_STATE_DIR/state.json, default ~/.lavish-axi/state.json)
-# and use its host and port. Opening the board writes that URL; polling does not.
-# This is a routing lookup before the blocking call, not presence polling or a
-# second route record. Ambient/configured addresses must not retarget a reply.
-# An unreadable or missing session stops before the staged reply is consumed.
+# ROUTING. Before each poll attempt, reply, adoption or end, resolve the
+# artifact's saved URL from Lavish's own session store
+# (LAVISH_AXI_STATE_DIR/state.json, default ~/.lavish-axi/state.json). Opening
+# the board writes that URL; polling does not. This is a routing lookup before
+# the blocking call, not presence polling or a second route record.
+# Ambient/configured addresses must not retarget a reply. An unreadable or
+# missing session stops before the staged reply is consumed.
+#
+# The saved URL is the address for a browser, and this machine may not reach
+# itself on it: a firewall can accept the connection and never answer, and
+# `tailscale serve` publishes https on a port Lavish does not listen on. So a
+# link whose host is this machine goes to the server on loopback, once a
+# bounded /health read proves that server owns this same session store:
+#   - http: loopback, on the link's own port. Unproven, the link's host and
+#     port are used as they are.
+#   - https (LAVISH_AXI_PUBLIC_URL makes Lavish save one): loopback, on the
+#     port `tailscale serve` proxies that origin to, which
+#     bin/fm-lavish-link.sh reads. A server that has stopped is started by a
+#     plain open of the board first. Unproven, it is refused before any staged
+#     reply is consumed, because lavish-axi speaks only http: given the public
+#     port it would start a second server there on the same store.
+# A link to another machine keeps its host and port when it is http and is
+# refused when it is https. A saved loopback link is used as it is.
+#
+# The loopback route leaves LAVISH_AXI_HOST unset rather than 127.0.0.1. A
+# lavish-axi client that has to replace the server passes its environment on,
+# and a server started with an explicit host stops serving its Tailscale
+# address and saves loopback links that no other device can open.
 #
 # `answers` is this adapter's half of the generic keyed-answer contract in
 # bin/fm-procevent.sh. It reports what the captain actually chose, as
@@ -237,9 +259,9 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 
 die() { printf 'error: %s\n' "$1" >&2; exit 1; }
 
-# The board's saved Lavish session, validated: its URL with `url`, otherwise
-# the server host and port on two lines.
-saved_session() {  # <artifact> [url]
+# The board's saved Lavish session, validated: its URL with `url`, its status
+# with `status`, otherwise `<scheme> <host> <port>` from that URL.
+saved_session() {  # <artifact> [url|status]
   perl -MJSON::PP -MCwd=realpath -MEncode=decode,FB_CROAK -e '
     use strict;
     use warnings;
@@ -266,24 +288,96 @@ saved_session() {  # <artifact> [url]
     } values %{$state->{sessions}};
     @sessions == 1 or die "board must have one saved Lavish session\n";
     my $url = $sessions[0]->{url} // "";
-    $url =~ m{\Ahttp://(\[[0-9a-fA-F:]+\]|[A-Za-z0-9._-]+):([0-9]+)/session/[0-9a-f]{16}(?:\?[^\s#]*)?\z}
+    $url =~ m{\A(https?)://(\[[0-9a-fA-F:]+\]|[A-Za-z0-9._-]+)(?::([0-9]+))?/session/[0-9a-f]{16}(?:\?[^\s#]*)?\z}
       or die "invalid saved Lavish session URL\n";
-    my ($host, $port) = ($1, $2);
+    my ($scheme, $host, $port) = ($1, $2, $3);
+    # A public https origin on 443 is saved without its port; Lavish always
+    # saves its own http address with one.
+    $port //= $scheme eq "https" ? 443 : die "invalid saved Lavish session URL\n";
     $host =~ s/^\[|\]$//g;
     $host ne "0.0.0.0" && $host ne "::" && $port >= 1 && $port <= 65535
       or die "invalid saved Lavish server address\n";
     if (defined($want) && $want eq "status") { print(($sessions[0]->{status} // ""), "\n"); exit 0; }
-    print defined($want) && $want eq "url" ? "$url\n" : "$host\n$port\n";
+    print defined($want) && $want eq "url" ? "$url\n" : "$scheme $host $port\n";
   ' "${LAVISH_AXI_STATE_DIR:-$HOME/.lavish-axi}/state.json" "$@"
 }
 
-apply_session_host() {  # <artifact>
-  local endpoint
+# Exit 0 when <host> resolves to an address of this machine, which is one a
+# socket here can bind. The lookup is cut off after 3 seconds.
+host_is_this_machine() {  # <host>
+  { perl -e '
+    use strict;
+    use warnings;
+    use Socket qw(:addrinfo SOCK_STREAM);
+    alarm 3;
+    my ($error, @found) = getaddrinfo($ARGV[0], "0", { socktype => SOCK_STREAM });
+    exit 1 if $error;
+    for my $address (@found) {
+      my ($failed, $numeric) = getnameinfo($address->{addr}, NI_NUMERICHOST | NI_NUMERICSERV);
+      next if $failed || $numeric eq "0.0.0.0" || $numeric eq "::";
+      socket(my $socket, $address->{family}, SOCK_STREAM, 0) or next;
+      exit 0 if bind($socket, $address->{addr});
+    }
+    exit 1;
+  ' "$1"; } 2>/dev/null
+}
+
+# Exit 0 when the Lavish server on this loopback port answers /health, within 3
+# seconds, with the state_id of the session store saved_session reads. Lavish
+# derives that id from the store's real path.
+loopback_serves_store() {  # <port>
+  { perl -MJSON::PP -MCwd=realpath -MDigest::SHA=sha256_hex -MIO::Socket::INET -e '
+    use strict;
+    use warnings;
+    alarm 3;
+    my ($port, $dir) = @ARGV;
+    my $real = realpath($dir) // exit 1;
+    my $socket = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $port, Proto => "tcp") or exit 1;
+    print $socket "GET /health HTTP/1.0\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n\r\n";
+    my $response = "";
+    while (sysread($socket, my $chunk, 65536)) {
+      $response .= $chunk;
+      exit 1 if length($response) > 1048576;
+    }
+    my ($head, $body) = split /\r\n\r\n/, $response, 2;
+    exit 1 unless defined($body) && $head =~ m{\AHTTP/1\.[01] 200 };
+    my $health = eval { decode_json($body) };
+    exit 1 unless ref($health) eq "HASH" && ($health->{app} // "") eq "lavish-axi";
+    exit(($health->{state_id} // "") eq substr(sha256_hex("$real/state.json"), 0, 16) ? 0 : 1);
+  ' "$1" "${LAVISH_AXI_STATE_DIR:-$HOME/.lavish-axi}"; } 2>/dev/null
+}
+
+# Point lavish-axi at the board's server, as the header's ROUTING section says.
+# `resume` lets a stopped server be started by opening an ended session, for
+# the callers that open the board anyway.
+apply_session_host() {  # <artifact> [resume]
+  local endpoint scheme host port loopback=''
   endpoint=$(saved_session "$1") \
     || die "cannot resolve the board server from its Lavish session: $1"
-  LAVISH_AXI_HOST=${endpoint%$'\n'*}
-  LAVISH_AXI_PORT=${endpoint##*$'\n'}
-  export LAVISH_AXI_HOST LAVISH_AXI_PORT
+  read -r scheme host port <<<"$endpoint"
+  case "$scheme:$host" in
+    http:127.0.0.1|http:localhost|http:::1) ;;
+    http:*) ! host_is_this_machine "$host" || loopback=$port ;;
+    https:*)
+      ! host_is_this_machine "$host" \
+        || loopback=$("$SCRIPT_DIR/fm-lavish-link.sh" --loopback-port "$host" "$port") || loopback=''
+      ;;
+  esac
+  if [ -n "$loopback" ]; then
+    if [ "$scheme" = https ] && ! loopback_serves_store "$loopback" \
+      && { [ "${2-}" = resume ] || [ "$(saved_session "$1" status)" != ended ]; }; then
+      LAVISH_AXI_NO_OPEN=1 LAVISH_AXI_PORT=$loopback env -u LAVISH_AXI_HOST \
+        perl -e 'alarm shift; exec @ARGV' 20 lavish-axi "$1" >/dev/null 2>&1 || true
+    fi
+    if loopback_serves_store "$loopback"; then
+      unset LAVISH_AXI_HOST
+      export LAVISH_AXI_PORT=$loopback
+      return 0
+    fi
+  fi
+  [ "$scheme" = http ] \
+    || die "no Lavish server on this machine is proven to be behind the board's saved link, so nothing was sent: $(saved_session "$1" url)"
+  export LAVISH_AXI_HOST=$host LAVISH_AXI_PORT=$port
 }
 
 lavish_reply_compatible() {
@@ -358,7 +452,7 @@ cmd_arm() {
   # own server resumes it. One the captain ended stays ended, and its listener
   # then delivers that ending round as before.
   if ! saved_session "$real" >/dev/null 2>&1 || [ "$(saved_session "$real" status 2>/dev/null)" = ended ]; then
-    if saved_session "$real" >/dev/null 2>&1; then apply_session_host "$real"; fi
+    if saved_session "$real" >/dev/null 2>&1; then apply_session_host "$real" resume; fi
     lavish-axi "$real" >/dev/null 2>&1 || true
     session_error=$(saved_session "$real" 2>&1 >/dev/null) \
       || die "the board has no usable saved Lavish session even after opening it with lavish-axi (${session_error:-no reason given}), so no listener could reach it: $artifact"
@@ -438,7 +532,7 @@ cmd_adopt() {
   [ -f "$real" ] || die "the board artifact is gone: $artifact"
   before=$(saved_session "$real" url 2>/dev/null) || before=''
   # Ask the server the board's saved session names, as poll and reply do.
-  [ -z "$before" ] || apply_session_host "$real"
+  [ -z "$before" ] || apply_session_host "$real" resume
   if ! cmd_listed_open "$real"; then
     # A plain open resumes a session that is merely idle and refuses one the
     # captain ended from the browser; adoption never forces a reopen.
@@ -475,9 +569,9 @@ cmd_deliver_reply() {
 cmd_end() {
   [ "$#" -eq 1 ] && [ -n "$1" ] || usage
   command -v lavish-axi >/dev/null 2>&1 || die "lavish-axi is not installed"
-  apply_session_host "$1"
   # Already over (the captain ended it, or an earlier end): nothing to do.
   [ "$(saved_session "$1" status 2>/dev/null)" != ended ] || return 0
+  apply_session_host "$1"
   lavish-axi end "$1"
 }
 
