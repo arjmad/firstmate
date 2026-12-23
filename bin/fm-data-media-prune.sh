@@ -352,7 +352,7 @@ if [ -n "$BACKGROUND_PID" ]; then
   # Each line is recorded as it is printed, so a run that is killed loses none.
   (FM_EXEC_TIMED_OWNER_PID=$$ fm_exec_timed "$RUN_SECONDS" 10 \
     "$SCRIPT_DIR/fm-data-media-prune.sh" --if-due --for-session "$BACKGROUND_PID") 2>&1 </dev/null \
-    | while IFS= read -r line; do printf '%s\n' "$line" >> "$REPORT_FILE"; done
+    | while IFS= read -r reported; do printf '%s\n' "$reported" >> "$REPORT_FILE"; done
   ! fm_timed_out "${PIPESTATUS[0]}" \
     || echo "BOOTSTRAP_INFO: data retention: a run stopped at its ${RUN_SECONDS}s bound; the next session start continues it" >> "$REPORT_FILE"
   exit 0
