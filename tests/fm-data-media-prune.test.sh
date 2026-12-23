@@ -959,6 +959,23 @@ test_killed_run_resumes_where_it_stopped() {
   pass "resume: a run killed part-way goes on from the task it was in, and only a completed pass is recorded"
 }
 
+test_resumed_pass_still_clears_a_reopened_tasks_clock() {
+  local home hooks
+  home=$(media_home reopened a-task b-task)
+  # Six days: a-task is finished in the first run without losing anything.
+  start_clock "$home" a-task 6
+  hooks=$(hook_commands reopened)
+  # shellcheck disable=SC2016 # the hook expands these
+  printf '%s\n' 'case "$1 $2" in du*/b-task/*) kill -KILL 0 ;; esac' > "$TMP_ROOT/reopened/hook"
+  run_until_killed "$hooks" "$home"
+  printf 'window=x\n' > "$home/state/a-task.meta"
+  run_prune "$home" --if-due >/dev/null
+  assert_absent "$home/state/data-media-retention/a-task.retired" \
+    "a task that came back kept the clock of its earlier teardown, because the pass had finished its folder"
+  assert_task_untouched "$home" a-task "a reopened task"
+  pass "resume: a reopened task loses its old clock even when the pass has finished its folder"
+}
+
 test_folder_that_always_cuts_a_run_short_cannot_block_the_pass() {
   local home hooks out
   home=$(media_home stuck a-task b-task c-task)
@@ -1102,13 +1119,17 @@ test_removal_holds_the_task_set_lock() {
   {
     printf 'home=%q\ndir=%q\n' "$home" "$TMP_ROOT/locked"
     cat <<'SH'
-case "$1 $2" in rm*/t-task/clip.mp4*) cat "$home/state/.task-set.lock/role" > "$dir/role" ;; esac
+case "$1 $2" in
+  rm*/t-task/clip.mp4*) cat "$home/state/.task-set.lock/role" > "$dir/role" ;;
+  find*|du*) [ ! -e "$home/state/.task-set.lock" ] || printf '%s\n' "$1 $2" >> "$dir/walked-locked" ;;
+esac
 SH
   } > "$TMP_ROOT/locked/hook"
   PATH="$hooks:$PATH" run_prune "$home" --if-due >/dev/null
   assert_absent "$home/data/t-task/clip.mp4" "the run should remove the clip"
   assert_equals data-retention "$(cat "$TMP_ROOT/locked/role" 2>/dev/null)" "the removal ran without the task-set lock"
   assert_absent "$home/state/.task-set.lock" "the run left the task set locked"
+  assert_absent "$TMP_ROOT/locked/walked-locked" "the run walked a folder while a spawn could be waiting for the lock"
   pass "live work: files go only while the run holds the task-set lock, under a role a spawn waits out"
 }
 
@@ -1315,6 +1336,7 @@ test_nontext_unreadable_row_removes_nothing
 test_nontext_is_opt_in_on_real_runs
 test_nontext_option_errors
 test_killed_run_resumes_where_it_stopped
+test_resumed_pass_still_clears_a_reopened_tasks_clock
 test_folder_that_always_cuts_a_run_short_cannot_block_the_pass
 test_cut_pass_waits_while_the_archive_folder_is_away
 test_configuration_change_stops_a_run

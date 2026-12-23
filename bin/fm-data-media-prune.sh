@@ -102,11 +102,11 @@
 # (state/.data-retention.lock): a second by hand warns and exits, and a
 # background one first gives it a minute. The slow steps, which are the scans,
 # the archive copies, and deleting a dependency folder, hold no lock. Then, for
-# at most 200 files at a time, the run reads the backlog again, takes the
-# task-set lock that a spawn or teardown takes (state/.task-set.lock, role
-# data-retention), and checks once more that the task has no live record, open
-# row, link, or young closing date and that nothing in its folder changed since
-# before the scan. Only then does it remove, or rename scratch into
+# at most 200 files at a time, the run checks that nothing in the folder changed
+# since before the scan, reads the backlog again, takes the task-set lock that a
+# spawn or forced teardown takes (state/.task-set.lock, role data-retention), and
+# checks once more that the task has no live record, open row, link, or young
+# closing date. Only then does it remove, or rename scratch into
 # data/.retention-trash to delete once the lock is released. A spawn waits those
 # moments out (fm_task_set_lock_try_acquire). When the backlog or the archive
 # folder can no longer be read, or a retention or archive setting changed since
@@ -838,11 +838,11 @@ journal() {
   printf '%s\t.\n' "$*" >> "$JOURNAL"
 }
 
-# still_removable <dir> <task> <part>: with the task-set lock held and the
-# backlog just read, true only when everything the part checked still holds and
-# nothing under <dir> changed since $WORK/mark was made, before its scan.
-still_removable() {
-  local dir=$1 task=$2 part=$3 changed
+# still_retired <dir> <task> <part>: with the task-set lock held and the backlog
+# just read, true only when every check the part made on the task still holds. It
+# never walks <dir>, so the lock is held as briefly for a huge folder.
+still_retired() {
+  local dir=$1 task=$2 part=$3
   session_current || { STOP=1; return 1; }
   if [ "$(retention_config)" != "$CONFIG_SEEN" ]; then
     echo "warning: data retention stopped: its configuration changed during the run" >&2
@@ -854,6 +854,17 @@ still_removable() {
     [ ! -e "$dir/children" ] || return 1
     case "$SECONDMATE_IDS" in *"$NL$task$NL"*) return 1 ;; esac
   fi
+  [ "$part" = nontext ] || return 0
+  [ -n "$NONTEXT_DAYS" ] || return 1
+  case "$LINKED$YOUNG_IDS" in *"$NL$task$NL"*) return 1 ;; esac
+  has_teardown_record "$dir" "$task"
+}
+
+# folder_unchanged <dir> <part>: nothing under <dir> changed since $WORK/mark was
+# made, before the part's scan, and it is still quiet. A walk of the whole
+# folder, so it comes before the lock; what a spawn does shows in still_retired.
+folder_unchanged() {
+  local dir=$1 part=$2 changed
   case "$part" in
     scratch)
       # A folder's own change counts here, since whole folders go.
@@ -861,12 +872,7 @@ still_removable() {
       [ -z "$changed" ]
       return
       ;;
-    nontext)
-      [ -n "$NONTEXT_DAYS" ] || return 1
-      case "$LINKED$YOUNG_IDS" in *"$NL$task$NL"*) return 1 ;; esac
-      has_teardown_record "$dir" "$task" || return 1
-      changed=$NONTEXT_QUIET_MINUTES
-      ;;
+    nontext) changed=$NONTEXT_QUIET_MINUTES ;;
     media) changed=$QUIET_MINUTES ;;
   esac
   # A folder changes when this run removes a file from it, so only what is not
@@ -876,19 +882,21 @@ still_removable() {
   [ -z "$changed" ]
 }
 
-# removal_begin <dir> <task> <part>: read the backlog again, take the task-set
-# lock, and check the task once more. On success the lock is held and the caller
-# removes and releases at once; otherwise nothing is held and nothing may go.
+# removal_begin <dir> <task> <part>: check the folder and read the backlog again,
+# take the task-set lock, and check the task once more. On success the lock is
+# held and the caller removes and releases at once; otherwise nothing is held and
+# nothing may go.
 removal_begin() {
   local tries=0
   while :; do
+    folder_unchanged "$1" "$3" || return 1
     read_backlog || {
       echo "warning: data retention stopped: the backlog could not be read ($BACKLOG_ERROR)" >&2
       STOP=1
       return 1
     }
     # Held through a short check and an unlink, so a spawn waits it out
-    # (fm_task_set_lock_try_acquire). A busy lock means another backlog read.
+    # (fm_task_set_lock_try_acquire). A busy lock means looking again.
     if fm_lock_try_acquire "$TASK_SET_LOCK"; then
       TASK_SET_HELD=1
       fm_lock_set_role "$TASK_SET_LOCK" data-retention && break
@@ -901,7 +909,7 @@ removal_begin() {
     fi
     sleep 0.5
   done
-  still_removable "$1" "$2" "$3" && return 0
+  still_retired "$1" "$2" "$3" && return 0
   removal_end
   return 1
 }
@@ -1330,6 +1338,15 @@ retain_batch() {
   done
 }
 
+# A live task's clock goes on every run, due or not, and also for a folder this
+# pass has finished, so its next teardown always starts a new one.
+if [ -n "$CLOCK_DAYS" ] && [ "$DRY_RUN" -eq 0 ]; then
+  for clock in "$CLOCKS"/*.retired; do
+    task=${clock##*/}
+    task=${task%.retired}
+    [ ! -f "$clock" ] || ! task_is_live "$task" || drop_clock "$clock"
+  done
+fi
 if [ -n "$DAYS" ] || [ -n "$SCRATCH_DAYS" ] || [ -n "$NONTEXT_DAYS" ]; then
   pending_tasks > "$WORK/pending"
   while IFS= read -r task; do
@@ -1344,13 +1361,6 @@ if [ -n "$DAYS" ] || [ -n "$SCRATCH_DAYS" ] || [ -n "$NONTEXT_DAYS" ]; then
     batch=()
   done 3< "$WORK/pending"
   [ "$STOP" -eq 1 ] || [ "${#batch[@]}" -eq 0 ] || retain_batch "${batch[@]}"
-elif [ -n "$CLOCK_DAYS" ]; then
-  # Not due: only a live task's clock is cleared.
-  for clock in "$CLOCKS"/*.retired; do
-    task=${clock##*/}
-    task=${task%.retired}
-    [ ! -f "$clock" ] || ! task_is_live "$task" || drop_clock "$clock"
-  done
 fi
 if [ "$STOP" -eq 1 ] && [ "$JOURNAL" = "$PASS_FILE" ]; then
   # The next run continues this pass, and the run that finishes it reports it.
