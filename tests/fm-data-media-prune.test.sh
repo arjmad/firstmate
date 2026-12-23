@@ -976,9 +976,62 @@ test_folder_that_always_cuts_a_run_short_cannot_block_the_pass() {
   pass "resume: a folder that cuts three runs short is left to the next pass, and the rest is done"
 }
 
+test_cut_pass_waits_while_the_archive_folder_is_away() {
+  local home hooks out task
+  home=$(media_home away a-task b-task)
+  mkdir -p "$TMP_ROOT/away/archive"
+  printf '%s\n' "$TMP_ROOT/away/archive" > "$home/config/data-archive-dir"
+  hooks=$(hook_commands away)
+  # shellcheck disable=SC2016 # the hook expands these
+  printf '%s\n' 'case "$1 $2" in du*/b-task/*) kill -KILL 0 ;; esac' > "$TMP_ROOT/away/hook"
+  run_until_killed "$hooks" "$home"
+  rm -f "$TMP_ROOT/away/hook"
+
+  mv "$TMP_ROOT/away/archive" "$TMP_ROOT/away/unplugged"
+  out=$(run_prune "$home" --if-due)
+  assert_contains "$out" "warning: data media and non-text retention skipped: the archive folder" "a missing archive folder is named: $out"
+  assert_task_untouched "$home" b-task "a run without its archive folder"
+  assert_absent "$home/state/.data-retention-last" "a pass whose archive folder is away is not a completed one"
+
+  mv "$TMP_ROOT/away/unplugged" "$TMP_ROOT/away/archive"
+  : > "$TMP_ROOT/away/calls"
+  out=$(PATH="$hooks:$PATH" run_prune "$home" --if-due)
+  assert_no_grep "data/a-task" "$TMP_ROOT/away/calls" "the pass lost its place while the archive folder was away"
+  assert_contains "$out" "archived 6 files (0 MiB) from 2 torn-down tasks" "the pass goes on once the folder is back: $out"
+  for task in a-task b-task; do
+    assert_present "$TMP_ROOT/away/archive/$task/clip.mp4" "$task's clip should be in the archive"
+  done
+  assert_present "$home/state/.data-retention-last" "the completed pass starts the next interval"
+  pass "resume: a pass cut short waits for its archive folder instead of being recorded as complete"
+}
+
+test_configuration_change_stops_a_run() {
+  local home hooks out
+  home=$(media_home reconfigured t-task)
+  hooks=$(hook_commands reconfigured)
+  # shellcheck disable=SC2016 # the hook expands these
+  printf 'case "$1 $2" in du*/t-task/clip.mp4*) echo 400 > %q ;; esac\n' "$home/config/data-media-retention-days" \
+    > "$TMP_ROOT/reconfigured/hook"
+  out=$(PATH="$hooks:$PATH" run_prune "$home" --if-due)
+  assert_contains "$out" "warning: data retention stopped: its configuration changed" "the run says why it stopped: $out"
+  assert_task_untouched "$home" t-task "a run whose retention days were raised under it"
+  assert_absent "$home/state/.data-retention-last" "a stopped run must not start the next interval"
+  pass "live work: a run stops when a retention setting changes under it"
+}
+
+test_report_is_capped() {
+  local home out
+  home=$(new_home report-cap)
+  awk 'BEGIN { for (i = 1; i <= 50; i++) print "warning: could not archive file " i "; it stays" }' > "$home/state/.data-retention-report"
+  out=$(run_prune "$home" --report)
+  assert_equals 41 "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" "a long report is cut to 40 lines and a count: $out"
+  assert_contains "$out" "10 more lines like these were dropped" "the report says how much it left out: $out"
+  pass "background: a report never grows past 40 lines in the digest"
+}
+
 test_task_that_comes_alive_during_a_run_keeps_its_files() {
   local home hooks out how
-  for how in meta row file spawn; do
+  for how in meta row file link spawn; do
     home=$(media_home "alive-$how" t-task)
     hooks=$(hook_commands "alive-$how")
     awk '{ print } /^## Queued/ { print "- [ ] t-task - Reopened (repo: x) (kind: ship) (since 2026-10-01)" }' \
@@ -992,6 +1045,7 @@ case "$how" in
   meta) printf 'window=x\n' > "$home/state/t-task.meta" ;;
   row) cp "$dir/reopened.md" "$home/data/backlog.md" ;;
   file) printf 'new\n' > "$home/data/t-task/new.txt" ;;
+  link) ln -s /nonexistent "$home/data/t-task/new-link" ;;
   spawn)
     # A spawn that holds the task set now and records the task a second later.
     FM_STATE_OVERRIDE="$home/state" bash -c '. "$1/bin/fm-wake-lib.sh"
@@ -1262,6 +1316,9 @@ test_nontext_is_opt_in_on_real_runs
 test_nontext_option_errors
 test_killed_run_resumes_where_it_stopped
 test_folder_that_always_cuts_a_run_short_cannot_block_the_pass
+test_cut_pass_waits_while_the_archive_folder_is_away
+test_configuration_change_stops_a_run
+test_report_is_capped
 test_task_that_comes_alive_during_a_run_keeps_its_files
 test_scratch_and_nontext_recheck_the_task_too
 test_removal_holds_the_task_set_lock

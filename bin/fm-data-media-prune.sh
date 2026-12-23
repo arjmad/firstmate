@@ -48,7 +48,8 @@
 #          itself with --background and --for-session, which are internal.
 #        --report
 #          Print what background runs have reported since the last --report,
-#          each distinct line once, and empty state/.data-retention-report.
+#          each distinct line once and at most 40, and empty
+#          state/.data-retention-report.
 #          It prints nothing while a run is in progress.
 #        --dry-run
 #          Classify exactly as a real run would, change nothing (not even the
@@ -90,7 +91,10 @@
 # run that reaches the last folder reports the whole pass, stamps
 # state/.data-retention-last, and removes the journal. A pass begun under other
 # retention days starts over. A folder that turns up behind the pass, or a task
-# torn down after its folder was finished, waits for the next one. A kill between
+# torn down after its folder was finished, waits for the next one. While a part
+# that is on cannot run (the archive folder is away, or a non-text read fails), a
+# run does the other parts in one sitting and leaves the pass and the stamp alone,
+# so the next run tries again. A kill between
 # a removal and its line leaves those files, at most 200, out of the report's
 # count; with an archive folder, moved-files.txt still names them.
 #
@@ -104,8 +108,11 @@
 # row, link, or young closing date and that nothing in its folder changed since
 # before the scan. Only then does it remove, or rename scratch into
 # data/.retention-trash to delete once the lock is released. A spawn waits those
-# moments out (fm_task_set_lock_try_acquire). When the backlog can no longer be
-# read, the run stops and the next one goes on.
+# moments out (fm_task_set_lock_try_acquire). When the backlog or the archive
+# folder can no longer be read, or a retention or archive setting changed since
+# the run began, the run stops and the next one goes on. A row reopened between
+# the backlog read and the removal, normally well under a second, is not seen:
+# a backlog edit takes no lock this run could share.
 #
 # The size trigger is on in every home. config/data-size-trigger-mib holds a
 # whole number of MiB from 1 to 16777216 (default 4096, which is 4 GiB); data/
@@ -294,6 +301,7 @@ RUN_SECONDS=1800
 SCAN_BATCH=200
 HOLD_FILES=200
 MAX_CUT_TRIES=3
+REPORT_LINES=40
 
 usage() {
   sed -n '2,/^set -u$/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'
@@ -355,8 +363,11 @@ if [ "$REPORT_ONLY" -eq 1 ]; then
   . "$SCRIPT_DIR/fm-wake-lib.sh"
   # A run still writing keeps its lines for the next report.
   fm_lock_try_acquire "$RUN_LOCK" || exit 0
-  # Emptied rather than removed: a run may be opening it to append.
-  awk '!seen[$0]++' "$REPORT_FILE" && : > "$REPORT_FILE"
+  # Emptied rather than removed: a run may be opening it to append. Capped,
+  # since a full archive disk warns once per file and this lands in the digest.
+  awk -v max="$REPORT_LINES" '!seen[$0]++ && ++n <= max
+    END { if (n > max) printf "warning: data retention: %d more lines like these were dropped\n", n - max }' "$REPORT_FILE" \
+    && : > "$REPORT_FILE"
   fm_lock_release "$RUN_LOCK"
   exit 0
 fi
@@ -387,6 +398,16 @@ whole_number() {
   fi
   printf '%s' "$v"
 }
+
+# retention_config: the settings a removal relies on, as they are now. A run
+# can last half an hour, and removing one of these files is how a home pauses it.
+retention_config() {
+  local f
+  for f in data-media-retention-days data-scratch-retention-days data-nontext-retention-days data-archive-dir; do
+    printf '%s=%s;' "$f" "$(cat "$CONFIG/$f" 2>&1)"
+  done
+}
+CONFIG_SEEN=$(retention_config)
 
 # retention_days <option value> <config file>: the part's N, or nothing when a
 # real run skips that part (header).
@@ -515,6 +536,8 @@ NONTEXT_N=$NONTEXT_DAYS
 # config/data-archive-dir (header): an archive that is not there, such as an
 # unplugged disk, stops both removing parts rather than letting them delete.
 ARCHIVE_DIR=
+# 1 once a part that is on cannot run now (header, "A run cut short").
+PASS_WAITS=0
 if [ -e "$CONFIG/data-archive-dir" ]; then
   ARCHIVE_DIR=$(sed -n 1p "$CONFIG/data-archive-dir" 2>/dev/null)
   [ -n "$ARCHIVE_DIR" ] || ARCHIVE_DIR=empty
@@ -523,6 +546,7 @@ if [ -e "$CONFIG/data-archive-dir" ]; then
     echo "warning: data media and non-text retention skipped: the archive folder in $CONFIG/data-archive-dir cannot be written ($ARCHIVE_DIR)" >&2
     DAYS=
     NONTEXT_DAYS=
+    PASS_WAITS=1
   fi
 fi
 QUIET_MINUTES=$((${DAYS:-0} * 1440))
@@ -579,10 +603,13 @@ fm_backlog_tasks_axi_addressing "$DATA" || backlog_skip "${FM_BACKLOG_TRANSITION
 unquote_ids() {
   sed 's/^  "\([A-Za-z0-9._-]*\)",/  \1,/'
 }
-# A non-text read that fails turns only that part off for this run.
+# A non-text read that fails turns only that part off for this run, and stops a
+# run that is already working through a due pass, so the next can continue it.
 nontext_off() {  # <why>
   echo "warning: data nontext retention skipped: $1" >&2
   NONTEXT_DAYS=
+  PASS_WAITS=1
+  [ "${JOURNAL:-}" != "$PASS_FILE" ] || STOP=1
 }
 # dn(<YYYY-MM-DD>): a day number, so two dates' difference is whole days.
 DAY_AWK='function dn(s,  y, m, d) {
@@ -817,6 +844,11 @@ journal() {
 still_removable() {
   local dir=$1 task=$2 part=$3 changed
   session_current || { STOP=1; return 1; }
+  if [ "$(retention_config)" != "$CONFIG_SEEN" ]; then
+    echo "warning: data retention stopped: its configuration changed during the run" >&2
+    STOP=1
+    return 1
+  fi
   ! task_is_live "$task" || return 1
   if [ "$part" != media ]; then
     [ ! -e "$dir/children" ] || return 1
@@ -837,8 +869,10 @@ still_removable() {
       ;;
     media) changed=$QUIET_MINUTES ;;
   esac
-  # moved-files.txt is this run's own note, written with brief.md's age.
-  changed=$(find "$dir" -type f \( -mmin "-$changed" -o -cnewer "$WORK/mark" ! -name moved-files.txt \) -print 2>/dev/null) || return 1
+  # A folder changes when this run removes a file from it, so only what is not
+  # one counts, a new symlink included. moved-files.txt is this run's own note,
+  # written with brief.md's age.
+  changed=$(find "$dir" ! -type d \( -type f -mmin "-$changed" -o -cnewer "$WORK/mark" ! -name moved-files.txt \) -print 2>/dev/null) || return 1
   [ -z "$changed" ]
 }
 
@@ -958,7 +992,7 @@ archive_sizes() {
     done < "$WORK/sizes"
     sync
     [ -d "$ARCHIVE_DIR" ] && [ "$(CDPATH='' cd "$ARCHIVE_DIR" && pwd -P)" = "$(pwd -P)" ]
-  ) || { echo "warning: the archive folder stopped answering; nothing is removed from $dir" >&2; return 1; }
+  ) || { echo "warning: the archive folder stopped answering; nothing is removed from $dir" >&2; STOP=1; return 1; }
   [ -s "$WORK/archived" ] || return 1
   mv "$WORK/archived" "$WORK/sizes"
 }
@@ -1099,7 +1133,8 @@ scratch_items() {
       kib = substr($0, RSTART + 2, RLENGTH - 7)
       rel = substr($0, 1, RSTART - 1)
       sub(/^data-scratch: would remove [a-z_]+ /, "", rel)
-      print kib "\t" rel
+      # The reader would trim a trailing tab and so name another folder.
+      if (rel !~ /[[:cntrl:]]/) print kib "\t" rel
     }'
 }
 
@@ -1184,7 +1219,7 @@ fi
 # of what it removed, which nobody has been told yet. Every other run is one
 # sitting, with a journal of its own.
 JOURNAL="$WORK/pass"
-if [ "$IF_DUE" -eq 1 ] && [ "$DRY_RUN" -eq 0 ] && [ "$DUE" -eq 1 ]; then
+if [ "$IF_DUE" -eq 1 ] && [ "$DRY_RUN" -eq 0 ] && [ "$DUE" -eq 1 ] && [ "$PASS_WAITS" -eq 0 ]; then
   JOURNAL=$PASS_FILE
 fi
 pass_line="pass media=${DAYS:-off} scratch=${SCRATCH_DAYS:-off} nontext=${NONTEXT_DAYS:-off}"
@@ -1422,7 +1457,7 @@ if [ "$OVER_SIZE" -eq 1 ]; then
 fi
 # A full --if-due run that got this far records itself. The journal says so
 # first, so a kill between these lines cannot make the next run start over.
-if [ "$IF_DUE" -eq 1 ] && [ "$DRY_RUN" -eq 0 ] && [ "$DUE" -eq 1 ]; then
+if [ "$JOURNAL" = "$PASS_FILE" ]; then
   printf 'finished\n' >> "$PASS_FILE"
   { touch "$RETENTION_STAMP" && rm -f "$PASS_FILE"; } 2>/dev/null || echo "warning: could not record this run in $RETENTION_STAMP" >&2
 fi
