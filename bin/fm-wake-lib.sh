@@ -632,7 +632,7 @@ fm_lock_clean_known_files() {
 fm_lock_set_role() {
   local lockdir=$1 role=$2 current pid back
   case "$role" in
-    autoarm|terminal-check|task-spawn|forced-teardown|residue-sweep|account-handover) : ;;
+    autoarm|terminal-check|task-spawn|forced-teardown|residue-sweep|data-retention|account-handover) : ;;
     *) return 1 ;;
   esac
   fm_current_pid current || return 1
@@ -1948,21 +1948,29 @@ fm_task_set_lock_path() {  # <state-dir>
 }
 
 # fm_task_set_lock_try_acquire <lock>: take the task-set lock for a spawn or a
-# forced teardown, which refuse rather than wait on each other. The one holder
-# they wait out is bin/fm-state-residue-sweep.sh (role residue-sweep), which
-# holds it for the seconds its task-keyed pass takes, so its hourly run never
-# fails a spawn. The holder's role is reread on every attempt, so a holder
-# that is anything but the sweep, including one that takes the lock during the
-# wait, is refused at once, and the wait refuses after a minute. A take refused
-# by a holder whose lock is gone by the time its role is read lost only to that
-# holder's release, so it is tried again; a take that failed with no holder
-# seen, such as one in a removed state directory, still refuses.
+# forced teardown, which refuse rather than wait on each other. The two holders
+# they wait out are bin/fm-state-residue-sweep.sh (role residue-sweep), which
+# holds it for the seconds its task-keyed pass takes, and
+# bin/fm-data-media-prune.sh (role data-retention), which holds it for each
+# short recheck and removal, so neither background run ever fails a spawn. The
+# holder's role is reread on every attempt, so a holder that is anything but
+# those two, including one that takes the lock during the wait, is refused at
+# once, and the wait refuses after a minute. A holder writes its role just after
+# it takes the lock, so one with no role yet is asked again for up to a second.
+# A take refused by a holder whose lock is gone by the time its role is read
+# lost only to that holder's release, so it is tried again; a take that failed
+# with no holder seen, such as one in a removed state directory, still refuses.
 fm_task_set_lock_try_acquire() {  # <lock>
-  local lock=$1 deadline=$((SECONDS + 60)) role
+  local lock=$1 deadline=$((SECONDS + 60)) role unnamed=0
   while ! fm_lock_try_acquire "$lock"; do
     role=$(fm_lock_role "$lock" 2>/dev/null || true)
-    if [ "$role" != residue-sweep ]; then
-      [ -z "$role" ] && [ -n "${FM_LOCK_HELD_PID:-}" ] && [ ! -e "$lock" ] && [ ! -L "$lock" ] || return 1
+    if [ -z "$role" ] && [ -n "${FM_LOCK_HELD_PID:-}" ]; then
+      if [ -e "$lock" ] || [ -L "$lock" ]; then
+        unnamed=$((unnamed + 1))
+        [ "$unnamed" -le 10 ] || return 1
+      fi
+    elif [ "$role" != residue-sweep ] && [ "$role" != data-retention ]; then
+      return 1
     fi
     [ "$SECONDS" -lt "$deadline" ] || return 1
     sleep 0.1

@@ -118,6 +118,7 @@ data/                personal fleet records; LOCAL, gitignored as a whole
   <id>/brief.md      per-task crewmate brief, or per-secondmate charter brief when kind=secondmate
   <id>/report.md     scout task deliverable, written by the crewmate; survives teardown
   <id>/status.log <id>/status.<N>.log <id>/children/<child>/...  optional teardown archives; see docs/architecture.md "Task status archives"
+  .retention-trash/  scratch the data retention run has taken out of task folders and is deleting; bin/fm-data-media-prune.sh
   pipeline-spend.jsonl  optional per-task no-mistakes pipeline spend, written only when config/pipeline-spend is present; bin/fm-pipeline-spend.sh owns the schema
   pr-follows.json    the captain's explicit PR follow requests and each one's last forge observation, kept across restarts and present only after a follow is added; bin/fm-pr-follow.sh owns the format
 projects/            cloned repos; gitignored; read-only except under hard rule 1's concrete captain-approved project operation exception
@@ -194,6 +195,7 @@ state/               runtime records and signals; gitignored
   .intake-first-told  marks that the captain was told about this home's first placement fallback, so later fallbacks stay quiet; created only by bin/fm-intake-spill.sh; remove it to re-arm the notice
   placement.log      one line per torn-down task whose record carried a placement or a --placement-override, and per row handed to a secondmate, so the split, fallbacks and overrides stay countable; appended by bin/fm-teardown.sh, whose header owns the fields, and bin/fm-backlog-handoff.sh
   .startup-network.*  status, report, per-step elapsed timings, inline-print claim, and lock for the deferred startup stage that runs network checks and the inactive-outcome scan off the digest's blocking path; bin/fm-startup-network.sh
+  .data-retention-*  the background data retention run's last completed pass (-last), the journal of a pass still under way (-pass), and the lines the next locked session start prints (-report), beside its .data-retention.lock; bin/fm-data-media-prune.sh
   .wake-queue        durable queued wakes retained until post-handling acknowledgement: epoch<TAB>seq<TAB>kind<TAB>key<TAB>payload
   .watcher-down      private generation-bound recovery state coupling watcher downtime, durable wake presentation, and post-handling acknowledgement; never touch
   .<id>.open-decisions-cursor  per-task byte cursor and folded open-decision set bounding the OPEN DECISIONS scan's cost to new status-log appends; written only by fm-classify-lib.sh's status_open_decisions_incremental, removed by teardown, safe to delete (forces one full re-fold)

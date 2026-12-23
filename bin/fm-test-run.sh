@@ -1559,9 +1559,11 @@ families_for_changed_path() {
       printf '%s\n' "__script__:fm-state-residue-sweep.test.sh"
       ;;
     bin/fm-data-media-prune.sh)
-      # The locked bootstrap retention prune and data size trigger; its own
-      # suite drives it directly and through fm-bootstrap.sh.
+      # The background retention prune and data size trigger; its own suite
+      # drives it directly and through fm-bootstrap.sh, and the other covers
+      # the worker that starts it.
       printf '%s\n' "__script__:fm-data-media-prune.test.sh"
+      printf '%s\n' "__script__:fm-startup-network.test.sh"
       ;;
     bin/fm-state-archive.sh)
       # The locked bootstrap move of old state/ records into data/archive/;

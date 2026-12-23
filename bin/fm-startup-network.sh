@@ -19,6 +19,11 @@
 # history (bin/fm-bootstrap.sh names it under FM_BOOTSTRAP_NETWORK=only): it runs
 # after the network sweeps, so a run that hits the bound below cuts it first.
 #
+# Data retention (bin/fm-data-media-prune.sh) is not part of the stage. Its walk
+# of data/ can outlast any bound worth giving the stage, so a locked worker only
+# starts it, detached under a bound of its own, after the stage's result is
+# published, its lease is released, and the digest is done with it.
+#
 # WHAT IS PRESERVED. Nothing is dropped. bin/fm-bootstrap.sh remains the single
 # owner of every network sweep and of that housekeeping and still runs all of
 # them, unchanged, via its FM_BOOTSTRAP_NETWORK=only phase.
@@ -618,6 +623,12 @@ EOF
   esac
   rc=$?
   run_cleanup "$out" "$timings"
+  # Last, so the retention run can hold up neither the digest, which has read
+  # its result or gone by now, nor a takeover, which waits for the lease above.
+  # It checks the lock holder again itself, for as long as it runs.
+  if [ "$sweep_locked" -eq 1 ] && lock_unchanged "$lock_pid"; then
+    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-data-media-prune.sh" --start "$lock_pid" || true
+  fi
   return "$rc"
 }
 

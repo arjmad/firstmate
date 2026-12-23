@@ -491,31 +491,37 @@ test_task_records_kept_while_the_task_set_is_locked() {
 }
 
 # A spawn or forced teardown refuses another holder of the task set at once,
-# but waits out the sweep's brief hold, so an hourly sweep never fails a spawn.
-test_task_set_acquire_waits_out_only_the_sweep() {
-  local dir lock ready holder rc i
+# but waits out the brief holds of the sweep and of the data retention run, so
+# neither ever fails a spawn.
+test_task_set_acquire_waits_out_only_the_background_runs() {
+  local dir lock ready holder rc i role
   dir="$TMP_ROOT/task-set-acquire"; mkdir -p "$dir/state"
   lock="$dir/state/.task-set.lock"; ready="$dir/ready"
-  (
-    # shellcheck source=/dev/null
-    . "$ROOT/bin/fm-wake-lib.sh"
-    fm_lock_try_acquire "$lock" || exit 1
-    fm_lock_set_role "$lock" residue-sweep || exit 1
-    : > "$ready"
-    sleep 1
-    fm_lock_release "$lock"
-  ) >/dev/null 2>&1 &
-  holder=$!
-  i=0
-  while [ ! -e "$ready" ] && [ "$i" -lt 100 ]; do
-    sleep 0.1
-    i=$((i + 1))
+  for role in residue-sweep data-retention; do
+    rm -f "$ready"
+    (
+      # shellcheck source=/dev/null
+      . "$ROOT/bin/fm-wake-lib.sh"
+      fm_lock_try_acquire "$lock" || exit 1
+      : > "$ready"
+      # A holder names itself just after it takes the lock.
+      sleep 0.3
+      fm_lock_set_role "$lock" "$role" || exit 1
+      sleep 1
+      fm_lock_release "$lock"
+    ) >/dev/null 2>&1 &
+    holder=$!
+    i=0
+    while [ ! -e "$ready" ] && [ "$i" -lt 100 ]; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+    [ -e "$ready" ] || fail "the test could not hold the task-set lock as $role"
+    rc=0
+    bash -c '. "$1/bin/fm-wake-lib.sh"; fm_task_set_lock_try_acquire "$2" && fm_lock_release "$2"' _ "$ROOT" "$lock" || rc=$?
+    wait "$holder" 2>/dev/null
+    [ "$rc" -eq 0 ] || fail "a spawn's task-set acquire should wait out the $role hold"
   done
-  [ -e "$ready" ] || fail "the test could not hold the task-set lock as the residue sweep"
-  rc=0
-  bash -c '. "$1/bin/fm-wake-lib.sh"; fm_task_set_lock_try_acquire "$2" && fm_lock_release "$2"' _ "$ROOT" "$lock" || rc=$?
-  wait "$holder" 2>/dev/null
-  [ "$rc" -eq 0 ] || fail "a spawn's task-set acquire should wait out the residue sweep's hold"
 
   # The sweep can release between a refused take and the read of its role,
   # which then finds no lock at all; this pins that interleaving.
@@ -602,7 +608,7 @@ test_task_set_acquire_waits_out_only_the_sweep() {
   wait "$holder" 2>/dev/null
   [ "$rc" -ne 0 ] || fail "a spawn's task-set acquire must refuse a spawn that took the lock during its wait"
   [ "$SECONDS" -lt 10 ] || fail "a spawn's task-set acquire must refuse as soon as the holder is a spawn, not after its full wait"
-  pass "task-set lock: a spawn waits out the residue sweep's hold and refuses any other"
+  pass "task-set lock: a spawn waits out the residue sweep's and data retention's holds and refuses any other"
 }
 
 # The watcher's heartbeat asks for a sweep often, so --heartbeat runs at most
@@ -1260,7 +1266,7 @@ test_query_budget_defers_the_remainder
 test_retired_task_records_swept_and_referenced_kept
 test_task_records_kept_while_the_task_set_is_locked
 test_heartbeat_mode_runs_at_most_hourly
-test_task_set_acquire_waits_out_only_the_sweep
+test_task_set_acquire_waits_out_only_the_background_runs
 test_task_records_kept_when_live_names_are_unknown
 test_dead_lock_owners_swept_and_live_kept
 test_stray_owner_links_retired_and_live_kept

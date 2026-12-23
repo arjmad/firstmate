@@ -1463,7 +1463,7 @@ test_housekeeping_sweeps_run_in_the_deferred_half() {
     FM_FAKE_TREEHOUSE_LEASE_HELP=1 FM_BOOTSTRAP_NETWORK=skip "$ROOT/bin/fm-bootstrap.sh" 2>&1)
   assert_absent "$home/state/.residue-sweep-last" "the blocking half ran the state residue sweep"
   assert_absent "$home/state/pr-health.check.sh" "the blocking half armed the PR health monitor"
-  assert_contains "$out" "BOOTSTRAP_INFO: data size:" "the blocking half dropped the data prune"
+  assert_not_contains "$out" "BOOTSTRAP_INFO: data size:" "the blocking half ran the data prune"
 
   out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$home" FM_ROOT_OVERRIDE="$home" \
     FM_FAKE_TREEHOUSE_LEASE_HELP=1 FM_BOOTSTRAP_NETWORK=only FM_BOOTSTRAP_NETWORK_LOCK_PID=111111 \
@@ -1479,7 +1479,7 @@ test_housekeeping_sweeps_run_in_the_deferred_half() {
     "$ROOT/bin/fm-bootstrap.sh" 2>&1)
   assert_present "$home/state/.residue-sweep-last" "the deferred half did not run the state residue sweep"
   assert_present "$home/state/pr-health.check.sh" "the deferred half did not arm the PR health monitor"
-  assert_not_contains "$out" "BOOTSTRAP_INFO: data size:" "the deferred half repeated the data prune"
+  assert_not_contains "$out" "BOOTSTRAP_INFO: data size:" "the deferred half ran the data prune"
 
   rm -f "$home/state/.residue-sweep-last" "$home/state/pr-health.check.sh" "$home/state/pr-health.check-trust"
   out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$home" FM_ROOT_OVERRIDE="$home" \
@@ -1487,7 +1487,7 @@ test_housekeeping_sweeps_run_in_the_deferred_half() {
   assert_present "$home/state/.residue-sweep-last" "an unsplit run dropped the state residue sweep"
   assert_present "$home/state/pr-health.check.sh" "an unsplit run dropped the PR health arming"
   assert_contains "$out" "BOOTSTRAP_INFO: data size:" "an unsplit run dropped the data prune"
-  pass "bootstrap: history-scaled housekeeping runs in the deferred half, the data prune in the blocking half"
+  pass "bootstrap: history-scaled housekeeping runs in the deferred half, the data prune in neither"
 }
 
 test_network_sweeps_recheck_lock_ownership() {

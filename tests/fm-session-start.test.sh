@@ -2746,6 +2746,50 @@ EOF
   pass "a session start inside its budget prints no truncation banner"
 }
 
+# Reproduces the 2026-12-23 Heimdall start: retention was due, its walk of
+# data/ took longer than the whole bound, and the digest was cut off. The walk
+# here takes as long as the test lets it, so any run of it on the blocking path
+# loses the digest.
+test_due_data_retention_cannot_hold_up_the_digest() {
+  local rec root home fakebin out real waited=0
+  rec=$(new_world retention-due)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  mkdir -p "$home/data/old-task"
+  printf '# Task\n' > "$home/data/old-task/brief.md"
+  # Over the size trigger, so the run has a line to report.
+  printf '1\n' > "$home/config/data-size-trigger-mib"
+  head -c 2200000 /dev/zero > "$home/data/old-task/capture.bin"
+  real=$(PATH=$BASE_PATH command -v du)
+  cat > "$fakebin/du" <<SH
+#!/usr/bin/env bash
+n=0
+case "\$*" in
+  *"$home/data"*) until [ -e "$home/go" ] || [ "\$n" -ge 900 ]; do sleep 0.1; n=\$((n + 1)); done; : > "$home/walked" ;;
+esac
+exec "$real" "\$@"
+SH
+  chmod +x "$fakebin/du"
+
+  out=$(FM_FAKE_HARNESS_PID=$$ FM_SESSION_START_TIMEOUT=40 run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_not_contains "$out" "STARTUP TRUNCATED - SESSION START HIT ITS" "a due retention run cut the digest off"
+  assert_contains "$out" "NEXT STEP" "a due retention run cost the digest its closing reminder"
+  assert_absent "$home/walked" "the walk finished before the digest did, so this proves nothing"
+
+  : > "$home/go"
+  # The report is the run's last act but for letting go of its lock.
+  while { [ ! -s "$home/state/.data-retention-report" ] || [ -e "$home/state/.data-retention.lock" ]; } && [ "$waited" -lt 600 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  assert_grep "BOOTSTRAP_INFO: data size:" "$home/state/.data-retention-report" \
+    "the session start should leave a background run that reports for the next one"
+  pass "session start: a due retention run neither holds up nor truncates the digest, and goes on after it"
+}
+
 test_runtime_bound_leaves_harness_ancestry_headroom() {
   local rec root home fakebin nest out
   rec=$(new_world runtime-bound-ancestry)
@@ -3869,6 +3913,7 @@ test_pi_diagnostic_rejects_previous_session_loaded_marker
 test_runtime_bound_truncates_loudly_and_exits_zero
 test_portable_timeout_escalates_term_resistant_process
 test_runtime_bound_leaves_a_healthy_digest_untouched
+test_due_data_retention_cannot_hold_up_the_digest
 test_runtime_bound_leaves_harness_ancestry_headroom
 test_codex_sessionstart_hook_chain_selects_the_codex_protocol
 test_reemit_skips_startup_sweeps_but_keeps_the_wake_drain

@@ -3113,9 +3113,9 @@ if [ "$RELAUNCH" -eq 0 ]; then
   # tests.
   #
   # Refusing rather than waiting is the fail-closed direction: the home may be
-  # moments from removal, so there is nothing worth waiting for. The state
-  # residue sweep's brief hold is the one exception fm_task_set_lock_try_acquire
-  # waits out.
+  # moments from removal, so there is nothing worth waiting for. The brief holds
+  # of the state residue sweep and the data retention run are the exceptions
+  # fm_task_set_lock_try_acquire waits out.
   SPAWN_TASK_SET_LOCK=$(fm_task_set_lock_path "$STATE") || {
     echo "error: could not resolve the task-set lock for $STATE" >&2
     exit 1
@@ -3130,6 +3130,9 @@ if [ "$RELAUNCH" -eq 0 ]; then
         ;;
       residue-sweep)
         echo "error: the state residue sweep still holds this home's task set after a minute; refusing to create task $ID rather than racing it" >&2
+        ;;
+      data-retention)
+        echo "error: the data retention run still holds this home's task set after a minute; refusing to create task $ID rather than racing it" >&2
         ;;
       account-handover)
         echo "error: this helm is handing itself over to another Claude account (bin/fm-account-drain.sh handover); refusing to create task $ID - the fresh helm dispatches it" >&2
