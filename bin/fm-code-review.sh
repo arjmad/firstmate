@@ -21,7 +21,8 @@
 # its own gate files (below) is high whatever the table says, in every gate
 # self-edit mode, as is one whose gate files cannot be listed. `review` reads
 # the tier at the head it then reviews, and a head that moved in between fails
-# the review.
+# the review. One standard pull request reads as low: the skills store's own
+# switch-only change from Launchpad (code_review_switches_only).
 #
 # The review is the cross-family merge gate (fork patch,
 # docs/fork-decisions/2026-12-11-cross-family-gate.md; Arjun, 2026-12-10,
@@ -1127,6 +1128,46 @@ code_review_tomllib_python() {
 
 CODE_REVIEW_TIER=
 CODE_REVIEW_TIER_WHY=
+# Whether Arjun's Apply on Launchpad's Skills page opened the pull request and it
+# holds nothing but on and off switches (fork patch,
+# docs/fork-decisions/2026-12-23-switch-only-review.md). The live skills store's
+# own checker reads the two commits, never the pull request's copy of it, and
+# anything it cannot prove needs its review.
+code_review_switches_only() {
+  local store=${FM_SKILLS_STORE:-$HOME/code/skills} ref head target dir='' rc=1
+  [ "$FM_PR_OWNER/$FM_PR_REPO" = "${FM_SKILLS_REPOSITORY:-arjmad/skills}" ] || return 1
+  ref=$(gh pr view "$FM_PR_NUMBER" --repo "$FM_PR_OWNER/$FM_PR_REPO" --json headRefName,isCrossRepository \
+    --jq '[(.isCrossRepository | tostring), .headRefName] | @tsv') || return 1
+  case $ref in "false"$'\t'"fleet/skill-switches-"?*) ;; *) return 1 ;; esac
+  head=$(code_review_head) && fm_pr_head_valid "$head" && code_review_base || return 1
+  target=$CODE_REVIEW_BASE
+  [ -x "$store/scripts/skills-switch" ] || return 1
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/fm-code-review-switch.XXXXXX") || return 1
+  # A caller's repository variables (a Git hook's) must not redirect these.
+  # shellcheck disable=SC2046 # git prints one variable name a line
+  if (unset $(git rev-parse --local-env-vars) && code_review_switch_proof "$store" "$dir/proof.git" "$target" "$head") > /dev/null 2>&1; then
+    # A push or a new target while it was read is a new change.
+    CODE_REVIEW_BASE=
+    [ "$(code_review_head)" = "$head" ] && code_review_base && [ "$CODE_REVIEW_BASE" = "$target" ] && rc=0
+  fi
+  rm -rf "$dir"
+  return "$rc"
+}
+
+# The proof itself, in a scratch repository that borrows the live store's
+# objects, so the store's checkout is only read.
+code_review_switch_proof() {  # <store> <scratch repository> <target branch> <head>
+  local objects base
+  objects=$(git -C "$1" rev-parse --path-format=absolute --git-path objects) || return 1
+  git init --quiet --bare "$2" || return 1
+  printf '%s\n' "$objects" > "$2/objects/info/alternates" || return 1
+  git -C "$2" fetch --quiet --no-tags "$(git -C "$1" remote get-url origin)" \
+    "+refs/heads/$3:refs/heads/target" "+refs/pull/$FM_PR_NUMBER/head:refs/heads/change" || return 1
+  [ "$(git -C "$2" rev-parse refs/heads/change)" = "$4" ] || return 1
+  base=$(git -C "$2" merge-base refs/heads/target "$4") || return 1
+  "$1/scripts/skills-switch" --repository "$2" --verify "$base" "$4"
+}
+
 # Sets CODE_REVIEW_TIER to the pull request's review tier (see the header),
 # low, standard or high, and CODE_REVIEW_TIER_WHY to the reason, read once per
 # run: `standard` gets one gate review by the other model family than its
@@ -1172,6 +1213,10 @@ code_review_tier() {
       CODE_REVIEW_TIER=high
       CODE_REVIEW_TIER_WHY="read as high, because $why"
     fi
+  fi
+  if [ "$CODE_REVIEW_TIER" = standard ] && code_review_switches_only; then
+    CODE_REVIEW_TIER=low
+    CODE_REVIEW_TIER_WHY="it holds only the on and off switches Arjun applied on the Skills page"
   fi
   # The gate scan runs whatever the gate self-edit mode, so a gate file the
   # table calls low or standard, or a scan that cannot run, is high.
