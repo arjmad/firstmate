@@ -1414,6 +1414,49 @@ test_record_posts_once_for_the_current_diff() {
 # the fleet's classifier alone, given the changed files and their statuses: a
 # low tier is exempt and publishes a success saying so, every failure to read
 # it is high, and a pull request that edits its own gate files is high.
+# A Skills page switch-only pull request is exempt on the live store's word, and
+# every doubt leaves it standard.
+test_status_exempts_a_switch_only_pull_request() {
+  local dir store head base mode want repo
+  for mode in proven refused branch fork repository missing moved; do
+    dir=$(make_case "switch-$mode" skills/drive/SKILL.md)
+    write_table "$dir"
+    make_remote "$dir" skills/drive/SKILL.md
+    head=$(git --git-dir="$dir/remote.git" rev-parse refs/pull/12/head)
+    base=$(git --git-dir="$dir/remote.git" merge-base main "$head")
+    printf '%s\n' "$head" > "$dir/head"
+    printf 'false\tfleet/skill-switches-abc\n' > "$dir/head-ref"
+    store="$dir/store"
+    git clone --quiet --no-checkout -b main "$dir/remote.git" "$store"
+    mkdir -p "$store/scripts"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s/switch.log"\nexit "$(cat "%s/switch-rc")"\n' "$dir" "$dir" \
+      > "$store/scripts/skills-switch"
+    chmod +x "$store/scripts/skills-switch"
+    echo 0 > "$dir/switch-rc"
+    repo=example/repo
+    want=1
+    case $mode in
+      proven) want=0 ;;
+      refused) echo 1 > "$dir/switch-rc" ;;
+      branch) printf 'false\tfm/change\n' > "$dir/head-ref" ;;
+      fork) printf 'true\tfleet/skill-switches-abc\n' > "$dir/head-ref" ;;
+      repository) repo=arjmad/skills ;;
+      missing) rm "$store/scripts/skills-switch" ;;
+      moved) printf '%s\n%s\n' "$head" "$HEAD_SHA" > "$dir/heads" ;;
+    esac
+    FM_SKILLS_STORE="$store" FM_SKILLS_REPOSITORY="$repo" run_case "$dir" status "$URL"
+    expect_code "$want" "$RC" "switch-$mode: got '$OUT' ($ERR)"
+    if [ "$mode" = proven ]; then
+      [ "$OUT" = "exempt: $URL is low tier for review (it holds only the on and off switches Arjun applied on the Skills page), so it merges on its checks alone" ] \
+        || fail "switch-proven: got '$OUT'"
+      [ "$(cat "$dir/switch.log")" = "--verify $base $head" ] || fail "switch-proven: the store was asked '$(cat "$dir/switch.log")'"
+    else
+      assert_contains "$OUT" "is standard tier for review" "switch-$mode: got '$OUT'"
+    fi
+  done
+  pass "fm-code-review status exempts a Skills page switch-only pull request on the live store's proof, and nothing else"
+}
+
 test_status_reads_the_review_tier() {
   local dir id
   dir=$(make_case tier-standard hosts/thor/homebrew.nix)
@@ -2751,6 +2794,7 @@ test_review_pair_timeout
 export FM_REVIEW_LOOP=off
 test_status_reviews_every_path
 test_status_reads_the_review_tier
+test_status_exempts_a_switch_only_pull_request
 test_unreadable_table_refuses_only_a_carry
 test_status_checks_gate_edits_on_every_branch
 test_publish_posts_the_review_status_at_the_head
