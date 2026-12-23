@@ -2760,6 +2760,9 @@ EOF
   make_fake_ps_claude "$fakebin"
   mkdir -p "$home/data/old-task"
   printf '# Task\n' > "$home/data/old-task/brief.md"
+  # Over the size trigger, so the run has a line to report.
+  printf '1\n' > "$home/config/data-size-trigger-mib"
+  head -c 2200000 /dev/zero > "$home/data/old-task/capture.bin"
   real=$(PATH=$BASE_PATH command -v du)
   cat > "$fakebin/du" <<SH
 #!/usr/bin/env bash
@@ -2777,11 +2780,13 @@ SH
   assert_absent "$home/walked" "the walk finished before the digest did, so this proves nothing"
 
   : > "$home/go"
-  while [ ! -e "$home/walked" ] && [ "$waited" -lt 600 ]; do
+  # The report is the run's last act but for letting go of its lock.
+  while { [ ! -s "$home/state/.data-retention-report" ] || [ -e "$home/state/.data-retention.lock" ]; } && [ "$waited" -lt 600 ]; do
     sleep 0.1
     waited=$((waited + 1))
   done
-  assert_present "$home/walked" "the session start never started its retention run in the background"
+  assert_grep "BOOTSTRAP_INFO: data size:" "$home/state/.data-retention-report" \
+    "the session start should leave a background run that reports for the next one"
   pass "session start: a due retention run neither holds up nor truncates the digest, and goes on after it"
 }
 
