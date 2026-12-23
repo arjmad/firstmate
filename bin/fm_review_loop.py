@@ -3,7 +3,7 @@ import base64
 import json
 import re
 import sys
-from itertools import groupby
+from itertools import groupby, zip_longest
 
 CAP = 10
 # From this round on an unresolved plan also tells the author to stop patching.
@@ -18,6 +18,7 @@ RUN = re.compile(
     rf"head=(?P<head>{SHA}) findings=(?P<count>[0-9]+) "
     r"author=(?P<author>claude|codex|gemini|capture) tier=(?P<tier>standard|high|low) -->"
 )
+PATCH = re.compile(rf"<!-- fm-patch v1 ({SHA}) -->")
 PROOF = re.compile(
     rf"<!-- fm-loop v1 base=(?P<base>[A-Za-z0-9._/-]+) merge=(?P<merge>{SHA}) "
     rf"diff=(?P<diff>{SHA}) blockers=(?P<blockers>[0-9]+) -->"
@@ -130,21 +131,23 @@ def approval(row, pr, decision):
     return words
 
 
-def proof(findings, base, merge, diff):
+def proof(findings, base, merge, diff, patch=""):
     """Keep all IDs, shortening the excerpts together to fit one report."""
     items = [f"{r.get('file')}:{r.get('line')} {r.get('summary')} — {r.get('failure_scenario')}"[:1000]
              for r in findings if r.get("severity") != "nit"]
     if len(items) > 10000:
         raise ValueError("too many blockers to publish")
+    # Keep the existing proof and issues lines readable on older hosts.
+    exact = f"\n<!-- fm-patch v1 {patch} -->" if patch else ""
     marker = f"<!-- fm-loop v1 base={base} merge={merge} diff={diff} blockers={len(items)} -->"
     width = 1000
     while width:
         data = json.dumps([s[:width] for s in items], ensure_ascii=False, separators=(",", ":"))
         encoded = base64.b64encode(data.encode()).decode()
         if len(encoded) <= 56000:
-            return f"{marker}\n<!-- fm-issues v1 {encoded} -->"
+            return f"{marker}\n<!-- fm-issues v1 {encoded} -->{exact}"
         width //= 2
-    return marker  # Count-only evidence still requires every answer.
+    return marker + exact  # Count-only evidence still requires every answer.
 
 
 def issues(row, lines):
@@ -174,7 +177,7 @@ def revision(row):
 
 def complete(rows):
     first = rows[0]
-    if any(revision(row) != revision(first) for row in rows):
+    if any(revision(row) != revision(first) or row.get("patch") != first.get("patch") for row in rows):
         raise ValueError("reviewers disagree on the reviewed revision or policy")
     return ("diff" in first and sorted(r["family"] for r in rows)
             == sorted(route(first["author"], first["tier"])))
@@ -215,6 +218,12 @@ def history(comments):
         proof = PROOF.fullmatch(lines[1]) if len(lines) > 1 else None
         if proof:
             row.update(proof.groupdict())
+            for line in lines[2:]:
+                if line.startswith("<!-- fm-patch"):
+                    exact = PATCH.fullmatch(line)
+                    if not exact or "patch" in row:
+                        raise ValueError("invalid or duplicate patch evidence")
+                    row["patch"] = exact[1]
             pending.update(issues(row, lines))
         elif len(lines) > 1 and lines[1].startswith("<!-- fm-loop"):
             raise ValueError("malformed review proof")
@@ -248,6 +257,28 @@ def used(runs):
     run missing any required report spends none, and plan escalates it."""
     finished = [rows for rows in runs if complete(rows)]
     return sum(1 for _ in groupby(finished, key=lambda rows: revision(rows[0])))
+
+
+def same_patch(local, served):
+    """Compare git diff --full-index with the PR, including hunk positions."""
+    index = re.compile(rb"index ([0-9a-f]{7,64})\.\.([0-9a-f]{7,64})( [0-7]+)?\n")
+    for a, b in zip_longest(local, served):
+        if a is None or b is None:
+            return False
+        if a == b:
+            continue
+        # Git's language driver supplies an optional heading after the
+        # coordinates. No line of actual hunk content starts with '@@'.
+        if a.startswith(b"@@ "):
+            coordinates, marker, _ = a.partition(b" @@")
+            if marker and b.startswith(coordinates + marker):
+                continue
+        left, right = index.fullmatch(a), index.fullmatch(b)
+        if not left or not right or left[3] != right[3]:
+            return False
+        if not all(left[i].startswith(right[i]) for i in (1, 2)):
+            return False
+    return True
 
 
 def plan(runs, author, tier, base, head, diff, merge=None, update_from="", extra=0):
@@ -287,10 +318,20 @@ def plan(runs, author, tier, base, head, diff, merge=None, update_from="", extra
         # this revision holds no blocker. Notes hold nothing, as in a fresh run.
         clean = all(int(r["blockers"]) == 0 for rows in reversed(runs)
                     if revision(rows[0]) == revision(first) for r in rows)
+        # Only consecutive reports for this revision share a round. The
+        # newest verified comparison must match the live patch, even when
+        # another host posted a report without the optional fingerprint.
+        patch = None
+        for rows in reversed(runs):
+            if revision(rows[0]) != revision(first):
+                break
+            if "patch" in rows[0]:
+                patch = rows[0]["patch"]
+                break
         return dict(result, action="covered", run=first["run"],
                     recorded=bool(first.get("recorded")),
                     by=" ".join(r["family"] + ":" + r["model"] for r in runs[-1]),
-                    reviewed_head=first["head"], clean=clean and not pending)
+                    reviewed_head=first["head"], patch=patch, clean=clean and not pending)
     if rounds == limit:
         return dict(result, action="escalate", reason=f"all {limit} review rounds used, {extra} of them by owner extension"
                     if extra else f"all {CAP} review rounds used")
@@ -307,12 +348,15 @@ def plan(runs, author, tier, base, head, diff, merge=None, update_from="", extra
     # A new merge base mixes the base's changes into the follow-up, so no
     # delta is provable. Start over on the whole change, as for a new tier.
     if same and merge and first["merge"] != merge and first["head"] != head:
-        return dict(result, action="full")
+        return dict(result, action="full", base_changed=True)
     return dict(result, action="escalate", reason="cannot safely limit follow-up to the new diff")
 
 
 if __name__ == "__main__":
     try:
+        if sys.argv[1] == "--same-patch":
+            with open(sys.argv[2], "rb") as served:
+                sys.exit(0 if same_patch(sys.stdin.buffer, served) else 1)
         if sys.argv[1] == "--proof":
             print(proof(json.load(sys.stdin), *sys.argv[2:]))
             sys.exit(0)

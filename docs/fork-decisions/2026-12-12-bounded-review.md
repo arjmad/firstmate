@@ -13,13 +13,13 @@ A recorded owner decision can add one round for one pull request, as the [extens
 
 ## Direct use
 
-Run `bin/fm-code-review.sh plan "$url" --author codex` for a read-only preview in a temporary clone.
-Use the actual author family, one of `codex`, `claude` or `gemini`.
+Set `author` to the actual author family (`codex`, `claude` or `gemini`) and keep it the same across rounds.
+Run `bin/fm-code-review.sh plan "$url" --author "$author"` for a read-only preview in a temporary clone.
 If the branch and task metadata cannot establish the author, supply it explicitly.
 The preview does not call models or post to the pull request.
 
 - `checks` — Follow the existing exemption and checks procedure.
-- `full` — Run `bin/fm-code-review.sh review "$url" --author codex` on the first revision, and again on the whole change after its tier changes to standard or high, or after an update from the base branch that no delta can separate.
+- `full` — Run `bin/fm-code-review.sh review "$url" --author "$author"` on the first revision, and again on the whole change after its tier changes to standard or high, or after an update from the base branch that no delta can separate.
 - `delta` — Use the same command to check fixes, affected callers and new failures since the last reviewed head.
 - `covered` — Answer open findings and record the reviewed patch once.
 - `escalate` — Stop for an owner decision. A limit or an unsafe comparison cannot approve a change.
@@ -60,6 +60,11 @@ A changed patch requires a descendant of the reviewed head at the same merge bas
 A merge-style base update also needs a new review, even if the patch ID stays unchanged.
 A delta is safe when the only parents are the previous head and the new merge base, their unique common base is the previous merge base, the patch ID is unchanged, and the head's tree is the one git makes by merging those parents itself.
 The reviewer examines everything added since the previous head. This consumes a round.
+When the clone finds several best merge bases, verify GitHub’s selected base against those candidates and its PR diff. This applies to every review tier.
+Also check the PR diff when the planner selects a full review because the merge base changed.
+Compare hunk positions and content. Blob ID abbreviations and optional hunk headings may differ. The selected base and patch must still match before publication. Bounded reports for these comparisons also bind the served patch through record and merge.
+An optional `fm-patch` line follows the original proof so older readers can still use the report. Concurrent reviews of the same revision count once. The reviewers in each run must agree. Use the newest verified fingerprint in that round and require it to match the live patch. All earlier findings still need answers. A confirmed mismatch makes the revision unreviewed, so publishing replaces an existing success with pending.
+A failed comparison or an empty response stops the run for a retry. An explicit size refusal still allows whole-clone review when the clone found just one base.
 A change to the standard or high tier below the round limit needs one fresh full review by every reviewer the new tier requires, in place of a delta, because a delta cannot answer for reviewers who never saw the whole change (the owner, 2026-12-15).
 That review consumes a round and leaves earlier blockers open.
 A moved head with a new merge base gets the same full review when it is not the safe base update above, such as a fix pushed together with a merge of the base, a conflict resolved in that merge, or a rebase (the owner, 2026-12-16: "Yes, review it all again").

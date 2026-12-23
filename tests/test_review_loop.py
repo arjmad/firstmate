@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bin'))
-from fm_review_loop import CAP, FAMILIES, STEP_BACK, approval, extensions, grantable, history, plan, proof, route
+from fm_review_loop import CAP, FAMILIES, STEP_BACK, approval, extensions, grantable, history, plan, proof, route, same_patch
 
 HEAD, DIFF, BASE, NEXT = [c * 40 for c in "abcd"]
 PR = "https://github.com/example/repo/pull/12"
@@ -62,6 +62,20 @@ def decision(words="Approve one extra round for PR 12. Keep all checks and hold 
 
 
 class ReviewLoop(unittest.TestCase):
+    def test_patch_comparison_preserves_positions_modes_and_binary_identity(self):
+        local = [b"index " + b"a" * 40 + b".." + b"b" * 40 + b" 100644\n",
+                 b"Binary files a/p and b/p differ\n"]
+        served = [b"index aaaaaaa..bbbbbbbb 100644\n", local[1]]
+        self.assertTrue(same_patch(local, served))
+        for old, new in ((b"aaaaaaa", b"aaaaaac"), (b"100644", b"100755")):
+            self.assertFalse(same_patch(local, [served[0].replace(old, new), local[1]]))
+        self.assertFalse(same_patch(local, served[:1]))
+        hunk = [b"@@ -1 +1 @@ heading\n", b"-one\n", b"+two\n"]
+        self.assertTrue(same_patch(hunk, [b"@@ -1 +1 @@\n", *hunk[1:]]))
+        self.assertFalse(same_patch(hunk, [b"@@ -9 +9 @@\n", *hunk[1:]]))
+        self.assertFalse(same_patch(hunk, [*hunk[:2], b"+two \n"]))
+
+
     def test_report_bounds_encoded_evidence_without_dropping_ids(self):
         row = comment()
         marker = row["body"].splitlines()[0].replace("findings=1", "findings=60")
@@ -96,6 +110,40 @@ class ReviewLoop(unittest.TestCase):
         self.assertEqual((result["action"], result["rounds"], result["blockers"]), ("covered", 1, 2))
         with self.assertRaises(ValueError):
             decide(a, dict(b, body=b["body"].replace(HEAD, NEXT)), tier="high")
+
+    def test_exact_patch_must_agree_across_reviewers(self):
+        a, b = [comment(family=f, tier="high") for f in ("codex", "claude")]
+        exact = f"\n<!-- fm-patch v1 {NEXT} -->"
+        for row in (a, b):
+            row["body"] += exact
+        self.assertEqual(decide(a, b, tier="high")["patch"], NEXT)
+        for replacement in ("", exact.replace(NEXT, BASE), exact + exact):
+            with self.assertRaises(ValueError):
+                decide(a, dict(b, body=b["body"].replace(exact, replacement)), tier="high")
+
+    def test_optional_patch_proof_is_additive_and_costs_no_extra_round(self):
+        old = proof([], "main", BASE, DIFF)
+        new = proof([], "main", BASE, DIFF, NEXT)
+        self.assertEqual(new, old + f"\n<!-- fm-patch v1 {NEXT} -->")
+        for verified in ("1-1", "2-2"):
+            rows = []
+            for family in ("codex", "claude"):
+                for run in ("1-1", "2-2"):
+                    row = comment(run, family=family, tier="high", proof=False)
+                    row["body"] = row["body"].replace("findings=1", "findings=0") + "\n" + (new if run == verified else old)
+                    rows.append(row)
+            result = decide(*rows, tier="high")
+            self.assertEqual((result["action"], result["rounds"], result["patch"]), ("covered", 1, NEXT))
+
+    def test_latest_verified_report_supplies_the_exact_comparison(self):
+        # The served diff may change its display without moving the head.
+        a, b = comment("1-1"), comment("2-2")
+        a["body"] += f"\n<!-- fm-patch v1 {BASE} -->"
+        b["body"] += f"\n<!-- fm-patch v1 {NEXT} -->"
+        for older, newer, patch in ((a, b, NEXT), (b, a, BASE)):
+            result = decide(older, newer)
+            self.assertEqual((result["action"], result["rounds"], result["patch"]), ("covered", 1, patch))
+            self.assertEqual(len(result["open"]), 2)
 
     def test_no_unproven_coverage(self):
         self.assertEqual(decide(comment(author_association="NONE"))["action"], "full")
@@ -146,6 +194,14 @@ class ReviewLoop(unittest.TestCase):
         self.assertEqual(decide(comment(), marker, **moved)["action"], "escalate")
         self.assertEqual(decide(*spent(CAP - 1), **moved)["action"], "full")
         self.assertEqual(decide(*spent(CAP), **moved)["reason"], SPENT)
+
+    def test_new_base_preserves_high_tier_reviewers_and_both_findings(self):
+        prior = history([comment(family=f, tier="high") for f in ("codex", "claude")])
+        result = plan(prior, "codex", "high", "main", "e" * 40, "f" * 40, NEXT)
+        self.assertEqual((result["action"], result["rounds"], result["limit"]), ("full", 1, CAP))
+        self.assertTrue(result["base_changed"])
+        self.assertEqual(set(result["reviewers"]), {"claude", "codex"})
+        self.assertEqual(set(result["open"]), {"1-1-claude-1", "1-1-codex-1"})
 
     def test_tier_change_below_the_cap_gets_a_fresh_full_review(self):
         pair = [comment(family=f, tier="high") for f in ("codex", "claude")]
