@@ -10,6 +10,9 @@ CAP = 10
 STEP_BACK = 3
 STEP_BACK_ADVICE = ("Reviews are not converging. Before the next push, read every open finding together and fix "
                     "their shared cause everywhere it occurs, simplify the change or split the pull request.")
+# After this many rounds by both families, Codex alone reviews a Claude-written
+# high-tier pull request (docs/fork-decisions/2026-12-24-later-review-rounds.md).
+PAIRED = 2
 FAMILIES = ("codex", "claude", "gemini")
 SHA = r"(?:[a-f0-9]{40}|[a-f0-9]{64})"
 RUN = re.compile(
@@ -176,8 +179,28 @@ def complete(rows):
     first = rows[0]
     if any(revision(row) != revision(first) for row in rows):
         raise ValueError("reviewers disagree on the reviewed revision or policy")
-    return ("diff" in first and sorted(r["family"] for r in rows)
-            == sorted(route(first["author"], first["tier"])))
+    if "diff" not in first:
+        return False
+    families = sorted(r["family"] for r in rows)
+    return (families == sorted(route(first["author"], first["tier"]))
+            or first["solo"] and families == ["codex"])
+
+
+def solo(runs, author, tier):
+    """Whether Codex alone reviews the round after these runs.
+
+    Counts only rounds both families finished since the pull request last
+    became high tier, so one raised to it, or back to it, still gets both on
+    the whole change."""
+    if author != "claude" or tier != "high":
+        return False
+    paired = set()
+    for rows in reversed(runs):
+        if (rows[0].get("author"), rows[0].get("tier")) != (author, tier):
+            break
+        if len(rows) == 2 and complete(rows):
+            paired.add(revision(rows[0]))
+    return len(paired) >= PAIRED
 
 
 def history(comments):
@@ -231,6 +254,8 @@ def history(comments):
                     break
             if key != next(reversed(runs)) and complete(runs[key]):
                 raise ValueError("duplicate completed run")
+        else:
+            row["solo"] = solo(runs.values(), row["author"], row["tier"])
         runs.setdefault(key, []).append(row)
     for key in publishing:
         if key not in runs:
@@ -256,7 +281,7 @@ def plan(runs, author, tier, base, head, diff, merge=None, update_from="", extra
     # attested by the run instead of guessing from a generic T3 branch.
     if author == "recorded":
         author = first.get("author", "codex")
-    reviewers = route(author, tier)
+    reviewers = ["codex"] if solo(runs, author, tier) else route(author, tier)
     pending = first.get("open", {})
     unknown = any("diff" not in row for rows in runs for row in rows)
     # Keep every report for blocker accounting and never splice partial pairs
