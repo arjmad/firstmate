@@ -27,8 +27,7 @@
 # be a GitHub repository; a project with no clone or another forge is named as
 # skipped. Two registered names with one origin are read once.
 #
-# Output: one line, the Monday line the open-items sweep returns
-# (noticed-queue skill). --json prints the same reading as one JSON object
+# Output: one line. --json prints the same reading as one JSON object
 # instead: week, range, projects, skipped, per-class count and capped lines,
 # shares, and verdict.
 # Exit 0: read. Exit 1: a registry, clone, or gh read failed, or a repository

@@ -219,7 +219,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-merge-outcome-lib.sh` | Publish a confirmed merge's durable, role-routed supervision outcome                 |
 | `fm-pr-revert-lib.sh` | Decide, through GitHub's REST API, whether a merge or a merged commit undoes a commit its base branch already holds |
 | `fm-pr-class-lib.sh` | Single owner of a ship PR body's `Class: <word>` effort line: its words and what each covers, its reading, and the brief marker that makes the merge require it |
-| `fm-effort-split.sh` | Read one ISO week's merged PRs across the registered projects by `Class:` line, by count and capped lines against the effort target, and print the Monday sweep's one line |
+| `fm-effort-split.sh` | Read one ISO week's merged PRs across the registered projects by `Class:` line, by count and capped lines against the effort target, and print it as one line |
 | `fm-scorecard.sh` | Read-only: print the audit feedback loop's scorecard line from this home's backlog, first sightings and newest audit board, with the queued backlog against the deep-sweep cap |
 | `fm-merge-authority-lib.sh` | Resolve merge authority at the gate, persist it against the accepted canonical PR, and identity-check its later poll consumption |
 | `fm-parent-channel-lib.sh` | Resolve a secondmate home's parent channel and append a captain-facing outcome line to it at most once |
