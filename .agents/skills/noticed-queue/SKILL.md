@@ -85,7 +85,7 @@ Where a script's text or an intake hold still says "the Monday triage", it means
 
 The Gardener's one skip-list question takes the place of the snooze count and its keep-or-drop question, so nothing runs `bin/fm-noticed.sh snooze` any more, and an idea he kept is not offered again without a new fact.
 The T3 thread he answers in records his answer on the row with his exact words.
-When he answers firstmate directly instead, record it with `bin/fm-noticed.sh answer <id> build|skip|keep|drop --words "<his words>"` for an intake item, and through `bin/fm-captain-hold.sh` `answer` or `defer` for a call that waited.
+When he answers firstmate directly instead, record it with `bin/fm-noticed.sh answer <id> build|skip|keep|drop --words "<his words>"` for an intake item, and for a call that waited, through `bin/fm-captain-hold.sh`: Drop with `answer`, a date with `defer`, and Keep with neither, which leaves the call held.
 
 The Atlas board itself still builds only when he asks.
 
