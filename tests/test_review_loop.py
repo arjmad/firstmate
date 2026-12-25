@@ -97,6 +97,53 @@ class ReviewLoop(unittest.TestCase):
         with self.assertRaises(ValueError):
             decide(a, dict(b, body=b["body"].replace(HEAD, NEXT)), tier="high")
 
+    def written(self, i, *families, author="claude", tier="high"):
+        """Round i's reports, one per family, on a revision of its own."""
+        rows = [comment(f"{i}-2", family=family, tier=tier) for family in families]
+        for row in rows:
+            row["body"] = (row["body"].replace(HEAD, at(i)["head"]).replace(DIFF, at(i)["diff"])
+                           .replace("author=codex", f"author={author}"))
+        return rows
+
+    def next_round(self, *rows, author="claude", tier="high", **target):
+        target = dict({"head": HEAD, "diff": DIFF}, **target)
+        return plan(history(rows), author, tier, "main", target["head"], target["diff"], BASE)
+
+    def test_codex_alone_reviews_after_two_rounds_by_both(self):
+        both = ("codex", "claude")
+        one, two = self.written(1, *both), self.written(2, *both)
+        self.assertEqual(self.next_round(*one)["reviewers"], ["codex", "claude"])
+        result = self.next_round(*one, *two)
+        self.assertEqual((result["action"], result["reviewers"], result["supplemental"]), ("delta", ["codex"], None))
+        rows = one + two + self.written(3, "codex")
+        self.assertEqual((self.next_round(*rows)["action"], self.next_round(*rows)["rounds"]), ("delta", 3))
+        covered = self.next_round(*rows, **at(3))
+        self.assertEqual((covered["action"], covered["by"]), ("covered", "codex:test"))
+        answers = "\n".join(f"Answered {i}-2-{f}-1: tested" for i in (1, 2) for f in both) + "\nAnswered 3-2-codex-1: tested"
+        ok = record("3-2", answers, diff=at(3)["diff"])
+        ok["body"] = ok["body"].replace(HEAD, at(3)["head"])
+        self.assertTrue(self.next_round(*rows, ok, **at(3))["recorded"])
+        # An older host still runs both in a later round.
+        self.assertEqual(self.next_round(*one, *two, *self.written(3, *both))["rounds"], 3)
+
+    def test_codex_alone_is_never_enough_sooner_or_for_another_author(self):
+        both = ("codex", "claude")
+        early = self.written(1, *both) + self.written(2, "codex")
+        self.assertEqual(self.next_round(*early)["action"], "escalate")
+        late = self.written(1, *both) + self.written(2, *both) + self.written(3, "claude")
+        self.assertEqual(self.next_round(*late)["action"], "escalate")
+        # The same revision reviewed twice by two hosts is one round.
+        twice = self.written(1, *both)
+        again = [dict(row, body=row["body"].replace("run=1-2", "run=9-2")) for row in twice]
+        self.assertEqual(self.next_round(*twice, *again)["reviewers"], ["codex", "claude"])
+        # Rounds before the pull request became high tier do not count.
+        raised = self.written(1, "codex", tier="standard") + self.written(2, "codex", tier="standard")
+        self.assertEqual(self.next_round(*raised)["reviewers"], ["codex", "claude"])
+        for author in ("codex", "capture"):
+            with self.subTest(author=author):
+                rows = [row for i in (1, 2) for row in self.written(i, *both, author=author)]
+                self.assertEqual(sorted(self.next_round(*rows, author=author)["reviewers"]), ["claude", "codex"])
+
     def test_no_unproven_coverage(self):
         self.assertEqual(decide(comment(author_association="NONE"))["action"], "full")
         for c in (comment(proof=False), comment(family="codex")):

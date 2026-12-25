@@ -160,6 +160,10 @@ case "$1 $2" in
         cat "$FM_TEST_DIR/intent.json" 2>/dev/null || printf '{"title": "Fix the tool", "body": "It printed old."}\n'
         exit 0
         ;;
+      *" isDraft "*)
+        cat "$FM_TEST_DIR/is-draft" 2>/dev/null || echo true
+        exit 0
+        ;;
       *" headRefName,isCrossRepository "*)
         # Already through the --jq filter: fork flag, tab, head branch.
         [ ! -f "$FM_TEST_DIR/head-ref-fail" ] || exit 1
@@ -205,6 +209,10 @@ case "$1 $2" in
     [ -f "$FM_TEST_DIR/inline.json" ] || printf '[]\n' > "$FM_TEST_DIR/inline.json"
     jq -c --argjson c "$body" '. + [$c]' "$FM_TEST_DIR/inline.json" \
       > "$FM_TEST_DIR/inline.next" && mv "$FM_TEST_DIR/inline.next" "$FM_TEST_DIR/inline.json"
+    ;;
+  "pr ready")
+    [ ! -f "$FM_TEST_DIR/ready-fail" ] || exit 1
+    case " $* " in *" --undo "*) echo true > "$FM_TEST_DIR/is-draft" ;; *) exit 1 ;; esac
     ;;
   "pr comment")
     [ ! -f "$FM_TEST_DIR/comment-fail" ] || exit 1
@@ -2282,6 +2290,125 @@ test_review_notes_hold_nothing() {
   pass "fm-code-review lists nits as notes in the run comment, which open no thread and need no answer"
 }
 
+# Adds a workflow to the case's base branch and its pull request's history, so
+# the clone's base branch skips a draft as a real gate does. Args: dir
+draft_gate() {
+  local work=$1/remote-work head
+  git -C "$work" checkout -q --detach HEAD~1
+  mkdir -p "$work/.github/workflows"
+  printf 'jobs:\n  gate:\n    if: github.event.pull_request.draft == false\n' > "$work/.github/workflows/gate.yml"
+  git -C "$work" add -A
+  git -C "$work" -c user.name=t -c user.email=t@example.com commit -q -m gate
+  git -C "$work" push -q "$1/remote.git" HEAD:refs/heads/main
+  printf 'echo new\n' > "$work/bin/tool.sh"
+  git -C "$work" -c user.name=t -c user.email=t@example.com commit -q -am change
+  git -C "$work" push -q --force "$1/remote.git" HEAD:refs/pull/12/head
+  head=$(git -C "$work" rev-parse HEAD)
+  printf '%s\n' "$head" > "$1/head"
+  git -C "$work" diff HEAD~1 HEAD > "$1/diff"
+}
+
+# Pushes one more fix commit to the case's pull request. Args: dir n
+push_fix() {
+  local work=$1/remote-work
+  printf 'echo fix%s\n' "$2" >> "$work/bin/tool.sh"
+  git -C "$work" -c user.name=t -c user.email=t@example.com commit -q -am "fix$2"
+  git -C "$work" push -q "$1/remote.git" HEAD:refs/pull/12/head
+  git -C "$work" rev-parse HEAD > "$1/head"
+  git -C "$work" diff "$(git --git-dir="$1/remote.git" rev-parse main)" HEAD > "$1/diff"
+}
+
+# Later rounds (docs/fork-decisions/2026-12-24-later-review-rounds.md): a
+# document finding needs more than ordinary use to block, Codex reviews alone
+# after two rounds by both families, and a review that blocks puts a ready
+# pull request back to draft where the base branch's gate skips drafts.
+test_review_later_rounds() {
+  local dir i blocker clean
+  local rule='12. This pull request was reviewed before'
+  blocker='\140\140\140json\n[{"file":"bin/tool.sh","line":1,"severity":"blocking","summary":"wrong","failure_scenario":"prints new"}]\n\140\140\140\n'
+  clean='\140\140\140json\n[]\n\140\140\140\n'
+  dir=$(make_case later bin/tool.sh)
+  make_claude "$dir"
+  make_codex "$dir"
+  draft_gate "$dir"
+  printf 'high: high tier\n' > "$dir/tier"
+  # shellcheck disable=SC2059  # the variables hold the fixture's formats
+  printf "$clean" > "$dir/claude-out"
+  # shellcheck disable=SC2059
+  printf "$blocker" > "$dir/codex-out"
+  echo false > "$dir/is-draft"
+  for i in 1 2 3 4; do
+    [ "$i" = 1 ] || push_fix "$dir" "$i"
+    rm -f "$dir/claude.prompt" "$dir/codex.prompt"
+    # shellcheck disable=SC2059
+    [ "$i" -lt 4 ] || printf "$clean" > "$dir/codex-out"
+    CODEX_HOME="$dir/codex-login" run_review "$dir" "$URL" --author claude
+    expect_code 0 "$RC" "later: review $i failed $ERR"
+    [ -f "$dir/codex.prompt" ] || fail "later: Codex did not review round $i"
+    if [ "$i" -le 2 ]; then
+      [ -f "$dir/claude.prompt" ] || fail "later: Claude did not review round $i"
+    else
+      [ ! -f "$dir/claude.prompt" ] || fail "later: Claude reviewed round $i"
+      assert_contains "$OUT" 'so Codex alone reviews this round' "later: round $i did not say who reviews: $OUT"
+    fi
+    if [ "$i" = 1 ]; then
+      assert_no_grep "$rule" "$dir/codex.prompt" "later: the first round softened the bar"
+      assert_contains "$OUT" "draft: $URL is a draft again" "later: a blocked ready pull request was not put back to draft: $OUT"
+      [ "$(cat "$dir/is-draft")" = true ] || fail "later: the pull request is still ready"
+    else
+      assert_grep "$rule" "$dir/codex.prompt" "later: round $i did not soften the bar for documents"
+    fi
+  done
+  [ "$(grep -c '^pr ready ' "$dir/gh.log")" = 1 ] || fail "later: a draft was put back to draft again"
+  run_case "$dir" plan "$URL" --author claude
+  assert_contains "$OUT" '"rounds":4' "later: a round by Codex alone was not counted: $OUT"
+  assert_contains "$OUT" '"action":"covered"' "later: a round by Codex alone does not cover the head: $OUT"
+
+  # A clean review, a repository whose gate runs on drafts, and a capture all
+  # leave a ready pull request ready.
+  dir=$(make_case later-clean bin/tool.sh)
+  make_claude "$dir"
+  draft_gate "$dir"
+  echo false > "$dir/is-draft"
+  # shellcheck disable=SC2059
+  printf "$clean" > "$dir/claude-out"
+  run_review "$dir" "$URL" --author codex
+  expect_code 0 "$RC" "later-clean: the review failed $ERR"
+  assert_no_grep 'pr ready ' "$dir/gh.log" "later-clean: a clean review touched the draft state"
+  dir=$(make_case later-no-gate bin/tool.sh)
+  make_claude "$dir"
+  echo false > "$dir/is-draft"
+  # shellcheck disable=SC2059
+  printf "$blocker" > "$dir/claude-out"
+  run_review "$dir" "$URL" --author codex
+  expect_code 0 "$RC" "later-no-gate: the review failed $ERR"
+  assert_no_grep 'pr ready ' "$dir/gh.log" "later-no-gate: a repository with no draft gate lost its ready state"
+  dir=$(make_case later-capture bin/tool.sh)
+  make_claude "$dir"
+  make_codex "$dir"
+  draft_gate "$dir"
+  echo false > "$dir/is-draft"
+  # shellcheck disable=SC2059
+  printf "$blocker" > "$dir/claude-out"
+  cp "$dir/claude-out" "$dir/codex-out"
+  CODEX_HOME="$dir/codex-login" run_review "$dir" "$URL" --author capture
+  expect_code 0 "$RC" "later-capture: the review failed $ERR"
+  assert_no_grep 'pr ready ' "$dir/gh.log" "later-capture: a capture was put back to draft"
+
+  # The review stands when GitHub refuses the draft.
+  dir=$(make_case later-refused bin/tool.sh)
+  make_claude "$dir"
+  draft_gate "$dir"
+  echo false > "$dir/is-draft"
+  touch "$dir/ready-fail"
+  # shellcheck disable=SC2059
+  printf "$blocker" > "$dir/claude-out"
+  run_review "$dir" "$URL" --author codex
+  expect_code 0 "$RC" "later-refused: a refused draft failed the review $ERR"
+  assert_contains "$ERR" 'could not be put back to draft' "later-refused: nothing said so: $ERR"
+  pass "later rounds soften the bar for documents, drop to Codex after two paired rounds and put a blocked pull request back to draft"
+}
+
 # The decision row a fake tasks-axi answers with. Args: dir id words
 write_decision() {
   local dir=$1
@@ -2790,6 +2917,7 @@ unset FM_REVIEW_LOOP
 python3 -B "$ROOT/tests/test_review_loop.py" || fail "review evidence tests failed"
 test_review_loop_pilot
 test_review_notes_hold_nothing
+test_review_later_rounds
 test_review_round_extension
 test_review_loop_safety
 test_review_loop_tier_change

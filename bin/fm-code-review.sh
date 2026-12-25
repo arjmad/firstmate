@@ -47,8 +47,13 @@
 # docs/fork-decisions/2026-12-21-review-real-use-bar.md): it shows in normal
 # use, could cost money, reach a customer, leak private data or destroy data,
 # or has already happened. Any other finding is a nit, a note the run comment
-# lists and nobody has to answer. `review` then posts each blocking
-# finding itself (fork patch,
+# lists and nobody has to answer. Later rounds ask for less (fork patch,
+# docs/fork-decisions/2026-12-24-later-review-rounds.md): from round two a
+# finding in a Markdown file outside business is a nit when showing in normal
+# use is all it has, Codex alone reviews a Claude-written high-tier pull
+# request once both families have done two rounds, and a review that blocks
+# puts a ready pull request back to draft where the base branch's workflows
+# skip a draft. `review` posts each blocking finding itself (fork patch,
 # docs/fork-decisions/2026-11-13-code-review-posts-findings.md) from the JSON
 # findings block the reviewer ends its reply with, labeled with the reviewer,
 # inline on the PR's head, or as a comment on the file or else a general PR
@@ -494,6 +499,25 @@ Merge-gate focus for this review: catch the defects that matter and let the rest
 9. Do not report what the repository's own gate already enforces (its ./check.sh, with its lint, format, type, and document-size checks; with no ./check.sh, the static checks its pull-request CI workflows run on the changed code before merge), nor anything in generated files or lockfiles.
 10. In your findings list, file is a path in the repository and line is a line number in that file as the pull request's head commit has it, never that line's position in the diff text or in command output you numbered: take it from the hunk header's + start, or from the head's own copy of the file, and check that the numbered line holds the code you mean. When a line this diff shows fits the finding, use that line.
 11. Severity: a finding is blocking only when at least one of these holds. (a) It shows when the change is used in its normal, intended way, which includes its planned rollout and an agent following a document's ordinary steps: someone would meet the failure with nothing else going wrong first. (b) Its result could lose money, show or send a customer something wrong, expose private data or a secret, or destroy data that has no other copy, from a trigger that this system's ordinary work, code or records show does occur; its failure scenario must name that trigger and each step from it to the result. (c) The repository or the pull request records that this failure has already happened in real work. A scenario that begins by altering a file, total or fixture, restoring an old copy, supposing a malformed reply, or skipping a documented step meets neither (a) nor (b) unless something shows that it happens. Every other finding is a nit, however real it is: one that needs a crash or an interruption at one moment, a race, a hang, a network or tool failure, a rare input, an unusual order of events, or a rollback. This bar also sets the severity of a finding under one of the repository's own review rules. Report at most three nits, the most useful ones; they hold nothing and nobody has to answer them.
+EOF
+}
+
+# The repositories, by name, whose documents keep rule 11 whole in every round:
+# business's are the steps its orders and shipments follow.
+CODE_REVIEW_DOCS_BLOCK=" business "
+
+# One more focus rule for a follow-up round, or nothing on a first round
+# (docs/fork-decisions/2026-12-24-later-review-rounds.md). Only a bounded
+# review counts rounds.
+code_review_followup_rule() {
+  local rounds repo
+  [ "$CODE_REVIEW_LOOP" = pilot ] || return 0
+  rounds=$(jq -r '.rounds // 0' <<< "$CODE_REVIEW_LOOP_PLAN") || return 1
+  [ "$rounds" -ge 1 ] || return 0
+  repo=$(printf '%s' "$FM_PR_REPO" | tr '[:upper:]' '[:lower:]')
+  case $CODE_REVIEW_DOCS_BLOCK in *" $repo "*) return 0 ;; esac
+  cat <<'EOF'
+12. This pull request was reviewed before, so a finding whose defect is in a Markdown file (a name ending in .md) is blocking only under (b) or (c) of rule 11. Under (a) alone it is a nit, even when an agent following that document would meet it. A finding in any other file keeps rule 11 whole, text a script prints included. Name the file that holds the defect, never a document that only describes it.
 EOF
 }
 
@@ -1353,6 +1377,7 @@ description>>>
 $CODE_REVIEW_TARGET
 EOF
     code_review_focus
+    code_review_followup_rule || return 1
     [ -z "$2" ] || printf '%s\n' "$2"
     cat <<EOF
 How to review: read the whole change, then the surrounding code of each changed function, its callers, and the documents that own the behavior it changes. Check each candidate finding against the code before you report it, and drop it when you can cite the code or step that already prevents the failure. Severity: blocking or nit, as rule 11 of the focus says.
@@ -1643,7 +1668,11 @@ $CODE_REVIEW_TARGET"
   local paired_model='' prepared='' initial_plan python
   CODE_REVIEW_RUN_ID=$(date +%s)-$RANDOM
   if [ "$CODE_REVIEW_LOOP" = pilot ]; then
+    local tier_reviewers=$reviewers
     reviewers=$(jq -r '.reviewers | join(" ")' <<< "$CODE_REVIEW_LOOP_PLAN") || return 1
+    if [ "$tier_reviewers" = "codex claude" ] && [ "$reviewers" = codex ]; then
+      echo "review: both families have reviewed this pull request twice at the high tier, so Codex alone reviews this round"
+    fi
   fi
   if [ "$CODE_REVIEW_LOOP" = pilot ] && [[ "$reviewers" = *" "* ]]; then
     paired_model=$(code_review_codex_model) || return 1
@@ -1753,9 +1782,33 @@ $CODE_REVIEW_TARGET"
       gh pr comment "$FM_PR_NUMBER" --repo "$FM_PR_OWNER/$FM_PR_REPO" --body-file - >/dev/null \
       || echo "warning: the run comment of the $family review did not post on $FM_PR_URL; the review and its findings stand, but a record names the reviewer of the pull request's last posted run comment, if any" >&2
   done
+  [ "$total" -eq 0 ] || code_review_back_to_draft
   # This run's plan predates its findings, so only a fresh one can advise or
   # escalate what comes next.
   [ "$CODE_REVIEW_LOOP" != pilot ] || echo "next: run plan again before you fix or answer these findings"
+}
+
+# After a review that blocks, puts a ready pull request back to draft where the
+# base branch's workflows skip a draft, so the fix pushes run no full suite
+# (docs/fork-decisions/2026-12-24-later-review-rounds.md). A capture lands
+# unattended and nobody would mark it ready again, so it is left alone. The
+# review stands whatever happens here.
+code_review_back_to_draft() {
+  local draft
+  [ "$CODE_REVIEW_LOOP" = pilot ] && [ "$CODE_REVIEW_AUTHOR" != capture ] || return 0
+  code_review_clone_git grep -qF 'github.event.pull_request.draft' HEAD -- .github/workflows 2>/dev/null || return 0
+  draft=$(gh pr view "$FM_PR_NUMBER" --repo "$FM_PR_OWNER/$FM_PR_REPO" --json isDraft --jq .isDraft) || draft=
+  case $draft in
+    true) ;;
+    false)
+      if gh pr ready "$FM_PR_NUMBER" --repo "$FM_PR_OWNER/$FM_PR_REPO" --undo >/dev/null; then
+        echo "draft: $FM_PR_URL is a draft again, so fix pushes run no full suite; mark it ready once a review is clean and recorded"
+      else
+        echo "warning: $FM_PR_URL could not be put back to draft, so each fix push runs its full suite" >&2
+      fi
+      ;;
+    *) echo "warning: could not read whether $FM_PR_URL is a draft" >&2 ;;
+  esac
 }
 
 # The notes of a findings file (its nits) as a Markdown list, the first five,

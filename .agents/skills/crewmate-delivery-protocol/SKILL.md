@@ -41,6 +41,7 @@ This step applies to a code-changing GitHub PR, before the done report; a PR on 
    Fix the blocking findings that are real, verify your changes and answer each blocking finding in its PR thread with evidence.
    The notes in the run comment hold nothing: do not answer them, and do not push only to fix one, because every push costs another round.
    When that plan carries `step_back`, do what it says before you push again: fix the shared cause, simplify the change or split the PR, instead of patching each finding.
+   When the review printed `draft:`, it put your ready PR back to draft so your fix pushes run no full suite; mark it ready again (`gh-axi pr ready <number>`) after step 3's `record`.
    After a push, return to step 1. Follow-up reviews check only the new diff and its effects, except a planned `full`, which checks the whole change again.
    If no push is needed after a successful review, run the step 2 plan again to read the published evidence and open IDs.
    Confirm the current head still matches the plan’s `reviewed_head`. If it changed, return to step 1.
