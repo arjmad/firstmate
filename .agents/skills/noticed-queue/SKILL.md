@@ -79,13 +79,13 @@ Dispatch no sweep scout and send no triage.
 Where a script's text or an intake hold still says "the Monday triage", it means these T3 schedules, whose instructions live in `~/code/jobs/schedules/`:
 
 - **Gardener**, daily: re-checks, corrects, merges and closes the rows of both homes, ranks notices and ideas, and brings him the ideas to skip.
-- **Monday review**: first sightings, old priority mail, the brain inbox, runtime Dependabot alerts, the Drive batch, new decisions, his calls that have waited two weeks with no date (Keep, Drop or a date), and the "Handled for you" list, fixed and dropped alike.
+- **Monday review**: first sightings, old priority mail, the brain inbox, runtime Dependabot alerts, the Drive batch, new decisions, his calls that have waited two weeks with no date (Keep, Drop or a date), and the "Handled for you" list, fixed and dropped alike; it marks both lists with `bin/fm-noticed.sh waiting --shown <id>...` and `shown <id>...`, so each item shows once.
 - **Friday note**: the weekly health review of repeated failures.
 - **Docs check**, every two weeks: the outdated-guidance audit.
 
 The Gardener's one skip-list question takes the place of the snooze count and its keep-or-drop question, so nothing runs `bin/fm-noticed.sh snooze` any more, and an idea he kept is not offered again without a new fact.
 The T3 thread he answers in records his answer on the row with his exact words.
-When he answers firstmate directly instead, record it with `bin/fm-noticed.sh answer <id> build|skip|keep|drop --words "<his words>"`.
+When he answers firstmate directly instead, record it with `bin/fm-noticed.sh answer <id> build|skip|keep|drop --words "<his words>"` for an intake item, and through `bin/fm-captain-hold.sh` `answer` or `defer` for a call that waited.
 
 The Atlas board itself still builds only when he asks.
 

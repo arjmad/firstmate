@@ -52,6 +52,6 @@ On a `recorded:` line, check the open rows and `bin/fm-noticed.sh sightings` for
 - it repeats another first sighting: file the earlier sighting's slug with this line as evidence, which files the row carrying both, then drop the newer sighting;
 - otherwise it stays recorded until a second sighting comes.
 
-The T3 Monday review reads the waiting sightings and files a Fleet Tasks row for one that still holds; it then clears that sighting, or one that is fixed or no item, with `bin/fm-noticed.sh sightings --drop <id>`, the only verb of the script it runs besides the list.
+The T3 Monday review reads the waiting sightings and files a Fleet Tasks row for one that still holds, with its `First seen` line in the body; it then clears that sighting, or one that is fixed or no item, with `bin/fm-noticed.sh sightings --drop <id>`.
 It is also the match for a `recorded:` line no one read, such as one a supervision branch or a park cleanup printed, which carry only `unfiled:` lines on.
 A secondmate's first sightings stay in its own home, so its pairs are its own to make.
