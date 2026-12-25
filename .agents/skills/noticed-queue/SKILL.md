@@ -58,7 +58,7 @@ A captain hold an older filing left moves to intake through `bin/fm-noticed-inta
   File it without `--call`, so it is fleet work rather than a call, and either dispatch that row as its fix or drop it.
   A routine row can be urgent: `--now` still reaches him this turn, and his ask-first rules still bind its fix.
   Once the fix lands, close it with `bin/fm-noticed.sh close <id> --evidence <what changed> --fixed --pr <PR URL>` (the PR is required); to drop it, close it with `--dropped` and the reason.
-  Both record it, and the T3 Monday review lists the week's fixed ones for him under "Handled for you" (Arjun, 2026-11-08: "i want to be made aware of noticed changes you make").
+  Both record it, and the T3 Monday review lists the week's fixed and dropped ones for him under "Handled for you" (Arjun, 2026-11-08: "i want to be made aware of noticed changes you make").
 - **Duplicate.** A repeat sighting is matched to its open item at filing and never becomes a second one.
 - **Below the bar.** An idea that fails the idea bar stays in intake, unshown.
 
@@ -79,10 +79,11 @@ Dispatch no sweep scout and send no triage.
 Where a script's text or an intake hold still says "the Monday triage", it means these T3 schedules, whose instructions live in `~/code/jobs/schedules/`:
 
 - **Gardener**, daily: re-checks, corrects, merges and closes the rows of both homes, ranks notices and ideas, and brings him the ideas to skip.
-- **Monday review**: first sightings, old priority mail, the brain inbox, runtime Dependabot alerts, the Drive batch, new decisions and the "Handled for you" list.
+- **Monday review**: first sightings, old priority mail, the brain inbox, runtime Dependabot alerts, the Drive batch, new decisions, his calls that have waited two weeks with no date (Keep, Drop or a date), and the "Handled for you" list, fixed and dropped alike.
 - **Friday note**: the weekly health review of repeated failures.
 - **Docs check**, every two weeks: the outdated-guidance audit.
 
+The Gardener's one skip-list question takes the place of the snooze count and its keep-or-drop question, so nothing runs `bin/fm-noticed.sh snooze` any more, and an idea he kept is not offered again without a new fact.
 The T3 thread he answers in records his answer on the row with his exact words.
 When he answers firstmate directly instead, record it with `bin/fm-noticed.sh answer <id> build|skip|keep|drop --words "<his words>"`.
 
