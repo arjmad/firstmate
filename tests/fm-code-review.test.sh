@@ -2383,6 +2383,17 @@ test_review_later_rounds() {
   run_review "$dir" "$URL" --author codex
   expect_code 0 "$RC" "later-no-gate: the review failed $ERR"
   assert_no_grep 'pr ready ' "$dir/gh.log" "later-no-gate: a repository with no draft gate lost its ready state"
+  dir=$(make_case later-other-base bin/tool.sh)
+  make_claude "$dir"
+  draft_gate "$dir"
+  git -C "$dir/remote-work" push -q --force "$dir/remote.git" HEAD~1:refs/heads/release
+  echo release > "$dir/base-ref"
+  echo false > "$dir/is-draft"
+  # shellcheck disable=SC2059
+  printf "$blocker" > "$dir/claude-out"
+  run_review "$dir" "$URL" --author codex
+  expect_code 0 "$RC" "later-other-base: the review failed $ERR"
+  assert_no_grep 'pr ready ' "$dir/gh.log" "later-other-base: a pull request main's gate never runs on lost its ready state"
   dir=$(make_case later-capture bin/tool.sh)
   make_claude "$dir"
   make_codex "$dir"

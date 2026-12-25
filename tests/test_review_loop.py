@@ -139,6 +139,13 @@ class ReviewLoop(unittest.TestCase):
         # Rounds before the pull request became high tier do not count.
         raised = self.written(1, "codex", tier="standard") + self.written(2, "codex", tier="standard")
         self.assertEqual(self.next_round(*raised)["reviewers"], ["codex", "claude"])
+        # Nor do those before it left the high tier and came back.
+        back = self.written(1, *both) + self.written(2, *both) + self.written(3, "codex", tier="standard")
+        result = self.next_round(*back)
+        self.assertEqual((result["action"], result["reviewers"]), ("full", ["codex", "claude"]))
+        back += self.written(4, *both)
+        self.assertEqual(self.next_round(*back)["reviewers"], ["codex", "claude"])
+        self.assertEqual(self.next_round(*back, *self.written(5, *both))["reviewers"], ["codex"])
         for author in ("codex", "capture"):
             with self.subTest(author=author):
                 rows = [row for i in (1, 2) for row in self.written(i, *both, author=author)]

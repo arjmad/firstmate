@@ -29,7 +29,7 @@ This step applies to a code-changing GitHub PR, before the done report; a PR on 
    Name the actual author family (`claude`, `codex` or `gemini`). Ask the owner if authorship is uncertain.
    For `full` or `delta`, run `<review script> review <pr-url> --model <model> --author <family>`.
    For `covered`, go to step 3. For `checks`, follow step 1. For `escalate`, follow step 5.
-   It is the cross-family gate: one shared review prompt, run headless by the other model family than yours (Codex Sol reviews a Claude-written PR, Claude on `<model>` a Codex-written one), and by both families when its first line names the PR high tier, in a throwaway checkout, never your own, then posts each blocking finding to the PR itself, with one run comment per reviewer that lists the rest as notes; a refused URL runs no review.
+   It is the cross-family gate: one shared review prompt, run headless by the other model family than yours (Codex Sol reviews a Claude-written PR, Claude on `<model>` a Codex-written one), and by both families when its first line names the PR high tier (Codex alone on a Claude-written one after two rounds by both, which the review then says), in a throwaway checkout, never your own, then posts each blocking finding to the PR itself, with one run comment per reviewer that lists the rest as notes; a refused URL runs no review.
    Do not invoke a review in your own session instead: your session runs your own family with your full kit, so only the headless command gives the PR its cross-family gate.
    Name your family yourself: without `--author` the script infers it from your task record and says so in its first line, but a wrong guess posts a review by your own family before you can stop it.
    There is no separate author-side Sol loop: do not run `tstack-sol-loop` for this PR.
@@ -41,7 +41,7 @@ This step applies to a code-changing GitHub PR, before the done report; a PR on 
    Fix the blocking findings that are real, verify your changes and answer each blocking finding in its PR thread with evidence.
    The notes in the run comment hold nothing: do not answer them, and do not push only to fix one, because every push costs another round.
    When that plan carries `step_back`, do what it says before you push again: fix the shared cause, simplify the change or split the PR, instead of patching each finding.
-   When the review printed `draft:`, it put your ready PR back to draft so your fix pushes run no full suite; mark it ready again (`gh-axi pr ready <number>`) after step 3's `record`.
+   When the review printed `draft:`, it put your ready PR back to draft so your fix pushes run no full suite. Leave it a draft here: "Checks" step 1 marks it ready again, as it does any PR held as a draft until reviewed.
    After a push, return to step 1. Follow-up reviews check only the new diff and its effects, except a planned `full`, which checks the whole change again.
    If no push is needed after a successful review, run the step 2 plan again to read the published evidence and open IDs.
    Confirm the current head still matches the plan’s `reviewed_head`. If it changed, return to step 1.

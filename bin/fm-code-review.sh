@@ -1788,14 +1788,17 @@ $CODE_REVIEW_TARGET"
   [ "$CODE_REVIEW_LOOP" != pilot ] || echo "next: run plan again before you fix or answer these findings"
 }
 
-# After a review that blocks, puts a ready pull request back to draft where the
-# base branch's workflows skip a draft, so the fix pushes run no full suite
+# After a review that blocks, puts a ready pull request to main back to draft
+# where main's workflows skip a draft, so the fix pushes run no full suite
 # (docs/fork-decisions/2026-12-24-later-review-rounds.md). A capture lands
 # unattended and nobody would mark it ready again, so it is left alone. The
 # review stands whatever happens here.
 code_review_back_to_draft() {
   local draft
   [ "$CODE_REVIEW_LOOP" = pilot ] && [ "$CODE_REVIEW_AUTHOR" != capture ] || return 0
+  # Every gate that skips drafts runs only on pull requests to main, so on
+  # another base marking the pull request ready again would start nothing.
+  [ "$CODE_REVIEW_BASE" = main ] || return 0
   code_review_clone_git grep -qF 'github.event.pull_request.draft' HEAD -- .github/workflows 2>/dev/null || return 0
   draft=$(gh pr view "$FM_PR_NUMBER" --repo "$FM_PR_OWNER/$FM_PR_REPO" --json isDraft --jq .isDraft) || draft=
   case $draft in

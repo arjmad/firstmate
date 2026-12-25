@@ -189,12 +189,17 @@ def complete(rows):
 def solo(runs, author, tier):
     """Whether Codex alone reviews the round after these runs.
 
-    Counts only rounds both families finished at the high tier, so a pull
-    request raised to it late still gets both on the whole change."""
+    Counts only rounds both families finished since the pull request last
+    became high tier, so one raised to it, or back to it, still gets both on
+    the whole change."""
     if author != "claude" or tier != "high":
         return False
-    paired = {revision(rows[0]) for rows in runs if complete(rows) and len(rows) == 2
-              and (rows[0]["author"], rows[0]["tier"]) == (author, tier)}
+    paired = set()
+    for rows in reversed(runs):
+        if (rows[0].get("author"), rows[0].get("tier")) != (author, tier):
+            break
+        if len(rows) == 2 and complete(rows):
+            paired.add(revision(rows[0]))
     return len(paired) >= PAIRED
 
 
