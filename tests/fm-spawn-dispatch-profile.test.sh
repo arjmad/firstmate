@@ -2865,12 +2865,23 @@ claude_launch_args() {  # <pane> -> the argv the launched claude received, one p
   cat > "$FAKEBIN_DIR/claude" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$@" > "$FM_FAKE_CLAUDE_ARGS_OUT"
+printf '%s\n' "${CLAUDE_CODE_ENABLE_DEPRECATED_ADVISOR-unset}" > "$FM_FAKE_CLAUDE_ARGS_OUT.switch"
 SH
   chmod +x "$FAKEBIN_DIR/claude"
-  fm_eval_launch "$(cat "$LAUNCH_LOG")" "$1" "$FAKEBIN_DIR" \
+  CLAUDE_CODE_ENABLE_DEPRECATED_ADVISOR=ambient \
+    fm_eval_launch "$(cat "$LAUNCH_LOG")" "$1" "$FAKEBIN_DIR" \
     "FM_FAKE_CLAUDE_ARGS_OUT=$CASE_DIR/claude-args" >/dev/null 2>&1 \
     || fail "claude launch did not run"
   cat "$CASE_DIR/claude-args"
+}
+
+# The switch the claude_launch_args launch received: 1 when the launch set it,
+# `ambient` when it left the pane's own value alone.
+assert_advisor_switch() {  # <want> <launch label>
+  local got
+  got=$(cat "$CASE_DIR/claude-args.switch")
+  [ "$got" = "$1" ] \
+    || fail "$2 received CLAUDE_CODE_ENABLE_DEPRECATED_ADVISOR='$got', want '$1'"
 }
 
 test_claude_advisor_renders_for_opus_workers() {
@@ -2892,6 +2903,7 @@ test_claude_advisor_renders_for_opus_workers() {
       || fail "the $kind launch must pass --advisor fable, got:"$'\n'"$args"
     printf '%s\n' "$args" | grep -A1 -x -- --model | grep -qx claude-opus-5-5 \
       || fail "the $kind launch must keep --model claude-opus-5-5"
+    assert_advisor_switch 1 "the $kind launch with an advisor"
     assert_grep advisor=fable "$HOME_DIR/state/$id.meta" "the $kind record must carry advisor=fable"
     assert_contains "$out" " advisor=fable" "the $kind spawned line must name the advisor"
   done
@@ -2903,6 +2915,7 @@ test_claude_advisor_renders_for_opus_workers() {
   expect_code 0 "$status" "claude spawn with no advisor should succeed"$'\n'"$out"
   args=$(claude_launch_args "$WT_DIR")
   printf '%s\n' "$args" | grep -qx -- --advisor && fail "a launch with no advisor must not pass --advisor"
+  assert_advisor_switch ambient "a launch with no advisor"
   assert_no_grep advisor= "$HOME_DIR/state/$id.meta" "a launch with no advisor must record none"
   # `default` means no advisor, so it renders none even on a Fable main.
   id=claude-advisor-default-z37
@@ -2913,6 +2926,7 @@ test_claude_advisor_renders_for_opus_workers() {
   expect_code 0 "$status" "a default advisor should launch with no advisor"$'\n'"$out"
   args=$(claude_launch_args "$WT_DIR")
   printf '%s\n' "$args" | grep -qx -- --advisor && fail "a default advisor must not pass --advisor"
+  assert_advisor_switch ambient "a default advisor launch"
   assert_no_grep advisor= "$HOME_DIR/state/$id.meta" "a default advisor must record none"
   pass "claude opus ships and scouts launch with and record --advisor fable; no advisor or a default one leaves the launch unchanged"
 }
@@ -2969,6 +2983,7 @@ test_claude_advisor_must_match_the_dispatch_selection() {
   args=$(claude_launch_args "$WT_DIR")
   printf '%s\n' "$args" | grep -A1 -x -- --advisor | grep -qx fable \
     || fail "an omitted --advisor must launch with the selected fable advisor, got:"$'\n'"$args"
+  assert_advisor_switch 1 "a launch filled with the selected advisor"
   assert_grep advisor=fable "$HOME_DIR/state/$id.meta" "the dispatched record must carry advisor=fable"
   id=claude-advisor-dispatch-override-z39
   rec=$(make_spawn_case claude-advisor-dispatch-override claude "$id")
