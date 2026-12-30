@@ -151,7 +151,8 @@
 #   --advisor <model> is the optional Claude advisor profile axis (a crew-dispatch
 #   profile's `advisor`, docs/configuration.md "Claude advisor"): a claude ship
 #   or scout launch receives `--advisor <model>`, which sets the advisor for that
-#   one session without writing settings. It is refused before anything exists
+#   one session without writing settings, and the environment switch that keeps
+#   it on (__CLAUDEADVISORENV__ below). It is refused before anything exists
 #   on a secondmate, backend=t3code, or any pairing bin/fm-harness.sh
 #   validate-advisor refuses (another harness, a raw launch command, no explicit
 #   --model, or a Fable main model). The value is recorded as advisor= in the
@@ -736,6 +737,9 @@
 #                  (claude_session_name_flag below; supplies its own trailing space)
 #     __CLAUDEADVISOR__ `--advisor <model> ` from --advisor on a Claude ship or
 #                  scout (supplies its own trailing space, empty otherwise)
+#     __CLAUDEADVISORENV__ `CLAUDE_CODE_ENABLE_DEPRECATED_ADVISOR=1 ` whenever
+#                  __CLAUDEADVISOR__ is filled, empty otherwise: Anthropic's
+#                  switch that keeps the deprecated advisor on past 2027-01-05
 #     __CLAUDECONTENTMCP__ `--mcp-config '<path>' ` from --content on a
 #                  Claude ship or scout (supplies its own trailing space,
 #                  empty otherwise); --mcp-config is
@@ -3768,7 +3772,7 @@ launch_template() {
   # the model default.
   claude)
     printf '%s' 'CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 '
-    [ "$kind" = secondmate ] || printf '%s' 'CLAUDE_CODE_ENABLE_TODO_TOOLS=1 '
+    [ "$kind" = secondmate ] || printf '%s' 'CLAUDE_CODE_ENABLE_TODO_TOOLS=1 __CLAUDEADVISORENV__'
     printf '%s' 'claude __CLAUDERESUME____CLAUDEPERMFLAG__ __CLAUDEADDDIRS__--settings __CLAUDESETTINGS__ '
     if [ "$kind" != secondmate ]; then
       printf '%s' '__CLAUDEEXCLUDE____CLAUDECONTENTMCP__'
@@ -9149,6 +9153,7 @@ fi
 LAUNCH=${LAUNCH//__CLAUDERESUME__/$CLAUDE_RESUME_ARGS}
 LAUNCH=${LAUNCH//__CLAUDEPERMFLAG__/$CLAUDE_PERM_FLAG}
 LAUNCH=${LAUNCH//__CLAUDEADVISOR__/${ADVISOR:+--advisor $(shell_quote "$ADVISOR") }}
+LAUNCH=${LAUNCH//__CLAUDEADVISORENV__/${ADVISOR:+CLAUDE_CODE_ENABLE_DEPRECATED_ADVISOR=1 }}
 LAUNCH=${LAUNCH//__CLAUDECONTENTMCP__/${CONTENT_MCP_CONFIG:+--mcp-config $(shell_quote "$CONTENT_MCP_CONFIG") }}
 case "$LAUNCH" in
 *__CLAUDENAME__*) LAUNCH=${LAUNCH//__CLAUDENAME__/"$(claude_session_name_flag "$ID")"} ;;

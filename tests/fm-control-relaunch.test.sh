@@ -1636,6 +1636,8 @@ test_claude_advisor_follows_the_relaunch() {
   expect_code 0 "$rc" "a Claude relaunch with a recorded advisor should succeed"$'\n'"$out"
   assert_contains "$(cat "$dir/fake/literal")" "--model 'claude-opus-5-5' --advisor 'fable' " \
     "the relaunched Claude worker must keep its recorded advisor"
+  assert_contains "$(cat "$dir/fake/literal")" "CLAUDE_CODE_ENABLE_DEPRECATED_ADVISOR=1 claude " \
+    "a relaunch that keeps its advisor must set the switch that keeps it on"
   [ "$(meta_field "$dir" "$id" advisor)" = fable ] \
     || fail "the relaunch must record advisor=fable, got '$(meta_field "$dir" "$id" advisor)'"
   out=$(run_control "$dir" "$id" relaunch --model claude-fable-5-2 --advisor fable --note "fable main"); rc=$?
@@ -1647,6 +1649,8 @@ test_claude_advisor_follows_the_relaunch() {
   expect_code 0 "$rc" "a Claude relaunch onto another model should succeed"$'\n'"$out"
   assert_not_contains "$(cat "$dir/fake/literal")" "--advisor" \
     "an advisor chosen for one main model must not carry to another"
+  assert_not_contains "$(cat "$dir/fake/literal")" "CLAUDE_CODE_ENABLE_DEPRECATED_ADVISOR" \
+    "a relaunch that drops its advisor must drop the switch too"
   [ -z "$(meta_field "$dir" "$id" advisor)" ] || fail "a model change must drop advisor from the record"
   out=$(run_control "$dir" "$id" relaunch --advisor fable --note "advisor back"); rc=$?
   expect_code 0 "$rc" "an explicit advisor on relaunch should succeed"$'\n'"$out"
@@ -1655,6 +1659,8 @@ test_claude_advisor_follows_the_relaunch() {
   out=$(run_control "$dir" "$id" relaunch --advisor default --note "advisor off"); rc=$?
   expect_code 0 "$rc" "an explicit default advisor should succeed"$'\n'"$out"
   assert_not_contains "$(cat "$dir/fake/literal")" "--advisor" "an explicit default must clear the advisor"
+  assert_not_contains "$(cat "$dir/fake/literal")" "CLAUDE_CODE_ENABLE_DEPRECATED_ADVISOR" \
+    "an explicit default must clear the advisor switch"
   [ -z "$(meta_field "$dir" "$id" advisor)" ] || fail "an explicit default must drop advisor from the record"
   pass "fm-control relaunch: a Claude replacement keeps its advisor on the same model, drops it on a model change, and refuses a Fable main first"
 }
