@@ -387,38 +387,7 @@ case "${1:-} ${2:-}" in
         cat "$FM_TEST_GH_TEXT_JSON"
         exit 0
         ;;
-      *" --json body "*)
-        # The away Class line's re-read; a fixture body changes under it.
-        if [ -f "$fixtures/github-body-before-edit" ]; then
-          jq -c --rawfile b "$fixtures/github-body-before-edit" '.body = $b' "$FM_TEST_GH_VIEW_JSON" \
-            > "$FM_TEST_GH_VIEW_JSON.tmp" && mv "$FM_TEST_GH_VIEW_JSON.tmp" "$FM_TEST_GH_VIEW_JSON"
-          rm -f "$fixtures/github-body-before-edit"
-        fi
-        jq -c '{body}' "$FM_TEST_GH_VIEW_JSON"
-        # After the edit's read-back, someone else removes the line again.
-        if [ -f "$fixtures/github-body-reverts" ] && [ -f "$fixtures/github-edited-body" ]; then
-          jq -c --rawfile b "$fixtures/github-body-reverts" '.body = $b' "$FM_TEST_GH_VIEW_JSON" \
-            > "$FM_TEST_GH_VIEW_JSON.tmp" && mv "$FM_TEST_GH_VIEW_JSON.tmp" "$FM_TEST_GH_VIEW_JSON"
-        fi
-        exit 0
-        ;;
     esac
-    ;;
-  "pr edit")
-    # The away Class line: the new body is kept and becomes the live body,
-    # unless a fixture fails the edit or the forge stores something else.
-    cat > "$fixtures/github-edited-body"
-    [ ! -f "$fixtures/github-edit-fails" ] || exit 1
-    stored="$fixtures/github-edited-body"
-    [ ! -f "$fixtures/github-edit-stores" ] || stored="$fixtures/github-edit-stores"
-    jq -c --rawfile b "$stored" '.body = $b' "$FM_TEST_GH_VIEW_JSON" \
-      > "$FM_TEST_GH_VIEW_JSON.tmp" && mv "$FM_TEST_GH_VIEW_JSON.tmp" "$FM_TEST_GH_VIEW_JSON"
-    # A workflow the edit started reports at the same head.
-    if [ -f "$fixtures/github-check-after-edit" ]; then
-      jq -c --arg c "$(cat "$fixtures/github-check-after-edit")" '.statusCheckRollup[0].conclusion = $c' \
-        "$FM_TEST_GH_VIEW_JSON" > "$FM_TEST_GH_VIEW_JSON.tmp" && mv "$FM_TEST_GH_VIEW_JSON.tmp" "$FM_TEST_GH_VIEW_JSON"
-    fi
-    exit 0
     ;;
   "pr comment")
     # The captain-approval comment: its body is kept, and a fixture fails it.
