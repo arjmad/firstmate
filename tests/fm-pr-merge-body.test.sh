@@ -843,6 +843,7 @@ test_a_brief_that_asked_for_a_class_line_merges_without_one() {
     n=$((n + 1))
     case_dir=$(visual_review_case "class-gone-$n" "$head" "$body")
     mkdir -p "$case_dir/home/data/task-x1"
+    # shellcheck disable=SC2016 # the backticks are literal Markdown
     printf 'Effort class: put one line `Class: <word>` in the PR body.\n' > "$case_dir/home/data/task-x1/brief.md"
     set +e
     run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/170 > "$case_dir/stdout" 2> "$case_dir/stderr"
