@@ -6,9 +6,6 @@
 # receives. Both paths must hand the worker the same contract: a promoted
 # no-mistakes worker that never received the ask-user escalation rule or the
 # `--yes` ban is the exact delivery hole this single owner exists to close.
-# The direct-PR block also tells the worker to put a `Class: <word>` line in its
-# PR body, on the line bin/fm-pr-class-lib.sh's FM_PR_CLASS_BRIEF_MARKER opens,
-# which is the marker bin/fm-pr-merge.sh's Class gate reads from the brief.
 # fm_dod_block <no-mistakes|direct-PR|local-only> <task-id> [branch] [<forge>]
 # prints the block on stdout with no trailing blank line. The caller validates the
 # mode; an unknown mode is refused rather than silently rendered as the pipeline
@@ -183,8 +180,6 @@
 . "$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)/fm-brief-heading-lib.sh"
 # shellcheck source=bin/fm-external-review-lib.sh
 . "$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)/fm-external-review-lib.sh"
-# shellcheck source=bin/fm-pr-class-lib.sh
-. "$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)/fm-pr-class-lib.sh"
 
 fm_brief_worker_role() {  # <state-dir> <task-id> <code-root>
   local state=$1 task_id=$2 root=$3
@@ -662,14 +657,6 @@ fm_dod_delivery_protocol() {
   printf '%s/.agents/skills/crewmate-delivery-protocol/SKILL.md\n' "$(cd "${d:-/}/.." && pwd)"
 }
 
-# The doc whose "Effort class" table defines each Class word, by absolute path
-# because the worker reads it from another repository's worktree.
-fm_dod_class_table() {
-  local d=${BASH_SOURCE[0]%/*}
-  [ "$d" != "${BASH_SOURCE[0]}" ] || d=.
-  printf '%s/docs/task-lifecycle.md\n' "$(cd "${d:-/}/.." && pwd)"
-}
-
 fm_dod_code_review_block() {  # <direct-PR|no-mistakes>
   local cli last_push model protocol
   model=$(fm_dod_code_review_model)
@@ -922,15 +909,6 @@ EOF
       fi
       cat <<EOF
 Write the PR body with the \`matt-pr\` skill, around any lines the repository requires: a Summary, its Evidence, and a Merge Danger section with a \`**Door:** one-way\` or \`**Door:** two-way\` line and a \`**Blast Radius:**\` line; where that skill name does not resolve, write those same three sections yourself.
-EOF
-      # The Class line is this fleet's own effort record, so a PR published to
-      # an upstream under recorded consent never carries it.
-      if [ -z "$consent" ]; then
-        cat <<EOF
-$FM_PR_CLASS_BRIEF_MARKER put one line \`Class: <word>\` in the PR body, and in each companion PR's body, with the word for the kind of work it is: $(printf '%s' "$FM_PR_CLASS_WORDS" | sed 's/ /, /g') (the "Effort class" table in \`$(fm_dod_class_table)\` says what each covers); a PR with no Class line, or another word, is refused at merge.
-EOF
-      fi
-      cat <<EOF
 Mark it a one-way door when the change cannot be walked back, such as destroyed data or a published commitment: a one-way PR waits for the captain's own word before it merges, under any merge posture.
 Before you report done, read the PR back from the forge and confirm it is not a draft $draft_check
 A draft cannot be merged, so a done report on one leaves the merge unasked.

@@ -274,7 +274,7 @@ test_captain_answers_relay_his_words() {
   [ "$(stub_row ft-0031 '[.lane, .owner, .proof_json.captain_words]')" = '["ready","fleet","The fleet can do this one."]' ] \
     || fail "the release did not relay his words: $(stub_row ft-0031 .)"
 
-  hold_run "$home" defer ft-0032 --until 2026-12-28 --decision-file "$home/defer.txt" || fail "defer failed: $HOLD_OUT"
+  hold_run "$home" defer ft-0032 --until 2099-12-28 --decision-file "$home/defer.txt" || fail "defer failed: $HOLD_OUT"
   [ "$(stub_row ft-0032 '[.lane, .owner, .proof_json.captain_words, .options_json.ask]')" \
     = '["scheduled","arjun","Ask me after the holidays.","Go ahead?"]' ] || fail "the defer did not relay his words: $(stub_row ft-0032 .)"
   hold_run "$home" choices ft-0032 --options 'Now|After New Year' --recommend Now || fail "choices on a deferred call failed: $HOLD_OUT"
@@ -662,7 +662,7 @@ test_deferred_call_comes_back_early() {
   FM_CAPTAIN_HOLD_NOW=2026-11-01T12:00:00Z hold_run "$home" hold ft-0070 --reason "Call ft-0070" --kind arjun-only \
     --ask "Go ahead?" || fail "hold failed: $HOLD_OUT"
   printf 'Ask me after the holidays.\n' > "$home/defer.txt"
-  hold_run "$home" defer ft-0070 --until 2026-12-28 --decision-file "$home/defer.txt" || fail "defer failed: $HOLD_OUT"
+  hold_run "$home" defer ft-0070 --until 2099-12-28 --decision-file "$home/defer.txt" || fail "defer failed: $HOLD_OUT"
   [ "$(stub_row ft-0070 '[.lane, .owner]')" = '["scheduled","arjun"]' ] || fail "the defer did not schedule the call: $(stub_row ft-0070 .)"
   before=$(wc -l < "$STUB_DIR/requests.log")
   hold_run "$home" hold ft-0070 --reason "Call ft-0070" --kind arjun-only --ask "Go ahead?" \
@@ -676,24 +676,24 @@ test_deferred_call_comes_back_early() {
     || fail "the bring-back was not one wordless lane move: $lanes"
   # The bring-back retires the deferral it undid, so a late replay of it does
   # not defer the call again.
-  stub_row ft-0070 .body | grep -q 'Captain deferrals replaced: until 2026-12-28 #' \
+  stub_row ft-0070 .body | grep -q 'Captain deferrals replaced: until 2099-12-28 #' \
     || fail "the bring-back did not retire its deferral: $(stub_row ft-0070 .body)"
   ! stub_row ft-0070 .body | grep -q 'Captain deferred:' || fail "the undone deferral is still current: $(stub_row ft-0070 .body)"
   # It is held afresh, so Bearings does not age it out by its first hold.
   ! stub_row ft-0070 .body | grep -q 'Captain hold set: 2026-11-01T12:00:00Z' \
     || fail "the bring-back kept the first hold-set stamp: $(stub_row ft-0070 .body)"
-  hold_run "$home" defer ft-0070 --until 2026-12-28 --decision-file "$home/defer.txt" || fail "the defer replay failed: $HOLD_OUT"
+  hold_run "$home" defer ft-0070 --until 2099-12-28 --decision-file "$home/defer.txt" || fail "the defer replay failed: $HOLD_OUT"
   [ "$(stub_row ft-0070 .lane)" = '"needs_you"' ] || fail "a defer replay deferred the call again: $(stub_row ft-0070 .)"
   # A `choices` edit read before a deferral never brings the call back early.
-  hold_run "$home" defer ft-0070 --until 2026-12-30 --decision-file "$home/defer.txt" || fail "the second defer failed: $HOLD_OUT"
+  hold_run "$home" defer ft-0070 --until 2099-12-30 --decision-file "$home/defer.txt" || fail "the second defer failed: $HOLD_OUT"
   FM_CAPTAIN_HOLD_EXPECT_REASON="[arjun-only; ask: Go ahead?] Call ft-0070" FM_CAPTAIN_HOLD_EXPECT_UNTIL='' \
     hold_run "$home" hold ft-0070 --reason "Call ft-0070" --kind arjun-only --ask "Go now?" \
     && fail "a choices re-hold read before the deferral was not refused: $HOLD_OUT"
   case "$HOLD_OUT" in *"re-held since it was read"*) ;; *) fail "the stale choices re-hold failed for another reason: $HOLD_OUT" ;; esac
   [ "$(stub_row ft-0070 .lane)" = '"scheduled"' ] || fail "a stale choices re-hold moved the deferred call: $(stub_row ft-0070 .)"
   # The same read naming the date it saw goes through, so the refusal above was the date's.
-  FM_CAPTAIN_HOLD_EXPECT_REASON="[arjun-only; ask: Go ahead?] Call ft-0070" FM_CAPTAIN_HOLD_EXPECT_UNTIL=2026-12-30 \
-    hold_run "$home" hold ft-0070 --reason "Call ft-0070" --kind arjun-only --ask "Go now?" --until 2026-12-30 \
+  FM_CAPTAIN_HOLD_EXPECT_REASON="[arjun-only; ask: Go ahead?] Call ft-0070" FM_CAPTAIN_HOLD_EXPECT_UNTIL=2099-12-30 \
+    hold_run "$home" hold ft-0070 --reason "Call ft-0070" --kind arjun-only --ask "Go now?" --until 2099-12-30 \
     || fail "a current choices re-hold was refused: $HOLD_OUT"
   [ "$(stub_row ft-0070 '[.lane, .options_json.ask]')" = '["scheduled","Go now?"]' ] \
     || fail "a current choices re-hold did not keep the deferral: $(stub_row ft-0070 .)"

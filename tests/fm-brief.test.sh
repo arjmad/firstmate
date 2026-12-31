@@ -285,7 +285,7 @@ test_ship_modes_generate_clean_briefs() {
   # Every ship pays for its Definition of done, so its size is pinned: a change
   # that grows or trims it updates this number, and the diff shows by how much.
   # Paths are normalized so the count does not depend on where the test runs.
-  local dod_bytes want_dod_bytes=3813
+  local dod_bytes want_dod_bytes=3484
   dod_bytes=$(fm_brief_heading_body "$home/data/brief-directpr-a2/brief.md" "# Definition of done" \
     | sed -e "s#$(cd "$ROOT" && pwd -P)#<root>#g" -e "s#$ROOT#<root>#g" \
       -e "s#$(cd "$home" && pwd -P)#<home>#g" -e "s#$home#<home>#g" | wc -c | tr -d ' ')

@@ -5,7 +5,4 @@ Decision: `bin/fm-pr-merge.sh --add-class <word>` is the one write path, so the 
 A wrong Class word, or any other PR body, title, label, or comment change, still waits for him; attended merges and which PRs need the line are unchanged.
 No upstream proposal: the Class line and the away posture rule are this fork's.
 
-| What | Files or functions | Upstream code touched | Status | Last checked sync |
-| --- | --- | --- | --- | --- |
-| The away actor's one PR write: `--add-class` adds a missing Class line under the away record's lock, then the merge runs on | `bin/fm-pr-merge.sh` (header, usage, `--add-class` parse, `require_current_away_authority`, `require_pr_class`, `github_add_class_line`), `tests/pr-merge-helpers.sh` (fake `gh pr edit` and body read), `tests/fm-pr-merge-body.test.sh` (`test_pr_class_*add_class*`) | `bin/fm-pr-merge.sh`, `tests/fm-pr-merge.test.sh` | carried | ed7ea46a |
-| The away branch instruction and the docs | `bin/fm-branch-prompt.sh` (away merge line), `docs/pi-supervision-branch.md` (authority relocation table), `docs/scripts.md` | `bin/fm-branch-prompt.sh`, `docs/pi-supervision-branch.md`, `docs/scripts.md` | carried | ed7ea46a |
+Superseded on 2026-12-31 by [the dropped effort target](2026-12-31-drop-effort-target.md), which removed the line and this write.
