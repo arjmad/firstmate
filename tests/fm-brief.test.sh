@@ -319,7 +319,8 @@ test_large_files_rule_needs_the_archive_drive_and_command() {
     if [ "$id" = large-scout ]; then set -- --scout; else set -- some-proj --mode direct-PR; fi
     PATH="$fakebin:$base" FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" "$@" >/dev/null 2>&1
     brief="$home/data/$id/brief.md"
-    assert_grep "goes under \`$home/data/$id/big/\`" "$brief" "$id: brief does not name the task's large-files folder"
+    assert_grep "go under \`$home/data/$id/big/\`" "$brief" "$id: brief does not name the task's large-files folder"
+    assert_grep "Clones, checkouts and builds never go there" "$brief" "$id: brief sends checkouts where teardown cannot see them"
     assert_grep "run \`bulk-work dir '$home/data/$id'\`" "$brief" "$id: brief does not say how to open the folder"
     assert_grep "dir $home/data/$id" "$TMP_ROOT/bulk-calls" "$id: the scaffold did not make the folder"
   done
