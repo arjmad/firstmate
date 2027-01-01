@@ -987,7 +987,7 @@ if [ -e "$CONFIG/data-archive-dir" ] && command -v bulk-work >/dev/null 2>&1; th
   fi
   IFS= read -r -d '' LARGE_FILES_RULE <<EOF || true
 
-Large output goes on the external drive: pictures, renders, print files, video and data exports that will pass about 100 MB in all, with their working copies, go under \`$DATA/$ID/big/\`, and only text and small files stay beside it. Clones, checkouts and builds never go there, because teardown does not look behind that link: they stay in the worktree or under \`/tmp/fm-$ID/\`.
+Large output goes on the external drive: pictures, renders, print files, video and data exports that will pass about 100 MB in all, with their working copies, go under \`$DATA/$ID/big/\`, and only text and small files stay beside it. Clones, checkouts and builds never go there, because teardown does not look behind that link: this rule changes nothing about where they go.
 Before the first one, run \`bulk-work dir $(shell_quote "$DATA/$ID")\`. If it refuses, append \`blocked [at=<epoch>]: {its message}\` and stop: never save them elsewhere on this machine, whose full disk has crashed it.
 EOF
   SHARED_NO_CD_RULE=$SHARED_NO_CD_RULE${LARGE_FILES_RULE%$'\n'}
