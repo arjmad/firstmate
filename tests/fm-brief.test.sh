@@ -294,6 +294,46 @@ test_ship_modes_generate_clean_briefs() {
   pass "fm-brief.sh: no-mistakes/direct-PR/local-only briefs generate cleanly"
 }
 
+# A home with an archive drive starts a task's large files there, through the
+# host's bulk-work; a refusal warns and still writes the brief and its rule, and
+# a home without the drive, or a host without the command, keeps its briefs.
+test_large_files_rule_needs_the_archive_drive_and_command() {
+  local home fakebin id brief out rc base
+  home="$TMP_ROOT/large-files-home"
+  fakebin="$TMP_ROOT/large-files-bin"
+  base="${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}"
+  mkdir -p "$home/data" "$home/config" "$fakebin"
+  printf '#!/bin/sh\necho "$*" >> "%s"\n[ ! -e "%s" ] || { echo "bulk-work: the drive is not available" >&2; exit 69; }\n' \
+    "$TMP_ROOT/bulk-calls" "$TMP_ROOT/drive-away" > "$fakebin/bulk-work"
+  chmod +x "$fakebin/bulk-work"
+
+  PATH="$fakebin:$base" FM_HOME="$home" "$ROOT/bin/fm-brief.sh" large-off some-proj --mode direct-PR >/dev/null 2>&1
+  assert_no_grep "external drive" "$home/data/large-off/brief.md" "a home without an archive drive gained the large-files rule"
+  assert_absent "$TMP_ROOT/bulk-calls" "a home without an archive drive ran bulk-work"
+
+  printf '/Volumes/Drive/tasks\n' > "$home/config/data-archive-dir"
+  PATH="$base" FM_HOME="$home" "$ROOT/bin/fm-brief.sh" large-nocmd some-proj --mode direct-PR >/dev/null 2>&1
+  assert_no_grep "external drive" "$home/data/large-nocmd/brief.md" "a host without bulk-work was told to run it"
+
+  for id in large-ship large-scout; do
+    if [ "$id" = large-scout ]; then set -- --scout; else set -- some-proj --mode direct-PR; fi
+    PATH="$fakebin:$base" FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" "$@" >/dev/null 2>&1
+    brief="$home/data/$id/brief.md"
+    assert_grep "go under \`$home/data/$id/big/\`" "$brief" "$id: brief does not name the task's large-files folder"
+    assert_grep "Clones, checkouts and builds never go there" "$brief" "$id: brief sends checkouts where teardown cannot see them"
+    assert_grep "run \`bulk-work dir '$home/data/$id'\`" "$brief" "$id: brief does not say how to open the folder"
+    assert_grep "dir $home/data/$id" "$TMP_ROOT/bulk-calls" "$id: the scaffold did not make the folder"
+  done
+
+  : > "$TMP_ROOT/drive-away"
+  out=$(PATH="$fakebin:$base" FM_HOME="$home" "$ROOT/bin/fm-brief.sh" large-away some-proj --mode direct-PR 2>&1); rc=$?
+  expect_code 0 "$rc" "a drive that is away must not stop a brief (got: $out)"
+  assert_contains "$out" "warning: no large-files folder for large-away yet: bulk-work: the drive is not available" \
+    "the scaffold hid the refusal"
+  assert_grep "If it refuses, append \`blocked" "$home/data/large-away/brief.md" "the brief lost the stop rule while the drive is away"
+  pass "fm-brief.sh: large files start on the archive drive, only where a home has one"
+}
+
 # The home-patch rule reaches a ship's Definition of done only under
 # --home-patch, which firstmate passes when the spec names a home data/ or
 # config/ file; a scout or charter refuses the flag.
@@ -2539,3 +2579,4 @@ test_crewmate_scaffolds_open_with_status_then_work
 test_status_first_opening_is_off_by_default
 test_repository_positional_is_scout_optional_and_ship_required
 test_missing_task_id_is_refused
+test_large_files_rule_needs_the_archive_drive_and_command

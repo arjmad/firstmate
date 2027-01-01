@@ -1007,6 +1007,8 @@ Every copy is compared before its original goes, `data/<task>/moved-files.txt` l
 Give each home its own archive folder, since task ids repeat between homes; the copy check needs Perl, and without it the files stay.
 To pause the part, remove `config/data-nontext-retention-days`: without that file the data retention run skips it.
 Removing only `config/data-archive-dir` makes it delete again, so leave that file in place while a disk is being replaced.
+With the file set, on a host that has the fleet's `bulk-work` command, `bin/fm-brief.sh` also gives each new ship and scout `data/<task>/big`, a link to the task's folder on that drive, and the brief sends large files there from the start.
+This part never follows that link.
 Neither file is inherited by secondmate homes.
 Run `bin/fm-data-media-prune.sh --nontext` for a dry run that prints each folder's KiB it would free and why it skipped the rest, with N 30 unless the file or `--nontext-days <N>` sets it, and add `--apply` to remove them by hand from the session that holds this home's lock.
 [`fm-data-media-prune.sh`'s header](../bin/fm-data-media-prune.sh) owns the teardown record, the link rule, and the exact file kinds.

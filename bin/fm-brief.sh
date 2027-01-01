@@ -975,6 +975,24 @@ IFS= read -r -d '' SHARED_NO_CD_RULE <<'EOF' || true
 EOF
 SHARED_NO_CD_RULE=${SHARED_NO_CD_RULE%$'\n'}
 
+# Large files (fork patch, docs/fork-decisions/2026-12-31-large-files-on-the-drive.md):
+# in a home whose finished tasks' files already go to an archive drive
+# (config/data-archive-dir), a task's large files start there. The host's
+# `bulk-work` makes data/<id>/big, a link to the task's folder on the drive. It
+# lays the link even when it refuses, and the link then leads nowhere, so a
+# worker that ignores the rule fails to write there instead of filling the disk.
+if [ -e "$CONFIG/data-archive-dir" ] && command -v bulk-work >/dev/null 2>&1; then
+  if ! bulk_out=$(bulk-work dir "$DATA/$ID" 2>&1); then
+    echo "warning: no large-files folder for $ID yet: $bulk_out" >&2
+  fi
+  IFS= read -r -d '' LARGE_FILES_RULE <<EOF || true
+
+Large output goes on the external drive: pictures, renders, print files, video and data exports that will pass about 100 MB in all, with their working copies, go under \`$DATA/$ID/big/\`, and only text and small files stay beside it. Clones, checkouts and builds never go there, because teardown does not look behind that link: this rule changes nothing about where they go.
+Before the first one, run \`bulk-work dir $(shell_quote "$DATA/$ID")\`. If it refuses, append \`blocked [at=<epoch>]: {its message}\` and stop: never save them elsewhere on this machine, whose full disk has crashed it.
+EOF
+  SHARED_NO_CD_RULE=$SHARED_NO_CD_RULE${LARGE_FILES_RULE%$'\n'}
+fi
+
 if [ -n "$BASE_BRANCH" ]; then
   SETUP_BASE="You are in a disposable git worktree of ${REPO:-the task repository}, at a detached HEAD on a clean copy of its base branch.
 Base branch: $BASE_BRANCH"
